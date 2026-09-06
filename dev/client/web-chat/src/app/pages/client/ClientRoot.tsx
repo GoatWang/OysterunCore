@@ -61,6 +61,7 @@ import {
   type OysterunRouteCMatrixRecoveryDebugTriggerKind,
 } from '../../../oysterun/OysterunHostClient';
 import { OysterunRecoveryPage } from '../../../oysterun/OysterunRecoveryPage';
+import { OysterunInternalConnectivityStatusBar } from '../../../oysterun/OysterunInternalConnectivityStatusBar';
 import { getHomeRoomPath, getHomeSearchPath } from '../pathUtils';
 import { isRouteCRoomEntryTimelineUsable } from './RouteCRoomEntry';
 
@@ -655,7 +656,12 @@ export function ClientRoot({ children }: ClientRootProps) {
     <AutoDiscovery userId={userId!} baseUrl={baseUrl!}>
       <SpecVersions baseUrl={baseUrl!}>
         <>
-          {mx && <SyncStatus mx={mx} />}
+          {mx && (
+            <OysterunInternalConnectivityStatusBar
+              mx={mx}
+              originalStatusBar={<SyncStatus mx={mx} />}
+            />
+          )}
           {loading && <ClientRootOptions mx={mx} />}
           <RouteCMatrixRecoveryDebugTriggers
             matrixClientRunning={mx?.clientRunning === true}

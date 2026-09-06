@@ -147,7 +147,10 @@ export function RenderMessageContent({
   if (isOysterunProviderCompletionMarkerContent(semanticContent)) {
     return null;
   }
-  if (getOysterunSemanticPayload(semanticContent)) {
+  const semanticPayload = getOysterunSemanticPayload(semanticContent);
+  const isOysterunRenderableMediaSemanticMessage =
+    msgType === MsgType.Image || msgType === OYSTERUN_MULTI_MEDIA_MSGTYPE;
+  if (semanticPayload && !isOysterunRenderableMediaSemanticMessage) {
     return (
       <OysterunSemanticRenderer
         content={semanticContent}

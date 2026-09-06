@@ -29,6 +29,7 @@ import {
   OverlayCenter,
   PopOut,
   Scroll,
+  Spinner,
   Text,
   config,
   toRem,
@@ -67,7 +68,13 @@ import {
 } from '../../components/editor';
 import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
 import { UseStateProvider } from '../../components/UseStateProvider';
-import { TUploadContent, getImageInfo, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
+import {
+  cancelContentUpload,
+  TUploadContent,
+  getImageInfo,
+  getMxIdLocalPart,
+  mxcUrlToHttp,
+} from '../../utils/matrix';
 import { useTypingStatusUpdater } from '../../hooks/useTypingStatusUpdater';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { useFileDropZone } from '../../hooks/useFileDrop';
@@ -76,12 +83,16 @@ import {
   TUploadMetadata,
   createRouteCComposerDraftScope,
   deleteRouteCComposerDraft,
+  deleteRouteCVoiceInputDraft,
   readRouteCComposerDraft,
+  readRouteCVoiceInputDraft,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
   roomUploadAtomFamily,
   writeRouteCComposerDraft,
+  writeRouteCVoiceInputDraft,
+  type RouteCVoiceInputDraft,
 } from '../../state/room/roomInputDrafts';
 import { UploadCardRenderer } from '../../components/upload-card';
 import {
@@ -122,6 +133,8 @@ import { useComposingCheck } from '../../hooks/useComposingCheck';
 import {
   createOysterunRouteCMatrixClientRequestId,
   sendOysterunMatrixMessage,
+  withOysterunVoiceInputCorrelation,
+  type OysterunVoiceInputCorrelation,
 } from '../../../oysterun/OysterunSendAdapter';
 import { buildOysterunComposerProofAttributes } from '../../../oysterun/OysterunProofFields';
 import {
@@ -129,15 +142,31 @@ import {
   createOysterunHostLoopSchedule,
   getOysterunMatrixRoomId,
   getOysterunRouteCComposerDraftHostSessionId,
+  getOysterunRouteCHostSessionStatus,
   hasOysterunHostSessionRoute,
   interruptOysterunHostSession,
+  isOysterunLocalDebugOrigin,
   isOysterunRouteCLegacyStopLoopCommand,
   isOysterunRouteCLoopCliCommand,
   notifyOysterunRouteCOptimisticProviderResponding,
   OYSTERUN_LEGACY_STOPLOOP_DEMOTED_MESSAGE,
   runOysterunHostTerminalCommand,
+  transcribeOysterunVoiceInput,
 } from '../../../oysterun/OysterunHostClient';
 import { isOysterunPhoneComposerMode } from '../../../oysterun/OysterunComposerInputPolicy';
+import {
+  OYSTERUN_VOICE_INPUT_MAX_BYTES,
+  OYSTERUN_VOICE_INPUT_MAX_DURATION_MS,
+  getOysterunVoiceInputErrorDiagnostic,
+  getOysterunVoiceInputErrorNotice,
+  isOysterunIOSNativeRuntime,
+  normalizeOysterunVoiceInputError,
+  normalizeOysterunVoiceInputHostError,
+  startOysterunVoiceRecording,
+  type OysterunVoiceRecording,
+} from '../../../oysterun/OysterunVoiceInput';
+import { useOysterunVoiceInputCommittedFocus } from '../../../oysterun/useOysterunVoiceInputCommittedFocus';
+import * as voiceCss from './RoomVoiceInput.css';
 import {
   OYSTERUN_ROUTE_C_IMAGE_DISPLAY_DERIVATIVE_INFO_KEY,
   prepareRouteCImageDisplayDerivativeUpload,
@@ -209,6 +238,30 @@ type RouteCSendPendingToken = {
   key: string;
   clientRequestId: string;
 };
+
+type OysterunVoiceInputPhase = 'idle' | 'requesting' | 'recording' | 'transcribing';
+type OysterunVoiceInputStopReason = 'user' | 'duration_limit' | 'size_limit';
+type OysterunVoiceInputCompletionAction = 'append' | 'send';
+type RouteCSubmitOptions = {
+  awaitMessageSend?: boolean;
+};
+
+function createOysterunVoiceInputRecordingId(): string {
+  return typeof window.crypto.randomUUID === 'function'
+    ? window.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function voiceInputCorrelationFromDraft(
+  draft: RouteCVoiceInputDraft | undefined
+): OysterunVoiceInputCorrelation | undefined {
+  if (!draft || draft.capture_ids.length === 0) return undefined;
+  return {
+    schema_version: 1,
+    recording_id: draft.recording_id,
+    capture_ids: [...draft.capture_ids],
+  };
+}
 
 type RouteCMatrixMediaUploadResponse = {
   content_uri?: string;
@@ -587,11 +640,63 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         ? `${selectedFiles.length} files are staged locally. Press Send to upload and send one media event per file.`
         : 'Media is staged locally. Press Send to upload and send one media event.';
     const routeCChatShell = hasOysterunHostSessionRoute();
+    const voiceInputVisualFixtureValue =
+      isOysterunLocalDebugOrigin() &&
+      new URLSearchParams(window.location.search).get('oysterun_voice_input_fixture');
+    const voiceInputVisualFixturePhase =
+      voiceInputVisualFixtureValue === 'recording' ||
+      voiceInputVisualFixtureValue === 'transcribing'
+        ? voiceInputVisualFixtureValue
+        : undefined;
+    const voiceInputVisualFixture = voiceInputVisualFixturePhase !== undefined;
     const showGenericComposerDecorations =
       shouldShowOysterunGenericComposerDecorations(routeCChatShell);
     const [routeCSendPendingKey, setRouteCSendPendingKey] = useState<string | null>(null);
     const routeCSendPendingRef = useRef<RouteCSendPendingToken | null>(null);
     const routeCSendPending = routeCSendPendingKey !== null;
+    const [voiceInputAvailable, setVoiceInputAvailable] = useState(voiceInputVisualFixture);
+    const [voiceInputPhase, setVoiceInputPhase] = useState<OysterunVoiceInputPhase>(
+      voiceInputVisualFixturePhase ?? 'idle'
+    );
+    const [voiceInputNotice, setVoiceInputNotice] = useState<string>();
+    const voiceInputDraftRef = useRef<RouteCVoiceInputDraft | undefined>(
+      routeCComposerDraftScope ? readRouteCVoiceInputDraft(routeCComposerDraftScope) : undefined
+    );
+    const voiceInputRecordingRef = useRef<OysterunVoiceRecording | null>(null);
+    const voiceInputTimerRef = useRef<number>();
+    const voiceInputTransactionRef = useRef(0);
+    const voiceInputFinalizeRef = useRef<
+      | ((action: OysterunVoiceInputCompletionAction, reason: OysterunVoiceInputStopReason) => void)
+      | null
+    >(null);
+    const voiceInputSubmitRef = useRef<
+      ((options?: RouteCSubmitOptions) => Promise<boolean>) | null
+    >(null);
+    const voiceInputBusy = voiceInputPhase !== 'idle';
+
+    useEffect(() => {
+      voiceInputDraftRef.current = routeCComposerDraftScope
+        ? readRouteCVoiceInputDraft(routeCComposerDraftScope)
+        : undefined;
+    }, [routeCComposerDraftScope]);
+
+    useEffect(() => {
+      if (!routeCChatShell || !isOysterunIOSNativeRuntime()) return undefined;
+      const releaseNativeComposerFocus = () => {
+        if (ReactEditor.isFocused(editor)) ReactEditor.blur(editor);
+      };
+      releaseNativeComposerFocus();
+      const handleVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') releaseNativeComposerFocus();
+      };
+      window.addEventListener('pagehide', releaseNativeComposerFocus);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        window.removeEventListener('pagehide', releaseNativeComposerFocus);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        releaseNativeComposerFocus();
+      };
+    }, [editor, roomId, routeCChatShell]);
 
     const beginRouteCSendPending = useCallback(
       (key: string): RouteCSendPendingToken | null => {
@@ -638,6 +743,27 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         ? cloneOysterunSlateRange(editor.selection)
         : null
     );
+    const commitVoiceInputFocus = useCallback(
+      (requestedSelection: BaseRange | null) => {
+        let resolvedSelection = requestedSelection;
+        if (!isOysterunSlateRangeValid(editor, resolvedSelection)) {
+          const end = Editor.end(editor, []);
+          resolvedSelection = { anchor: end, focus: end };
+        }
+        Transforms.select(editor, resolvedSelection);
+        routeCLastValidSelectionRef.current = cloneOysterunSlateRange(resolvedSelection);
+        ReactEditor.focus(editor);
+      },
+      [editor]
+    );
+    const {
+      requestFocus: requestVoiceInputFocusAfterCommit,
+      clearFocusRequest: clearVoiceInputFocusRequest,
+    } = useOysterunVoiceInputCommittedFocus<BaseRange | null>({
+      phase: voiceInputPhase,
+      transaction: voiceInputTransactionRef.current,
+      commitFocus: commitVoiceInputFocus,
+    });
 
     const sendTypingStatus = useTypingStatusUpdater(mx, roomId);
 
@@ -692,12 +818,249 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
     }, [mediaUploadEnabled]);
 
+    useEffect(() => {
+      if (!routeCChatShell || voiceInputVisualFixture) return undefined;
+      let disposed = false;
+      getOysterunRouteCHostSessionStatus()
+        .then((status) => {
+          if (!disposed) setVoiceInputAvailable(status.voice_input?.available === true);
+        })
+        .catch((err: unknown) => {
+          if (!disposed) setVoiceInputAvailable(false);
+          console.warn('[oysterun-voice-input] status unavailable', err);
+        });
+      return () => {
+        disposed = true;
+      };
+    }, [routeCChatShell, roomId, voiceInputVisualFixture]);
+
     const clearMsgDraft = useCallback(() => {
       setMsgDraft([]);
+      voiceInputDraftRef.current = undefined;
       if (routeCComposerDraftScope) {
         deleteRouteCComposerDraft(routeCComposerDraftScope);
       }
     }, [routeCComposerDraftScope, setMsgDraft]);
+
+    const appendVoiceInputTranscript = useCallback(
+      (transcript: string) => {
+        const normalized = transcript.trim();
+        if (!normalized) throw new Error('Voice Input transcription response is empty.');
+        const editorWasEmpty = isEmptyEditor(editor);
+        const insertTarget = editorWasEmpty ? Editor.start(editor, []) : Editor.end(editor, []);
+        Transforms.select(editor, insertTarget);
+        const separator = editorWasEmpty ? '' : getOysterunRouteCPathInsertSeparator(editor);
+        Transforms.insertText(editor, `${separator}${normalized}`);
+        const nextDraft = cloneOysterunMsgDraft(editor.children);
+        setMsgDraft(nextDraft);
+        if (routeCComposerDraftScope) {
+          writeRouteCComposerDraft(routeCComposerDraftScope, nextDraft);
+        }
+        setRouteCComposerPlainText(getOysterunComposerPlainText(nextDraft, isMarkdown));
+        return isOysterunSlateRangeValid(editor, editor.selection)
+          ? cloneOysterunSlateRange(editor.selection)
+          : null;
+      },
+      [editor, isMarkdown, routeCComposerDraftScope, setMsgDraft]
+    );
+
+    const ensureVoiceInputDraft = useCallback((): RouteCVoiceInputDraft => {
+      const existing = voiceInputDraftRef.current;
+      if (existing) return existing;
+      const created: RouteCVoiceInputDraft = {
+        recording_id: createOysterunVoiceInputRecordingId(),
+        capture_ids: [],
+        next_segment_index: 1,
+      };
+      voiceInputDraftRef.current = created;
+      if (routeCComposerDraftScope) {
+        writeRouteCVoiceInputDraft(routeCComposerDraftScope, created, editor.children);
+      }
+      return created;
+    }, [editor, routeCComposerDraftScope]);
+
+    const persistVoiceInputSegmentResult = useCallback(
+      ({
+        draft,
+        captureId,
+        succeeded,
+      }: {
+        draft: RouteCVoiceInputDraft;
+        captureId: string;
+        succeeded: boolean;
+      }) => {
+        if (voiceInputDraftRef.current?.recording_id !== draft.recording_id) return;
+        if (!succeeded && draft.capture_ids.length === 0) {
+          voiceInputDraftRef.current = undefined;
+          if (routeCComposerDraftScope) {
+            deleteRouteCVoiceInputDraft(routeCComposerDraftScope);
+          }
+          return;
+        }
+        const nextDraft: RouteCVoiceInputDraft = {
+          recording_id: draft.recording_id,
+          capture_ids: succeeded ? [...draft.capture_ids, captureId] : [...draft.capture_ids],
+          next_segment_index: draft.next_segment_index + 1,
+        };
+        voiceInputDraftRef.current = nextDraft;
+        if (routeCComposerDraftScope) {
+          writeRouteCVoiceInputDraft(routeCComposerDraftScope, nextDraft, editor.children);
+        }
+      },
+      [editor, routeCComposerDraftScope]
+    );
+
+    const finalizeVoiceInput = useCallback(
+      async (action: OysterunVoiceInputCompletionAction, reason: OysterunVoiceInputStopReason) => {
+        const recording = voiceInputRecordingRef.current;
+        if (!recording) return;
+        voiceInputRecordingRef.current = null;
+        if (voiceInputTimerRef.current !== undefined) {
+          window.clearTimeout(voiceInputTimerRef.current);
+          voiceInputTimerRef.current = undefined;
+        }
+        const transaction = voiceInputTransactionRef.current;
+        if (reason === 'duration_limit') {
+          setVoiceInputNotice('Recording reached the 10-minute limit. Transcribing...');
+        } else if (reason === 'size_limit') {
+          setVoiceInputNotice('Recording reached the 20 MiB limit. Transcribing...');
+        }
+        setVoiceInputPhase('transcribing');
+        try {
+          const { audio, durationMs, audioSha256 } = await recording.stop();
+          const boundedDurationMs =
+            reason === 'duration_limit'
+              ? Math.min(durationMs, OYSTERUN_VOICE_INPUT_MAX_DURATION_MS)
+              : durationMs;
+          if (
+            boundedDurationMs > OYSTERUN_VOICE_INPUT_MAX_DURATION_MS ||
+            audio.size > OYSTERUN_VOICE_INPUT_MAX_BYTES
+          ) {
+            throw normalizeOysterunVoiceInputError(undefined, {
+              stage: 'audio_validation',
+              code: 'recording_limit_exceeded',
+              message: 'The recording exceeds the 10-minute or 20 MiB limit.',
+            });
+          }
+          const captureId = createOysterunVoiceInputRecordingId();
+          const voiceDraft = ensureVoiceInputDraft();
+          let result;
+          try {
+            result = await transcribeOysterunVoiceInput({
+              audio,
+              captureId,
+              recordingId: voiceDraft.recording_id,
+              segmentIndex: voiceDraft.next_segment_index,
+              durationMs: boundedDurationMs,
+              audioSha256,
+            });
+          } catch (error) {
+            persistVoiceInputSegmentResult({
+              draft: voiceDraft,
+              captureId,
+              succeeded: false,
+            });
+            throw normalizeOysterunVoiceInputHostError(error);
+          }
+          if (voiceInputTransactionRef.current !== transaction) return;
+          persistVoiceInputSegmentResult({
+            draft: voiceDraft,
+            captureId,
+            succeeded: true,
+          });
+          const appendedSelection = appendVoiceInputTranscript(result.transcript);
+          if (action === 'send') {
+            const messageSent = await voiceInputSubmitRef.current?.({
+              awaitMessageSend: true,
+            });
+            if (voiceInputTransactionRef.current !== transaction) return;
+            if (messageSent !== true) {
+              setVoiceInputNotice('Failed to send message.');
+              return;
+            }
+          } else {
+            requestVoiceInputFocusAfterCommit(transaction, appendedSelection);
+          }
+          setVoiceInputNotice(undefined);
+        } catch (err) {
+          if (voiceInputTransactionRef.current !== transaction) return;
+          console.error(
+            '[oysterun-voice-input] recording transaction failed',
+            getOysterunVoiceInputErrorDiagnostic(err)
+          );
+          setVoiceInputNotice(getOysterunVoiceInputErrorNotice(err));
+        } finally {
+          if (voiceInputTransactionRef.current === transaction) {
+            setVoiceInputPhase('idle');
+          }
+        }
+      },
+      [
+        appendVoiceInputTranscript,
+        ensureVoiceInputDraft,
+        persistVoiceInputSegmentResult,
+        requestVoiceInputFocusAfterCommit,
+      ]
+    );
+    voiceInputFinalizeRef.current = (action, reason) => {
+      finalizeVoiceInput(action, reason);
+    };
+
+    const startVoiceInput = useCallback(async () => {
+      if (!voiceInputAvailable || voiceInputBusy) return;
+      const transaction = voiceInputTransactionRef.current + 1;
+      voiceInputTransactionRef.current = transaction;
+      clearVoiceInputFocusRequest();
+      setVoiceInputNotice(undefined);
+      setVoiceInputPhase('requesting');
+      try {
+        const recording = await startOysterunVoiceRecording({
+          onSizeLimit: () => voiceInputFinalizeRef.current?.('append', 'size_limit'),
+        });
+        if (voiceInputTransactionRef.current !== transaction) {
+          recording.cancel();
+          return;
+        }
+        voiceInputRecordingRef.current = recording;
+        setVoiceInputPhase('recording');
+        voiceInputTimerRef.current = window.setTimeout(() => {
+          voiceInputFinalizeRef.current?.('append', 'duration_limit');
+        }, OYSTERUN_VOICE_INPUT_MAX_DURATION_MS);
+      } catch (err) {
+        if (voiceInputTransactionRef.current !== transaction) return;
+        console.error(
+          '[oysterun-voice-input] microphone start failed',
+          getOysterunVoiceInputErrorDiagnostic(err)
+        );
+        setVoiceInputNotice(getOysterunVoiceInputErrorNotice(err));
+        setVoiceInputPhase('idle');
+      }
+    }, [clearVoiceInputFocusRequest, voiceInputAvailable, voiceInputBusy]);
+
+    const cancelVoiceInput = useCallback(() => {
+      voiceInputTransactionRef.current += 1;
+      clearVoiceInputFocusRequest();
+      if (voiceInputTimerRef.current !== undefined) {
+        window.clearTimeout(voiceInputTimerRef.current);
+        voiceInputTimerRef.current = undefined;
+      }
+      voiceInputRecordingRef.current?.cancel();
+      voiceInputRecordingRef.current = null;
+      setVoiceInputNotice(undefined);
+      setVoiceInputPhase('idle');
+    }, [clearVoiceInputFocusRequest]);
+
+    useEffect(
+      () => () => {
+        voiceInputTransactionRef.current += 1;
+        if (voiceInputTimerRef.current !== undefined) {
+          window.clearTimeout(voiceInputTimerRef.current);
+        }
+        voiceInputRecordingRef.current?.cancel();
+        voiceInputRecordingRef.current = null;
+      },
+      []
+    );
 
     useEffect(() => {
       if (draftInsertedKeyRef.current === msgDraftKey) return;
@@ -740,6 +1103,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         setMsgDraft([]);
+        voiceInputDraftRef.current = undefined;
         if (routeCComposerDraftScope) {
           deleteRouteCComposerDraft(routeCComposerDraftScope);
         }
@@ -783,297 +1147,307 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const handleCancelUpload = (uploads: Upload[]) => {
       uploads.forEach((upload) => {
         if (upload.status === UploadStatus.Loading) {
-          mx.cancelUpload(upload.promise);
+          cancelContentUpload(mx, upload.promise);
         }
       });
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
-    const submit = useCallback(async () => {
-      const commandName = getBeginCommand(editor);
-      let plainText = toPlainText(editor.children, isMarkdown).trim();
-      let customHtml = trimCustomHtml(
-        toMatrixCustomHTML(editor.children, {
-          allowTextFormatting: true,
-          allowBlockMarkdown: isMarkdown,
-          allowInlineMarkdown: isMarkdown,
-        })
-      );
-      let msgType = MsgType.Text;
-      const routeCLocalSkillInstallText = hasOysterunHostSessionRoute()
-        ? getOysterunRouteCLocalSkillInstallComposerText(plainText, commandName)
-        : undefined;
-      if (routeCLocalSkillInstallText) {
-        plainText = routeCLocalSkillInstallText;
-        customHtml = routeCLocalSkillInstallText;
-      }
-
-      if (hasOysterunHostSessionRoute() && isOysterunBangBangInterruptCommand(plainText)) {
-        if (routeCInterruptInFlight) return;
-        setRouteCInterruptInFlight(true);
-        resetEditor(editor);
-        resetEditorHistory(editor);
-        setRouteCComposerPlainText('');
-        clearMsgDraft();
-        setReplyDraft(undefined);
-        sendTypingStatus(false);
-        interruptOysterunHostSession({
-          matrixRoomId: roomId,
-          command: plainText,
-        })
-          .catch((err: unknown) => {
-            console.error('[oysterun-routec] !! interrupt request failed', err);
+    const submit = useCallback(
+      async (options?: RouteCSubmitOptions) => {
+        const commandName = getBeginCommand(editor);
+        let plainText = toPlainText(editor.children, isMarkdown).trim();
+        let customHtml = trimCustomHtml(
+          toMatrixCustomHTML(editor.children, {
+            allowTextFormatting: true,
+            allowBlockMarkdown: isMarkdown,
+            allowInlineMarkdown: isMarkdown,
           })
-          .finally(() => setRouteCInterruptInFlight(false));
-        return;
-      }
-
-      if (hasOysterunHostSessionRoute() && plainText === '!') {
-        return;
-      }
-
-      if (hasOysterunHostSessionRoute() && isOysterunRouteCLegacyStopLoopCommand(plainText)) {
-        setRouteCLoopCliStatus({
-          state: 'error',
-          message: OYSTERUN_LEGACY_STOPLOOP_DEMOTED_MESSAGE,
-        });
-        sendTypingStatus(false);
-        return;
-      }
-
-      if (hasOysterunHostSessionRoute() && isOysterunRouteCLoopCliCommand(plainText)) {
-        const pendingToken = beginRouteCSendPending(`loop-cli:${roomId}:${plainText}`);
-        if (!pendingToken) {
-          setRouteCLoopCliStatus({
-            state: 'pending',
-            message: 'Loop request already pending.',
-            duplicatePrevented: true,
-          });
-          sendTypingStatus(false);
-          return;
-        }
-        setRouteCLoopCliStatus({
-          state: 'pending',
-          message: 'Creating Loop...',
-          duplicatePrevented: false,
-        });
-        sendTypingStatus(false);
-        createOysterunHostLoopSchedule({
-          matrixRoomId: roomId,
-          command: plainText,
-          clientRequestId: pendingToken.clientRequestId,
-        })
-          .then((response) => {
-            resetEditor(editor);
-            resetEditorHistory(editor);
-            setRouteCComposerPlainText('');
-            clearMsgDraft();
-            setReplyDraft(undefined);
-            setRouteCLoopCliStatus({
-              state:
-                response.status === 'scheduler_loop_enabled_existing'
-                  ? 'enabled_existing'
-                  : 'created',
-              message:
-                response.status === 'scheduler_loop_enabled_existing'
-                  ? 'Loop enabled.'
-                  : 'Loop created.',
-              duplicatePrevented: response.duplicate_prevented,
-            });
-          })
-          .catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            setRouteCLoopCliStatus({
-              state: 'error',
-              message,
-            });
-            console.error('[oysterun-routec] /loop scheduler request failed', err);
-          })
-          .finally(() => finishRouteCSendPending(pendingToken));
-        return;
-      }
-
-      const terminalCommand = hasOysterunHostSessionRoute()
-        ? getOysterunSingleBangTerminalCommand(plainText)
-        : undefined;
-      if (terminalCommand) {
-        resetEditor(editor);
-        resetEditorHistory(editor);
-        setRouteCComposerPlainText('');
-        clearMsgDraft();
-        setReplyDraft(undefined);
-        sendTypingStatus(false);
-        runOysterunHostTerminalCommand({
-          matrixRoomId: roomId,
-          command: terminalCommand,
-        }).catch((err: unknown) => {
-          console.error('[oysterun-routec] ! terminal command request failed', err);
-        });
-        return;
-      }
-
-      if (selectedFiles.length > 0) {
-        if (!mediaUploadEnabled) {
-          setMediaUploadNotice(mediaUploadDisabledMessage);
-          sendTypingStatus(false);
-          return;
-        }
-        const orderedFiles = Array.from(selectedFiles).reverse();
-        const pendingToken = routeCChatShell
-          ? beginRouteCSendPending(
-              `media:${roomId}:${orderedFiles
-                .map(routeCUploadPendingIdentity)
-                .join('|')}:${plainText}`
-            )
-          : null;
-        if (routeCChatShell && !pendingToken) {
-          setMediaUploadNotice('Send already pending for staged media.');
-          sendTypingStatus(false);
-          return;
-        }
-        setRouteCLoopCliStatus(undefined);
-        setMediaUploadNotice(
-          orderedFiles.length > 1
-            ? `Uploading ${orderedFiles.length} staged files for Send...`
-            : 'Uploading staged media for Send...'
         );
-        sendTypingStatus(false);
-        try {
-          const uploadedFiles: RouteCStagedMediaUpload[] = [];
-          for (const [attachmentIndex, fileItem] of orderedFiles.entries()) {
-            uploadedFiles.push(
-              await uploadRouteCStagedMedia({
-                mx,
-                fileItem,
-                caption: plainText,
-                attachmentIndex,
-              })
-            );
-          }
-          if (uploadedFiles.length > 1) {
-            const content = buildRouteCMultiMediaProductMessageContent({
-              uploads: uploadedFiles,
-              caption: plainText,
-            });
-            await sendOysterunMatrixMessage(mx, roomId, content as any, {
-              clientRequestId: pendingToken?.clientRequestId,
-            });
-          } else {
-            const [upload] = uploadedFiles;
-            const content = buildRouteCStagedMediaMessageContent({
-              upload,
-            });
-            await sendOysterunMatrixMessage(mx, roomId, content as any, {
-              clientRequestId: pendingToken?.clientRequestId,
-            });
-          }
-          selectedFiles.forEach((item) => roomUploadAtomFamily.remove(item.file));
-          setSelectedFiles({
-            type: 'DELETE',
-            item: selectedFiles,
-          });
+        let msgType = MsgType.Text;
+        const voiceInputCorrelation = voiceInputCorrelationFromDraft(voiceInputDraftRef.current);
+        const routeCLocalSkillInstallText = hasOysterunHostSessionRoute()
+          ? getOysterunRouteCLocalSkillInstallComposerText(plainText, commandName)
+          : undefined;
+        if (routeCLocalSkillInstallText) {
+          plainText = routeCLocalSkillInstallText;
+          customHtml = routeCLocalSkillInstallText;
+        }
+
+        if (hasOysterunHostSessionRoute() && isOysterunBangBangInterruptCommand(plainText)) {
+          if (routeCInterruptInFlight) return false;
+          setRouteCInterruptInFlight(true);
           resetEditor(editor);
           resetEditorHistory(editor);
           setRouteCComposerPlainText('');
           clearMsgDraft();
           setReplyDraft(undefined);
-          setMediaUploadNotice(undefined);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          setMediaUploadNotice(`Media send failed: ${message}`);
-          console.error('[oysterun-routec] staged media send failed', err);
-        } finally {
-          finishRouteCSendPending(pendingToken);
+          sendTypingStatus(false);
+          interruptOysterunHostSession({
+            matrixRoomId: roomId,
+            command: plainText,
+          })
+            .catch((err: unknown) => {
+              console.error('[oysterun-routec] !! interrupt request failed', err);
+            })
+            .finally(() => setRouteCInterruptInFlight(false));
+          return true;
         }
-        return;
-      }
 
-      const routeCProviderSlashCommand =
-        hasOysterunHostSessionRoute() && commandName && !commands[commandName as Command];
-      if (commandName && !routeCProviderSlashCommand) {
-        plainText = trimCommand(commandName, plainText);
-        customHtml = trimCommand(commandName, customHtml);
-      }
-      if (commandName === Command.Me) {
-        msgType = MsgType.Emote;
-      } else if (commandName === Command.Notice) {
-        msgType = MsgType.Notice;
-      } else if (commandName === Command.Shrug) {
-        plainText = `${SHRUG} ${plainText}`;
-        customHtml = `${SHRUG} ${customHtml}`;
-      } else if (commandName === Command.TableFlip) {
-        plainText = `${TABLEFLIP} ${plainText}`;
-        customHtml = `${TABLEFLIP} ${customHtml}`;
-      } else if (commandName === Command.UnFlip) {
-        plainText = `${UNFLIP} ${plainText}`;
-        customHtml = `${UNFLIP} ${customHtml}`;
-      } else if (commandName && !routeCProviderSlashCommand) {
-        const commandContent = commands[commandName as Command];
-        if (commandContent) {
-          commandContent.exe(plainText);
+        if (hasOysterunHostSessionRoute() && plainText === '!') {
+          return false;
         }
-        resetEditor(editor);
-        resetEditorHistory(editor);
-        setRouteCComposerPlainText('');
-        sendTypingStatus(false);
-        return;
-      }
 
-      if (plainText === '') return;
+        if (hasOysterunHostSessionRoute() && isOysterunRouteCLegacyStopLoopCommand(plainText)) {
+          setRouteCLoopCliStatus({
+            state: 'error',
+            message: OYSTERUN_LEGACY_STOPLOOP_DEMOTED_MESSAGE,
+          });
+          sendTypingStatus(false);
+          return false;
+        }
 
-      setRouteCLoopCliStatus(undefined);
+        if (hasOysterunHostSessionRoute() && isOysterunRouteCLoopCliCommand(plainText)) {
+          const pendingToken = beginRouteCSendPending(`loop-cli:${roomId}:${plainText}`);
+          if (!pendingToken) {
+            setRouteCLoopCliStatus({
+              state: 'pending',
+              message: 'Loop request already pending.',
+              duplicatePrevented: true,
+            });
+            sendTypingStatus(false);
+            return false;
+          }
+          setRouteCLoopCliStatus({
+            state: 'pending',
+            message: 'Creating Loop...',
+            duplicatePrevented: false,
+          });
+          sendTypingStatus(false);
+          createOysterunHostLoopSchedule({
+            matrixRoomId: roomId,
+            command: plainText,
+            clientRequestId: pendingToken.clientRequestId,
+          })
+            .then((response) => {
+              resetEditor(editor);
+              resetEditorHistory(editor);
+              setRouteCComposerPlainText('');
+              clearMsgDraft();
+              setReplyDraft(undefined);
+              setRouteCLoopCliStatus({
+                state:
+                  response.status === 'scheduler_loop_enabled_existing'
+                    ? 'enabled_existing'
+                    : 'created',
+                message:
+                  response.status === 'scheduler_loop_enabled_existing'
+                    ? 'Loop enabled.'
+                    : 'Loop created.',
+                duplicatePrevented: response.duplicate_prevented,
+              });
+            })
+            .catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : String(err);
+              setRouteCLoopCliStatus({
+                state: 'error',
+                message,
+              });
+              console.error('[oysterun-routec] /loop scheduler request failed', err);
+            })
+            .finally(() => finishRouteCSendPending(pendingToken));
+          return true;
+        }
 
-      const body = plainText;
-      const formattedBody = customHtml;
-      const mentionData = getMentions(mx, roomId, editor);
+        const terminalCommand = hasOysterunHostSessionRoute()
+          ? getOysterunSingleBangTerminalCommand(plainText)
+          : undefined;
+        if (terminalCommand) {
+          resetEditor(editor);
+          resetEditorHistory(editor);
+          setRouteCComposerPlainText('');
+          clearMsgDraft();
+          setReplyDraft(undefined);
+          sendTypingStatus(false);
+          runOysterunHostTerminalCommand({
+            matrixRoomId: roomId,
+            command: terminalCommand,
+          }).catch((err: unknown) => {
+            console.error('[oysterun-routec] ! terminal command request failed', err);
+          });
+          return true;
+        }
 
-      const content: IContent = {
-        msgtype: msgType,
-        body,
-      };
+        if (selectedFiles.length > 0) {
+          if (!mediaUploadEnabled) {
+            setMediaUploadNotice(mediaUploadDisabledMessage);
+            sendTypingStatus(false);
+            return false;
+          }
+          const orderedFiles = Array.from(selectedFiles).reverse();
+          const pendingToken = routeCChatShell
+            ? beginRouteCSendPending(
+                `media:${roomId}:${orderedFiles
+                  .map(routeCUploadPendingIdentity)
+                  .join('|')}:${plainText}`
+              )
+            : null;
+          if (routeCChatShell && !pendingToken) {
+            setMediaUploadNotice('Send already pending for staged media.');
+            sendTypingStatus(false);
+            return false;
+          }
+          setRouteCLoopCliStatus(undefined);
+          setMediaUploadNotice(
+            orderedFiles.length > 1
+              ? `Uploading ${orderedFiles.length} staged files for Send...`
+              : 'Uploading staged media for Send...'
+          );
+          sendTypingStatus(false);
+          try {
+            const uploadedFiles: RouteCStagedMediaUpload[] = [];
+            for (const [attachmentIndex, fileItem] of orderedFiles.entries()) {
+              uploadedFiles.push(
+                await uploadRouteCStagedMedia({
+                  mx,
+                  fileItem,
+                  caption: plainText,
+                  attachmentIndex,
+                })
+              );
+            }
+            if (uploadedFiles.length > 1) {
+              const content = withOysterunVoiceInputCorrelation(
+                buildRouteCMultiMediaProductMessageContent({
+                  uploads: uploadedFiles,
+                  caption: plainText,
+                }),
+                voiceInputCorrelation
+              );
+              await sendOysterunMatrixMessage(mx, roomId, content as any, {
+                clientRequestId: pendingToken?.clientRequestId,
+              });
+            } else {
+              const [upload] = uploadedFiles;
+              const content = withOysterunVoiceInputCorrelation(
+                buildRouteCStagedMediaMessageContent({
+                  upload,
+                }),
+                voiceInputCorrelation
+              );
+              await sendOysterunMatrixMessage(mx, roomId, content as any, {
+                clientRequestId: pendingToken?.clientRequestId,
+              });
+            }
+            selectedFiles.forEach((item) => roomUploadAtomFamily.remove(item.file));
+            setSelectedFiles({
+              type: 'DELETE',
+              item: selectedFiles,
+            });
+            resetEditor(editor);
+            resetEditorHistory(editor);
+            setRouteCComposerPlainText('');
+            clearMsgDraft();
+            setReplyDraft(undefined);
+            setMediaUploadNotice(undefined);
+            return true;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setMediaUploadNotice(`Media send failed: ${message}`);
+            console.error('[oysterun-routec] staged media send failed', err);
+            return false;
+          } finally {
+            finishRouteCSendPending(pendingToken);
+          }
+        }
 
-      if (replyDraft && replyDraft.userId !== mx.getUserId()) {
-        mentionData.users.add(replyDraft.userId);
-      }
+        const routeCProviderSlashCommand =
+          hasOysterunHostSessionRoute() && commandName && !commands[commandName as Command];
+        if (commandName && !routeCProviderSlashCommand) {
+          plainText = trimCommand(commandName, plainText);
+          customHtml = trimCommand(commandName, customHtml);
+        }
+        if (commandName === Command.Me) {
+          msgType = MsgType.Emote;
+        } else if (commandName === Command.Notice) {
+          msgType = MsgType.Notice;
+        } else if (commandName === Command.Shrug) {
+          plainText = `${SHRUG} ${plainText}`;
+          customHtml = `${SHRUG} ${customHtml}`;
+        } else if (commandName === Command.TableFlip) {
+          plainText = `${TABLEFLIP} ${plainText}`;
+          customHtml = `${TABLEFLIP} ${customHtml}`;
+        } else if (commandName === Command.UnFlip) {
+          plainText = `${UNFLIP} ${plainText}`;
+          customHtml = `${UNFLIP} ${customHtml}`;
+        } else if (commandName && !routeCProviderSlashCommand) {
+          const commandContent = commands[commandName as Command];
+          if (commandContent) {
+            commandContent.exe(plainText);
+          }
+          resetEditor(editor);
+          resetEditorHistory(editor);
+          setRouteCComposerPlainText('');
+          sendTypingStatus(false);
+          return true;
+        }
 
-      const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
-      content['m.mentions'] = mMentions;
+        if (plainText === '') return false;
 
-      if (replyDraft || !customHtmlEqualsPlainText(formattedBody, body)) {
-        content.format = 'org.matrix.custom.html';
-        content.formatted_body = formattedBody;
-      }
-      if (replyDraft) {
-        content['m.relates_to'] = {
-          'm.in_reply_to': {
-            event_id: replyDraft.eventId,
-          },
+        setRouteCLoopCliStatus(undefined);
+
+        const body = plainText;
+        const formattedBody = customHtml;
+        const mentionData = getMentions(mx, roomId, editor);
+
+        const content: IContent = {
+          msgtype: msgType,
+          body,
         };
-        if (replyDraft.relation?.rel_type === RelationType.Thread) {
-          content['m.relates_to'].event_id = replyDraft.relation.event_id;
-          content['m.relates_to'].rel_type = RelationType.Thread;
-          content['m.relates_to'].is_falling_back = false;
+
+        if (replyDraft && replyDraft.userId !== mx.getUserId()) {
+          mentionData.users.add(replyDraft.userId);
         }
-      }
-      const pendingToken = routeCChatShell
-        ? beginRouteCSendPending(`message:${roomId}:${body}`)
-        : null;
-      if (routeCChatShell && !pendingToken) {
-        sendTypingStatus(false);
-        return;
-      }
-      const optimisticClientRequestId = pendingToken?.clientRequestId;
-      if (optimisticClientRequestId) {
-        notifyOysterunRouteCOptimisticProviderResponding({
-          status: 'accepted',
-          roomId,
-          clientRequestId: optimisticClientRequestId,
+
+        const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
+        content['m.mentions'] = mMentions;
+
+        if (replyDraft || !customHtmlEqualsPlainText(formattedBody, body)) {
+          content.format = 'org.matrix.custom.html';
+          content.formatted_body = formattedBody;
+        }
+        if (replyDraft) {
+          content['m.relates_to'] = {
+            'm.in_reply_to': {
+              event_id: replyDraft.eventId,
+            },
+          };
+          if (replyDraft.relation?.rel_type === RelationType.Thread) {
+            content['m.relates_to'].event_id = replyDraft.relation.event_id;
+            content['m.relates_to'].rel_type = RelationType.Thread;
+            content['m.relates_to'].is_falling_back = false;
+          }
+        }
+        const pendingToken = routeCChatShell
+          ? beginRouteCSendPending(`message:${roomId}:${body}`)
+          : null;
+        if (routeCChatShell && !pendingToken) {
+          sendTypingStatus(false);
+          return false;
+        }
+        const optimisticClientRequestId = pendingToken?.clientRequestId;
+        if (optimisticClientRequestId) {
+          notifyOysterunRouteCOptimisticProviderResponding({
+            status: 'accepted',
+            roomId,
+            clientRequestId: optimisticClientRequestId,
+          });
+        }
+        const correlatedContent = withOysterunVoiceInputCorrelation(content, voiceInputCorrelation);
+        const sendPromise = sendOysterunMatrixMessage(mx, roomId, correlatedContent as any, {
+          clientRequestId: pendingToken?.clientRequestId,
         });
-      }
-      sendOysterunMatrixMessage(mx, roomId, content as any, {
-        clientRequestId: pendingToken?.clientRequestId,
-      })
-        .then((response: any) => {
+        const handleMessageSendAccepted = (response: any) => {
           if (optimisticClientRequestId) {
             notifyOysterunRouteCOptimisticProviderResponding({
               status: 'accepted',
@@ -1083,8 +1457,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             });
           }
           clearMsgDraft();
-        })
-        .catch((err: unknown) => {
+        };
+        const handleMessageSendFailed = (err: unknown) => {
           if (optimisticClientRequestId) {
             notifyOysterunRouteCOptimisticProviderResponding({
               status: 'failed',
@@ -1094,45 +1468,96 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             });
           }
           console.error('[oysterun-routec] message send failed', err);
-        })
-        .finally(() => finishRouteCSendPending(pendingToken));
-      resetEditor(editor);
-      resetEditorHistory(editor);
-      setRouteCComposerPlainText('');
-      setReplyDraft(undefined);
-      sendTypingStatus(false);
-    }, [
-      mx,
-      roomId,
-      editor,
-      replyDraft,
-      sendTypingStatus,
-      setReplyDraft,
-      isMarkdown,
-      commands,
-      clearMsgDraft,
-      selectedFiles,
-      mediaUploadDisabledMessage,
-      mediaUploadEnabled,
-      setMediaUploadNotice,
-      setSelectedFiles,
-      routeCInterruptInFlight,
-      routeCChatShell,
-      beginRouteCSendPending,
-      finishRouteCSendPending,
-    ]);
+        };
+        if (options?.awaitMessageSend || voiceInputCorrelation) {
+          try {
+            const response = await sendPromise;
+            handleMessageSendAccepted(response);
+            resetEditor(editor);
+            resetEditorHistory(editor);
+            setRouteCComposerPlainText('');
+            setReplyDraft(undefined);
+            sendTypingStatus(false);
+            return true;
+          } catch (err) {
+            handleMessageSendFailed(err);
+            sendTypingStatus(false);
+            return false;
+          } finally {
+            finishRouteCSendPending(pendingToken);
+          }
+        }
+        sendPromise
+          .then((response: any) => {
+            handleMessageSendAccepted(response);
+          })
+          .catch((err: unknown) => {
+            handleMessageSendFailed(err);
+          })
+          .finally(() => finishRouteCSendPending(pendingToken));
+        resetEditor(editor);
+        resetEditorHistory(editor);
+        setRouteCComposerPlainText('');
+        setReplyDraft(undefined);
+        sendTypingStatus(false);
+        return true;
+      },
+      [
+        mx,
+        roomId,
+        editor,
+        replyDraft,
+        sendTypingStatus,
+        setReplyDraft,
+        isMarkdown,
+        commands,
+        clearMsgDraft,
+        selectedFiles,
+        mediaUploadDisabledMessage,
+        mediaUploadEnabled,
+        setMediaUploadNotice,
+        setSelectedFiles,
+        routeCInterruptInFlight,
+        routeCChatShell,
+        beginRouteCSendPending,
+        finishRouteCSendPending,
+      ]
+    );
+    voiceInputSubmitRef.current = submit;
 
     const routeCPrimaryAction = routeCChatShell
       ? selectComposerPrimaryAction(routeCRespondingState.rawLifecycle, routeCComposerPlainText)
       : 'send';
+    const routeCDisplayedPrimaryAction = voiceInputBusy ? 'send' : routeCPrimaryAction;
     const routeCInterruptButtonDisabled =
       routeCPrimaryAction === 'interrupt' && routeCInterruptInFlight;
     const routeCSendButtonDisabled = routeCPrimaryAction === 'send' && routeCSendPending;
-    const routeCPrimaryButtonDisabled = routeCInterruptButtonDisabled || routeCSendButtonDisabled;
-    const routeCPrimaryButtonLabel =
+    const routeCPrimaryButtonDisabled =
+      voiceInputPhase === 'recording'
+        ? false
+        : routeCInterruptButtonDisabled || routeCSendButtonDisabled || voiceInputBusy;
+    let routeCPrimaryButtonLabel =
       routeCPrimaryAction === 'interrupt' ? 'Stop response' : 'Send message';
+    if (voiceInputPhase === 'requesting') {
+      routeCPrimaryButtonLabel = 'Starting voice input';
+    } else if (voiceInputPhase === 'recording') {
+      routeCPrimaryButtonLabel = 'Transcribe and send recording';
+    } else if (voiceInputPhase === 'transcribing') {
+      routeCPrimaryButtonLabel = 'Transcribing voice input';
+    }
+    let voiceInputPrimaryActionProof: string | undefined;
+    if (voiceInputPhase === 'recording') {
+      voiceInputPrimaryActionProof = 'transcribe_append_send';
+    } else if (voiceInputPhase === 'transcribing') {
+      voiceInputPrimaryActionProof = 'transcription_pending';
+    }
 
     const handleRouteCPrimaryAction = useCallback(() => {
+      if (voiceInputPhase === 'recording') {
+        voiceInputFinalizeRef.current?.('send', 'user');
+        return;
+      }
+      if (voiceInputBusy) return;
       if (routeCPrimaryAction === 'interrupt') {
         if (routeCInterruptInFlight) return;
         setRouteCInterruptInFlight(true);
@@ -1148,7 +1573,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
       void submit();
-    }, [roomId, routeCInterruptInFlight, routeCPrimaryAction, sendTypingStatus, submit]);
+    }, [
+      roomId,
+      routeCInterruptInFlight,
+      routeCPrimaryAction,
+      sendTypingStatus,
+      submit,
+      voiceInputBusy,
+      voiceInputPhase,
+    ]);
 
     const handleEditorChange = useCallback(
       (value: Descendant[]) => {
@@ -1163,10 +1596,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
         if (routeCCompositionActiveRef.current || isComposing(evt)) return;
-        if (
-          isKeyHotkey('mod+enter', evt) ||
-          (submitWithBareEnter && isKeyHotkey('enter', evt))
-        ) {
+        if (isKeyHotkey('mod+enter', evt) || (submitWithBareEnter && isKeyHotkey('enter', evt))) {
           evt.preventDefault();
           void submit();
         }
@@ -1345,243 +1775,322 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           data-oysterun-routec-p020-composer-stable-identity={
             routeCChatShell ? 'stable-editor-without-remount-key' : undefined
           }
+          data-testid={voiceInputBusy ? 'oysterun-voice-input-composer-state' : undefined}
         >
           {selectedFiles.length > 0 && (
-              <UploadBoard
-                header={
-                  <UploadBoardHeader
-                    open={uploadBoard}
-                    onToggle={() => setUploadBoard(!uploadBoard)}
-                    uploadFamilyObserverAtom={uploadFamilyObserverAtom}
-                    imperativeHandlerRef={uploadBoardHandlers}
-                    onCancel={handleCancelUpload}
-                    uploadAvailable={mediaUploadEnabled}
-                    uploadUnavailableMessage={mediaUploadDisabledMessage}
-                    uploadUnavailableReason={mediaUploadAvailability.reason}
-                    stagedPreview
-                    stagedPreviewMessage={routeCStagedMediaSendReadyMessage}
-                  />
-                }
-              >
-                {uploadBoard && (
-                  <Scroll size="300" hideTrack visibility="Hover">
-                    <UploadBoardContent>
-                      {Array.from(selectedFiles)
-                        .reverse()
-                        .map((fileItem, index) => (
-                          <UploadCardRenderer
-                            // eslint-disable-next-line react/no-array-index-key
-                            key={index}
-                            isEncrypted={!!fileItem.encInfo}
-                            fileItem={fileItem}
-                            setMetadata={handleFileMetadata}
-                            onRemove={handleRemoveUpload}
-                          />
-                        ))}
-                    </UploadBoardContent>
-                  </Scroll>
-                )}
-              </UploadBoard>
-            )}
-            <Overlay
-              open={dropZoneVisible}
-              backdrop={<OverlayBackdrop />}
-              style={{ pointerEvents: 'none' }}
+            <UploadBoard
+              header={
+                <UploadBoardHeader
+                  open={uploadBoard}
+                  onToggle={() => setUploadBoard(!uploadBoard)}
+                  uploadFamilyObserverAtom={uploadFamilyObserverAtom}
+                  imperativeHandlerRef={uploadBoardHandlers}
+                  onCancel={handleCancelUpload}
+                  uploadAvailable={mediaUploadEnabled}
+                  uploadUnavailableMessage={mediaUploadDisabledMessage}
+                  uploadUnavailableReason={mediaUploadAvailability.reason}
+                  stagedPreview
+                  stagedPreviewMessage={routeCStagedMediaSendReadyMessage}
+                />
+              }
             >
-              <OverlayCenter>
-                <Dialog variant="Primary">
-                  <Box
-                    direction="Column"
-                    justifyContent="Center"
-                    alignItems="Center"
-                    gap="500"
-                    style={{ padding: toRem(60) }}
-                  >
-                    <Icon size="600" src={Icons.File} />
-                    <Text size="H4" align="Center">
-                      {mediaUploadEnabled
-                        ? `Drop Files in "${room?.name || 'Room'}"`
-                        : 'File uploads unavailable'}
-                    </Text>
-                    <Text align="Center">
-                      {mediaUploadEnabled
-                        ? 'Drag and drop files here or click for selection dialog'
-                        : mediaUploadDisabledMessage}
-                    </Text>
-                  </Box>
-                </Dialog>
-              </OverlayCenter>
-            </Overlay>
-            {autocompleteQuery?.prefix === AutocompletePrefix.RoomMention && (
-              <RoomMentionAutocomplete
-                roomId={roomId}
-                editor={editor}
-                query={autocompleteQuery}
-                requestClose={handleCloseAutocomplete}
-              />
-            )}
-            {autocompleteQuery?.prefix === AutocompletePrefix.UserMention &&
-              routeCChatShell &&
-              routeCAtMode === 'path' && (
-                <RouteCPathAutocomplete
-                  room={room}
-                  editor={editor}
-                  query={autocompleteQuery}
-                  requestClose={handleCloseAutocomplete}
-                  requestMemberMode={handleRouteCMemberMode}
-                  requestRefresh={refreshAutocompleteQuery}
-                />
+              {uploadBoard && (
+                <Scroll size="300" hideTrack visibility="Hover">
+                  <UploadBoardContent>
+                    {Array.from(selectedFiles)
+                      .reverse()
+                      .map((fileItem, index) => (
+                        <UploadCardRenderer
+                          // eslint-disable-next-line react/no-array-index-key
+                          key={index}
+                          isEncrypted={!!fileItem.encInfo}
+                          fileItem={fileItem}
+                          setMetadata={handleFileMetadata}
+                          onRemove={handleRemoveUpload}
+                        />
+                      ))}
+                  </UploadBoardContent>
+                </Scroll>
               )}
-            {autocompleteQuery?.prefix === AutocompletePrefix.UserMention &&
-              (!routeCChatShell || routeCAtMode === 'member') && (
-                <UserMentionAutocomplete
-                  room={room}
-                  editor={editor}
-                  query={autocompleteQuery}
-                  requestClose={handleCloseAutocomplete}
-                />
-              )}
-            {showGenericComposerDecorations &&
-              autocompleteQuery?.prefix === AutocompletePrefix.Emoticon && (
-                <EmoticonAutocomplete
-                  imagePackRooms={imagePackRooms}
-                  editor={editor}
-                  query={autocompleteQuery}
-                  requestClose={handleCloseAutocomplete}
-                />
-              )}
-            {autocompleteQuery?.prefix === AutocompletePrefix.Command && (
-              <CommandAutocomplete
+            </UploadBoard>
+          )}
+          <Overlay
+            open={dropZoneVisible}
+            backdrop={<OverlayBackdrop />}
+            style={{ pointerEvents: 'none' }}
+          >
+            <OverlayCenter>
+              <Dialog variant="Primary">
+                <Box
+                  direction="Column"
+                  justifyContent="Center"
+                  alignItems="Center"
+                  gap="500"
+                  style={{ padding: toRem(60) }}
+                >
+                  <Icon size="600" src={Icons.File} />
+                  <Text size="H4" align="Center">
+                    {mediaUploadEnabled
+                      ? `Drop Files in "${room?.name || 'Room'}"`
+                      : 'File uploads unavailable'}
+                  </Text>
+                  <Text align="Center">
+                    {mediaUploadEnabled
+                      ? 'Drag and drop files here or click for selection dialog'
+                      : mediaUploadDisabledMessage}
+                  </Text>
+                </Box>
+              </Dialog>
+            </OverlayCenter>
+          </Overlay>
+          {autocompleteQuery?.prefix === AutocompletePrefix.RoomMention && (
+            <RoomMentionAutocomplete
+              roomId={roomId}
+              editor={editor}
+              query={autocompleteQuery}
+              requestClose={handleCloseAutocomplete}
+            />
+          )}
+          {autocompleteQuery?.prefix === AutocompletePrefix.UserMention &&
+            routeCChatShell &&
+            routeCAtMode === 'path' && (
+              <RouteCPathAutocomplete
                 room={room}
                 editor={editor}
                 query={autocompleteQuery}
                 requestClose={handleCloseAutocomplete}
-                routeCActiveTokenMode={routeCChatShell}
+                requestMemberMode={handleRouteCMemberMode}
+                requestRefresh={refreshAutocompleteQuery}
               />
             )}
-            {routeCChatShell && routeCLoopCliStatus && (
-              <Box
-                direction="Column"
-                gap="100"
-                style={{ padding: `${config.space.S100} ${config.space.S300} 0` }}
-                data-testid="oysterun-routec-loop-cli-status"
-                data-oysterun-clean-session-testid="oysterun-clean-session-loop-cli-status"
-                data-oysterun-routec-loop-cli-state={routeCLoopCliStatus.state}
-                data-oysterun-clean-session-loop-cli-state={routeCLoopCliStatus.state}
-                data-oysterun-routec-loop-cli-duplicate-prevented={
-                  routeCLoopCliStatus.duplicatePrevented === undefined
-                    ? undefined
-                    : String(routeCLoopCliStatus.duplicatePrevented)
-                }
-                data-oysterun-clean-session-loop-cli-duplicate-prevented={
-                  routeCLoopCliStatus.duplicatePrevented === undefined
-                    ? undefined
-                    : String(routeCLoopCliStatus.duplicatePrevented)
-                }
-              >
-                <Text
-                  size="T200"
-                  priority={routeCLoopCliStatus.state === 'error' ? '400' : '300'}
-                  role={routeCLoopCliStatus.state === 'error' ? 'alert' : 'status'}
-                  aria-live="polite"
-                >
-                  {routeCLoopCliStatus.message}
-                </Text>
-              </Box>
+          {autocompleteQuery?.prefix === AutocompletePrefix.UserMention &&
+            (!routeCChatShell || routeCAtMode === 'member') && (
+              <UserMentionAutocomplete
+                room={room}
+                editor={editor}
+                query={autocompleteQuery}
+                requestClose={handleCloseAutocomplete}
+              />
             )}
-            <CustomEditor
-              editableName="RoomInput"
-              enterKeyHint={phoneComposerMode ? 'enter' : undefined}
+          {showGenericComposerDecorations &&
+            autocompleteQuery?.prefix === AutocompletePrefix.Emoticon && (
+              <EmoticonAutocomplete
+                imagePackRooms={imagePackRooms}
+                editor={editor}
+                query={autocompleteQuery}
+                requestClose={handleCloseAutocomplete}
+              />
+            )}
+          {autocompleteQuery?.prefix === AutocompletePrefix.Command && (
+            <CommandAutocomplete
+              room={room}
               editor={editor}
-              placeholder="Send a message..."
-              onKeyDown={handleKeyDown}
-              onKeyUp={handleKeyUp}
-              onCompositionStart={handleCompositionStart}
-              onCompositionUpdate={handleCompositionUpdate}
-              onCompositionEnd={handleCompositionEnd}
-              onDOMBeforeInput={handleDOMBeforeInput}
-              onInput={handleInput}
-              onChange={handleEditorChange}
-              onPaste={handlePaste}
-              top={
-                <>
-                  {mediaUploadNotice && (
-                    <Box
-                      direction="Column"
-                      gap="100"
-                      style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
-                      data-oysterun-media-upload-guard="disabled_upload_notice_no_upload"
-                      data-oysterun-media-upload-disabled-reason={mediaUploadAvailability.reason}
-                      data-oysterun-routec-media-send-guard={
-                        selectedFiles.length > 1
-                          ? 'multi_file_media_staged_for_explicit_send'
-                          : undefined
-                      }
-                      data-oysterun-clean-session-media-send-guard={
-                        selectedFiles.length > 1
-                          ? 'multi_file_media_staged_for_explicit_send'
-                          : undefined
-                      }
-                      data-oysterun-routec-media-send-commit={
-                        mediaUploadNotice === 'Uploading staged media for Send...' ||
-                        mediaUploadNotice.startsWith('Uploading ')
-                          ? 'explicit_send_uploading_staged_files'
-                          : undefined
-                      }
-                      data-oysterun-clean-session-media-send-commit={
-                        mediaUploadNotice === 'Uploading staged media for Send...' ||
-                        mediaUploadNotice.startsWith('Uploading ')
-                          ? 'explicit_send_uploading_staged_files'
-                          : undefined
-                      }
-                    >
-                      <Text size="T200" priority="300" role="status" aria-live="polite">
-                        {mediaUploadNotice}
-                      </Text>
-                    </Box>
-                  )}
-                  {replyDraft && (
-                    <div>
-                      <Box
-                        alignItems="Center"
-                        gap="300"
-                        style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
-                      >
-                        <IconButton
-                          onClick={() => setReplyDraft(undefined)}
-                          variant="SurfaceVariant"
-                          size="300"
-                          radii="300"
-                        >
-                          <Icon src={Icons.Cross} size="50" />
-                        </IconButton>
-                        <Box direction="Row" gap="200" alignItems="Center">
-                          {replyDraft.relation?.rel_type === RelationType.Thread && (
-                            <ThreadIndicator />
-                          )}
-                          <ReplyLayout
-                            userColor={replyUsernameColor}
-                            username={
-                              <Text size="T300" truncate>
-                                <b>
-                                  {getMemberDisplayName(room, replyDraft.userId) ??
-                                    getMxIdLocalPart(replyDraft.userId) ??
-                                    replyDraft.userId}
-                                </b>
-                              </Text>
-                            }
-                          >
-                            <Text size="T300" truncate>
-                              {trimReplyFromBody(replyDraft.body)}
-                            </Text>
-                          </ReplyLayout>
-                        </Box>
-                      </Box>
+              query={autocompleteQuery}
+              requestClose={handleCloseAutocomplete}
+              routeCActiveTokenMode={routeCChatShell}
+            />
+          )}
+          {routeCChatShell && routeCLoopCliStatus && (
+            <Box
+              direction="Column"
+              gap="100"
+              style={{ padding: `${config.space.S100} ${config.space.S300} 0` }}
+              data-testid="oysterun-routec-loop-cli-status"
+              data-oysterun-clean-session-testid="oysterun-clean-session-loop-cli-status"
+              data-oysterun-routec-loop-cli-state={routeCLoopCliStatus.state}
+              data-oysterun-clean-session-loop-cli-state={routeCLoopCliStatus.state}
+              data-oysterun-routec-loop-cli-duplicate-prevented={
+                routeCLoopCliStatus.duplicatePrevented === undefined
+                  ? undefined
+                  : String(routeCLoopCliStatus.duplicatePrevented)
+              }
+              data-oysterun-clean-session-loop-cli-duplicate-prevented={
+                routeCLoopCliStatus.duplicatePrevented === undefined
+                  ? undefined
+                  : String(routeCLoopCliStatus.duplicatePrevented)
+              }
+            >
+              <Text
+                size="T200"
+                priority={routeCLoopCliStatus.state === 'error' ? '400' : '300'}
+                role={routeCLoopCliStatus.state === 'error' ? 'alert' : 'status'}
+                aria-live="polite"
+              >
+                {routeCLoopCliStatus.message}
+              </Text>
+            </Box>
+          )}
+          <CustomEditor
+            editableName="RoomInput"
+            enterKeyHint={phoneComposerMode ? 'enter' : undefined}
+            editor={editor}
+            placeholder="Send a message..."
+            onKeyDown={handleKeyDown}
+            onKeyUp={handleKeyUp}
+            onCompositionStart={handleCompositionStart}
+            onCompositionUpdate={handleCompositionUpdate}
+            onCompositionEnd={handleCompositionEnd}
+            onDOMBeforeInput={handleDOMBeforeInput}
+            onInput={handleInput}
+            onChange={handleEditorChange}
+            onPaste={handlePaste}
+            editableDisabled={voiceInputBusy}
+            centerOverlay={
+              voiceInputPhase === 'requesting' || voiceInputPhase === 'recording' ? (
+                <div
+                  className={voiceCss.RecordingCapsule}
+                  data-testid="oysterun-voice-input-recording-capsule"
+                  data-oysterun-voice-input-phase={voiceInputPhase}
+                >
+                  <button
+                    className={voiceCss.RecordingControl}
+                    type="button"
+                    onClick={cancelVoiceInput}
+                    aria-label="Cancel recording"
+                    data-testid="oysterun-voice-input-cancel"
+                    data-oysterun-voice-input-action="cancel_discard"
+                  >
+                    <Icon src={Icons.Cross} size="100" />
+                  </button>
+                  {voiceInputPhase === 'recording' ? (
+                    <div className={voiceCss.Waveform} aria-label="Recording">
+                      {Array.from({ length: 17 }, (_, index) => (
+                        <span
+                          // Fixed visual bars are intentionally positional.
+                          // eslint-disable-next-line react/no-array-index-key
+                          key={index}
+                          className={voiceCss.WaveformDot}
+                          style={{
+                            animationDelay: `${(index % 7) * 90}ms`,
+                            height: `${8 + ((index * 7) % 15)}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className={voiceCss.TranscribingStatus} role="status" aria-live="polite">
+                      <Spinner size="100" variant="Secondary" />
+                      <span>
+                        {voiceInputPhase === 'requesting'
+                          ? 'Starting recording...'
+                          : 'Transcribing...'}
+                      </span>
                     </div>
                   )}
-                </>
-              }
-              before={
+                  <button
+                    className={voiceCss.RecordingControl}
+                    type="button"
+                    onClick={() => voiceInputFinalizeRef.current?.('append', 'user')}
+                    disabled={voiceInputPhase !== 'recording'}
+                    aria-label="Stop recording, transcribe, and append"
+                    data-testid="oysterun-voice-input-stop"
+                    data-oysterun-voice-input-action="transcribe_append"
+                  >
+                    <span className={voiceCss.StopSquare} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : undefined
+            }
+            top={
+              <>
+                {voiceInputPhase === 'transcribing' && (
+                  <div
+                    className={voiceCss.VoiceStatus}
+                    role="status"
+                    aria-live="polite"
+                    data-testid="oysterun-voice-input-transcribing"
+                  >
+                    <Spinner size="100" variant="Secondary" />
+                    <span>Transcribing...</span>
+                  </div>
+                )}
+                {voiceInputNotice && (
+                  <div
+                    className={voiceCss.VoiceNotice}
+                    role="alert"
+                    data-testid="oysterun-voice-input-error"
+                  >
+                    {voiceInputNotice}
+                  </div>
+                )}
+                {mediaUploadNotice && (
+                  <Box
+                    direction="Column"
+                    gap="100"
+                    style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                    data-oysterun-media-upload-guard="disabled_upload_notice_no_upload"
+                    data-oysterun-media-upload-disabled-reason={mediaUploadAvailability.reason}
+                    data-oysterun-routec-media-send-guard={
+                      selectedFiles.length > 1
+                        ? 'multi_file_media_staged_for_explicit_send'
+                        : undefined
+                    }
+                    data-oysterun-clean-session-media-send-guard={
+                      selectedFiles.length > 1
+                        ? 'multi_file_media_staged_for_explicit_send'
+                        : undefined
+                    }
+                    data-oysterun-routec-media-send-commit={
+                      mediaUploadNotice === 'Uploading staged media for Send...' ||
+                      mediaUploadNotice.startsWith('Uploading ')
+                        ? 'explicit_send_uploading_staged_files'
+                        : undefined
+                    }
+                    data-oysterun-clean-session-media-send-commit={
+                      mediaUploadNotice === 'Uploading staged media for Send...' ||
+                      mediaUploadNotice.startsWith('Uploading ')
+                        ? 'explicit_send_uploading_staged_files'
+                        : undefined
+                    }
+                  >
+                    <Text size="T200" priority="300" role="status" aria-live="polite">
+                      {mediaUploadNotice}
+                    </Text>
+                  </Box>
+                )}
+                {replyDraft && (
+                  <div>
+                    <Box
+                      alignItems="Center"
+                      gap="300"
+                      style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                    >
+                      <IconButton
+                        onClick={() => setReplyDraft(undefined)}
+                        variant="SurfaceVariant"
+                        size="300"
+                        radii="300"
+                      >
+                        <Icon src={Icons.Cross} size="50" />
+                      </IconButton>
+                      <Box direction="Row" gap="200" alignItems="Center">
+                        {replyDraft.relation?.rel_type === RelationType.Thread && (
+                          <ThreadIndicator />
+                        )}
+                        <ReplyLayout
+                          userColor={replyUsernameColor}
+                          username={
+                            <Text size="T300" truncate>
+                              <b>
+                                {getMemberDisplayName(room, replyDraft.userId) ??
+                                  getMxIdLocalPart(replyDraft.userId) ??
+                                  replyDraft.userId}
+                              </b>
+                            </Text>
+                          }
+                        >
+                          <Text size="T300" truncate>
+                            {trimReplyFromBody(replyDraft.body)}
+                          </Text>
+                        </ReplyLayout>
+                      </Box>
+                    </Box>
+                  </div>
+                )}
+              </>
+            }
+            before={
+              !voiceInputBusy ? (
                 <>
                   <input
                     ref={routeCFileInputRef}
@@ -1628,228 +2137,261 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     <Icon src={Icons.PlusCircle} />
                   </IconButton>
                 </>
-              }
-              after={
-                <>
-                  {showGenericComposerDecorations && (
-                    <>
-                      <IconButton
-                        variant="SurfaceVariant"
-                        size="300"
-                        radii="300"
-                        onClick={() => setToolbar(!toolbar)}
-                      >
-                        <Icon src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
-                      </IconButton>
-                      <UseStateProvider initial={undefined}>
-                        {(emojiBoardTab: EmojiBoardTab | undefined, setEmojiBoardTab) => (
-                          <PopOut
-                            offset={16}
-                            alignOffset={-44}
-                            position="Top"
-                            align="End"
-                            anchor={
-                              emojiBoardTab === undefined
-                                ? undefined
-                                : emojiBtnRef.current?.getBoundingClientRect() ?? undefined
-                            }
-                            content={
-                              <EmojiBoard
-                                tab={emojiBoardTab}
-                                onTabChange={setEmojiBoardTab}
-                                imagePackRooms={imagePackRooms}
-                                returnFocusOnDeactivate={false}
-                                onEmojiSelect={handleEmoticonSelect}
-                                onCustomEmojiSelect={handleEmoticonSelect}
-                                onStickerSelect={handleStickerSelect}
-                                requestClose={() => {
-                                  setEmojiBoardTab((t) => {
-                                    if (t) {
-                                      if (!mobileOrTablet()) ReactEditor.focus(editor);
-                                      return undefined;
-                                    }
-                                    return t;
-                                  });
-                                }}
-                              />
-                            }
-                          >
-                            {!hideStickerBtn && (
-                              <IconButton
-                                aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
-                                onClick={() => setEmojiBoardTab(EmojiBoardTab.Sticker)}
-                                variant="SurfaceVariant"
-                                size="300"
-                                radii="300"
-                              >
-                                <Icon
-                                  src={Icons.Sticker}
-                                  filled={emojiBoardTab === EmojiBoardTab.Sticker}
-                                />
-                              </IconButton>
-                            )}
+              ) : undefined
+            }
+            after={
+              <>
+                {showGenericComposerDecorations && (
+                  <>
+                    <IconButton
+                      variant="SurfaceVariant"
+                      size="300"
+                      radii="300"
+                      onClick={() => setToolbar(!toolbar)}
+                    >
+                      <Icon src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
+                    </IconButton>
+                    <UseStateProvider initial={undefined}>
+                      {(emojiBoardTab: EmojiBoardTab | undefined, setEmojiBoardTab) => (
+                        <PopOut
+                          offset={16}
+                          alignOffset={-44}
+                          position="Top"
+                          align="End"
+                          anchor={
+                            emojiBoardTab === undefined
+                              ? undefined
+                              : emojiBtnRef.current?.getBoundingClientRect() ?? undefined
+                          }
+                          content={
+                            <EmojiBoard
+                              tab={emojiBoardTab}
+                              onTabChange={setEmojiBoardTab}
+                              imagePackRooms={imagePackRooms}
+                              returnFocusOnDeactivate={false}
+                              onEmojiSelect={handleEmoticonSelect}
+                              onCustomEmojiSelect={handleEmoticonSelect}
+                              onStickerSelect={handleStickerSelect}
+                              requestClose={() => {
+                                setEmojiBoardTab((t) => {
+                                  if (t) {
+                                    if (!mobileOrTablet()) ReactEditor.focus(editor);
+                                    return undefined;
+                                  }
+                                  return t;
+                                });
+                              }}
+                            />
+                          }
+                        >
+                          {!hideStickerBtn && (
                             <IconButton
-                              ref={emojiBtnRef}
-                              aria-pressed={
-                                hideStickerBtn
-                                  ? !!emojiBoardTab
-                                  : emojiBoardTab === EmojiBoardTab.Emoji
-                              }
-                              onClick={() => setEmojiBoardTab(EmojiBoardTab.Emoji)}
+                              aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
+                              onClick={() => setEmojiBoardTab(EmojiBoardTab.Sticker)}
                               variant="SurfaceVariant"
                               size="300"
                               radii="300"
                             >
                               <Icon
-                                src={Icons.Smile}
-                                filled={
-                                  hideStickerBtn
-                                    ? !!emojiBoardTab
-                                    : emojiBoardTab === EmojiBoardTab.Emoji
-                                }
+                                src={Icons.Sticker}
+                                filled={emojiBoardTab === EmojiBoardTab.Sticker}
                               />
                             </IconButton>
-                          </PopOut>
-                        )}
-                      </UseStateProvider>
-                    </>
-                  )}
+                          )}
+                          <IconButton
+                            ref={emojiBtnRef}
+                            aria-pressed={
+                              hideStickerBtn
+                                ? !!emojiBoardTab
+                                : emojiBoardTab === EmojiBoardTab.Emoji
+                            }
+                            onClick={() => setEmojiBoardTab(EmojiBoardTab.Emoji)}
+                            variant="SurfaceVariant"
+                            size="300"
+                            radii="300"
+                          >
+                            <Icon
+                              src={Icons.Smile}
+                              filled={
+                                hideStickerBtn
+                                  ? !!emojiBoardTab
+                                  : emojiBoardTab === EmojiBoardTab.Emoji
+                              }
+                            />
+                          </IconButton>
+                        </PopOut>
+                      )}
+                    </UseStateProvider>
+                  </>
+                )}
+                {routeCChatShell && voiceInputAvailable && voiceInputPhase === 'idle' && (
                   <IconButton
-                    onClick={handleRouteCPrimaryAction}
-                    disabled={routeCPrimaryButtonDisabled}
+                    onClick={() => startVoiceInput()}
                     variant="SurfaceVariant"
                     size="300"
                     radii="300"
-                    aria-label={routeCPrimaryButtonLabel}
-                    title={routeCPrimaryButtonLabel}
-                    data-testid={
-                      routeCPrimaryAction === 'interrupt'
-                        ? 'oysterun-routec-stop-response-button'
-                        : 'oysterun-routec-send-button'
-                    }
-                    data-oysterun-clean-session-testid={
-                      routeCPrimaryAction === 'interrupt'
-                        ? 'oysterun-clean-session-stop-response-button'
-                        : 'oysterun-clean-session-send-button'
-                    }
-                    data-oysterun-room-id={roomId}
-                    data-oysterun-routec-primary-action={
-                      routeCChatShell ? routeCPrimaryAction : undefined
-                    }
-                    data-oysterun-clean-session-primary-action={
-                      routeCChatShell ? routeCPrimaryAction : undefined
-                    }
-                    data-oysterun-routec-primary-action-source={
-                      routeCPrimaryAction === 'interrupt'
-                        ? 'responding_empty_composer_interrupt'
-                        : undefined
-                    }
-                    data-oysterun-clean-session-primary-action-source={
-                      routeCPrimaryAction === 'interrupt'
-                        ? 'responding_empty_composer_interrupt'
-                        : undefined
-                    }
-                    data-oysterun-routec-agent-responding={
-                      routeCChatShell ? String(routeCRespondingState.agentResponding) : undefined
-                    }
-                    data-oysterun-clean-session-agent-responding={
-                      routeCChatShell ? String(routeCRespondingState.agentResponding) : undefined
-                    }
-                    data-oysterun-routec-composer-text-empty={
-                      routeCChatShell ? String(routeCComposerPlainText.length === 0) : undefined
-                    }
-                    data-oysterun-clean-session-composer-text-empty={
-                      routeCChatShell ? String(routeCComposerPlainText.length === 0) : undefined
-                    }
-                    data-oysterun-routec-stop-response-endpoint={
-                      routeCPrimaryAction === 'interrupt' ? '/session/interrupt' : undefined
-                    }
-                    data-oysterun-clean-session-stop-response-endpoint={
-                      routeCPrimaryAction === 'interrupt' ? '/session/interrupt' : undefined
-                    }
-                    data-oysterun-routec-interrupt-in-flight={
-                      routeCChatShell ? String(routeCInterruptInFlight) : undefined
-                    }
-                    data-oysterun-clean-session-interrupt-in-flight={
-                      routeCChatShell ? String(routeCInterruptInFlight) : undefined
-                    }
-                    data-oysterun-routec-interrupt-one-shot-disabled={
-                      routeCChatShell ? String(routeCInterruptButtonDisabled) : undefined
-                    }
-                    data-oysterun-clean-session-interrupt-one-shot-disabled={
-                      routeCChatShell ? String(routeCInterruptButtonDisabled) : undefined
-                    }
-                    data-oysterun-routec-send-pending={
-                      routeCChatShell ? String(routeCSendPending) : undefined
-                    }
-                    data-oysterun-clean-session-send-pending={
-                      routeCChatShell ? String(routeCSendPending) : undefined
-                    }
-                    data-oysterun-routec-send-pending-key={
-                      routeCChatShell ? routeCSendPendingKey ?? '' : undefined
-                    }
-                    data-oysterun-clean-session-send-pending-key={
-                      routeCChatShell ? routeCSendPendingKey ?? '' : undefined
-                    }
-                    data-oysterun-routec-send-one-shot-disabled={
-                      routeCChatShell ? String(routeCSendButtonDisabled) : undefined
-                    }
-                    data-oysterun-clean-session-send-one-shot-disabled={
-                      routeCChatShell ? String(routeCSendButtonDisabled) : undefined
-                    }
-                    data-oysterun-routec-provider-lifecycle-source={
-                      routeCChatShell ? routeCRespondingState.providerLifecycleSource : undefined
-                    }
-                    data-oysterun-clean-session-provider-lifecycle-source={
-                      routeCChatShell ? routeCRespondingState.providerLifecycleSource : undefined
-                    }
-                    data-oysterun-routec-provider-lifecycle-state={
-                      routeCChatShell ? routeCRespondingState.providerLifecycleState : undefined
-                    }
-                    data-oysterun-clean-session-provider-lifecycle-state={
-                      routeCChatShell ? routeCRespondingState.providerLifecycleState : undefined
-                    }
-                    data-oysterun-routec-related-polling-allowed={
-                      routeCChatShell
-                        ? String(routeCRespondingState.relatedPollingAllowed)
-                        : undefined
-                    }
-                    data-oysterun-clean-session-related-polling-allowed={
-                      routeCChatShell
-                        ? String(routeCRespondingState.relatedPollingAllowed)
-                        : undefined
-                    }
+                    aria-label="Record voice input"
+                    title="Record voice input"
+                    data-testid="oysterun-voice-input-button"
                   >
-                    {routeCPrimaryAction === 'interrupt' ? (
-                      <span
-                        aria-hidden="true"
-                        data-oysterun-routec-stop-square-icon="true"
-                        data-oysterun-clean-session-stop-square-icon="true"
-                        style={{
-                          width: 12,
-                          height: 12,
-                          borderRadius: 2,
-                          backgroundColor: 'currentColor',
-                          display: 'inline-block',
-                        }}
-                      />
-                    ) : (
-                      <Icon src={Icons.Send} />
-                    )}
+                    <Icon src={Icons.Mic} />
                   </IconButton>
-                </>
-              }
-              bottom={
-                showGenericComposerDecorations &&
-                toolbar && (
-                  <div>
-                    <Line variant="SurfaceVariant" size="300" />
-                    <Toolbar />
-                  </div>
-                )
-              }
-            />
-          </div>
+                )}
+                {routeCChatShell && voiceInputPhase === 'transcribing' && (
+                  <IconButton
+                    variant="SurfaceVariant"
+                    size="300"
+                    radii="300"
+                    aria-label="Transcribing voice input"
+                    title="Transcribing..."
+                    disabled
+                    data-testid="oysterun-voice-input-transcribing-spinner"
+                  >
+                    <Spinner size="100" variant="Secondary" />
+                  </IconButton>
+                )}
+                <IconButton
+                  onClick={handleRouteCPrimaryAction}
+                  disabled={routeCPrimaryButtonDisabled}
+                  style={
+                    voiceInputPhase === 'recording'
+                      ? { backgroundColor: '#000000', color: '#ffffff' }
+                      : undefined
+                  }
+                  variant="SurfaceVariant"
+                  size="300"
+                  radii="300"
+                  aria-label={routeCPrimaryButtonLabel}
+                  title={routeCPrimaryButtonLabel}
+                  data-testid={
+                    routeCDisplayedPrimaryAction === 'interrupt'
+                      ? 'oysterun-routec-stop-response-button'
+                      : 'oysterun-routec-send-button'
+                  }
+                  data-oysterun-clean-session-testid={
+                    routeCDisplayedPrimaryAction === 'interrupt'
+                      ? 'oysterun-clean-session-stop-response-button'
+                      : 'oysterun-clean-session-send-button'
+                  }
+                  data-oysterun-room-id={roomId}
+                  data-oysterun-voice-input-action={voiceInputPrimaryActionProof}
+                  data-oysterun-routec-primary-action={
+                    routeCChatShell ? routeCDisplayedPrimaryAction : undefined
+                  }
+                  data-oysterun-clean-session-primary-action={
+                    routeCChatShell ? routeCDisplayedPrimaryAction : undefined
+                  }
+                  data-oysterun-routec-primary-action-source={
+                    routeCPrimaryAction === 'interrupt'
+                      ? 'responding_empty_composer_interrupt'
+                      : undefined
+                  }
+                  data-oysterun-clean-session-primary-action-source={
+                    routeCPrimaryAction === 'interrupt'
+                      ? 'responding_empty_composer_interrupt'
+                      : undefined
+                  }
+                  data-oysterun-routec-agent-responding={
+                    routeCChatShell ? String(routeCRespondingState.agentResponding) : undefined
+                  }
+                  data-oysterun-clean-session-agent-responding={
+                    routeCChatShell ? String(routeCRespondingState.agentResponding) : undefined
+                  }
+                  data-oysterun-routec-composer-text-empty={
+                    routeCChatShell ? String(routeCComposerPlainText.length === 0) : undefined
+                  }
+                  data-oysterun-clean-session-composer-text-empty={
+                    routeCChatShell ? String(routeCComposerPlainText.length === 0) : undefined
+                  }
+                  data-oysterun-routec-stop-response-endpoint={
+                    routeCPrimaryAction === 'interrupt' ? '/session/interrupt' : undefined
+                  }
+                  data-oysterun-clean-session-stop-response-endpoint={
+                    routeCPrimaryAction === 'interrupt' ? '/session/interrupt' : undefined
+                  }
+                  data-oysterun-routec-interrupt-in-flight={
+                    routeCChatShell ? String(routeCInterruptInFlight) : undefined
+                  }
+                  data-oysterun-clean-session-interrupt-in-flight={
+                    routeCChatShell ? String(routeCInterruptInFlight) : undefined
+                  }
+                  data-oysterun-routec-interrupt-one-shot-disabled={
+                    routeCChatShell ? String(routeCInterruptButtonDisabled) : undefined
+                  }
+                  data-oysterun-clean-session-interrupt-one-shot-disabled={
+                    routeCChatShell ? String(routeCInterruptButtonDisabled) : undefined
+                  }
+                  data-oysterun-routec-send-pending={
+                    routeCChatShell ? String(routeCSendPending) : undefined
+                  }
+                  data-oysterun-clean-session-send-pending={
+                    routeCChatShell ? String(routeCSendPending) : undefined
+                  }
+                  data-oysterun-routec-send-pending-key={
+                    routeCChatShell ? routeCSendPendingKey ?? '' : undefined
+                  }
+                  data-oysterun-clean-session-send-pending-key={
+                    routeCChatShell ? routeCSendPendingKey ?? '' : undefined
+                  }
+                  data-oysterun-routec-send-one-shot-disabled={
+                    routeCChatShell ? String(routeCSendButtonDisabled) : undefined
+                  }
+                  data-oysterun-clean-session-send-one-shot-disabled={
+                    routeCChatShell ? String(routeCSendButtonDisabled) : undefined
+                  }
+                  data-oysterun-routec-provider-lifecycle-source={
+                    routeCChatShell ? routeCRespondingState.providerLifecycleSource : undefined
+                  }
+                  data-oysterun-clean-session-provider-lifecycle-source={
+                    routeCChatShell ? routeCRespondingState.providerLifecycleSource : undefined
+                  }
+                  data-oysterun-routec-provider-lifecycle-state={
+                    routeCChatShell ? routeCRespondingState.providerLifecycleState : undefined
+                  }
+                  data-oysterun-clean-session-provider-lifecycle-state={
+                    routeCChatShell ? routeCRespondingState.providerLifecycleState : undefined
+                  }
+                  data-oysterun-routec-related-polling-allowed={
+                    routeCChatShell
+                      ? String(routeCRespondingState.relatedPollingAllowed)
+                      : undefined
+                  }
+                  data-oysterun-clean-session-related-polling-allowed={
+                    routeCChatShell
+                      ? String(routeCRespondingState.relatedPollingAllowed)
+                      : undefined
+                  }
+                >
+                  {routeCDisplayedPrimaryAction === 'interrupt' ? (
+                    <span
+                      aria-hidden="true"
+                      data-oysterun-routec-stop-square-icon="true"
+                      data-oysterun-clean-session-stop-square-icon="true"
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: 2,
+                        backgroundColor: 'currentColor',
+                        display: 'inline-block',
+                      }}
+                    />
+                  ) : (
+                    <Icon src={Icons.Send} />
+                  )}
+                </IconButton>
+              </>
+            }
+            bottom={
+              showGenericComposerDecorations &&
+              toolbar && (
+                <div>
+                  <Line variant="SurfaceVariant" size="300" />
+                  <Toolbar />
+                </div>
+              )
+            }
+          />
+        </div>
       </div>
     );
   }

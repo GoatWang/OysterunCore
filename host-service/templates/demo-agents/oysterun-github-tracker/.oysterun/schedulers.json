@@ -3,7 +3,6 @@
   "schedulers": [
     {
       "id": "oysterun-github-tracker-daily-codex-template",
-      "agent_id": "oysterun-github-tracker",
       "created_by": "oysterun-demo-agent-copy",
       "command_text": "Read and execute .codex/prompts/scheduler_task.md from the current project root. Follow that file as the complete scheduler task contract. Do not edit source code, config, scheduler files, prompt files, README files, or migration notes during the scheduled report run. If the task cannot be completed without editing those files, stop and report the blocker.",
       "normalized_command": "Read and execute .codex/prompts/scheduler_task.md from the current project root. Follow that file as the complete scheduler task contract. Do not edit source code, config, scheduler files, prompt files, README files, or migration notes during the scheduled report run. If the task cannot be completed without editing those files, stop and report the blocker.",
@@ -26,17 +25,6 @@
         "source": "oysterun_demo_agent_template",
         "sample_kind": "github_tracker",
         "provider_template": "codex",
-        "target_binding": {
-          "kind": "setup_snapshot",
-          "agent_id": "oysterun-github-tracker",
-          "setup_snapshot": {
-            "provider": "codex",
-            "session_name": "GitHub Tracker Daily Scheduler (Codex)",
-            "model": "gpt-5.5",
-            "reasoning_effort": "max",
-            "approval_policy": "never"
-          }
-        },
         "target_binding_scope": "portable_setup_snapshot",
         "setup_snapshot_copied": true,
         "source_session_references_present": false,
@@ -53,7 +41,6 @@
     },
     {
       "id": "oysterun-github-tracker-daily-claude-template",
-      "agent_id": "oysterun-github-tracker",
       "created_by": "oysterun-demo-agent-copy",
       "command_text": "Read and execute .claude/commands/scheduler_task.md from the current project root. Follow that file as the complete scheduler task contract. Do not edit source code, config, scheduler files, command files, README files, or migration notes during the scheduled report run. If the task cannot be completed without editing those files, stop and report the blocker.",
       "normalized_command": "Read and execute .claude/commands/scheduler_task.md from the current project root. Follow that file as the complete scheduler task contract. Do not edit source code, config, scheduler files, command files, README files, or migration notes during the scheduled report run. If the task cannot be completed without editing those files, stop and report the blocker.",
@@ -76,17 +63,6 @@
         "source": "oysterun_demo_agent_template",
         "sample_kind": "github_tracker",
         "provider_template": "claude",
-        "target_binding": {
-          "kind": "setup_snapshot",
-          "agent_id": "oysterun-github-tracker",
-          "setup_snapshot": {
-            "provider": "claude",
-            "session_name": "GitHub Tracker Daily Scheduler (Claude)",
-            "model": "opus",
-            "reasoning_effort": "high",
-            "permission_mode": "bypassPermissions"
-          }
-        },
         "target_binding_scope": "portable_setup_snapshot",
         "setup_snapshot_copied": true,
         "source_session_references_present": false,

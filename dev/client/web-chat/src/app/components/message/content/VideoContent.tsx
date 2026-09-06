@@ -92,6 +92,13 @@ export const VideoContent = as<'div', VideoContentProps>(
       }, [mx, url, useAuthentication, mimeType, encInfo])
     );
 
+    useEffect(
+      () => () => {
+        if (srcState.status === AsyncStatus.Success) URL.revokeObjectURL(srcState.data);
+      },
+      [srcState]
+    );
+
     const handleLoad = () => {
       setLoad(true);
     };

@@ -20,7 +20,7 @@ export const HOST_RESTART_RESTORE_DASHBOARD_AUTH_POLICY =
   "reauthentication_safe_after_process_restart";
 
 const SECRET_KEY_PATTERN =
-  /(password|passwd|secret|token|credential|authorization|cookie|api[_-]?key|dashboard_password_hash)/i;
+  /(password|passwd|secret|token|credential|authorization|cookie|api[_-]?key|dashboard_password_hash|allowed[_-]?users|chat[_-]?id)/i;
 const MAX_STRING_LENGTH = 4096;
 
 function normalizeString(value) {
@@ -148,8 +148,167 @@ export function buildHostRestartRestoreSummary(transaction = null) {
       shell_execs: Array.isArray(snapshot.shell_execs)
         ? snapshot.shell_execs.length
         : 0,
+      telegram_owners: Array.isArray(snapshot.telegram?.owners)
+        ? snapshot.telegram.owners.length
+        : 0,
     },
   };
+}
+
+export function appendUnavailableTelegramOwnerRecord(
+  records,
+  ownerRecord
+) {
+  if (!Array.isArray(records)) {
+    throw new Error("Telegram unavailable owner records must be an array");
+  }
+  if (!isObjectRecord(ownerRecord)) return records;
+  const sessionId = normalizeString(ownerRecord.session_id);
+  const folderHash = normalizeString(ownerRecord.agent_folder_identity_hash);
+  const botHash = normalizeString(ownerRecord.bot_identity_hash);
+  if (!sessionId || (!folderHash && !botHash)) return records;
+  if (
+    records.some(
+      (entry) => normalizeString(entry?.session_id) === sessionId
+    )
+  ) {
+    return records;
+  }
+  records.push(ownerRecord);
+  return records;
+}
+
+export function findUnavailableTelegramOwnerConflict(
+  records,
+  ownershipIdentity
+) {
+  if (!Array.isArray(records) || !isObjectRecord(ownershipIdentity)) {
+    return null;
+  }
+  const folderHash = normalizeString(
+    ownershipIdentity.agent_folder_identity_hash
+  );
+  const botHash = normalizeString(ownershipIdentity.bot_identity_hash);
+  return (
+    records.find(
+      (entry) =>
+        (folderHash &&
+          normalizeString(entry?.agent_folder_identity_hash) === folderHash) ||
+        (botHash && normalizeString(entry?.bot_identity_hash) === botHash)
+    ) || null
+  );
+}
+
+export function classifyLegacyTelegramOwnerAmbiguity(eligibleRecords) {
+  if (!Array.isArray(eligibleRecords)) {
+    throw new Error("Telegram legacy owner candidates must be an array");
+  }
+  const folderGroups = new Map();
+  const botGroups = new Map();
+  for (const entry of eligibleRecords) {
+    const sessionId = normalizeString(entry?.session_id);
+    const canonicalFolder = normalizeString(entry?.canonical_agent_folder);
+    const botHash = normalizeString(entry?.bot_identity_hash);
+    if (!sessionId || (!canonicalFolder && !botHash)) continue;
+    if (canonicalFolder) {
+      const folderSessions = folderGroups.get(canonicalFolder) || [];
+      folderSessions.push(sessionId);
+      folderGroups.set(canonicalFolder, folderSessions);
+    }
+    if (botHash) {
+      const botSessions = botGroups.get(botHash) || [];
+      botSessions.push(sessionId);
+      botGroups.set(botHash, botSessions);
+    }
+  }
+  const ambiguous = new Map();
+  for (const sessionIds of folderGroups.values()) {
+    if (sessionIds.length < 2) continue;
+    for (const sessionId of sessionIds) {
+      ambiguous.set(sessionId, "legacy_agent_folder_owner_ambiguous");
+    }
+  }
+  for (const sessionIds of botGroups.values()) {
+    if (sessionIds.length < 2) continue;
+    for (const sessionId of sessionIds) {
+      if (!ambiguous.has(sessionId)) {
+        ambiguous.set(sessionId, "legacy_bot_identity_owner_ambiguous");
+      }
+    }
+  }
+  return ambiguous;
+}
+
+export async function restorePersistedTelegramSession({
+  session,
+  reason,
+  ownedBeforeRestart = false,
+  resolveConfig,
+  buildConfig,
+  refreshSession,
+}) {
+  if (!session?.id || !normalizeString(session?.cwd)) {
+    const result = {
+      status: "telegram_restore_config_resolution_failed",
+      reason: "session_folder_required",
+      listening: false,
+      owned_before_restart: ownedBeforeRestart === true,
+      token_redacted: true,
+      allowed_users_redacted: true,
+    };
+    if (session) session.telegramRestore = result;
+    return result;
+  }
+  if (
+    typeof resolveConfig !== "function" ||
+    typeof buildConfig !== "function" ||
+    typeof refreshSession !== "function"
+  ) {
+    throw new Error("Telegram persisted restore dependencies are required");
+  }
+  try {
+    const resolved = resolveConfig(session.cwd);
+    session.telegramConfig = buildConfig(resolved.layers);
+  } catch (err) {
+    const result = {
+      status: "telegram_restore_config_resolution_failed",
+      reason:
+        normalizeString(err?.code) ||
+        "telegram_restore_config_resolution_failed",
+      listening: false,
+      owned_before_restart: ownedBeforeRestart === true,
+      token_redacted: true,
+      allowed_users_redacted: true,
+    };
+    session.telegramRestore = result;
+    return result;
+  }
+  const refresh = await refreshSession(session, reason);
+  const listening = refresh?.listening === true;
+  const disabled = refresh?.disabled === true;
+  const result = {
+    status: listening
+      ? "telegram_listener_restored"
+      : disabled
+      ? "telegram_listener_restore_disabled"
+      : refresh?.status === "telegram_listener_not_started" &&
+        ownedBeforeRestart === true
+      ? "telegram_runtime_override_expired_at_restart"
+      : normalizeString(refresh?.status) || "telegram_listener_restore_failed",
+    reason: normalizeString(refresh?.reason),
+    listening,
+    disabled,
+    disabled_reason: normalizeString(refresh?.reason),
+    owner_session_id: normalizeString(refresh?.owner_session_id),
+    owner_kind: normalizeString(refresh?.owner_kind),
+    owned_before_restart: ownedBeforeRestart === true,
+    persisted_config_reloaded: true,
+    runtime_only_values_persisted: false,
+    token_redacted: true,
+    allowed_users_redacted: true,
+  };
+  session.telegramRestore = result;
+  return result;
 }
 
 export function prepareHostRestartRestoreState({

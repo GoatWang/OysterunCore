@@ -62,9 +62,18 @@ export function buildHostRuntimeMetadata({
   launchLabel = null,
   connectionMode = null,
   directHostUrl = null,
+  packageVersion = null,
+  nodeNpmIdentityDigest = null,
+  nodeNpmLifecycleToolchain = null,
   startedAt = null,
 } = {}) {
   const now = new Date().toISOString();
+  const toolchain =
+    nodeNpmLifecycleToolchain &&
+    typeof nodeNpmLifecycleToolchain === "object" &&
+    !Array.isArray(nodeNpmLifecycleToolchain)
+      ? nodeNpmLifecycleToolchain
+      : null;
   return {
     schema_version: 1,
     written_at: now,
@@ -80,6 +89,29 @@ export function buildHostRuntimeMetadata({
     connection_mode: connectionMode || null,
     direct_host_url: directHostUrl || null,
     node_version: process.version,
+    package_version: packageVersion || null,
+    node_npm_identity_digest:
+      toolchain?.toolchain_identity_digest || nodeNpmIdentityDigest || null,
+    node_npm_lifecycle_toolchain: toolchain
+      ? {
+          identity_path: toolchain.identity_path,
+          node_path: toolchain.node_path,
+          node_realpath: toolchain.node_realpath,
+          node_version: toolchain.node_version,
+          node_abi: toolchain.node_abi,
+          npm_cli_path: toolchain.npm_cli_path,
+          npm_cli_realpath: toolchain.npm_cli_realpath,
+          npm_version: toolchain.npm_version,
+          platform: toolchain.platform,
+          architecture: toolchain.architecture,
+          toolchain_identity_digest: toolchain.toolchain_identity_digest,
+          package_prefix: toolchain.package_prefix,
+          package_root: toolchain.package_root,
+          package_manifest_path: toolchain.package_manifest_path,
+          package_manifest_sha256: toolchain.package_manifest_sha256,
+          active_host_identity: toolchain.active_host_identity,
+        }
+      : null,
     argv: process.argv,
     script_pid_origin_files_report_only: true,
     stale_script_pid_origin_cleanup_performed: false,

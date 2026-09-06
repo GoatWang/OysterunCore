@@ -496,6 +496,24 @@ function isModelConfigOption(option) {
   return /\bmodel\b/.test(haystack);
 }
 
+function isEffortConfigOption(option) {
+  if (!option || typeof option !== "object" || Array.isArray(option)) {
+    return false;
+  }
+  const haystack = [
+    option.id,
+    option.name,
+    option.label,
+    option.category,
+    option.type,
+    option.configId,
+    option.config_id,
+  ]
+    .map((value) => (typeof value === "string" ? value.toLowerCase() : ""))
+    .join(" ");
+  return /\beffort\b|\bthought[_ -]?level\b/.test(haystack);
+}
+
 function configOptionValues(option) {
   const values = option?.options || option?.values || option?.choices;
   if (Array.isArray(values)) return values;
@@ -550,7 +568,155 @@ function normalizeClaudeModelOption(entry, currentValue = null) {
   };
 }
 
-export function extractClaudeAcpModelConfig(configOptions = []) {
+function normalizeClaudeEffortOption(entry) {
+  const rawValue =
+    typeof entry === "string"
+      ? entry
+      : normalizeString(entry?.value) ||
+        normalizeString(entry?.id) ||
+        normalizeString(entry?.name) ||
+        normalizeString(entry?.label);
+  const value = normalizeString(rawValue)?.toLowerCase() || null;
+  if (value === "default" || value === "auto") return "auto";
+  if (["low", "medium", "high", "max"].includes(value)) return value;
+  return null;
+}
+
+export function extractClaudeAcpEffortConfig(configOptions = []) {
+  if (!Array.isArray(configOptions)) {
+    throw new ClaudeAcpModelDiscoveryError(
+      "claude_acp_config_options_malformed",
+      "Claude ACP configOptions must be an array"
+    );
+  }
+  const effortOption = configOptions.find(isEffortConfigOption);
+  if (!effortOption) {
+    return {
+      reasoningEffortOptions: ["auto"],
+      defaultReasoningEffort: "auto",
+    };
+  }
+  const reasoningEffortOptions = [];
+  for (const entry of configOptionValues(effortOption)) {
+    const value = normalizeClaudeEffortOption(entry);
+    if (value && !reasoningEffortOptions.includes(value)) {
+      reasoningEffortOptions.push(value);
+    }
+  }
+  if (!reasoningEffortOptions.includes("auto")) {
+    reasoningEffortOptions.unshift("auto");
+  }
+  const currentValue = normalizeClaudeEffortOption(
+    effortOption.currentValue || effortOption.current_value
+  );
+  return {
+    reasoningEffortOptions,
+    defaultReasoningEffort:
+      currentValue && reasoningEffortOptions.includes(currentValue)
+        ? currentValue
+        : "auto",
+  };
+}
+
+export function resolveClaudeAcpEffortConfigValue(
+  configOptions = [],
+  configuredEffort = "auto"
+) {
+  if (!Array.isArray(configOptions)) {
+    throw new ClaudeAcpModelDiscoveryError(
+      "claude_acp_config_options_malformed",
+      "Claude ACP configOptions must be an array"
+    );
+  }
+  const requestedEffort = normalizeClaudeEffortOption(configuredEffort);
+  if (!requestedEffort) {
+    return {
+      available: false,
+      reason: "reasoning_effort_value_invalid",
+      reasoningEffort: null,
+      configOptionId: "",
+      value: "",
+      values: [],
+      skipRequest: false,
+    };
+  }
+  const effortOption = configOptions.find(isEffortConfigOption);
+  const configOptionId = effortOption
+    ? normalizeString(
+        effortOption.configId ||
+          effortOption.config_id ||
+          effortOption.id ||
+          effortOption.key ||
+          effortOption.name
+      ) || "effort"
+    : "";
+  const values = effortOption
+    ? configOptionValues(effortOption)
+        .map((entry) => {
+          const rawValue =
+            typeof entry === "string"
+              ? normalizeString(entry)
+              : normalizeString(entry?.value) ||
+                normalizeString(entry?.id) ||
+                normalizeString(entry?.name) ||
+                normalizeString(entry?.label);
+          const reasoningEffort = normalizeClaudeEffortOption(entry);
+          return rawValue && reasoningEffort
+            ? { rawValue, reasoningEffort }
+            : null;
+        })
+        .filter(Boolean)
+    : [];
+  if (requestedEffort === "auto") {
+    return {
+      available: true,
+      reason: "provider_default_not_overridden",
+      reasoningEffort: "auto",
+      configOptionId,
+      value: "",
+      values,
+      skipRequest: true,
+    };
+  }
+  if (!effortOption) {
+    return {
+      available: false,
+      reason: "reasoning_effort_config_unavailable",
+      reasoningEffort: requestedEffort,
+      configOptionId: "",
+      value: "",
+      values,
+      skipRequest: false,
+    };
+  }
+  const match = values.find(
+    (entry) => entry.reasoningEffort === requestedEffort
+  );
+  return {
+    available: Boolean(match),
+    reason: match
+      ? "exact_acp_reasoning_effort_value"
+      : "reasoning_effort_config_value_unavailable",
+    reasoningEffort: requestedEffort,
+    configOptionId,
+    value: match?.rawValue || "",
+    values,
+    skipRequest: false,
+  };
+}
+
+function getClaudeModelFamily(modelId = "") {
+  const normalized = String(modelId).toLowerCase();
+  for (const family of ["opus", "sonnet", "haiku"]) {
+    if (normalized.includes(family)) return family;
+  }
+  return null;
+}
+
+export function extractClaudeAcpModelConfig(
+  configOptions = [],
+  effortConfigByModel = new Map()
+) {
   if (!Array.isArray(configOptions)) {
     throw new ClaudeAcpModelDiscoveryError(
       "claude_acp_config_options_malformed",
@@ -575,6 +741,30 @@ export function extractClaudeAcpModelConfig(configOptions = []) {
     normalizeString(modelOption.currentValue) ||
     normalizeString(modelOption.current_value) ||
     null;
+  const discoveredModels = values.map((entry) =>
+    normalizeClaudeModelOption(entry, currentValue)
+  );
+  const models = normalizeProviderModelCatalog(
+    "claude",
+    discoveredModels.map((entry) => ({
+      ...entry,
+      ...(effortConfigByModel.get(entry.id) || {}),
+    }))
+  );
+  for (const model of models) {
+    if (effortConfigByModel.has(model.id)) continue;
+    const family = getClaudeModelFamily(model.id);
+    if (!family) continue;
+    const familyModel = discoveredModels.find(
+      (entry) =>
+        getClaudeModelFamily(entry.id) === family &&
+        effortConfigByModel.has(entry.id)
+    );
+    if (!familyModel) continue;
+    const effortConfig = effortConfigByModel.get(familyModel.id);
+    model.reasoningEffortOptions = [...effortConfig.reasoningEffortOptions];
+    model.defaultReasoningEffort = effortConfig.defaultReasoningEffort;
+  }
   return {
     model_config_id:
       normalizeString(modelOption.id) ||
@@ -582,10 +772,7 @@ export function extractClaudeAcpModelConfig(configOptions = []) {
       normalizeString(modelOption.config_id) ||
       "model",
     config_options_count: configOptions.length,
-    models: normalizeProviderModelCatalog(
-      "claude",
-      values.map((entry) => normalizeClaudeModelOption(entry, currentValue))
-    ),
+    models,
   };
 }
 
@@ -637,7 +824,61 @@ export async function discoverClaudeAcpProviderModels(options = {}) {
       ...configOptionsFromResult(initializeResult),
       ...configOptionsFromResult(sessionResult),
     ];
-    const modelConfig = extractClaudeAcpModelConfig(configOptions);
+    const initialModelConfig = extractClaudeAcpModelConfig(configOptions);
+    const sessionId =
+      normalizeString(sessionResult?.sessionId) ||
+      normalizeString(sessionResult?.session_id);
+    if (!sessionId) {
+      throw new ClaudeAcpModelDiscoveryError(
+        "claude_acp_session_id_missing",
+        "Claude ACP session/new did not return a session id"
+      );
+    }
+    const modelOption = configOptions.find(isModelConfigOption);
+    const currentModel =
+      normalizeString(modelOption?.currentValue) ||
+      normalizeString(modelOption?.current_value) ||
+      null;
+    const discoveredModelIds = configOptionValues(modelOption).map(
+      (entry) => normalizeClaudeModelOption(entry).id
+    );
+    const effortConfigByModel = new Map();
+    let activeModel = currentModel;
+    for (const modelId of discoveredModelIds) {
+      let modelConfigOptions = configOptions;
+      if (modelId !== activeModel) {
+        const modelResult = await withTimeout(
+          client.request("session/set_config_option", {
+            sessionId,
+            configId: initialModelConfig.model_config_id,
+            value: modelId,
+          }),
+          timeoutMs,
+          `Claude ACP effort discovery for ${modelId}`
+        );
+        modelConfigOptions = configOptionsFromResult(modelResult);
+        activeModel = modelId;
+      }
+      effortConfigByModel.set(
+        modelId,
+        extractClaudeAcpEffortConfig(modelConfigOptions)
+      );
+    }
+    if (currentModel && activeModel !== currentModel) {
+      await withTimeout(
+        client.request("session/set_config_option", {
+          sessionId,
+          configId: initialModelConfig.model_config_id,
+          value: currentModel,
+        }),
+        timeoutMs,
+        "Claude ACP model restoration after effort discovery"
+      );
+    }
+    const modelConfig = extractClaudeAcpModelConfig(
+      configOptions,
+      effortConfigByModel
+    );
     return {
       provider: "claude",
       runner_available: true,

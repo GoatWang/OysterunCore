@@ -18,6 +18,10 @@ import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/co
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
 import { Membership, StateEvent } from '../../types/matrix/room';
+import {
+  managedBlobDownload,
+  managedBlobUpload,
+} from '../../../../connectivity/managed-host-browser.mjs';
 
 const DOMAIN_REGEX = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/;
 
@@ -145,6 +149,20 @@ export type ContentUploadOptions = {
   onError: (error: MatrixError) => void;
 };
 
+const managedUploadControllers = new WeakMap<Promise<UploadResponse>, AbortController>();
+
+export const cancelContentUpload = (
+  mx: MatrixClient,
+  uploadPromise: Promise<UploadResponse>
+): boolean => {
+  const controller = managedUploadControllers.get(uploadPromise);
+  if (controller) {
+    controller.abort();
+    return true;
+  }
+  return mx.cancelUpload(uploadPromise);
+};
+
 export const uploadContent = async (
   mx: MatrixClient,
   file: TUploadContent,
@@ -152,12 +170,30 @@ export const uploadContent = async (
 ) => {
   const { name, fileType, hideFilename, onProgress, onPromise, onSuccess, onError } = options;
 
-  const uploadPromise = mx.uploadContent(file, {
-    name,
-    type: fileType,
-    includeFilename: !hideFilename,
-    progressHandler: onProgress,
+  const controller = new AbortController();
+  const contentType = fileType || file.type || 'application/octet-stream';
+  const fileName = name || ('name' in file ? file.name : undefined);
+  const uploadUrl = new URL('/_matrix/media/v3/upload', window.location.origin);
+  if (!hideFilename && fileName) uploadUrl.searchParams.set('filename', fileName);
+  const accessToken = mx.getAccessToken();
+  const uploadHeaders = new Headers({ 'Content-Type': contentType });
+  if (accessToken) uploadHeaders.set('Authorization', `Bearer ${accessToken}`);
+
+  const managedUpload = managedBlobUpload(uploadUrl, {
+    method: 'POST',
+    headers: uploadHeaders,
+    body: file,
+    signal: controller.signal,
+    onProgress,
+  }).then(async (response) => {
+    const data = await response.json();
+    if (!response.ok) throw new MatrixError(data, response.status);
+    return data as UploadResponse;
   });
+  const uploadPromise = managedUpload.finally(() => {
+    managedUploadControllers.delete(uploadPromise);
+  });
+  managedUploadControllers.set(uploadPromise, controller);
   onPromise?.(uploadPromise);
   try {
     const data = await uploadPromise;
@@ -319,7 +355,8 @@ export const mxcUrlToHttp = (
 
 export const downloadMedia = async (src: string): Promise<Blob> => {
   // this request is authenticated by service worker
-  const res = await fetch(src, { method: 'GET' });
+  const res = await managedBlobDownload(src, { method: 'GET' });
+  if (!res.ok) throw new Error(`Matrix media download failed with HTTP ${res.status}`);
   const blob = await res.blob();
   return blob;
 };

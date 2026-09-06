@@ -35,6 +35,8 @@
 	<string>Oysterun uses the camera to scan Host setup QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Oysterun connects to your local Host using the Host URL or IP address you enter.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record voice input to transcribe into the Oysterun message composer.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

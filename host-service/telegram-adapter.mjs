@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+
 const TELEGRAM_API_BASE_URL = "https://api.telegram.org";
 const DEFAULT_TELEGRAM_LONG_POLL_TIMEOUT_SECONDS = 25;
+const TELEGRAM_MEDIA_GROUP_MAX_ITEMS = 10;
 
 function normalizeString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -17,6 +20,65 @@ function telegramApiUrl(botToken, method) {
   return `${TELEGRAM_API_BASE_URL}/bot${encodeURIComponent(
     requireBotToken(botToken)
   )}/${method}`;
+}
+
+function stableHash(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function validateTelegramFilePath(filePath) {
+  const normalized = normalizeString(filePath);
+  if (
+    !normalized ||
+    normalized.length > 512 ||
+    normalized.startsWith("/") ||
+    normalized.includes("\\") ||
+    normalized.split("/").some((segment) => !segment || segment === "." || segment === "..") ||
+    !/^[A-Za-z0-9_./-]+$/.test(normalized)
+  ) {
+    throw new Error("Telegram file_path is invalid");
+  }
+  return normalized;
+}
+
+function telegramFileDownloadUrl(botToken, filePath) {
+  const safePath = validateTelegramFilePath(filePath)
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return `${TELEGRAM_API_BASE_URL}/file/bot${encodeURIComponent(
+    requireBotToken(botToken)
+  )}/${safePath}`;
+}
+
+async function readBoundedResponseBuffer(response, maxBytes) {
+  const limit = Number(maxBytes);
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error("Telegram download requires a positive maxBytes limit");
+  }
+  const declared = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    throw new Error("Telegram media_too_large before download");
+  }
+  if (!response.ok || !response.body) {
+    throw new Error(`Telegram media download failed with HTTP ${response.status}`);
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response.body) {
+    const buffer = Buffer.from(chunk);
+    total += buffer.length;
+    if (total > limit) {
+      try {
+        await response.body.cancel?.();
+      } catch {
+        // Best-effort stream cancellation; the bounded failure remains authoritative.
+      }
+      throw new Error("Telegram media_too_large during download");
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, total);
 }
 
 async function readTelegramJsonResponse(response, method) {
@@ -84,6 +146,25 @@ export class TelegramBotApiAdapter {
     return Array.isArray(result) ? result : [];
   }
 
+  async answerCallbackQuery({ botToken, callbackQueryId, text = null }) {
+    const callbackId = normalizeString(callbackQueryId);
+    if (!callbackId) {
+      throw new Error("Telegram answerCallbackQuery requires callbackQueryId");
+    }
+    const body = { callback_query_id: callbackId };
+    const answerText = normalizeString(text);
+    if (answerText) body.text = answerText;
+    const response = await this.fetchImpl(
+      telegramApiUrl(botToken, "answerCallbackQuery"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    );
+    return readTelegramJsonResponse(response, "answerCallbackQuery");
+  }
+
   async sendMessage({
     botToken,
     chatId,
@@ -122,6 +203,115 @@ export class TelegramBotApiAdapter {
       }
     );
     return readTelegramJsonResponse(response, "sendMessage");
+  }
+
+  async getFile({ botToken, fileId }) {
+    const id = normalizeString(fileId);
+    if (!id) throw new Error("Telegram getFile requires fileId");
+    const response = await this.fetchImpl(telegramApiUrl(botToken, "getFile"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_id: id }),
+    });
+    const result = await readTelegramJsonResponse(response, "getFile");
+    return {
+      file_id: normalizeString(result?.file_id) || id,
+      file_unique_id: normalizeString(result?.file_unique_id),
+      file_size: Number.isSafeInteger(Number(result?.file_size))
+        ? Number(result.file_size)
+        : null,
+      file_path: validateTelegramFilePath(result?.file_path),
+    };
+  }
+
+  async downloadFile({ botToken, filePath, maxBytes, signal = null }) {
+    let response;
+    try {
+      response = await this.fetchImpl(telegramFileDownloadUrl(botToken, filePath), {
+        method: "GET",
+        signal,
+      });
+      const buffer = await readBoundedResponseBuffer(response, maxBytes);
+      return {
+        buffer,
+        content_type: normalizeString(response.headers?.get?.("content-type")),
+        byte_size: buffer.length,
+        file_path_hash: stableHash(validateTelegramFilePath(filePath)).slice(0, 16),
+      };
+    } catch (error) {
+      const message = String(error?.message || error)
+        .replace(/https:\/\/api\.telegram\.org\/file\/bot[^/\s]+\//gi, "[redacted-telegram-file-url]/")
+        .replace(/\b\d{8,12}:[A-Za-z0-9_-]{20,}\b/g, "[redacted-telegram-token]");
+      throw new Error(message);
+    }
+  }
+
+  async sendPhoto({
+    botToken,
+    chatId,
+    buffer,
+    filename,
+    contentType,
+    caption = null,
+    replyToMessageId = null,
+  }) {
+    const chat = normalizeString(chatId);
+    if (!chat || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new Error("Telegram sendPhoto requires chatId and image bytes");
+    }
+    const form = new FormData();
+    form.set("chat_id", chat);
+    form.set(
+      "photo",
+      new Blob([buffer], { type: normalizeString(contentType) || "application/octet-stream" }),
+      normalizeString(filename) || "image"
+    );
+    const captionText = normalizeString(caption);
+    if (captionText) form.set("caption", captionText);
+    if (replyToMessageId !== null && replyToMessageId !== undefined) {
+      form.set("reply_to_message_id", String(replyToMessageId));
+    }
+    const response = await this.fetchImpl(telegramApiUrl(botToken, "sendPhoto"), {
+      method: "POST",
+      body: form,
+    });
+    return readTelegramJsonResponse(response, "sendPhoto");
+  }
+
+  async sendMediaGroup({ botToken, chatId, media, caption = null }) {
+    const chat = normalizeString(chatId);
+    if (!chat || !Array.isArray(media) || media.length < 2 || media.length > TELEGRAM_MEDIA_GROUP_MAX_ITEMS) {
+      throw new Error("Telegram sendMediaGroup requires chatId and 2-10 images");
+    }
+    const form = new FormData();
+    form.set("chat_id", chat);
+    const telegramMedia = media.map((entry, index) => {
+      if (!Buffer.isBuffer(entry?.buffer) || entry.buffer.length === 0) {
+        throw new Error("Telegram sendMediaGroup requires image bytes");
+      }
+      const field = `media_${index}`;
+      form.set(
+        field,
+        new Blob([entry.buffer], {
+          type: normalizeString(entry.contentType) || "application/octet-stream",
+        }),
+        normalizeString(entry.filename) || `image-${index + 1}`
+      );
+      return {
+        type: "photo",
+        media: `attach://${field}`,
+        ...(index === 0 && normalizeString(caption)
+          ? { caption: normalizeString(caption) }
+          : {}),
+      };
+    });
+    form.set("media", JSON.stringify(telegramMedia));
+    const response = await this.fetchImpl(
+      telegramApiUrl(botToken, "sendMediaGroup"),
+      { method: "POST", body: form }
+    );
+    const result = await readTelegramJsonResponse(response, "sendMediaGroup");
+    return Array.isArray(result) ? result : [];
   }
 
   async editMessageText({
@@ -213,6 +403,26 @@ export class TelegramMockAdapter {
     this.updates = [];
     this.operations = [];
     this.nextMessageId = 1;
+    this.filesById = new Map();
+    this.filesByPath = new Map();
+  }
+
+  registerFile({ fileId, filePath, buffer, fileUniqueId = null, contentType = null }) {
+    const id = normalizeString(fileId);
+    const path = validateTelegramFilePath(filePath);
+    if (!id || !Buffer.isBuffer(buffer)) {
+      throw new Error("Mock Telegram file requires fileId and Buffer bytes");
+    }
+    const record = {
+      file_id: id,
+      file_unique_id: normalizeString(fileUniqueId),
+      file_path: path,
+      file_size: buffer.length,
+      content_type: normalizeString(contentType),
+      buffer: Buffer.from(buffer),
+    };
+    this.filesById.set(id, record);
+    this.filesByPath.set(path, record);
   }
 
   queueUpdate(update) {
@@ -318,6 +528,20 @@ export class TelegramMockAdapter {
       .map((update) => JSON.parse(JSON.stringify(update)));
   }
 
+  async answerCallbackQuery({ callbackQueryId, text = null }) {
+    const callbackId = normalizeString(callbackQueryId);
+    if (!callbackId) {
+      throw new Error("Mock Telegram answerCallbackQuery requires callbackQueryId");
+    }
+    this.operations.push({
+      operation: "answerCallbackQuery",
+      callback_query_id: callbackId,
+      text: normalizeString(text),
+      kind: "callback_answer",
+    });
+    return true;
+  }
+
   async sendMessage({
     chatId,
     text,
@@ -346,6 +570,80 @@ export class TelegramMockAdapter {
       chat: { id: record.chat_id },
       text: record.text,
     };
+  }
+
+  async getFile({ fileId }) {
+    const id = normalizeString(fileId);
+    const record = this.filesById.get(id);
+    this.operations.push({ operation: "getFile", file_id: id });
+    if (!record) throw new Error("Telegram getFile mock missing file");
+    return {
+      file_id: record.file_id,
+      file_unique_id: record.file_unique_id,
+      file_path: record.file_path,
+      file_size: record.file_size,
+    };
+  }
+
+  async downloadFile({ filePath, maxBytes }) {
+    const path = validateTelegramFilePath(filePath);
+    const record = this.filesByPath.get(path);
+    if (!record) throw new Error("Telegram download mock missing file");
+    if (record.buffer.length > Number(maxBytes)) {
+      throw new Error("Telegram media_too_large during download");
+    }
+    this.operations.push({
+      operation: "downloadFile",
+      file_path_hash: stableHash(path).slice(0, 16),
+      byte_size: record.buffer.length,
+    });
+    return {
+      buffer: Buffer.from(record.buffer),
+      content_type: record.content_type,
+      byte_size: record.buffer.length,
+      file_path_hash: stableHash(path).slice(0, 16),
+    };
+  }
+
+  async sendPhoto({ chatId, buffer, filename, contentType, caption = null, kind = "assistant_image" }) {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new Error("Mock Telegram sendPhoto requires image bytes");
+    }
+    const record = {
+      operation: "sendPhoto",
+      message_id: this.nextMessageId++,
+      chat_id: String(chatId),
+      filename: normalizeString(filename) || "image",
+      content_type: normalizeString(contentType),
+      byte_size: buffer.length,
+      sha256: stableHash(buffer),
+      caption: normalizeString(caption),
+      kind,
+    };
+    this.operations.push(record);
+    return { message_id: record.message_id, chat: { id: record.chat_id } };
+  }
+
+  async sendMediaGroup({ chatId, media, caption = null, kind = "assistant_album" }) {
+    if (!Array.isArray(media) || media.length < 2 || media.length > TELEGRAM_MEDIA_GROUP_MAX_ITEMS) {
+      throw new Error("Mock Telegram sendMediaGroup requires 2-10 images");
+    }
+    const messageIds = media.map(() => this.nextMessageId++);
+    const record = {
+      operation: "sendMediaGroup",
+      message_ids: messageIds,
+      chat_id: String(chatId),
+      media: media.map((entry) => ({
+        filename: normalizeString(entry.filename) || "image",
+        content_type: normalizeString(entry.contentType),
+        byte_size: entry.buffer.length,
+        sha256: stableHash(entry.buffer),
+      })),
+      caption: normalizeString(caption),
+      kind,
+    };
+    this.operations.push(record);
+    return messageIds.map((messageId) => ({ message_id: messageId, chat: { id: record.chat_id } }));
   }
 
   async editMessageText({
@@ -403,6 +701,8 @@ export class TelegramMockAdapter {
     this.updates = [];
     this.operations = [];
     this.nextMessageId = 1;
+    this.filesById.clear();
+    this.filesByPath.clear();
   }
 }
 

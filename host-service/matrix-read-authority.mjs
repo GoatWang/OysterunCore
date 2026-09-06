@@ -267,49 +267,53 @@ export function readRouteCMatrixReadAuthorityMessages({
     durableRead.routec_messages_transfer_budget_proof || null;
   const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
   const currentNextBatch =
-    durableProof.current_next_batch || checkpointToken(nextAuthoritySeq);
-  const endToken = durableProof.end || currentNextBatch;
-  const startToken = durableProof.start || currentNextBatch;
+    durableRead.current_next_batch ||
+    durableProof.current_next_batch ||
+    checkpointToken(nextAuthoritySeq);
+  const endToken = durableRead.end || durableProof.end || currentNextBatch;
+  const startToken = durableRead.start || durableProof.start || currentNextBatch;
   return {
     start: startToken,
     end: endToken,
     chunk: chunk.map(eventForClient),
     state: [],
+    has_more: durableRead.has_more === true,
     read_authority_source: ROUTEC_MATRIX_READ_AUTHORITY_SOURCE,
     durable_matrix_source: ROUTEC_MATRIX_DURABLE_SOURCE,
     facade_read_interface: ROUTEC_MATRIX_READ_AUTHORITY_INTERFACE,
     matrix_client_endpoint_equivalent:
       ROUTEC_MATRIX_READ_AUTHORITY_ENDPOINT_EQUIVALENT,
-    routec_messages_checkpoint_proof: {
-      checkpoint_token_format:
-        durableProof.checkpoint_token_format || "routec_s<N>",
-      requested_dir: direction,
-      start: startToken,
-      end: endToken,
-      current_next_batch: currentNextBatch,
-      limit: normalizedLimit,
-      returned_event_count: chunk.length,
-      total_bound_room_event_count:
-        Number(durableProof.total_bound_room_event_count) ||
-        durableChunk.length,
-      matrix_room_id_hash: sha256(binding.matrix_room_id),
-      routec_matrix_actor_registry_version:
-        getRouteCMatrixActorRegistry(binding).registry_version,
-      read_authority_source: ROUTEC_MATRIX_READ_AUTHORITY_SOURCE,
-      durable_matrix_source: ROUTEC_MATRIX_DURABLE_SOURCE,
-      facade_read_interface: ROUTEC_MATRIX_READ_AUTHORITY_INTERFACE,
-      matrix_client_endpoint_equivalent:
-        ROUTEC_MATRIX_READ_AUTHORITY_ENDPOINT_EQUIVALENT,
-      host_session_room_binding_preserved: true,
-      host_owned_matrix_read_authority: true,
-      host_owned_matrix_json_timeline_read: true,
-      preview_read_only: true,
-      storage_adapter_call_graph_used: true,
-      storage_adapter_call_graph_role: "host_owned_matrix_json_timeline_read",
-      memory_authority_cache_used: false,
-      memory_authority_cache_event_count: memoryEventCount,
-      ...(diagnosticsEnabled
-        ? {
+    ...(diagnosticsEnabled
+      ? {
+          routec_messages_checkpoint_proof: {
+            checkpoint_token_format:
+              durableProof.checkpoint_token_format || "routec_s<N>",
+            requested_dir: direction,
+            start: startToken,
+            end: endToken,
+            current_next_batch: currentNextBatch,
+            limit: normalizedLimit,
+            returned_event_count: chunk.length,
+            count_limited: durableProof.count_limited === true,
+            budget_limited: durableTransferBudgetProof?.budget_limited === true,
+            has_more: durableRead.has_more === true,
+            matrix_room_id_hash: sha256(binding.matrix_room_id),
+            routec_matrix_actor_registry_version:
+              getRouteCMatrixActorRegistry(binding).registry_version,
+            read_authority_source: ROUTEC_MATRIX_READ_AUTHORITY_SOURCE,
+            durable_matrix_source: ROUTEC_MATRIX_DURABLE_SOURCE,
+            facade_read_interface: ROUTEC_MATRIX_READ_AUTHORITY_INTERFACE,
+            matrix_client_endpoint_equivalent:
+              ROUTEC_MATRIX_READ_AUTHORITY_ENDPOINT_EQUIVALENT,
+            host_session_room_binding_preserved: true,
+            host_owned_matrix_read_authority: true,
+            host_owned_matrix_json_timeline_read: true,
+            preview_read_only: true,
+            storage_adapter_call_graph_used: true,
+            storage_adapter_call_graph_role:
+              "host_owned_matrix_json_timeline_read",
+            memory_authority_cache_used: false,
+            memory_authority_cache_event_count: memoryEventCount,
             p135_durable_messages_transfer_budget_proof:
               durableTransferBudgetProof,
             p135_reentry_host_liveness_repair:
@@ -318,17 +322,17 @@ export function readRouteCMatrixReadAuthorityMessages({
             rejected_p134_messages_cap_recreated:
               durableTransferBudgetProof?.rejected_p134_messages_cap_recreated ===
               true,
-          }
-        : {}),
-      local_storage_adapter_product_truth: false,
-      host_db_transcript_product_truth: false,
-      direct_synapse_db_read: false,
-      actual_synapse_client_server_request: false,
-      browser_direct_synapse_query: false,
-      second_dashboard_matrix_sdk_lifecycle: false,
-      mutation_performed: false,
-      raw_synapse_token_exposed: false,
-    },
+            local_storage_adapter_product_truth: false,
+            host_db_transcript_product_truth: false,
+            direct_synapse_db_read: false,
+            actual_synapse_client_server_request: false,
+            browser_direct_synapse_query: false,
+            second_dashboard_matrix_sdk_lifecycle: false,
+            mutation_performed: false,
+            raw_synapse_token_exposed: false,
+          },
+        }
+      : {}),
     host_owned_matrix_read_authority: true,
     host_owned_matrix_json_timeline_read: true,
     ...(diagnosticsEnabled

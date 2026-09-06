@@ -46,6 +46,7 @@ export type ScrollToItem = (index: number, opts?: ScrollToOptions) => boolean;
 
 export type RemotePaginationEndResult = {
   autoFill?: boolean;
+  recheckVisibleEnd?: boolean;
 };
 
 type HandleObserveAnchor = (element: HTMLElement | null) => void;
@@ -180,6 +181,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
 
   const initialRenderRef = useRef(true);
   const remoteEndPendingRef = useRef(false);
+  const remoteEndDirectionRef = useRef<Direction>();
   const paginateRef = useRef<(direction: Direction) => void>();
 
   const restoreScrollRef = useRef<{
@@ -280,6 +282,23 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
     [getScrollElement, scrollToElement, getItemElement, onRangeChange]
   );
 
+  const continueAfterRemoteEnd = useCallback(
+    (direction: Direction, outcome?: RemotePaginationEndResult) => {
+      if (!outcome?.autoFill && !outcome?.recheckVisibleEnd) return;
+      window.requestAnimationFrame(() => {
+        if (outcome.recheckVisibleEnd && !outcome.autoFill) {
+          const scrollElement = getScrollElement();
+          const anchor = scrollElement?.querySelector(
+            `[${PAGINATOR_ANCHOR_ATTR}="${direction}"]`
+          ) as HTMLElement | null;
+          if (!scrollElement || !anchor || !isIntersectingScrollView(scrollElement, anchor)) return;
+        }
+        paginateRef.current?.(direction);
+      });
+    },
+    [getScrollElement]
+  );
+
   const paginate = useCallback(
     (direction: Direction) => {
       const scrollEl = getScrollElement();
@@ -293,14 +312,16 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
           const result = onEnd?.(true);
           if (remoteEndTransaction && result) {
             remoteEndPendingRef.current = true;
+            remoteEndDirectionRef.current = Direction.Backward;
             result.then(
               (outcome) => {
                 remoteEndPendingRef.current = false;
-                if (!outcome?.autoFill) return;
-                window.requestAnimationFrame(() => paginateRef.current?.(Direction.Backward));
+                remoteEndDirectionRef.current = undefined;
+                continueAfterRemoteEnd(Direction.Backward, outcome);
               },
               () => {
                 remoteEndPendingRef.current = false;
+                remoteEndDirectionRef.current = undefined;
               }
             );
           }
@@ -325,14 +346,16 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
           const result = onEnd?.(false);
           if (remoteEndTransaction && result) {
             remoteEndPendingRef.current = true;
+            remoteEndDirectionRef.current = Direction.Forward;
             result.then(
               (outcome) => {
                 remoteEndPendingRef.current = false;
-                if (!outcome?.autoFill) return;
-                window.requestAnimationFrame(() => paginateRef.current?.(Direction.Forward));
+                remoteEndDirectionRef.current = undefined;
+                continueAfterRemoteEnd(Direction.Forward, outcome);
               },
               () => {
                 remoteEndPendingRef.current = false;
+                remoteEndDirectionRef.current = undefined;
               }
             );
           }
@@ -356,9 +379,37 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
         end,
       });
     },
-    [getScrollElement, getItemElement, onEnd, onRangeChange, remoteEndTransaction]
+    [
+      continueAfterRemoteEnd,
+      getScrollElement,
+      getItemElement,
+      onEnd,
+      onRangeChange,
+      remoteEndTransaction,
+    ]
   );
   paginateRef.current = paginate;
+
+  // Keep the remote transaction pending while its retained page enters the virtual range.
+  // The transaction owns anchor restoration, so do not create a competing numeric restore here.
+  useLayoutEffect(() => {
+    if (!remoteEndTransaction || !remoteEndPendingRef.current) return;
+    const direction = remoteEndDirectionRef.current;
+    const { range: currentRange, limit: currentLimit, count: currentCount } = propRef.current;
+    if (direction === Direction.Backward && currentRange.start > 0) {
+      onRangeChange({
+        start: Math.max(currentRange.start - currentLimit, 0),
+        end: currentRange.end,
+      });
+      return;
+    }
+    if (direction === Direction.Forward && currentRange.end < currentCount) {
+      onRangeChange({
+        start: currentRange.start,
+        end: Math.min(currentRange.end + currentLimit, currentCount),
+      });
+    }
+  }, [count, limit, onRangeChange, range.end, range.start, remoteEndTransaction]);
 
   const handlePaginatorElIntersection: OnIntersectionCallback = useCallback(
     (entries) => {

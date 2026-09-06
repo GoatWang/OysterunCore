@@ -156,7 +156,6 @@ function inspectProject(realRoot, childPath, displayName) {
     ignored: false,
     project: {
       project_id: deriveBrowserRootProjectId(displayName),
-      agent_id: deriveBrowserRootProjectId(displayName),
       display_name: displayName,
       agent_folder: realFolder,
       oysterun_dir: oysterunDir,
@@ -291,10 +290,20 @@ export class BrowserRootProjectIndex {
     this.debounceTimer = null;
     this.reconcileTimer = null;
     this.watchers = [];
+    this.watchersByPath = new Map();
     this.refreshListeners = new Set();
     this.reportedCollisionSignatures = new Set();
     this.generation = 0;
     this.lastReason = null;
+    this.watcherReconcileCount = 0;
+    this.lastWatcherReconciliation = {
+      desired_count: 0,
+      retained_count: 0,
+      added_count: 0,
+      removed_count: 0,
+      failed_count: 0,
+      duration_ms: 0,
+    };
   }
 
   start() {
@@ -330,6 +339,7 @@ export class BrowserRootProjectIndex {
         // Closing an already-closed fs watcher is harmless.
       }
     }
+    this.watchersByPath.clear();
   }
 
   requestRefresh(reason = "watcher") {
@@ -405,7 +415,8 @@ export class BrowserRootProjectIndex {
           },
         ],
       };
-      if (this.running) this.closeWatchers();
+      // The snapshot fails closed. Retain existing handles so a transient scan
+      // failure cannot trigger a close/reopen race and later events can recover.
     } finally {
       this.notifyRefreshListeners();
       this.refreshing = false;
@@ -435,27 +446,68 @@ export class BrowserRootProjectIndex {
   }
 
   rebuildWatchers() {
-    this.closeWatchers();
+    const startedAt = Date.now();
     const watchPaths = [
-      this.snapshot.root,
-      ...this.snapshot.projects.map((project) => project.oysterun_dir),
-    ].filter(Boolean);
+      ...new Set(
+        [
+          this.snapshot.root,
+          ...this.snapshot.projects.map((project) => project.oysterun_dir),
+        ].filter(Boolean)
+      ),
+    ];
+    const desiredPaths = new Set(watchPaths);
+    let retainedCount = 0;
+    let addedCount = 0;
+    let removedCount = 0;
+    let failedCount = 0;
+
+    for (const [path, watcher] of this.watchersByPath.entries()) {
+      if (desiredPaths.has(path)) {
+        retainedCount += 1;
+        continue;
+      }
+      this.watchersByPath.delete(path);
+      removedCount += 1;
+      try {
+        watcher.close();
+      } catch {
+        // Closing an already-closed fs watcher is harmless.
+      }
+    }
+
     for (const path of watchPaths) {
+      if (this.watchersByPath.has(path)) continue;
       try {
         const watcher = this.watchFn(path, () => this.requestRefresh("watcher"));
         watcher.on?.("error", (err) => {
           this.logger.warn?.(
             `[browser-root-project-index] watcher failed for ${path}: ${err.message}`
           );
+          if (this.watchersByPath.get(path) === watcher) {
+            this.watchersByPath.delete(path);
+            this.watchers = [...this.watchersByPath.values()];
+          }
           this.requestRefresh("watcher_error");
         });
-        this.watchers.push(watcher);
+        this.watchersByPath.set(path, watcher);
+        addedCount += 1;
       } catch (err) {
+        failedCount += 1;
         this.logger.warn?.(
           `[browser-root-project-index] cannot watch ${path}: ${err.message}`
         );
       }
     }
+    this.watchers = [...this.watchersByPath.values()];
+    this.watcherReconcileCount += 1;
+    this.lastWatcherReconciliation = {
+      desired_count: desiredPaths.size,
+      retained_count: retainedCount,
+      added_count: addedCount,
+      removed_count: removedCount,
+      failed_count: failedCount,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    };
   }
 
   getSnapshot() {
@@ -601,7 +653,6 @@ export class BrowserRootProjectIndex {
 
     return {
       project_id: projectId,
-      agent_id: projectId,
       display_name: displayName,
       agent_folder: realFolder,
       oysterun_dir: oysterunDir,
@@ -639,6 +690,10 @@ export class BrowserRootProjectIndex {
       debounce_ms: this.debounceMs,
       refresh_in_flight: this.refreshing,
       last_refresh_reason: this.lastReason,
+      watcher_reconcile_count: this.watcherReconcileCount,
+      last_watcher_reconciliation: {
+        ...this.lastWatcherReconciliation,
+      },
     };
   }
 }

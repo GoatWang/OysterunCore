@@ -7,9 +7,11 @@ import {
   getProviderModelCatalogSeed,
   getProviderPermissionModeOptions,
   getProviderReasoningEffortOptions,
+  normalizeProviderReasoningEffort,
   readDebugConfig,
 } from "./config.mjs";
 import { loadProviderModelCatalogState } from "./provider-model-params.mjs";
+import { resolveProviderCommand } from "./provider-command-detection.mjs";
 
 const PROVIDERS = {
   claude: {
@@ -116,7 +118,7 @@ const PROVIDERS = {
     },
     capabilities: {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       fork: false,
       permissionResponses: false,
       historyImport: false,
@@ -156,7 +158,7 @@ const PROVIDERS = {
     },
     capabilities: {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       fork: false,
       permissionResponses: false,
       historyImport: false,
@@ -196,7 +198,7 @@ const PROVIDERS = {
     },
     capabilities: {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       fork: false,
       permissionResponses: false,
       historyImport: false,
@@ -276,6 +278,13 @@ const DEBUG_P135_CODEX_REPLAY_PROVIDER_IDS = Object.freeze([
 ]);
 const DEBUG_ROUTEC_STRUCTURAL_REPLAY_PROVIDER_IDS = Object.freeze([
   "debug-routec-structural-replay",
+]);
+
+export const PRODUCT_FIXTURE_PROVIDER_IDS = Object.freeze([
+  ...DEBUG_FIXTURE_PROVIDER_IDS,
+  ...DEBUG_LARGE_TOOL_SPILLOVER_PROVIDER_IDS,
+  ...DEBUG_P135_CODEX_REPLAY_PROVIDER_IDS,
+  ...DEBUG_ROUTEC_STRUCTURAL_REPLAY_PROVIDER_IDS,
 ]);
 
 const PROVIDER_COMMAND_CONFIG_KEYS = Object.freeze({
@@ -502,6 +511,52 @@ export function requireProvider(id, options = {}) {
   return provider;
 }
 
+export function resolveProviderModelCatalogSelection(
+  providerId,
+  selection = {},
+  options = {}
+) {
+  const provider = requireProvider(providerId, options);
+  const requestedModel =
+    typeof selection.model === "string" && selection.model.trim()
+      ? selection.model.trim().toLowerCase()
+      : provider.savedDefaultModel || provider.defaultModel;
+  const modelEntry = provider.models.find(
+    (entry) => entry.id === requestedModel
+  );
+  if (!modelEntry) {
+    throw new Error(
+      `Model "${requestedModel || ""}" is not in the current ${providerId} provider catalog`
+    );
+  }
+  const requestedReasoningEffort =
+    selection.reasoningEffort ?? selection.reasoning_effort;
+  const reasoningEffort =
+    requestedReasoningEffort === undefined ||
+    requestedReasoningEffort === null ||
+    String(requestedReasoningEffort).trim() === ""
+      ? modelEntry.defaultReasoningEffort
+      : normalizeProviderReasoningEffort(
+          providerId,
+          requestedReasoningEffort,
+          null
+        );
+  if (
+    !reasoningEffort ||
+    !modelEntry.reasoningEffortOptions.includes(reasoningEffort)
+  ) {
+    throw new Error(
+      `Reasoning effort "${String(requestedReasoningEffort || "")}" is not in the current ${providerId} catalog for model "${modelEntry.id}"`
+    );
+  }
+  return {
+    provider: providerId,
+    model: modelEntry.id,
+    reasoningEffort,
+    modelEntry,
+  };
+}
+
 export function getProviderCommandConfigKey(id, options = {}) {
   const provider = requireProvider(id, options);
   return PROVIDER_COMMAND_CONFIG_KEYS[provider.id] || null;
@@ -543,8 +598,7 @@ export function isProviderCommandAvailable(config = {}, id) {
   if (provider.commandRequired === false) {
     return true;
   }
-  const command = getConfiguredProviderCommand(config, id);
-  return isConfiguredCommandAvailable(command);
+  return resolveProviderCommand(id, { config }).status === "resolved";
 }
 
 export function createProviderUnavailableError(id, details = {}) {

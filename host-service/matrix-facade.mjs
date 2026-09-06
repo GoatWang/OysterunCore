@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "crypto";
-import { realpathSync, statSync } from "fs";
+import { readFileSync, realpathSync, statSync } from "fs";
+import { basename, isAbsolute, relative, resolve } from "path";
 import {
   ensureRouteCSpike0ArtifactPlaceholders,
   appendRouteCJsonlArtifact,
@@ -60,6 +61,7 @@ import {
   RouteCMatrixMediaClientError,
   buildRouteCMatrixMediaConfigBody,
   createRouteCMatrixMediaUpload,
+  getRouteCMatrixMediaMaxUploadSize,
   readRouteCMatrixMediaDownload,
   resolveRouteCMatrixMediaContentUri,
 } from "./routec-matrix-media-store.mjs";
@@ -78,6 +80,10 @@ import {
 import { getSessionHistory } from "./session-history.mjs";
 import { readConfig } from "./config.mjs";
 import { areRouteCViewportGeometryDiagnosticsEnabled } from "./routec-viewport-geometry-diagnostics.mjs";
+import {
+  sanitizeTelegramMediaFilename,
+  validateTelegramImageBytes,
+} from "./telegram-media.mjs";
 import { projectToolEventForClientTransfer } from "./tool-event-transfer-projection.mjs";
 import {
   COMPLETE_MESSAGE_PROVIDER_COMPLETION_MARKER,
@@ -234,6 +240,144 @@ const ROUTEC_PROVIDER_DELIVERABLE_MEDIA_MSGTYPES = new Set([
 const ROUTEC_MEDIA_METADATA_NAMESPACE = "org.oysterun.media.v1";
 const ROUTEC_MULTI_MEDIA_MSGTYPE = "org.oysterun.multi_media";
 const ROUTEC_MULTI_MEDIA_CONTRACT = "routec_multi_media_product_message_v1";
+
+function canonicalizeRouteCProviderAssistantImages({
+  event,
+  session,
+  binding,
+  semanticId,
+}) {
+  const imageEntries = (Array.isArray(event?.media) ? event.media : []).filter(
+    (entry) =>
+      isObject(entry) &&
+      (entry.is_image === true ||
+        String(entry.mime_type || entry.mimetype || "").startsWith("image/"))
+  );
+  if (imageEntries.length === 0) return [];
+  if (imageEntries.length > 10) {
+    throw new Error("Route C provider assistant image event exceeds 10 images");
+  }
+  const agentRoot = realpathSync(session.cwd);
+  return imageEntries.map((entry, index) => {
+    const rawResource =
+      typeof entry.resource_ref === "string" && entry.resource_ref.trim()
+        ? entry.resource_ref.trim()
+        : "";
+    if (!rawResource) {
+      throw new Error("Route C provider assistant image requires resource_ref");
+    }
+    const candidate = isAbsolute(rawResource)
+      ? rawResource
+      : resolve(agentRoot, rawResource);
+    const resourcePath = realpathSync(candidate);
+    const relativePath = relative(agentRoot, resourcePath);
+    if (
+      relativePath.startsWith("..") ||
+      isAbsolute(relativePath) ||
+      !statSync(resourcePath).isFile()
+    ) {
+      throw new Error(
+        "Route C provider assistant image must remain inside the Session agent folder"
+      );
+    }
+    const buffer = readFileSync(resourcePath);
+    const image = validateTelegramImageBytes(buffer, {
+      maxBytes: getRouteCMatrixMediaMaxUploadSize(),
+    });
+    const hintedName =
+      typeof entry.filename === "string" && entry.filename.trim()
+        ? entry.filename.trim()
+        : basename(resourcePath);
+    let filename = sanitizeTelegramMediaFilename(
+      hintedName,
+      `assistant-image-${index + 1}${image.extension}`
+    );
+    if (!filename.toLowerCase().endsWith(image.extension)) {
+      filename += image.extension;
+    }
+    const uploaded = createRouteCMatrixMediaUpload({
+      bodyBuffer: buffer,
+      filename,
+      contentType: image.mimetype,
+      binding,
+      idempotencyKey: `provider-assistant-${hashMatrixContent({
+        semantic_id: semanticId,
+        attachment_index: index,
+        sha256: image.sha256,
+      }).slice(0, 40)}`,
+    }).response_body;
+    return {
+      index,
+      attachment_index: index,
+      filename: uploaded.filename,
+      content_uri: uploaded.content_uri,
+      saved_path: uploaded.saved_path,
+      saved_path_source: uploaded.saved_path_source,
+      mimetype: uploaded.mimetype,
+      byte_size: uploaded.byte_size,
+      sha256: uploaded.sha256,
+      msgtype: "m.image",
+      info: {
+        mimetype: uploaded.mimetype,
+        size: uploaded.byte_size,
+        w: image.width,
+        h: image.height,
+      },
+      is_image: true,
+      provider_structured_media_source: true,
+    };
+  });
+}
+
+function attachRouteCProviderAssistantImages({
+  content,
+  attachments,
+  body,
+  captionPresent,
+}) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return content;
+  for (const attachment of attachments) {
+    attachment.telegram_caption_present = captionPresent === true;
+  }
+  content[OYSTERUN_SEMANTIC_NAMESPACE].multi_media_attachments = attachments;
+  content[OYSTERUN_SEMANTIC_NAMESPACE].routec_phase77_telegram_outbound_ready = true;
+  content[OYSTERUN_SEMANTIC_NAMESPACE].telegram_outbound_caption_present =
+    captionPresent === true;
+  if (attachments.length === 1) {
+    const attachment = attachments[0];
+    content.msgtype = "m.image";
+    content.body = body || attachment.filename;
+    content.filename = attachment.filename;
+    content.url = attachment.content_uri;
+    content.info = attachment.info;
+    content[ROUTEC_MEDIA_METADATA_NAMESPACE] = {
+      routec_phase77_provider_assistant_image: true,
+      content_uri: attachment.content_uri,
+      saved_path: attachment.saved_path,
+      saved_path_source: attachment.saved_path_source,
+      filename: attachment.filename,
+      mimetype: attachment.mimetype,
+      byte_size: attachment.byte_size,
+      sha256: attachment.sha256,
+    };
+    return content;
+  }
+  content.msgtype = ROUTEC_MULTI_MEDIA_MSGTYPE;
+  content.body = body || `${attachments.length} assistant images`;
+  content[ROUTEC_MEDIA_METADATA_NAMESPACE] = {
+    contract: ROUTEC_MULTI_MEDIA_CONTRACT,
+    routec_phase160_multi_media_product_message: true,
+    routec_phase77_provider_assistant_album: true,
+    attachments,
+    attachment_count: attachments.length,
+    caption: {
+      body: body || "",
+      formatted_body: null,
+      link_annotations: [],
+    },
+  };
+  return content;
+}
 
 function matrixJsonError(errcode, error) {
   return { errcode, error };
@@ -1123,12 +1267,9 @@ function respondRouteCMatrixStorageUnavailable({ res, respond, err }) {
   const detail = err?.message || String(err);
   console.warn(`[routec] Matrix storage unavailable: ${detail}`);
   return respond(res, 503, {
-    error: "Route C Matrix storage is unavailable",
-    code: "matrix_storage_unavailable",
-    detail,
-    routec_matrix_storage_repair_required: true,
-    raw_synapse_token_exposed: false,
-    pass_claimed: false,
+    errcode: "M_UNAVAILABLE",
+    error: "Matrix storage is unavailable",
+    retry_after_ms: 1000,
   });
 }
 
@@ -1664,8 +1805,12 @@ async function readSessionSetupTranscriptPreviewViaHostMatrixFacade({
     chunk: Array.isArray(authorityRead.chunk) ? authorityRead.chunk : [],
     timeline_end: authorityRead.end || null,
     returned_event_count: Number(authorityRead.chunk?.length) || 0,
-    routec_messages_checkpoint_proof:
-      authorityRead.routec_messages_checkpoint_proof || null,
+    ...(authorityRead.routec_messages_checkpoint_proof
+      ? {
+          routec_messages_checkpoint_proof:
+            authorityRead.routec_messages_checkpoint_proof,
+        }
+      : {}),
     read_authority_source: authorityRead.read_authority_source,
     durable_matrix_source: authorityRead.durable_matrix_source,
     facade_read_interface: authorityRead.facade_read_interface,
@@ -1830,56 +1975,61 @@ async function buildSessionSetupTranscriptPreview({ binding, limit, mode }) {
         limit,
         routec_matrix_actor_registry_version:
           getRouteCMatrixActorRegistry(binding).registry_version,
-        routec_messages_checkpoint_proof: {
-          checkpoint_token_format:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.checkpoint_token_format || "routec_s<N>",
-          current_next_batch:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.current_next_batch || null,
-          limit,
-          returned_event_count: messages.length,
-          matrix_room_id_hash: matrixRoomIdHash,
-          host_session_room_binding_preserved:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.host_session_room_binding_preserved === true,
-          read_authority_source:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.read_authority_source || ROUTEC_MATRIX_READ_AUTHORITY_SOURCE,
-          durable_matrix_source:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.durable_matrix_source || ROUTEC_MATRIX_DURABLE_SOURCE,
-          facade_read_interface:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.facade_read_interface || ROUTEC_MATRIX_READ_AUTHORITY_INTERFACE,
-          host_owned_matrix_read_authority:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.host_owned_matrix_read_authority === true,
-          host_owned_matrix_json_timeline_read:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.host_owned_matrix_json_timeline_read === true,
-          preview_read_only:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.preview_read_only === true,
-          storage_adapter_call_graph_used:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.storage_adapter_call_graph_used === true,
-          storage_adapter_call_graph_role:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.storage_adapter_call_graph_role || null,
-          memory_authority_cache_used:
-            matrixMessages.routec_messages_checkpoint_proof
-              ?.memory_authority_cache_used === true,
-          memory_authority_cache_event_count:
-            Number(
-              matrixMessages.routec_messages_checkpoint_proof
-                ?.memory_authority_cache_event_count
-            ) || 0,
-          host_db_transcript_product_truth: false,
-          local_storage_adapter_product_truth: false,
-          actual_synapse_client_server_request: false,
-          mutation_performed: false,
-        },
+        ...(routeCChatLivenessDiagnosticsEnabled()
+          ? {
+              routec_messages_checkpoint_proof: {
+                checkpoint_token_format:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.checkpoint_token_format || "routec_s<N>",
+                current_next_batch:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.current_next_batch || null,
+                limit,
+                returned_event_count: messages.length,
+                matrix_room_id_hash: matrixRoomIdHash,
+                host_session_room_binding_preserved:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.host_session_room_binding_preserved === true,
+                read_authority_source:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.read_authority_source || ROUTEC_MATRIX_READ_AUTHORITY_SOURCE,
+                durable_matrix_source:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.durable_matrix_source || ROUTEC_MATRIX_DURABLE_SOURCE,
+                facade_read_interface:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.facade_read_interface ||
+                  ROUTEC_MATRIX_READ_AUTHORITY_INTERFACE,
+                host_owned_matrix_read_authority:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.host_owned_matrix_read_authority === true,
+                host_owned_matrix_json_timeline_read:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.host_owned_matrix_json_timeline_read === true,
+                preview_read_only:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.preview_read_only === true,
+                storage_adapter_call_graph_used:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.storage_adapter_call_graph_used === true,
+                storage_adapter_call_graph_role:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.storage_adapter_call_graph_role || null,
+                memory_authority_cache_used:
+                  matrixMessages.routec_messages_checkpoint_proof
+                    ?.memory_authority_cache_used === true,
+                memory_authority_cache_event_count:
+                  Number(
+                    matrixMessages.routec_messages_checkpoint_proof
+                      ?.memory_authority_cache_event_count
+                  ) || 0,
+                host_db_transcript_product_truth: false,
+                local_storage_adapter_product_truth: false,
+                actual_synapse_client_server_request: false,
+                mutation_performed: false,
+              },
+            }
+          : {}),
         raw_synapse_token_exposed: false,
         local_synapse_port_exposed: false,
         internal_matrix_storage_details_exposed: false,
@@ -3059,6 +3209,10 @@ function routeCAuthLossDiagnosticsEnabled(config = readConfig()) {
 
 function routeCChatLivenessDiagnosticsEnabled(config = readConfig()) {
   return config.debug_routec_chat_liveness_diagnostics_enabled === true;
+}
+
+function routeCInternalConnectivityStatusBarEnabled(config = readConfig()) {
+  return config.debug_routec_internal_connectivity_status_bar_enabled === true;
 }
 
 function boundedDiagnosticString(value, maxLength = 500) {
@@ -4904,6 +5058,12 @@ export function createRouteCMatrixFacade({
           schema_version: "routec.viewport_geometry_diagnostic.v1",
           product_behavior_mutated: false,
         },
+        routec_internal_connectivity_status_bar: {
+          enabled: routeCInternalConnectivityStatusBarEnabled(),
+          schema_version: "routec.internal_connectivity_status.v1",
+          event_driven: true,
+          product_behavior_mutated: false,
+        },
         matrix_storage: storageProof,
         routec_host_owned_matrix_storage: true,
         artifact_root: placeholders.artifact_root,
@@ -5095,6 +5255,12 @@ export function createRouteCMatrixFacade({
         routec_viewport_geometry_diagnostics: {
           enabled: areRouteCViewportGeometryDiagnosticsEnabled(),
           schema_version: "routec.viewport_geometry_diagnostic.v1",
+          product_behavior_mutated: false,
+        },
+        routec_internal_connectivity_status_bar: {
+          enabled: routeCInternalConnectivityStatusBarEnabled(),
+          schema_version: "routec.internal_connectivity_status.v1",
+          event_driven: true,
           product_behavior_mutated: false,
         },
         matrix_storage: storageProof,
@@ -5578,6 +5744,226 @@ export function createRouteCMatrixFacade({
       };
     },
 
+    async writeHostUserMediaMessageEvent({
+      session,
+      uploads,
+      caption,
+      clientRequestId,
+      sourceId = "oysterun-telegram",
+      sourceLabel = "telegram_runtime_bridge_inbound_media",
+      telegram = null,
+    }) {
+      if (!session?.id || !session?.agentId) {
+        throw new Error("Route C Telegram media write requires session");
+      }
+      if (!Array.isArray(uploads) || uploads.length < 1 || uploads.length > 10) {
+        throw new Error("Route C Telegram media write requires 1-10 uploads");
+      }
+      const visibleBody = normalizeRouteCSemanticString(caption);
+      if (!visibleBody) {
+        throw new Error("Route C Telegram media write requires caption or fallback");
+      }
+      const binding = requireRouteCMatrixRoomBinding(session.id);
+      ensureRouteCMatrixRoomStorage({ binding });
+      const semanticSenderActor =
+        getRouteCMatrixActorByKey(binding, "human") ||
+        routeCResolveSemanticSenderActor({
+          binding,
+          semanticType: "message.user",
+          providerId: session.provider || session.adapterId || null,
+          controlOrigin: null,
+          controlFamily: null,
+        });
+      const semanticSenderProof = routeCMatrixSenderProof(semanticSenderActor);
+      const normalizedUploads = uploads.map((upload, index) => {
+        if (!isObject(upload) || upload.index !== index || upload.attachment_index !== index) {
+          throw new Error("Route C Telegram media uploads must preserve ordered indexes");
+        }
+        const mapping = resolveRouteCMatrixMediaContentUri({
+          contentUri: upload.content_uri,
+          binding,
+        });
+        if (upload.saved_path && upload.saved_path !== mapping.entry.saved_path) {
+          throw new Error("Route C Telegram media saved_path mapping mismatch");
+        }
+        return {
+          index,
+          attachment_index: index,
+          filename: mapping.entry.filename,
+          content_uri: mapping.entry.content_uri,
+          saved_path: mapping.entry.saved_path,
+          saved_path_source: "host_owned_routec_matrix_media_store",
+          mimetype: mapping.entry.mimetype,
+          byte_size: mapping.entry.byte_size,
+          sha256: mapping.entry.sha256,
+          msgtype: "m.image",
+          info: {
+            mimetype: mapping.entry.mimetype,
+            size: mapping.entry.byte_size,
+            ...(Number.isSafeInteger(upload.width) ? { w: upload.width } : {}),
+            ...(Number.isSafeInteger(upload.height) ? { h: upload.height } : {}),
+          },
+          is_image: true,
+        };
+      });
+      const requestId = normalizeRouteCSemanticString(clientRequestId);
+      if (!requestId) throw new Error("Route C Telegram media write requires clientRequestId");
+      const semanticHash = hashMatrixContent({
+        session_id: session.id,
+        matrix_room_id: binding.matrix_room_id,
+        client_request_id: requestId,
+        body: visibleBody,
+        content_uris: normalizedUploads.map((upload) => upload.content_uri),
+      }).slice(0, 32);
+      const semanticId = `routec_host_user_media_${semanticHash}`;
+      const baseContent = buildOysterunSemanticMatrixContent({
+        semanticType: "message.user",
+        category: "message.user",
+        body: visibleBody,
+        semanticId,
+        lifecycle: "final",
+        correlation: {
+          host_session_id: binding.host_session_id,
+          matrix_room_id: binding.matrix_room_id,
+          client_request_id: requestId,
+          source_id: sourceId,
+          source_label: sourceLabel,
+          semantic_contract: "oysterun_telegram_matrix_media_user_message_v1",
+          target_session_id: session.id,
+          nickname: "Telegram",
+          durable: true,
+          replay_policy: "always",
+          ...semanticSenderProof,
+        },
+      });
+      baseContent[OYSTERUN_SEMANTIC_NAMESPACE].telegram_source = telegram;
+      baseContent[OYSTERUN_SEMANTIC_NAMESPACE].multi_media_attachments =
+        normalizedUploads;
+      baseContent[OYSTERUN_SEMANTIC_NAMESPACE].telegram_media_transaction = {
+        attachment_count: normalizedUploads.length,
+        authorization_before_download: true,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+      if (normalizedUploads.length === 1) {
+        const upload = normalizedUploads[0];
+        baseContent.msgtype = "m.image";
+        baseContent.body = visibleBody;
+        baseContent.filename = upload.filename;
+        baseContent.url = upload.content_uri;
+        baseContent.info = upload.info;
+        baseContent[ROUTEC_MEDIA_METADATA_NAMESPACE] = {
+          routec_phase17_3_media_send_commit: true,
+          routec_phase77_telegram_image_ingress: true,
+          one_explicit_send_commits_one_matrix_media_event: true,
+          split_text_event_created: false,
+          content_uri: upload.content_uri,
+          saved_path: upload.saved_path,
+          saved_path_source: upload.saved_path_source,
+          filename: upload.filename,
+          mimetype: upload.mimetype,
+          byte_size: upload.byte_size,
+          sha256: upload.sha256,
+          provider_prompt_user_message: visibleBody,
+        };
+      } else {
+        baseContent.msgtype = ROUTEC_MULTI_MEDIA_MSGTYPE;
+        baseContent.body = visibleBody;
+        baseContent[ROUTEC_MEDIA_METADATA_NAMESPACE] = {
+          contract: ROUTEC_MULTI_MEDIA_CONTRACT,
+          routec_phase160_multi_media_product_message: true,
+          routec_phase77_telegram_image_album: true,
+          one_explicit_send_commits_one_matrix_media_event: true,
+          split_text_event_created: false,
+          provider_prompt_user_message: visibleBody,
+          attachments: normalizedUploads,
+          attachment_count: normalizedUploads.length,
+          caption: {
+            body: visibleBody,
+            formatted_body: null,
+            link_annotations: [],
+          },
+        };
+      }
+      const content = attachRouteCChatAssetLinkAnnotations({
+        content: baseContent,
+        binding,
+        sessionManager,
+      });
+      const providerDescriptor = describeRouteCSendProviderDelivery({
+        content,
+        binding,
+      });
+      if (!providerDescriptor.ok || providerDescriptor.deliver !== true) {
+        throw new Error("Route C Telegram media provider descriptor is unavailable");
+      }
+      registerRouteCOutboxCorrelation({
+        hostSessionId: binding.host_session_id,
+        matrixUserId: semanticSenderActor.matrix_user_id,
+        matrixRoomId: binding.matrix_room_id,
+        txnId: requestId,
+        eventType: "m.room.message",
+        clientRequestId: requestId,
+        clientContent: content,
+      });
+      const path = `/_matrix/client/v3/rooms/${encodeURIComponent(
+        binding.matrix_room_id
+      )}/send/m.room.message/${encodeURIComponent(requestId)}`;
+      const { proxied, retryLedger, retryProof } =
+        await sendSemanticEventWithRetryBackoff({
+          path,
+          content,
+          txnId: requestId,
+          binding,
+          senderMatrixUserId: semanticSenderActor.matrix_user_id,
+          senderActorKey: semanticSenderActor.actor_key,
+        });
+      const eventId = proxied.body?.event_id || null;
+      recordRouteCSendResponse({
+        matrixRoomId: binding.matrix_room_id,
+        txnId: requestId,
+        responseBody: proxied.body,
+        forwardedContent: content,
+      });
+      if (eventId && typeof onCommittedMatrixEvent === "function") {
+        try {
+          await onCommittedMatrixEvent({
+            type: "m.room.message",
+            room_id: binding.matrix_room_id,
+            sender: semanticSenderActor.matrix_user_id,
+            content,
+            event_id: eventId,
+            origin_server_ts: Date.now(),
+            unsigned: { transaction_id: requestId },
+          });
+        } catch (error) {
+          console.warn(
+            `[routec] Telegram media Matrix commit observer failed: ${
+              error?.message || error
+            }`
+          );
+        }
+      }
+      return {
+        status: eventId
+          ? "host_user_matrix_media_event_committed"
+          : "host_user_matrix_media_event_not_committed",
+        semantic_matrix_event_committed: Boolean(eventId),
+        matrix_room_id: binding.matrix_room_id,
+        matrix_user_id: semanticSenderActor.matrix_user_id,
+        event_id: eventId,
+        txn_id: requestId,
+        semantic_id: semanticId,
+        provider_text: providerDescriptor.providerText || providerDescriptor.text,
+        attachment_count: normalizedUploads.length,
+        semantic_retry_proof: retryProof,
+        semantic_retry_ledger: retryLedger,
+        token_redacted: true,
+        allowed_users_redacted: true,
+        ...semanticSenderProof,
+      };
+    },
+
     async writeProviderSemanticEventFromRuntime({
       event,
       forcedSemanticType = null,
@@ -6046,6 +6432,31 @@ export function createRouteCMatrixFacade({
           real_codex_e2e_claimed: false,
           full_provider_parity_claimed: false,
         },
+      });
+      const providerAssistantImages =
+        semanticType === "message.assistant"
+          ? canonicalizeRouteCProviderAssistantImages({
+              event,
+              session: sessionManager.getSession(sessionId),
+              binding,
+              semanticId,
+            })
+          : [];
+      const providerAssistantCaptionPresent = [
+        event.semantic_body,
+        event.body,
+        event.display_text,
+        event.text,
+        typeof event.content === "string" ? event.content : null,
+      ].some(
+        (candidate) =>
+          typeof candidate === "string" && candidate.trim().length > 0
+      );
+      attachRouteCProviderAssistantImages({
+        content: baseContent,
+        attachments: providerAssistantImages,
+        body: semanticBody,
+        captionPresent: providerAssistantCaptionPresent,
       });
       const annotatedContent = attachRouteCProviderSemanticMarkdownLinkAnnotations({
         content: baseContent,

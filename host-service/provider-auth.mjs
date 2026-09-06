@@ -12,6 +12,7 @@ const PROVIDER_AUTH_JOB_COMPLETED_STATE = "completed";
 const PROVIDER_AUTH_JOB_FAILED_STATE = "failed";
 const PROVIDER_AUTH_JOB_CANCELED_STATE = "canceled";
 const PROVIDER_AUTH_OUTPUT_LIMIT = 24_000;
+const PROVIDER_AUTH_STATUS_TIMEOUT_MS = 5_000;
 const PROVIDER_AUTH_URL_REGEX = /https?:\/\/[^\s)]+/i;
 const ANSI_ESCAPE_REGEX = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 const CONTROL_CHAR_REGEX = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
@@ -202,7 +203,15 @@ export class ProviderAuthManager {
       try {
         const env = { ...process.env };
         delete env.CLAUDECODE;
-        const { stdout } = await this.execFileFn(configuredCommand, ["auth", "status"], { env });
+        const { stdout } = await this.execFileFn(
+          configuredCommand,
+          ["auth", "status"],
+          {
+            env,
+            timeout: PROVIDER_AUTH_STATUS_TIMEOUT_MS,
+            killSignal: "SIGTERM",
+          }
+        );
         const parsed = parseClaudeAuthStatusJson(stdout);
         if (!parsed) {
           throw new Error("Claude auth status returned malformed JSON");

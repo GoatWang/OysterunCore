@@ -8,5 +8,6 @@ class MainViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AppPlugin())
         bridge?.registerPluginInstance(OysterunAppAttestPlugin())
         bridge?.registerPluginInstance(OysterunDashboardAuthPlugin())
+        bridge?.registerPluginInstance(OysterunVoiceRecorderPlugin())
     }
 }

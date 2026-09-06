@@ -71,10 +71,24 @@ export function buildRuntimeOverridesFromBody(
   if (hasOwn(body, "model")) overrides.model = body.model;
   if (hasOwn(body, "reasoning_effort")) {
     const providerId = requestedProvider || body.provider || "claude";
-    overrides.reasoningEffort = normalizeProviderReasoningEffort(
+    const modelId = hasOwn(body, "model")
+      ? normalizeProviderModel(providerId, body.model)
+      : null;
+    const normalizedReasoningEffort = normalizeProviderReasoningEffort(
       providerId,
-      body.reasoning_effort
+      body.reasoning_effort,
+      modelId
     );
+    if (normalizeString(body.reasoning_effort) && !normalizedReasoningEffort) {
+      throw new Error(
+        `reasoning_effort "${normalizeString(
+          body.reasoning_effort
+        )}" is not supported for ${providerId}${
+          modelId ? ` model ${modelId}` : ""
+        }`
+      );
+    }
+    overrides.reasoningEffort = normalizedReasoningEffort;
   }
   if (hasOwn(body, "permission_mode")) {
     overrides.permissionMode = normalizeProviderPermissionPolicy(

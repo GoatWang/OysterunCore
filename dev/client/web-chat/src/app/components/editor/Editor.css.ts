@@ -19,7 +19,27 @@ export const EditorOptions = style([
   },
 ]);
 
-export const EditorTextareaScroll = style({});
+export const EditorCenter = style({
+  position: 'relative',
+  display: 'flex',
+  flexGrow: 1,
+  minWidth: 0,
+});
+
+export const EditorCenterOverlay = style({
+  position: 'absolute',
+  inset: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: `${config.space.S100} 0`,
+  boxSizing: 'border-box',
+});
+
+export const EditorTextareaScroll = style({
+  flexGrow: 1,
+  minWidth: 0,
+});
 
 export const EditorTextarea = style([
   DefaultReset,

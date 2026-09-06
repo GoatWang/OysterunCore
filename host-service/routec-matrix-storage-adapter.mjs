@@ -28,7 +28,6 @@ import { ROUTEC_TOOL_EVENT_DETAIL_SELECTED_DETAIL_LIMIT_BYTES } from "./tool-eve
 import {
   MATRIX_SQLITE_SCHEMA_VERSION,
   exportSQLiteStoreObject,
-  countRouteCMatrixSQLiteTimelineEvents,
   getLastRouteCMatrixSQLiteMigrationProof,
   getRouteCMatrixSQLiteStorageHealth,
   getRouteCMatrixSQLiteStoragePath,
@@ -36,7 +35,12 @@ import {
   openRouteCMatrixSQLiteStore,
   readRouteCMatrixSQLiteContiguousSemanticEvents,
   readRouteCMatrixSQLiteContextWindow,
+  readRouteCMatrixSQLiteCurrentStateSince,
+  readRouteCMatrixSQLiteBulkTimelineEvents,
+  readRouteCMatrixSQLiteEarliestTimelineSeq,
   readRouteCMatrixSQLiteEvent,
+  readRouteCMatrixSQLiteHostOwnerNeighborAnchor,
+  readRouteCMatrixSQLiteHostOwnerNeighborWindow,
   readRouteCMatrixSQLiteMessagesWindow,
   readRouteCMatrixSQLiteLatestPreviewRows,
   readRouteCMatrixSQLiteLatestTimelineSeq,
@@ -45,7 +49,7 @@ import {
   readRouteCMatrixSQLiteStateEvent,
   readRouteCMatrixSQLiteSyncTimeline,
   readRouteCMatrixSQLiteTimelineEvents,
-  readRouteCMatrixSQLiteTimelineStats,
+  routeCMatrixSQLiteTimelineExists,
   readRouteCMatrixSQLiteTxnEventId,
   replaceSQLiteStoreFromLegacyObject,
   runRouteCMatrixSQLiteTransaction,
@@ -108,8 +112,9 @@ const ROUTEC_BODY_KEYWORD_SEARCH_CATEGORY_COMPATIBILITY = new Map([
   ["control.cancel.outcome", "control.outcome"],
 ]);
 const ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_SCHEMA_VERSION =
-  "routec.p324_host_owner_neighbor_bounded_scan.v1";
+  "routec.p324_host_owner_neighbor_bounded_scan.v2";
 const ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS = 20_000;
+const ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_CONTROL_ROW_LIMIT = 20_001;
 
 function isRouteCChatLivenessDiagnosticsEnabled() {
   return readConfig().debug_routec_chat_liveness_diagnostics_enabled === true;
@@ -381,6 +386,7 @@ function matrixSyncLongPollProof({
 }
 
 function addRouteCMatrixSyncLongPollProof(body, proof) {
+  if (!isRouteCChatLivenessDiagnosticsEnabled()) return body;
   return {
     ...body,
     routec_sync_long_poll_proof: proof,
@@ -650,7 +656,10 @@ function recordRouteCMatrixSyncLongPollWakeCandidate({ binding, event }) {
   };
   const activeBatch = storeWriteBatchScope.getStore();
   if (activeBatch) {
-    activeBatch.syncWakeCandidates.push(candidate);
+    const collector = Array.isArray(activeBatch.activeTransactionWakeCandidates)
+      ? activeBatch.activeTransactionWakeCandidates
+      : activeBatch.syncWakeCandidates;
+    collector.push(candidate);
     return;
   }
   if (Array.isArray(routeCMatrixSyncWakeCandidateCollector)) {
@@ -1553,16 +1562,15 @@ export function checkRouteCMatrixStorageHealth() {
       ...getRouteCMatrixStorageProof(),
       storage_exists: health.sqlite_storage_exists,
       delta_exists: existsSync(deltaPath),
-      room_count: health.room_count,
-      event_count: health.timeline_event_count,
-      timeline_event_count: health.timeline_event_count,
-      state_event_count: health.state_event_count,
-      actor_count: health.actor_count,
-      txn_mapping_count: health.txn_mapping_count,
-      latest_stream_seq: health.latest_stream_seq,
-      search_row_count: health.search_row_count,
-      next_stream_seq: health.latest_stream_seq,
-      updated_at: null,
+      exact_counts_collected: false,
+      next_stream_seq: health.next_stream_seq,
+      unique_index_ready: health.unique_index_ready === true,
+      unique_index_name: health.unique_index_name || null,
+      unique_index_version: health.unique_index_version || null,
+      startup_validation_status:
+        health.startup_validation_status || "not_run",
+      startup_repair: health.startup_repair || null,
+      stream_seq_conflicts: health.stream_seq_conflicts || null,
       migration_status: migrationInProgress
         ? "migration_in_progress_or_locked"
         : health.migration_status,
@@ -1586,6 +1594,7 @@ export function checkRouteCMatrixStorageHealth() {
       ...getRouteCMatrixStorageProof(),
       storage_exists: existsSync(storagePath),
       delta_exists: existsSync(deltaPath),
+      exact_counts_collected: false,
       error: err?.message || String(err),
       recovery: getLastRouteCMatrixStorageRecoveryProof(),
     };
@@ -1765,7 +1774,9 @@ export async function runRouteCMatrixStorageWriteBatch(fn) {
       events: [],
     },
     syncWakeCandidates: [],
+    activeTransactionWakeCandidates: null,
     touchedBindings: [],
+    committedWriteCount: 0,
   };
   try {
     const result = await storeWriteBatchScope.run(batch, fn);
@@ -1776,9 +1787,7 @@ export async function runRouteCMatrixStorageWriteBatch(fn) {
         sqlite_transaction_used: true,
         sqlite_storage_path: getRouteCMatrixSQLiteStoragePath(storagePath),
         sqlite_schema_version: MATRIX_SQLITE_SCHEMA_VERSION,
-        migrated_counts: getRouteCMatrixSQLiteStorageHealth({
-          jsonStoragePath: storagePath,
-        }),
+        exact_counts_collected: false,
         delta_persistence_used: false,
         json_delta_write_used: false,
         full_store_snapshot_write_used: false,
@@ -1787,7 +1796,15 @@ export async function runRouteCMatrixStorageWriteBatch(fn) {
       };
     }
     for (const callback of batch.afterDurableFlushCallbacks) {
-      await callback();
+      try {
+        await callback();
+      } catch (callbackErr) {
+        console.warn(
+          `[routec] committed Matrix batch callback failed: ${
+            callbackErr?.message || callbackErr
+          }`
+        );
+      }
     }
     wakeRouteCMatrixSyncWaiters(batch.syncWakeCandidates);
     return {
@@ -1796,7 +1813,8 @@ export async function runRouteCMatrixStorageWriteBatch(fn) {
       nested_batch: false,
       storage_path: storagePath,
       mutation_count: batch.mutationCount,
-      durable_write_count: batch.dirty ? 1 : 0,
+      committed_prefix_count: batch.committedWriteCount,
+      durable_write_count: batch.committedWriteCount,
       next_stream_seq_before: batch.nextStreamSeqBefore,
       next_stream_seq_after: readRouteCMatrixSQLiteNextStreamSeq(db),
       per_event_full_store_write_eliminated: true,
@@ -1825,7 +1843,27 @@ export async function runRouteCMatrixStorageWriteBatch(fn) {
     };
   } catch (err) {
     clearStoreCache();
-    throw err;
+    for (const callback of batch.afterDurableFlushCallbacks) {
+      try {
+        await callback();
+      } catch (callbackErr) {
+        console.warn(
+          `[routec] committed Matrix batch prefix callback failed: ${
+            callbackErr?.message || callbackErr
+          }`
+        );
+      }
+    }
+    wakeRouteCMatrixSyncWaiters(batch.syncWakeCandidates);
+    const failure =
+      err instanceof Error ? err : new Error(err?.message || String(err));
+    failure.routec_matrix_storage_batch_failure = {
+      committed_prefix_count: batch.committedWriteCount,
+      failed_position: batch.committedWriteCount + 1,
+      error_code: String(err?.code || "matrix_storage_write_failed"),
+      exact_counts_collected: false,
+    };
+    throw failure;
   }
 }
 
@@ -2266,9 +2304,22 @@ function assertCheckpointWithinSQLite(db, seq, fieldName) {
 function runRouteCMatrixSQLiteWrite({ binding = null, operation }) {
   const activeBatch = storeWriteBatchScope.getStore();
   if (activeBatch) {
-    const result = operation(activeBatch.db);
+    const transactionWakeCandidates = [];
+    activeBatch.activeTransactionWakeCandidates = transactionWakeCandidates;
+    let result;
+    try {
+      result = runRouteCMatrixSQLiteTransaction(activeBatch.db, () =>
+        operation(activeBatch.db)
+      );
+    } finally {
+      activeBatch.activeTransactionWakeCandidates = null;
+    }
+    activeBatch.syncWakeCandidates.push(...transactionWakeCandidates);
     activeBatch.dirty = true;
     activeBatch.mutationCount += 1;
+    if (result?.duplicate_txn !== true) {
+      activeBatch.committedWriteCount += 1;
+    }
     if (binding) activeBatch.touchedBindings.push(binding);
     return result;
   }
@@ -2293,7 +2344,9 @@ function recordSQLiteBatchWakeCandidate({ binding, event }) {
 
 export function ensureRouteCMatrixRoomStorage({ binding }) {
   const db = openRouteCMatrixAdapterSQLiteStore();
-  const room = ensureRoomInSQLite(db, binding);
+  const room = runRouteCMatrixSQLiteTransaction(db, () =>
+    ensureRoomInSQLite(db, binding)
+  );
   return {
     ...getRouteCMatrixStorageProof(),
     room_id: room.room_id,
@@ -2331,14 +2384,17 @@ export function getRouteCMatrixRoomTimelineReplaySourceProof({
   if (!room) {
     throw new Error("Route C branch/copy source Matrix room storage not found");
   }
-  const stats = readRouteCMatrixSQLiteTimelineStats(db, {
+  const sourceLatestSeq = readRouteCMatrixSQLiteLatestTimelineSeq(db, {
     roomId: sourceBinding.matrix_room_id,
   });
   return {
     status: "routec_branch_copy_matrix_source_ready",
     source_host_session_id: sourceBinding.host_session_id,
     source_matrix_room_id: sourceBinding.matrix_room_id,
-    source_event_count: stats.count,
+    source_has_timeline: routeCMatrixSQLiteTimelineExists(db, {
+      roomId: sourceBinding.matrix_room_id,
+    }),
+    source_snapshot_latest_seq: sourceLatestSeq,
     committed_transcript_truth: "matrix_room_timeline",
     db_transcript_copy_product_truth: false,
     product_local_transcript_replay_shortcut_used: false,
@@ -2391,14 +2447,13 @@ export function readRouteCMatrixRoomTimelinePreview({
     throw new Error("Route C Matrix preview source room storage not found");
   }
   const normalizedLimit = normalizeTimelineLimit(limit, DEFAULT_MESSAGES_LIMIT);
-  const stats = readRouteCMatrixSQLiteTimelineStats(db, {
-    roomId: binding.matrix_room_id,
-  });
-  const preBudgetChunk = readRouteCMatrixSQLiteTimelineEvents(db, {
+  const candidates = readRouteCMatrixSQLiteTimelineEvents(db, {
     roomId: binding.matrix_room_id,
     order: "desc",
-    limit: normalizedLimit,
-  }).reverse();
+    limit: normalizedLimit + 1,
+  });
+  const countLimited = candidates.length > normalizedLimit;
+  const preBudgetChunk = candidates.slice(0, normalizedLimit).reverse();
   const preBudgetClientEvents = preBudgetChunk.map(eventForClientMatrixRead);
   const budgeted = selectNewestClientEventsWithinTransferBudget({
     rawEvents: preBudgetChunk,
@@ -2407,32 +2462,40 @@ export function readRouteCMatrixRoomTimelinePreview({
   const chunk = budgeted.rawEvents;
   const nextStreamSeq = readRouteCMatrixSQLiteNextStreamSeq(db);
   const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
+  const start = routeCCheckpointToken(
+    chunk.length > 0 ? eventStreamSeq(chunk[0]) : nextStreamSeq
+  );
+  const end = routeCCheckpointToken(nextStreamSeq);
   return {
     chunk: budgeted.clientEvents,
-    routec_messages_checkpoint_proof: {
-      checkpoint_token_format: "routec_s<N>",
-      start: routeCCheckpointToken(
-        chunk.length > 0 ? eventStreamSeq(chunk[0]) : nextStreamSeq
-      ),
-      end: routeCCheckpointToken(nextStreamSeq),
-      current_next_batch: routeCCheckpointToken(nextStreamSeq),
-      current_next_batch_seq: nextStreamSeq,
-      limit: normalizedLimit,
-      returned_event_count: chunk.length,
-      total_bound_room_event_count: stats.count,
-      matrix_room_id_hash: sha256(binding.matrix_room_id),
-      host_session_id: binding.host_session_id,
-      committed_transcript_truth: "matrix_room_timeline",
-      durable_matrix_source: "host_owned_routec_matrix_sqlite_timeline",
-      host_owned_matrix_sqlite_timeline_read: true,
-      storage_adapter_call_graph_used: true,
-      storage_adapter_call_graph_role: "host_owned_matrix_sqlite_timeline_read",
-      preview_read_only: true,
-      mutation_performed: false,
-      host_db_transcript_product_truth: false,
-    },
+    start,
+    end,
+    current_next_batch: end,
+    has_more: countLimited || budgeted.budgetLimited,
     ...(diagnosticsEnabled
       ? {
+          routec_messages_checkpoint_proof: {
+            checkpoint_token_format: "routec_s<N>",
+            start,
+            end,
+            current_next_batch: end,
+            current_next_batch_seq: nextStreamSeq,
+            limit: normalizedLimit,
+            returned_event_count: chunk.length,
+            count_limited: countLimited,
+            has_more: countLimited || budgeted.budgetLimited,
+            matrix_room_id_hash: sha256(binding.matrix_room_id),
+            host_session_id: binding.host_session_id,
+            committed_transcript_truth: "matrix_room_timeline",
+            durable_matrix_source: "host_owned_routec_matrix_sqlite_timeline",
+            host_owned_matrix_sqlite_timeline_read: true,
+            storage_adapter_call_graph_used: true,
+            storage_adapter_call_graph_role:
+              "host_owned_matrix_sqlite_timeline_read",
+            preview_read_only: true,
+            mutation_performed: false,
+            host_db_transcript_product_truth: false,
+          },
           routec_messages_transfer_budget_proof: {
             schema_version: P135_MATRIX_TRANSFER_BUDGET_SCHEMA_VERSION,
             budget_mode: budgeted.budgetLimited
@@ -2648,6 +2711,17 @@ function commitRoomEvent(args) {
         eventId,
       });
       if (duplicateByDeterministicId) {
+        const sameDurableEvent =
+          duplicateByDeterministicId.room_id === roomId &&
+          duplicateByDeterministicId.type === eventType &&
+          duplicateByDeterministicId.sender === senderActor.matrix_user_id &&
+          JSON.stringify(duplicateByDeterministicId.content || {}) ===
+            JSON.stringify(content || {});
+        if (!sameDurableEvent) {
+          throw new Error(
+            "Route C Matrix deterministic event_id conflicts with durable history"
+          );
+        }
         insertRouteCMatrixSQLiteTxnMapping(db, {
           roomId,
           eventType,
@@ -2700,10 +2774,16 @@ function commitRoomEvent(args) {
   });
 }
 
-function stateEventIdForCommit({ roomId, eventType, stateKey, content }) {
+function stateEventIdForCommit({
+  roomId,
+  eventType,
+  stateKey,
+  content,
+  streamSeq,
+}) {
   const contentHash = sha256(JSON.stringify(content || {}));
   return `$routec_state_${sha256(
-    `${roomId}:${eventType}:${stateKey}:${contentHash}`
+    `${roomId}:${eventType}:${stateKey}:${contentHash}:${streamSeq}`
   ).slice(0, 40)}`;
 }
 
@@ -2870,12 +2950,6 @@ function writePinnedEventsState({ binding, roomId, content }) {
       binding,
       content
     );
-    const eventId = stateEventIdForCommit({
-      roomId,
-      eventType: MATRIX_ROOM_PINNED_EVENTS_STATE_TYPE,
-      stateKey: "",
-      content: normalizedContent,
-    });
     const previousStateEvent = readRouteCMatrixSQLiteStateEvent(db, {
       roomId,
       type: MATRIX_ROOM_PINNED_EVENTS_STATE_TYPE,
@@ -2905,6 +2979,14 @@ function writePinnedEventsState({ binding, roomId, content }) {
         "Route C Matrix pinned events sender is not a bound room actor."
       );
     }
+    const nextSeq = readRouteCMatrixSQLiteNextStreamSeq(db);
+    const eventId = stateEventIdForCommit({
+      roomId,
+      eventType: MATRIX_ROOM_PINNED_EVENTS_STATE_TYPE,
+      stateKey: "",
+      content: normalizedContent,
+      streamSeq: nextSeq,
+    });
     const event = {
       type: MATRIX_ROOM_PINNED_EVENTS_STATE_TYPE,
       room_id: roomId,
@@ -2926,7 +3008,7 @@ function writePinnedEventsState({ binding, roomId, content }) {
         direct_matrix_bypass_write: false,
         unsafe_event_type_pinning: false,
       },
-      routec_state_seq: readRouteCMatrixSQLiteNextStreamSeq(db),
+      routec_state_seq: nextSeq,
     };
     writeRouteCMatrixSQLiteEvent(db, {
       event,
@@ -3106,8 +3188,10 @@ export function copyRouteCMatrixRoomTimeline({
   if (!sourceRoom) {
     throw new Error("Route C branch/copy source Matrix room storage not found");
   }
-  ensureRoomInSQLite(db, targetBinding);
-  const sourceStatsBefore = readRouteCMatrixSQLiteTimelineStats(db, {
+  runRouteCMatrixSQLiteTransaction(db, () =>
+    ensureRoomInSQLite(db, targetBinding)
+  );
+  const snapshotLatestSeq = readRouteCMatrixSQLiteLatestTimelineSeq(db, {
     roomId: sourceBinding.matrix_room_id,
   });
   const copiedEvents = [];
@@ -3115,9 +3199,10 @@ export function copyRouteCMatrixRoomTimeline({
   let afterSeq = 0;
   const pageSize = 200;
   while (true) {
-    const sourceEvents = readRouteCMatrixSQLiteTimelineEvents(db, {
+    const sourceEvents = readRouteCMatrixSQLiteBulkTimelineEvents(db, {
       roomId: sourceBinding.matrix_room_id,
       afterSeq,
+      atOrBeforeSeq: snapshotLatestSeq,
       order: "asc",
       limit: pageSize,
     });
@@ -3180,11 +3265,8 @@ export function copyRouteCMatrixRoomTimeline({
       afterSeq = eventStreamSeq(sourceEvent);
     }
   }
-  const sourceStatsAfter = readRouteCMatrixSQLiteTimelineStats(db, {
+  const sourceLatestSeqAfter = readRouteCMatrixSQLiteLatestTimelineSeq(db, {
     roomId: sourceBinding.matrix_room_id,
-  });
-  const targetStats = readRouteCMatrixSQLiteTimelineStats(db, {
-    roomId: targetBinding.matrix_room_id,
   });
   return {
     status: "routec_branch_copy_matrix_timeline_replayed",
@@ -3192,12 +3274,12 @@ export function copyRouteCMatrixRoomTimeline({
     child_session_id: childSessionId,
     source_matrix_room_id: sourceBinding.matrix_room_id,
     target_matrix_room_id: targetBinding.matrix_room_id,
-    source_event_count: sourceStatsBefore.count,
+    source_event_count: sourceIndex,
     copied_event_count: copiedEvents.length,
-    child_room_event_count: targetStats.count,
-    source_room_unchanged:
-      sourceStatsBefore.count === sourceStatsAfter.count &&
-      sourceStatsBefore.latest_stream_seq === sourceStatsAfter.latest_stream_seq,
+    source_snapshot_latest_seq: snapshotLatestSeq,
+    copy_snapshot_complete:
+      snapshotLatestSeq === 0 || afterSeq === snapshotLatestSeq,
+    source_room_unchanged: sourceLatestSeqAfter === snapshotLatestSeq,
     copied_events: copiedEvents,
     committed_transcript_truth: "matrix_room_timeline",
     db_transcript_copy_product_truth: false,
@@ -3600,6 +3682,7 @@ function buildSearchResult(match) {
   const seq = eventStreamSeq(match.event);
   return {
     rank: 1,
+    category: match.category,
     result: eventForClient(match.event),
     context: {
       start: routeCCheckpointToken(seq),
@@ -3623,9 +3706,6 @@ function searchRoomEvents({ binding, body, requestedNextBatchToken }) {
     ? new Set(request.senderFilter)
     : null;
   const boundRoomIncluded = !roomFilterSet || roomFilterSet.has(binding.matrix_room_id);
-  const stats = readRouteCMatrixSQLiteTimelineStats(db, {
-    roomId: binding.matrix_room_id,
-  });
   const sqliteSearch = boundRoomIncluded
     ? searchRouteCMatrixSQLiteEvents(db, {
         roomId: binding.matrix_room_id,
@@ -3634,7 +3714,7 @@ function searchRoomEvents({ binding, body, requestedNextBatchToken }) {
         senderFilter: request.senderFilter,
         limit: request.limit + 1,
       })
-    : { events: [], count: 0 };
+    : { events: [] };
   const matches = sqliteSearch.events
     .map((event) =>
       searchEventMatches({
@@ -3647,8 +3727,9 @@ function searchRoomEvents({ binding, body, requestedNextBatchToken }) {
     )
     .filter(Boolean);
   const selected = matches.slice(0, request.limit);
+  const countLimited = sqliteSearch.events.length > request.limit;
   const nextBatch =
-    selected.length > 0 && sqliteSearch.events.length > selected.length
+    selected.length > 0 && countLimited
       ? routeCCheckpointToken(eventStreamSeq(selected[selected.length - 1].event))
       : null;
   const matchedCategories = [
@@ -3661,8 +3742,8 @@ function searchRoomEvents({ binding, body, requestedNextBatchToken }) {
     order_by: request.orderBy,
     limit: request.limit,
     returned_event_count: selected.length,
-    total_match_count: sqliteSearch.count,
-    total_bound_room_event_count: stats.count,
+    count_limited: countLimited,
+    has_more: Boolean(nextBatch),
     bound_matrix_room_id: binding.matrix_room_id,
     requested_room_filter: request.roomFilter,
     requested_room_filter_includes_bound_room: request.roomFilter
@@ -3682,25 +3763,64 @@ function searchRoomEvents({ binding, body, requestedNextBatchToken }) {
     product_local_transcript_replay_shortcut_used: false,
     foundation_pass_claimed: false,
   };
+  const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
   return {
     search_categories: {
       room_events: {
-        count: sqliteSearch.count,
         highlights: [request.searchTerm],
         results: selected.map(buildSearchResult),
         state: {},
         groups: {},
         next_batch: nextBatch,
-        routec_body_keyword_search_proof: proof,
+        ...(diagnosticsEnabled
+          ? { routec_body_keyword_search_proof: proof }
+          : {}),
       },
     },
-    routec_body_keyword_search_proof: proof,
+    ...(diagnosticsEnabled
+      ? { routec_body_keyword_search_proof: proof }
+      : {}),
     routec_host_owned_matrix_storage: true,
     synapse_proxy_attempted: false,
     browser_direct_synapse_dependency: false,
     raw_synapse_token_exposed: false,
     foundation_pass_claimed: false,
   };
+}
+
+export function searchRouteCMatrixRoomEvents({
+  binding,
+  searchTerm,
+  limit = DEFAULT_SEARCH_LIMIT,
+  nextBatchToken = null,
+  senderFilter = null,
+}) {
+  requireBinding(binding);
+  return searchRoomEvents({
+    binding,
+    requestedNextBatchToken: nextBatchToken,
+    body: {
+      search_categories: {
+        room_events: {
+          search_term: searchTerm,
+          order_by: "recent",
+          event_context: {
+            before_limit: 0,
+            after_limit: 0,
+            include_profile: false,
+          },
+          filter: {
+            limit,
+            rooms: [binding.matrix_room_id],
+            ...(Array.isArray(senderFilter) && senderFilter.length > 0
+              ? { senders: senderFilter }
+              : {}),
+          },
+          include_state: false,
+        },
+      },
+    },
+  });
 }
 
 function boundRoomEvents(store, binding) {
@@ -3734,8 +3854,8 @@ function boundRoomEventsInStreamOrder(store, binding) {
 function isRouteCHostOwnerTimelineMessageEvent(event) {
   return (
     event?.type === MATRIX_ROOM_MESSAGE_EVENT_TYPE &&
-    event?.unsigned?.routec_matrix_actor_key === "human" &&
-    event?.unsigned?.routec_matrix_actor_kind === "human"
+    event?.routec_matrix_actor_key === "human" &&
+    event?.routec_matrix_actor_kind === "human"
   );
 }
 
@@ -3743,7 +3863,7 @@ function routeCHostOwnerNeighborEvent(event) {
   if (!event) return null;
   return {
     event_id: event.event_id,
-    routec_stream_seq: eventStreamSeq(event),
+    routec_stream_seq: event.stream_seq,
     origin_server_ts: Number.isFinite(event.origin_server_ts)
       ? event.origin_server_ts
       : null,
@@ -3752,18 +3872,14 @@ function routeCHostOwnerNeighborEvent(event) {
 
 function scanRouteCHostOwnerNeighborDirection({
   events,
-  startIndex,
-  step,
   maxScanEvents = ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS,
 }) {
+  if (events.length > maxScanEvents + 1) {
+    throw new Error("Route C Matrix Host Owner neighbor reader exceeded control-row limit");
+  }
   let scannedEventCount = 0;
-  let index = startIndex;
-  while (
-    index >= 0 &&
-    index < events.length &&
-    scannedEventCount < maxScanEvents
-  ) {
-    const event = events[index];
+  const searchableEvents = events.slice(0, maxScanEvents);
+  for (const event of searchableEvents) {
     scannedEventCount += 1;
     if (isRouteCHostOwnerTimelineMessageEvent(event)) {
       return {
@@ -3772,20 +3888,15 @@ function scanRouteCHostOwnerNeighborDirection({
         windowExhausted: false,
       };
     }
-    index += step;
   }
-  const roomBoundaryReached =
-    index < 0 ||
-    (index >= events.length && events.length < maxScanEvents);
   return {
     event: null,
     scannedEventCount,
-    windowExhausted: !roomBoundaryReached && scannedEventCount >= maxScanEvents,
+    windowExhausted: events.length > maxScanEvents,
   };
 }
 
 function routeCHostOwnerNeighborProof({
-  totalEventCount,
   previousScannedEventCount,
   nextScannedEventCount,
   previousWindowExhausted,
@@ -3795,6 +3906,7 @@ function routeCHostOwnerNeighborProof({
     schema_version: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_SCHEMA_VERSION,
     lookup_source: "routec_host_owned_matrix_storage_room_event_index",
     lookup_strategy: "bounded_short_circuit_scan",
+    control_row_strategy: "per_direction_limit_plus_one",
     order_by: "routec_stream_seq",
     actor_key: "human",
     actor_kind: "human",
@@ -3803,9 +3915,11 @@ function routeCHostOwnerNeighborProof({
     body_scan_used_for_ownership: false,
     raw_event_payload_returned: false,
     message_body_returned: false,
-    total_event_count: totalEventCount,
+    total_event_count_collected: false,
     max_scan_events_per_direction:
       ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS,
+    control_row_limit_per_direction:
+      ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_CONTROL_ROW_LIMIT,
     previous_scanned_event_count: previousScannedEventCount,
     next_scanned_event_count: nextScannedEventCount,
     previous_window_exhausted: previousWindowExhausted,
@@ -3870,16 +3984,12 @@ export function readRouteCHostOwnerMessageNeighbors({
       message_body_returned: false,
     };
   }
-  const stats = readRouteCMatrixSQLiteTimelineStats(db, {
-    roomId: binding.matrix_room_id,
-  });
-
   let anchorEvent = null;
   let anchorSeq = null;
   let previousEvents = [];
   let nextEvents = [];
   if (normalizedAnchorEventId) {
-    anchorEvent = readRouteCMatrixSQLiteEvent(db, {
+    anchorEvent = readRouteCMatrixSQLiteHostOwnerNeighborAnchor(db, {
       roomId: binding.matrix_room_id,
       eventId: normalizedAnchorEventId,
     });
@@ -3892,38 +4002,38 @@ export function readRouteCHostOwnerMessageNeighbors({
         message_body_returned: false,
       };
     }
-    anchorSeq = eventStreamSeq(anchorEvent);
-    previousEvents = readRouteCMatrixSQLiteTimelineEvents(db, {
+    anchorSeq = anchorEvent.stream_seq;
+    previousEvents = readRouteCMatrixSQLiteHostOwnerNeighborWindow(db, {
       roomId: binding.matrix_room_id,
-      beforeSeq: anchorSeq,
-      order: "desc",
-      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS,
+      anchorSeq,
+      direction: "previous",
+      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_CONTROL_ROW_LIMIT,
     });
-    nextEvents = readRouteCMatrixSQLiteTimelineEvents(db, {
+    nextEvents = readRouteCMatrixSQLiteHostOwnerNeighborWindow(db, {
       roomId: binding.matrix_room_id,
-      afterSeq: anchorSeq,
-      order: "asc",
-      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS,
+      anchorSeq,
+      direction: "next",
+      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_CONTROL_ROW_LIMIT,
     });
   } else {
-    anchorSeq = stats.latest_stream_seq > 0 ? stats.latest_stream_seq + 1 : 1;
-    previousEvents = readRouteCMatrixSQLiteTimelineEvents(db, {
+    const latestStreamSeq = readRouteCMatrixSQLiteLatestTimelineSeq(db, {
       roomId: binding.matrix_room_id,
-      order: "desc",
-      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_MAX_EVENTS,
+    });
+    anchorSeq = latestStreamSeq > 0 ? latestStreamSeq + 1 : 1;
+    previousEvents = readRouteCMatrixSQLiteHostOwnerNeighborWindow(db, {
+      roomId: binding.matrix_room_id,
+      anchorSeq,
+      direction: "previous",
+      limit: ROUTEC_HOST_OWNER_MESSAGE_NEIGHBOR_NAV_CONTROL_ROW_LIMIT,
     });
     nextEvents = [];
   }
 
   const previousScan = scanRouteCHostOwnerNeighborDirection({
     events: previousEvents,
-    startIndex: 0,
-    step: 1,
   });
   const nextScan = scanRouteCHostOwnerNeighborDirection({
     events: nextEvents,
-    startIndex: 0,
-    step: 1,
   });
   const previous = previousScan.event;
   const next = nextScan.event;
@@ -3970,12 +4080,13 @@ export function readRouteCHostOwnerMessageNeighbors({
       next_boundary_proven: next === null && !nextScan.windowExhausted,
     },
     proof: routeCHostOwnerNeighborProof({
-      totalEventCount: stats.count,
       previousScannedEventCount: previousScan.scannedEventCount,
       nextScannedEventCount: nextScan.scannedEventCount,
       previousWindowExhausted: previousScan.windowExhausted,
       nextWindowExhausted: nextScan.windowExhausted,
     }),
+    raw_event_payload_returned: false,
+    message_body_returned: false,
   };
 }
 
@@ -4014,82 +4125,9 @@ function selectMessagesChunk({ events, startSeq, toSeq, direction, limit }) {
   return { chunk, endSeq };
 }
 
-function selectMessagesChunkWithTransferBudget({
-  events,
-  startSeq,
-  toSeq,
-  direction,
-  limit,
-  budgetBytes = P135_MATRIX_CLIENT_TRANSFER_BUDGET_BYTES,
-}) {
-  const candidates =
-    direction === "b"
-      ? events
-          .filter((event) => {
-            const seq = eventStreamSeq(event);
-            return seq < startSeq && (toSeq === null || seq >= toSeq);
-          })
-          .reverse()
-      : events.filter((event) => {
-          const seq = eventStreamSeq(event);
-          return seq >= startSeq && (toSeq === null || seq < toSeq);
-        });
-  const countWindow = candidates.slice(0, limit);
-  const clientEvents = countWindow.map(eventForClientMatrixRead);
-  const selectedRaw = [];
-  const selectedClient = [];
-  const selectedByteCounts = [];
-  let projectedClientTransferBytes = 0;
-  let budgetLimited = false;
-  for (let index = 0; index < clientEvents.length; index += 1) {
-    const clientEvent = clientEvents[index];
-    const byteCount = safeJsonByteLength(clientEvent) ?? 0;
-    const wouldExceed =
-      selectedClient.length > 0 &&
-      projectedClientTransferBytes + byteCount > budgetBytes;
-    if (wouldExceed) {
-      budgetLimited = true;
-      break;
-    }
-    selectedRaw.push(countWindow[index]);
-    selectedClient.push(clientEvent);
-    selectedByteCounts.push(byteCount);
-    projectedClientTransferBytes += byteCount;
-  }
-  const budgeted = {
-    rawEvents: selectedRaw,
-    clientEvents: selectedClient,
-    budgetBytes,
-    budgetLimited,
-    singleEventExceedsBudget:
-      selectedByteCounts.length === 1 && selectedByteCounts[0] > budgetBytes,
-    projectedClientTransferBytes,
-    largestProjectedClientEventBytes:
-      selectedByteCounts.length > 0 ? Math.max(...selectedByteCounts) : 0,
-    omittedForTransferBudgetEventCount: countWindow.length - selectedRaw.length,
-    preBudgetReturnedEventCount: countWindow.length,
-  };
-  const lastSelected = budgeted.rawEvents[budgeted.rawEvents.length - 1];
-  const endSeq =
-    budgeted.rawEvents.length > 0
-      ? direction === "b"
-        ? eventStreamSeq(lastSelected)
-        : eventStreamSeq(lastSelected) + 1
-      : emptyMessagesEndSeq({ direction, startSeq, toSeq });
-  return {
-    chunk: budgeted.rawEvents,
-    clientChunk: budgeted.clientEvents,
-    endSeq,
-    candidateEventCount: candidates.length,
-    countWindowEventCount: countWindow.length,
-    countLimited: candidates.length > countWindow.length,
-    transferBudget: budgeted,
-  };
-}
-
 function applyMessagesTransferBudgetToWindow({
   chunk,
-  candidateEventCount,
+  countLimited,
   startSeq,
   toSeq,
   direction,
@@ -4127,9 +4165,7 @@ function applyMessagesTransferBudgetToWindow({
     chunk: selectedRaw,
     clientChunk: selectedClient,
     endSeq,
-    candidateEventCount,
-    countWindowEventCount: chunk.length,
-    countLimited: candidateEventCount > chunk.length,
+    countLimited,
     transferBudget: {
       rawEvents: selectedRaw,
       clientEvents: selectedClient,
@@ -4195,7 +4231,6 @@ function applyTransferBudgetToSyncTimeline({
   const newestReturnedSeq = eventSeqOrNull(
     budgeted.rawEvents[budgeted.rawEvents.length - 1]
   );
-  const byteBudgetOmittedStartSeq = eventSeqOrNull(timeline.events[0]);
   return {
     timeline: {
       ...timeline,
@@ -4203,11 +4238,7 @@ function applyTransferBudgetToSyncTimeline({
       limited: true,
       prevBatchSeq: oldestReturnedSeq ?? timeline.prevBatchSeq,
       budgetMode: `${timeline.budgetMode}_post_projection_byte_budget`,
-      omittedEventCount:
-        timeline.omittedEventCount +
-        budgeted.omittedForTransferBudgetEventCount,
-      omittedStartSeq: timeline.omittedStartSeq ?? byteBudgetOmittedStartSeq,
-      omittedEndSeq: oldestReturnedSeq ?? timeline.omittedEndSeq,
+      budgetLimited: true,
       oldestReturnedSeq,
       newestReturnedSeq,
     },
@@ -4224,7 +4255,6 @@ function clientTransferBudgetProof({
   clientEvents,
   sinceSeq,
   timelineLimit,
-  totalBoundRoomEventCount,
   nextBatchSeq,
   transferBudget,
 }) {
@@ -4264,12 +4294,10 @@ function clientTransferBudgetProof({
     requested_since_seq: sinceSeq,
     timeline_limit_effective: timelineLimit,
     timeline_limited: timeline.limited,
-    total_bound_room_event_count: totalBoundRoomEventCount,
-    total_incremental_event_count: timeline.totalIncrementalEventCount,
+    count_limited: timeline.countLimited,
+    budget_limited: timeline.budgetLimited === true,
+    has_more: timeline.limited,
     returned_event_count: clientEvents.length,
-    omitted_event_count: timeline.omittedEventCount,
-    omitted_start_seq: timeline.omittedStartSeq,
-    omitted_end_seq: timeline.omittedEndSeq,
     oldest_returned_seq: timeline.oldestReturnedSeq,
     newest_returned_seq: timeline.newestReturnedSeq,
     prev_batch_seq: clientEvents.length > 0 ? timeline.prevBatchSeq : null,
@@ -4296,102 +4324,28 @@ function clientTransferBudgetProof({
   };
 }
 
-function buildTimelineForSync({ events, sinceSeq, limit }) {
-  if (sinceSeq !== null) {
-    const incrementalEvents = events.filter(
-      (event) => eventStreamSeq(event) >= sinceSeq
-    );
-    if (incrementalEvents.length > limit) {
-      const tail = incrementalEvents.slice(-limit);
-      const oldestReturnedSeq = eventSeqOrNull(tail[0]) ?? sinceSeq;
-      const newestReturnedSeq = eventSeqOrNull(tail[tail.length - 1]);
-      return {
-        events: tail,
-        limited: true,
-        prevBatchSeq: oldestReturnedSeq,
-        syncMode: "bounded_stale_incremental_catchup",
-        budgetMode: "stale_incremental_timeline_limit",
-        totalIncrementalEventCount: incrementalEvents.length,
-        omittedEventCount: incrementalEvents.length - tail.length,
-        omittedStartSeq: sinceSeq,
-        omittedEndSeq: oldestReturnedSeq,
-        oldestReturnedSeq,
-        newestReturnedSeq,
-      };
-    }
-    const oldestReturnedSeq = eventSeqOrNull(incrementalEvents[0]);
-    const newestReturnedSeq = eventSeqOrNull(
-      incrementalEvents[incrementalEvents.length - 1]
-    );
-    return {
-      events: incrementalEvents,
-      limited: false,
-      prevBatchSeq: sinceSeq,
-      syncMode: "incremental_since_checkpoint",
-      budgetMode: "incremental_within_timeline_limit",
-      totalIncrementalEventCount: incrementalEvents.length,
-      omittedEventCount: 0,
-      omittedStartSeq: null,
-      omittedEndSeq: null,
-      oldestReturnedSeq,
-      newestReturnedSeq,
-    };
-  }
-
-  const tail = events.slice(-limit);
-  const oldestReturnedSeq = eventSeqOrNull(tail[0]);
-  const newestReturnedSeq = eventSeqOrNull(tail[tail.length - 1]);
-  return {
-    events: tail,
-    limited: events.length > tail.length,
-    prevBatchSeq: oldestReturnedSeq ?? 1,
-    syncMode: "bounded_initial_tail",
-    budgetMode:
-      events.length > tail.length
-        ? "initial_timeline_limit"
-        : "initial_within_timeline_limit",
-    totalIncrementalEventCount: null,
-    omittedEventCount: Math.max(0, events.length - tail.length),
-    omittedStartSeq: events.length > tail.length ? 1 : null,
-    omittedEndSeq:
-      events.length > tail.length && oldestReturnedSeq !== null
-        ? oldestReturnedSeq
-        : null,
-    oldestReturnedSeq,
-    newestReturnedSeq,
-  };
-}
-
 function buildTimelineForSyncFromSQLite({
   events,
   sinceSeq,
-  limit,
-  totalBoundRoomEventCount,
-  totalIncrementalEventCount,
+  limited,
 }) {
   if (sinceSeq !== null) {
     const oldestReturnedSeq = eventSeqOrNull(events[0]);
     const newestReturnedSeq = eventSeqOrNull(events[events.length - 1]);
     return {
       events,
-      limited: totalIncrementalEventCount > events.length,
+      limited,
+      countLimited: limited,
+      budgetLimited: false,
       prevBatchSeq: oldestReturnedSeq ?? sinceSeq,
       syncMode:
-        totalIncrementalEventCount > events.length
+        limited
           ? "bounded_stale_incremental_catchup"
           : "incremental_since_checkpoint",
       budgetMode:
-        totalIncrementalEventCount > events.length
+        limited
           ? "stale_incremental_timeline_limit"
           : "incremental_within_timeline_limit",
-      totalIncrementalEventCount,
-      omittedEventCount: Math.max(0, totalIncrementalEventCount - events.length),
-      omittedStartSeq:
-        totalIncrementalEventCount > events.length ? sinceSeq : null,
-      omittedEndSeq:
-        totalIncrementalEventCount > events.length && oldestReturnedSeq !== null
-          ? oldestReturnedSeq
-          : null,
       oldestReturnedSeq,
       newestReturnedSeq,
     };
@@ -4401,20 +4355,15 @@ function buildTimelineForSyncFromSQLite({
   const newestReturnedSeq = eventSeqOrNull(events[events.length - 1]);
   return {
     events,
-    limited: totalBoundRoomEventCount > events.length,
+    limited,
+    countLimited: limited,
+    budgetLimited: false,
     prevBatchSeq: oldestReturnedSeq ?? 1,
     syncMode: "bounded_initial_tail",
     budgetMode:
-      totalBoundRoomEventCount > events.length
+      limited
         ? "initial_timeline_limit"
         : "initial_within_timeline_limit",
-    totalIncrementalEventCount: null,
-    omittedEventCount: Math.max(0, totalBoundRoomEventCount - events.length),
-    omittedStartSeq: totalBoundRoomEventCount > events.length ? 1 : null,
-    omittedEndSeq:
-      totalBoundRoomEventCount > events.length && oldestReturnedSeq !== null
-        ? oldestReturnedSeq
-        : null,
     oldestReturnedSeq,
     newestReturnedSeq,
   };
@@ -4437,9 +4386,7 @@ function buildSyncBody({
   const initialTimeline = buildTimelineForSyncFromSQLite({
     events: sqliteTimeline.events,
     sinceSeq,
-    limit: timelineLimit,
-    totalBoundRoomEventCount: sqliteTimeline.totalBoundRoomEventCount,
-    totalIncrementalEventCount: sqliteTimeline.totalIncrementalEventCount,
+    limited: sqliteTimeline.limited,
   });
   const initialClientTimelineEvents = initialTimeline.events.map(eventForClient);
   const {
@@ -4451,7 +4398,12 @@ function buildSyncBody({
     clientEvents: initialClientTimelineEvents,
   });
   const memberships = roomMembershipEvents(binding, room);
-  const stateEvents = roomStateEvents(binding, room);
+  const stateEvents = sinceSeq === null
+    ? roomStateEvents(binding, room)
+    : readRouteCMatrixSQLiteCurrentStateSince(db, {
+        roomId: binding.matrix_room_id,
+        sinceSeq,
+      }).map(eventForClient);
   const nextStreamSeq = readRouteCMatrixSQLiteNextStreamSeq(db);
   const nextBatch = routeCCheckpointToken(nextStreamSeq);
   const prevBatch = clientTimelineEvents.length > 0
@@ -4466,10 +4418,10 @@ function buildSyncBody({
     clientEvents: clientTimelineEvents,
     sinceSeq,
     timelineLimit,
-    totalBoundRoomEventCount: sqliteTimeline.totalBoundRoomEventCount,
     nextBatchSeq: nextStreamSeq,
     transferBudget,
   });
+  const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
   return {
     next_batch: nextBatch,
     rooms: {
@@ -4518,37 +4470,42 @@ function buildSyncBody({
     },
     device_one_time_keys_count: {},
     routec_host_owned_matrix_storage: true,
-    routec_sync_checkpoint_proof: {
-      checkpoint_token_format: "routec_s<N>",
-      requested_since: requestedSinceToken,
-      since_seq: sinceSeq,
-      next_batch: nextBatch,
-      next_batch_seq: nextStreamSeq,
-      prev_batch: prevBatch,
-      prev_batch_seq: prevBatch ? timeline.prevBatchSeq : null,
-      timeline_persistence_anchor_required: clientTimelineEvents.length > 0,
-      timeline_persistence_anchor_contract:
-        "non_empty_timeline_requires_prev_batch_independent_of_limited",
-      sync_mode: timeline.syncMode,
-      timeline_limit: timelineLimit,
-      returned_event_count: timeline.events.length,
-      total_bound_room_event_count: sqliteTimeline.totalBoundRoomEventCount,
-      sync_budget_mode: timeline.budgetMode,
-      total_incremental_event_count: timeline.totalIncrementalEventCount,
-      omitted_event_count: timeline.omittedEventCount,
-      oldest_returned_seq: timeline.oldestReturnedSeq,
-      newest_returned_seq: timeline.newestReturnedSeq,
-      messages_gap_fill_supported: timeline.limited === true,
-      bound_matrix_room_id: binding.matrix_room_id,
-      routec_matrix_actor_registry_version:
-        getRouteCMatrixActorRegistry(binding).registry_version,
-      routec_matrix_actor_count: memberships.length,
-      deterministic_event_ids_preserved: true,
-      host_session_room_binding_preserved: true,
-      product_local_transcript_replay_shortcut_used: false,
-      foundation_pass_claimed: false,
-    },
-    routec_sync_budget_proof: syncBudgetProof,
+    ...(diagnosticsEnabled
+      ? {
+          routec_sync_checkpoint_proof: {
+            checkpoint_token_format: "routec_s<N>",
+            requested_since: requestedSinceToken,
+            since_seq: sinceSeq,
+            next_batch: nextBatch,
+            next_batch_seq: nextStreamSeq,
+            prev_batch: prevBatch,
+            prev_batch_seq: prevBatch ? timeline.prevBatchSeq : null,
+            timeline_persistence_anchor_required:
+              clientTimelineEvents.length > 0,
+            timeline_persistence_anchor_contract:
+              "non_empty_timeline_requires_prev_batch_independent_of_limited",
+            sync_mode: timeline.syncMode,
+            timeline_limit: timelineLimit,
+            returned_event_count: timeline.events.length,
+            count_limited: timeline.countLimited,
+            budget_limited: timeline.budgetLimited,
+            has_more: timeline.limited,
+            sync_budget_mode: timeline.budgetMode,
+            oldest_returned_seq: timeline.oldestReturnedSeq,
+            newest_returned_seq: timeline.newestReturnedSeq,
+            messages_gap_fill_supported: timeline.limited === true,
+            bound_matrix_room_id: binding.matrix_room_id,
+            routec_matrix_actor_registry_version:
+              getRouteCMatrixActorRegistry(binding).registry_version,
+            routec_matrix_actor_count: memberships.length,
+            deterministic_event_ids_preserved: true,
+            host_session_room_binding_preserved: true,
+            product_local_transcript_replay_shortcut_used: false,
+            foundation_pass_claimed: false,
+          },
+          routec_sync_budget_proof: syncBudgetProof,
+        }
+      : {}),
     synapse_proxy_attempted: false,
     browser_direct_synapse_dependency: false,
     raw_synapse_token_exposed: false,
@@ -4566,6 +4523,10 @@ function readEvent({ binding, eventId }) {
     return null;
   }
   return eventForClient(event);
+}
+
+export function readRouteCMatrixEvent({ binding, eventId }) {
+  return readEvent({ binding, eventId });
 }
 
 export function readRouteCMatrixRoomMessages({
@@ -4597,50 +4558,56 @@ export function readRouteCMatrixRoomMessages({
   });
   const selected = applyMessagesTransferBudgetToWindow({
     chunk: window.chunk,
-    candidateEventCount: window.candidateEventCount,
+    countLimited: window.countLimited,
     startSeq,
     toSeq,
     direction,
   });
-  const stats = readRouteCMatrixSQLiteTimelineStats(db, {
-    roomId: binding.matrix_room_id,
-  });
-  const latestBoundRoomStreamSeq = stats.latest_stream_seq;
-  const earliestBoundRoomStreamSeq = stats.earliest_stream_seq;
   const start = routeCCheckpointToken(startSeq);
   const end = routeCCheckpointToken(selected.endSeq);
   const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
+  const hasMore =
+    selected.countLimited || selected.transferBudget.budgetLimited;
   return {
     start,
     end,
     chunk: selected.clientChunk,
     state: [],
-    routec_messages_checkpoint_proof: {
-      checkpoint_token_format: "routec_s<N>",
-      requested_from: requestedFromToken,
-      requested_to: requestedToToken,
-      requested_dir: direction,
-      start,
-      end,
-      start_seq: startSeq,
-      end_seq: selected.endSeq,
-      current_next_batch: routeCCheckpointToken(nextStreamSeq),
-      current_next_batch_seq: nextStreamSeq,
-      limit: normalizedLimit,
-      returned_event_count: selected.chunk.length,
-      total_bound_room_event_count: stats.count,
-      earliest_bound_room_stream_seq: earliestBoundRoomStreamSeq,
-      latest_bound_room_stream_seq: latestBoundRoomStreamSeq,
-      bound_matrix_room_id: binding.matrix_room_id,
-      deterministic_event_ids_preserved: true,
-      host_session_room_binding_preserved: true,
-      host_owned_matrix_sqlite_timeline_read: true,
-      host_db_transcript_product_truth: false,
-      product_local_transcript_replay_shortcut_used: false,
-      foundation_pass_claimed: false,
-    },
+    has_more: hasMore,
     ...(diagnosticsEnabled
       ? {
+          routec_messages_checkpoint_proof: {
+            checkpoint_token_format: "routec_s<N>",
+            requested_from: requestedFromToken,
+            requested_to: requestedToToken,
+            requested_dir: direction,
+            start,
+            end,
+            start_seq: startSeq,
+            end_seq: selected.endSeq,
+            current_next_batch: routeCCheckpointToken(nextStreamSeq),
+            current_next_batch_seq: nextStreamSeq,
+            limit: normalizedLimit,
+            returned_event_count: selected.chunk.length,
+            count_limited: selected.countLimited,
+            budget_limited: selected.transferBudget.budgetLimited,
+            has_more: hasMore,
+            earliest_bound_room_stream_seq:
+              readRouteCMatrixSQLiteEarliestTimelineSeq(db, {
+                roomId: binding.matrix_room_id,
+              }),
+            latest_bound_room_stream_seq:
+              readRouteCMatrixSQLiteLatestTimelineSeq(db, {
+                roomId: binding.matrix_room_id,
+              }),
+            bound_matrix_room_id: binding.matrix_room_id,
+            deterministic_event_ids_preserved: true,
+            host_session_room_binding_preserved: true,
+            host_owned_matrix_sqlite_timeline_read: true,
+            host_db_transcript_product_truth: false,
+            product_local_transcript_replay_shortcut_used: false,
+            foundation_pass_claimed: false,
+          },
           routec_messages_transfer_budget_proof: {
             schema_version: P135_MATRIX_TRANSFER_BUDGET_SCHEMA_VERSION,
             budget_mode: selected.transferBudget.budgetLimited
@@ -4650,16 +4617,13 @@ export function readRouteCMatrixRoomMessages({
             post_projection_budget: true,
             checkpoint_continuation_safe: true,
             requested_limit: normalizedLimit,
-            candidate_event_count: selected.candidateEventCount,
-            count_window_event_count: selected.countWindowEventCount,
             count_limited: selected.countLimited,
             pre_budget_returned_event_count:
               selected.transferBudget.preBudgetReturnedEventCount,
             returned_event_count: selected.clientChunk.length,
             omitted_for_transfer_budget_event_count:
               selected.transferBudget.omittedForTransferBudgetEventCount,
-            remaining_candidate_event_count:
-              selected.candidateEventCount - selected.clientChunk.length,
+            has_more: hasMore,
             budget_limited: selected.transferBudget.budgetLimited,
             single_event_exceeds_budget:
               selected.transferBudget.singleEventExceedsBudget,
@@ -4687,15 +4651,30 @@ export function readRouteCMatrixRoomMessages({
   };
 }
 
-function readRouteCMatrixRoomContext({ binding, eventId, limit }) {
+export function readRouteCMatrixRoomContext({
+  binding,
+  eventId,
+  limit,
+  beforeLimit: requestedBeforeLimit = null,
+  afterLimit: requestedAfterLimit = null,
+}) {
   const db = openRouteCMatrixAdapterSQLiteStore();
   const room = readRouteCMatrixSQLiteRoom(db, { binding });
   if (!room) {
     throw new Error("Route C Matrix context source room storage not found");
   }
   const normalizedLimit = normalizeContextLimit(limit);
-  const beforeLimit = Math.floor(normalizedLimit / 2);
-  const afterLimit = normalizedLimit - beforeLimit;
+  const beforeLimit = Number.isSafeInteger(requestedBeforeLimit)
+    ? requestedBeforeLimit
+    : Math.floor(normalizedLimit / 2);
+  const afterLimit = Number.isSafeInteger(requestedAfterLimit)
+    ? requestedAfterLimit
+    : normalizedLimit - beforeLimit;
+  if (beforeLimit < 0 || afterLimit < 0) {
+    throw new Error(
+      "Route C Matrix context side limits must be non-negative integers"
+    );
+  }
   const window = readRouteCMatrixSQLiteContextWindow(db, {
     roomId: binding.matrix_room_id,
     eventId,
@@ -4713,6 +4692,7 @@ function readRouteCMatrixRoomContext({ binding, eventId, limit }) {
   const endSeq = newestAfter ? eventStreamSeq(newestAfter) + 1 : targetSeq + 1;
   const start = routeCCheckpointToken(startSeq);
   const end = routeCCheckpointToken(endSeq);
+  const diagnosticsEnabled = isRouteCChatLivenessDiagnosticsEnabled();
 
   return {
     start,
@@ -4721,36 +4701,52 @@ function readRouteCMatrixRoomContext({ binding, eventId, limit }) {
     events_before: beforeRaw.map(eventForClientMatrixRead),
     events_after: afterRaw.map(eventForClientMatrixRead),
     event: eventForClientMatrixRead(targetEvent),
-    routec_context_focus_proof: {
-      checkpoint_token_format: "routec_s<N>",
-      matrix_client_endpoint_equivalent:
-        "GET /_matrix/client/v3/rooms/:roomId/context/:eventId",
-      target_event_id: eventId,
-      target_event_stream_seq: targetSeq,
-      start,
-      end,
-      start_seq: startSeq,
-      end_seq: endSeq,
-      limit: normalizedLimit,
-      events_before_count: beforeRaw.length,
-      events_after_count: afterRaw.length,
-      target_included_exactly_once: true,
-      before_order: "newest_to_oldest",
-      after_order: "oldest_to_newest",
-      total_bound_room_event_count: window.totalBoundRoomEventCount,
-      bound_matrix_room_id: binding.matrix_room_id,
-      deterministic_event_ids_preserved: true,
-      host_session_room_binding_preserved: true,
-      host_owned_matrix_sqlite_timeline_read: true,
-      product_local_transcript_replay_shortcut_used: false,
-      host_db_transcript_product_truth: false,
-      local_storage_adapter_product_truth: false,
-      p131_projection_boundary_preserved: true,
-      p135_transfer_budget_boundary_preserved: true,
-      p153_display_grouping_boundary_preserved: true,
-      raw_secret_material_logged: false,
-      full_tool_output_logged: false,
-    },
+    ...(diagnosticsEnabled
+      ? {
+          routec_context_focus_proof: {
+            checkpoint_token_format: "routec_s<N>",
+            matrix_client_endpoint_equivalent:
+              "GET /_matrix/client/v3/rooms/:roomId/context/:eventId",
+            target_event_id: eventId,
+            target_event_stream_seq: targetSeq,
+            start,
+            end,
+            start_seq: startSeq,
+            end_seq: endSeq,
+            limit:
+              requestedBeforeLimit === null && requestedAfterLimit === null
+                ? normalizedLimit
+                : beforeLimit + afterLimit,
+            events_before_count: beforeRaw.length,
+            events_after_count: afterRaw.length,
+            target_included_exactly_once: true,
+            before_order: "newest_to_oldest",
+            after_order: "oldest_to_newest",
+            bound_matrix_room_id: binding.matrix_room_id,
+            deterministic_event_ids_preserved: true,
+            host_session_room_binding_preserved: true,
+            host_owned_matrix_sqlite_timeline_read: true,
+            exact_sqlite_query_shape: {
+              bound_room_lookup: 1,
+              target_event_lookup: 1,
+              before_window_lookup: 1,
+              after_window_lookup: 1,
+              query_count_independent_of_room_size: true,
+              full_room_reconstruction_used: false,
+              global_room_iteration_used: false,
+              sequential_messages_pagination_used: false,
+            },
+            product_local_transcript_replay_shortcut_used: false,
+            host_db_transcript_product_truth: false,
+            local_storage_adapter_product_truth: false,
+            p131_projection_boundary_preserved: true,
+            p135_transfer_budget_boundary_preserved: true,
+            p153_display_grouping_boundary_preserved: true,
+            raw_secret_material_logged: false,
+            full_tool_output_logged: false,
+          },
+        }
+      : {}),
     routec_host_owned_matrix_storage: true,
     synapse_proxy_attempted: false,
     browser_direct_synapse_dependency: false,
@@ -5036,6 +5032,16 @@ export async function handleRouteCMatrixStorageRequest({
     if (err instanceof RouteCMatrixStorageClientError) {
       return response(err.body, err.status);
     }
-    throw err;
+    console.warn(
+      `[routec] Matrix storage request unavailable: ${err?.message || err}`
+    );
+    return response(
+      {
+        errcode: "M_UNAVAILABLE",
+        error: "Matrix storage is unavailable",
+        retry_after_ms: 1000,
+      },
+      503
+    );
   }
 }

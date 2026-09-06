@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { createRequire } from "module";
 import { createServer } from "http";
 import {
@@ -13,15 +13,20 @@ import {
   realpathSync,
   mkdirSync,
   rmSync,
+  openSync,
+  closeSync,
+  renameSync,
 } from "fs";
 import { join, dirname, basename, resolve, extname, relative } from "path";
 import { fileURLToPath } from "url";
-import { createHash, randomUUID } from "crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "crypto";
 import { performance } from "perf_hooks";
 import { brotliCompressSync, gzipSync } from "zlib";
 import { WebSocketServer } from "ws";
 import { SessionManager } from "./session-manager.mjs";
+import { buildSessionLifecycleRevision } from "./session-lifecycle-snapshot.mjs";
 import { createTunnelAgent } from "./tunnel-agent-factory.mjs";
+import { buildWebsiteCanonicalUrlPayload } from "./website-canonical-url.mjs";
 import {
   buildInitialSharedAgentConfig,
   getConfigDir,
@@ -47,7 +52,34 @@ import {
   resolveHomePath,
   buildCloudApiUrl,
   resolveCloudBackendStage,
+  ensureCloudRegistrationRequest,
+  readCloudIdentity,
 } from "./config.mjs";
+import {
+  VOICE_INPUT_MODEL,
+  VOICE_INPUT_PROMPT_SHA256,
+  VOICE_INPUT_PROMPT_VERSION,
+  VOICE_INPUT_SAMPLE_MIME,
+  VoiceInputSingleFlight,
+  buildVoiceInputStatus,
+  isVoiceInputTokenValidated,
+  parseVoiceInputMultipart,
+  readVoiceInputSampleAudio,
+  readVoiceInputPrivateSettings,
+  resolveVoiceInputPrivateSettingsUpdate,
+  resolveVoiceInputFilename,
+  sha256VoiceInputAudio,
+  testAndSaveVoiceInputToken,
+  transcribeVoiceInputAudio,
+  updateVoiceInputPrivateSettings,
+  validateVoiceInputMetadata,
+} from "./voice-input-service.mjs";
+import {
+  readRecentCompletedAssistantContext,
+  uploadOwnerVoiceInputCapture,
+} from "./voice-input-owner-capture.mjs";
+import { VoiceInputRecordingCollector } from "./voice-input-recording-collector.mjs";
+import { VoiceInputUsageStore } from "./voice-input-usage-store.mjs";
 import {
   hashDashboardPassword,
   verifyDashboardPassword,
@@ -57,6 +89,7 @@ import {
   buildDirectHostLoginQrPayload,
   consumeHostLoginBootstrapToken,
   createHostLoginBootstrapToken,
+  selectHostLoginQrTarget,
 } from "./host-login-bootstrap-tokens.mjs";
 import {
   FULL_DISK_ACCESS_SETTINGS_URI,
@@ -91,8 +124,16 @@ import {
   isDebugFixtureProviderEnabled,
   isProviderCommandAvailable,
   listProviders,
+  PRODUCT_FIXTURE_PROVIDER_IDS,
   requireProvider,
+  resolveProviderModelCatalogSelection,
 } from "./provider-registry.mjs";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  getAdapterResumeIdentityKind,
+  normalizeFixtureResumeGeneration,
+  resolveAdapterResumeIdentityFromHistory,
+} from "./provider-resume-contract.mjs";
 import { scanProviderPromptShortcuts } from "./provider-prompt-shortcuts.mjs";
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
 import {
@@ -100,6 +141,7 @@ import {
   serializeProviderAuthStatus,
 } from "./provider-auth.mjs";
 import {
+  buildProviderRuntimeStartupFailureResponse,
   logProviderStartupEvent,
   preflightProviderStartup,
 } from "./provider-startup-preflight.mjs";
@@ -123,11 +165,15 @@ import { attachRuntimeTurnId } from "./runtime-turn-events.mjs";
 import { TerminalSessionManager } from "./terminal-session-manager.mjs";
 import {
   HOST_RESTART_RESTORE_NO_PROMPT_REPLAY_POLICY,
+  appendUnavailableTelegramOwnerRecord,
   buildHostRestartRestoreSummary,
+  classifyLegacyTelegramOwnerAmbiguity,
   consumeHostRestartRestoreState,
+  findUnavailableTelegramOwnerConflict,
   getHostRestartRestoreStatePath,
   prepareHostRestartRestoreState,
   readHostRestartRestoreState,
+  restorePersistedTelegramSession,
   validateConsumableHostRestartRestoreState,
 } from "./restart-restore-state.mjs";
 import {
@@ -144,10 +190,15 @@ import {
   verifyLocalServiceControlToken,
 } from "./service-control-token.mjs";
 import {
-  getUpdateOperationStatePath,
+  UPDATE_RESTART_RUNNER_LEASE_MS,
+  evaluateCompletedRestartRecovery,
+  evaluateSupersededUpdateRecovery,
+  isUpdateOperationBlocking,
+  isUpdateOperationRunning,
   markUpdateVersionNoticed,
   readUpdateOperationState,
   readUpdateReminderState,
+  shouldRequireUpdateOperationRecovery,
   updateReminderState,
   writeUpdateOperationState,
 } from "./update-reminder-state.mjs";
@@ -163,7 +214,6 @@ import {
 import {
   activateHostRestartLoginGate,
   buildHostRestartLoginGateStatus,
-  getHostRestartLoginGatePath,
   releaseHostRestartLoginGate,
 } from "./host-restart-login-gate.mjs";
 import {
@@ -173,9 +223,35 @@ import {
   writeHostRuntimeMetadata,
 } from "./host-runtime-diagnostics.mjs";
 import {
+  buildBoundedNodeNpmProvenance,
+  buildNodeNpmChildEnvironment,
+  loadVerifiedActiveHostNodeNpmLifecycleToolchainBundle,
+} from "./node-npm-runtime-identity.mjs";
+import {
+  evaluateOysterunUpdateSupport,
+  isRouteCUpdateVerificationStackName,
+} from "./registered-update-authority.mjs";
+import {
+  buildHostLifecycleRecoveryPlan,
+  serializeHostLifecycleDiagnosticSummary,
+} from "./host-lifecycle-recovery.mjs";
+import {
+  runUpdateRestartTransaction,
+  validateRestartReceipt,
+} from "../tool_scripts/oysterun_update_restart_runner.mjs";
+import {
   appendRouteCViewportGeometryDiagnostic,
   areRouteCViewportGeometryDiagnosticsEnabled,
 } from "./routec-viewport-geometry-diagnostics.mjs";
+import {
+  ManagedWebRtcSignalingService,
+  hashBrowserClientReference,
+  normalizeBrowserCloseReason,
+  normalizeBrowserClientInstanceId,
+  normalizeBrowserConnectionId,
+} from "./connectivity/webrtc-signaling-service.mjs";
+import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
+import { TransportUsageCircuitStore } from "./connectivity/transport-usage-circuit-store.mjs";
 import { createRouteCMatrixFacade } from "./matrix-facade.mjs";
 import {
   createRouteCMatrixRoomBinding,
@@ -184,10 +260,13 @@ import {
 } from "./matrix-room-binding.mjs";
 import {
   readMatrixTranscriptLatestCommittedSeq,
+  readMatrixTranscriptContext,
   readMatrixTranscriptMessagesAfter,
   readMatrixTranscriptPage,
+  readMatrixTranscriptRecentTail,
 } from "./matrix-transcript-read-adapter.mjs";
 import { SessionListPreviewService } from "./session-list-preview-service.mjs";
+import { buildLiveSessionProfilePayload } from "./session-profile-runtime.mjs";
 import {
   checkRouteCMatrixStorageHealth,
   copyRouteCMatrixRoomTimeline,
@@ -196,6 +275,7 @@ import {
   readRouteCHostOwnerMessageNeighbors,
   readRouteCMatrixToolRun,
   runRouteCMatrixStorageWriteBatch,
+  searchRouteCMatrixRoomEvents,
   triggerRouteCMatrixStorageBootMigration,
 } from "./routec-matrix-storage-adapter.mjs";
 import {
@@ -207,6 +287,7 @@ import {
   isDemotedLoopStopCommandInput,
   SchedulerService,
 } from "./scheduler-service.mjs";
+import { SESSION_LOOP_RUNTIME_OWNER } from "./session-loop-definitions.mjs";
 import {
   OYSTERUN_SESSION_SETUP_PROVIDER_MODEL_PERMISSION_PROOF_CONTRACT,
   buildRuntimeOverridesFromBody,
@@ -267,6 +348,12 @@ import {
   createTelegramMockAdapter,
 } from "./telegram-adapter.mjs";
 import { createTelegramBridgeManager } from "./telegram-bridge.mjs";
+import { TelegramMediaTransactionStore } from "./telegram-media.mjs";
+import {
+  createRouteCMatrixMediaUpload,
+  getRouteCMatrixMediaMaxUploadSize,
+  readRouteCMatrixMediaContentUri,
+} from "./routec-matrix-media-store.mjs";
 
 // ── Dashboard static file ────────────────────────────────────
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -417,17 +504,82 @@ let DEVICE_SIGNING_KID = getConfigValue(
   "OYSTERUN_DEVICE_SIGNING_KID"
 );
 let DEVICE_TOKEN = getConfigValue("device_token", "OYSTERUN_DEVICE_TOKEN");
+let managedWebRtcSignalingService = null;
 let DIRECT_HOST_URL =
   getConfigValue("direct_host_url", "OYSTERUN_DIRECT_HOST_URL") ||
   getConfigValue("public_base_url", "OYSTERUN_PUBLIC_BASE_URL");
 const HOST_RUNTIME_STARTED_AT = new Date().toISOString();
 const TUNNEL_PROVIDER = getConfigValue("tunnel_provider", "OYSTERUN_TUNNEL_PROVIDER") || "frp";
+const MANAGED_TUNNEL_ENABLED = normalizeBooleanConfigValue(
+  getConfigValue(
+    "managed_tunnel_enabled",
+    "OYSTERUN_MANAGED_TUNNEL_ENABLED"
+  ),
+  false
+);
+const MANAGED_TUNNEL_RELAY_ONLY_DEBUG_ENABLED =
+  getConfigValue("debug_managed_tunnel_relay_only_enabled") === true;
+const MANAGED_TUNNEL_BOOTSTRAP_HOST =
+  normalizeString(process.env.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST) ||
+  "bootstrap.tunnel.oysterun.com";
+const MANAGED_TUNNEL_DOMAIN =
+  normalizeString(process.env.OYSTERUN_MANAGED_TUNNEL_DOMAIN) ||
+  "tunnel.oysterun.com";
+const MANAGED_WEBRTC_LOG_EVENT_TYPES = new Set([
+  "browser_peer_connected",
+  "browser_peer_closed",
+  "browser_peer_failed",
+  "managed_webrtc_connect_failed",
+  "managed_webrtc_connected",
+  "managed_webrtc_fallback_bootstrap",
+  "managed_webrtc_peer_failed",
+  "managed_webrtc_peer_closed",
+  "managed_webrtc_reconnect_scheduled",
+  "managed_webrtc_retry_budget_reset",
+  "managed_webrtc_retry_quiesced",
+  "managed_webrtc_usage_report_failed",
+  "stale_peer_event_ignored",
+]);
+const MANAGED_WEBRTC_LOG_FIELDS = Object.freeze([
+  "at",
+  "source",
+  "connection_id",
+  "connection_attempt_id",
+  "active_connection_id",
+  "selected_path",
+  "reason",
+  "initiator",
+  "peer_state",
+  "ice_state",
+  "error_code",
+  "status_code",
+  "retry_classification",
+  "retry_reason",
+  "circuit_identity_hash",
+  "circuit_state",
+  "request_id",
+  "route",
+  "method",
+  "host_identity_hash",
+  "first_failure_at",
+  "last_failure_at",
+  "next_permitted_attempt_at",
+  "terminal_disposition",
+  "sample_digest",
+  "accounting_sample_count",
+  "repair_binding_required",
+  "overflow_count",
+  "connection_duration_ms",
+  "reconnect_attempt",
+  "reconnect_delay_ms",
+  "promotion_attempt_count",
+  "bytes_sent",
+  "bytes_received",
+  "rtt_ms",
+  "retry_count",
+  "final_report",
+]);
 const NGROK_DOMAIN = getConfigValue("ngrok_domain", "OYSTERUN_NGROK_DOMAIN");
-const FRP_SERVER_ADDR = getConfigValue("frp_server_addr", "OYSTERUN_FRP_SERVER_ADDR");
-const FRP_SERVER_PORT = parseInt(getConfigValue("frp_server_port", "OYSTERUN_FRP_SERVER_PORT") || "0", 10);
-const FRP_TOKEN = getConfigValue("frp_token", "OYSTERUN_FRP_TOKEN");
-const FRP_SUBDOMAIN = getConfigValue("frp_subdomain", "OYSTERUN_FRP_SUBDOMAIN");
-const FRP_SUBDOMAIN_HOST = getConfigValue("frp_subdomain_host", "OYSTERUN_FRP_SUBDOMAIN_HOST");
 const HEARTBEAT_INTERVAL = parseInt(
   process.env.OYSTERUN_HEARTBEAT_INTERVAL || "60000",
   10
@@ -643,9 +795,16 @@ function getAcceptEncodingQuality(rawHeader, encoding) {
   return explicitQuality ?? wildcardQuality ?? 0;
 }
 
-function chooseRouteCStaticContentEncoding(req) {
+const ROUTEC_STATIC_COMPRESSION_MODE = "brotli_gzip_identity";
+const ROUTEC_DYNAMIC_DOCUMENT_COMPRESSION_MODE = "gzip_identity";
+
+function chooseRouteCStaticContentEncoding(
+  req,
+  { compressionMode = ROUTEC_STATIC_COMPRESSION_MODE } = {}
+) {
   const acceptEncoding = req?.headers?.["accept-encoding"];
   if (
+    compressionMode === ROUTEC_STATIC_COMPRESSION_MODE &&
     typeof brotliCompressSync === "function" &&
     getAcceptEncodingQuality(acceptEncoding, "br") > 0
   ) {
@@ -709,7 +868,15 @@ function addVaryAcceptEncoding(headers) {
     : "Accept-Encoding";
 }
 
-function buildRouteCStaticResponse(req, body, headers, { assetPath = null } = {}) {
+function buildRouteCStaticResponse(
+  req,
+  body,
+  headers,
+  {
+    assetPath = null,
+    compressionMode = ROUTEC_STATIC_COMPRESSION_MODE,
+  } = {}
+) {
   const responseHeaders = { ...headers };
   const rawBody = Buffer.isBuffer(body)
     ? body
@@ -719,7 +886,9 @@ function buildRouteCStaticResponse(req, body, headers, { assetPath = null } = {}
     return { body: rawBody, headers: responseHeaders, encoding: null };
   }
 
-  const encoding = chooseRouteCStaticContentEncoding(req);
+  const encoding = chooseRouteCStaticContentEncoding(req, {
+    compressionMode,
+  });
   if (!encoding) {
     return { body: rawBody, headers: responseHeaders, encoding: null };
   }
@@ -744,7 +913,14 @@ function serveDashboardHtml(req, res, extraHeaders = {}) {
     Expires: "0",
     ...extraHeaders,
   };
-  const response = buildRouteCStaticResponse(req, renderDashboardHtml(), headers);
+  const response = buildRouteCStaticResponse(
+    req,
+    renderDashboardHtml(),
+    headers,
+    {
+      compressionMode: ROUTEC_DYNAMIC_DOCUMENT_COMPRESSION_MODE,
+    }
+  );
   res.writeHead(200, response.headers);
   res.end(response.body);
 }
@@ -826,6 +1002,165 @@ function parseTranscriptAfterSeq(rawAfterSeq) {
   return parsed;
 }
 
+function parseTranscriptRecentLimit(rawLimit) {
+  if (rawLimit === null || rawLimit === undefined || rawLimit === "") {
+    return 10;
+  }
+  const normalized = String(rawLimit).trim();
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error("recent limit query param must be a positive integer");
+  }
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > TRANSCRIPT_PAGE_MAX_LIMIT) {
+    throw new Error(
+      `recent limit query param must be between 1 and ${TRANSCRIPT_PAGE_MAX_LIMIT}`
+    );
+  }
+  return parsed;
+}
+
+function parseTranscriptContextSide(rawValue, label) {
+  if (rawValue === null || rawValue === undefined || rawValue === "") return 5;
+  const normalized = String(rawValue).trim();
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`${label} query param must be an integer from 0 to 25`);
+  }
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 25) {
+    throw new Error(`${label} query param must be an integer from 0 to 25`);
+  }
+  return parsed;
+}
+
+function parseTranscriptSearchLimit(rawLimit) {
+  if (rawLimit === null || rawLimit === undefined || rawLimit === "") {
+    return TRANSCRIPT_PAGE_DEFAULT_LIMIT;
+  }
+  const normalized = String(rawLimit).trim();
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(
+      `search limit query param must be between 1 and ${TRANSCRIPT_PAGE_MAX_LIMIT}`
+    );
+  }
+  const parsed = Number(normalized);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < 1 ||
+    parsed > TRANSCRIPT_PAGE_MAX_LIMIT
+  ) {
+    throw new Error(
+      `search limit query param must be between 1 and ${TRANSCRIPT_PAGE_MAX_LIMIT}`
+    );
+  }
+  return parsed;
+}
+
+const MATRIX_SEARCH_CURSOR_PREFIX = "p133_v1";
+const MATRIX_SEARCH_CURSOR_SECRET = randomBytes(32);
+
+function matrixSearchCursorFilter(senderFilter) {
+  return [...new Set(senderFilter)].sort();
+}
+
+function matrixSearchCursorSignature(payload) {
+  return createHmac("sha256", MATRIX_SEARCH_CURSOR_SECRET)
+    .update(payload)
+    .digest("base64url");
+}
+
+function encodeMatrixSearchCursor({
+  backendCursor,
+  sessionId,
+  roomId,
+  searchQuery,
+  senderFilter,
+  limit,
+}) {
+  if (!backendCursor) return null;
+  const payload = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      backend_cursor: backendCursor,
+      session_id: sessionId,
+      room_id: roomId,
+      query: searchQuery,
+      sender_filter: matrixSearchCursorFilter(senderFilter),
+      limit,
+    }),
+    "utf8"
+  ).toString("base64url");
+  return `${MATRIX_SEARCH_CURSOR_PREFIX}.${payload}.${matrixSearchCursorSignature(
+    payload
+  )}`;
+}
+
+function decodeMatrixSearchCursor({
+  cursor,
+  sessionId,
+  roomId,
+  searchQuery,
+  senderFilter,
+  limit,
+}) {
+  if (!cursor) return null;
+  const parts = cursor.split(".");
+  if (parts.length !== 3 || parts[0] !== MATRIX_SEARCH_CURSOR_PREFIX) {
+    throw new Error("matrix search next_batch cursor is invalid");
+  }
+  const [, payload, suppliedSignature] = parts;
+  const expectedSignature = matrixSearchCursorSignature(payload);
+  const suppliedBuffer = Buffer.from(suppliedSignature);
+  const expectedBuffer = Buffer.from(expectedSignature);
+  if (
+    suppliedBuffer.length !== expectedBuffer.length ||
+    !timingSafeEqual(suppliedBuffer, expectedBuffer)
+  ) {
+    throw new Error("matrix search next_batch cursor is invalid");
+  }
+  let decoded;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    throw new Error("matrix search next_batch cursor is invalid");
+  }
+  const targetMatches =
+    decoded?.version === 1 &&
+    typeof decoded.backend_cursor === "string" &&
+    decoded.backend_cursor.length > 0 &&
+    decoded.session_id === sessionId &&
+    decoded.room_id === roomId &&
+    decoded.query === searchQuery &&
+    decoded.limit === limit &&
+    JSON.stringify(decoded.sender_filter) ===
+      JSON.stringify(matrixSearchCursorFilter(senderFilter));
+  if (!targetMatches) {
+    throw new Error(
+      "matrix search next_batch cursor does not match the exact target, query, filter, and page size"
+    );
+  }
+  return decoded.backend_cursor;
+}
+
+function matrixSearchResultPreview(event) {
+  const content =
+    event?.content && typeof event.content === "object" && !Array.isArray(event.content)
+      ? event.content
+      : {};
+  const semantic =
+    content["org.oysterun.semantic.v1"] &&
+    typeof content["org.oysterun.semantic.v1"] === "object" &&
+    !Array.isArray(content["org.oysterun.semantic.v1"])
+      ? content["org.oysterun.semantic.v1"]
+      : {};
+  const value = [
+    content.body,
+    semantic.body,
+    semantic.text,
+    semantic.summary,
+  ].find((candidate) => typeof candidate === "string" && candidate.trim());
+  return typeof value === "string" ? value.trim().slice(0, 500) : "";
+}
+
 function encodeTranscriptPageCursor(cursor) {
   if (!cursor) return null;
   return Buffer.from(
@@ -870,6 +1205,53 @@ function parseOptionalBooleanQuery(rawValue, queryName) {
     return false;
   }
   throw new Error(`${queryName} query param must be a boolean`);
+}
+
+function normalizeBooleanConfigValue(value, fallback = false) {
+  if (value === null || value === undefined || value === "") return fallback;
+  if (typeof value === "boolean") return value;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "0" || normalized === "false" || normalized === "no") {
+    return false;
+  }
+  throw new Error("managed_tunnel_enabled must be a boolean");
+}
+
+function buildManagedWebRtcLogRecord(event) {
+  if (!MANAGED_WEBRTC_LOG_EVENT_TYPES.has(event?.event_type)) return null;
+  const record = {
+    event_type: event.event_type,
+  };
+  for (const field of MANAGED_WEBRTC_LOG_FIELDS) {
+    const value = event[field];
+    if (field === "at") {
+      if (typeof value === "string" && Number.isFinite(Date.parse(value))) {
+        record.at = value;
+      }
+      continue;
+    }
+    if (["first_failure_at", "last_failure_at", "next_permitted_attempt_at"].includes(field)) {
+      if (typeof value === "string" && Number.isFinite(Date.parse(value))) {
+        record[field] = value;
+      }
+      continue;
+    }
+    if (field === "route") {
+      if (value === "/api/connectivity/host/transport-usage") record.route = value;
+      continue;
+    }
+    if (typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+      record[field] = value;
+      continue;
+    }
+    if (Number.isFinite(value) && value >= 0) {
+      record[field] = value;
+    }
+  }
+  return record;
 }
 
 function resolveStaticAssetPath(requestPath) {
@@ -1308,6 +1690,16 @@ function getDashboardCookieToken(req) {
   return cookies[DASHBOARD_COOKIE_NAME] || null;
 }
 
+function getDashboardSessionToken(req) {
+  const authHeader = req.headers["authorization"];
+  const bearerToken =
+    typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7)
+      : null;
+  const token = bearerToken || getDashboardCookieToken(req);
+  return getDashboardSessionRecord(token) ? token : null;
+}
+
 function buildDashboardCookie(token, { clear = false } = {}) {
   const parts = [
     `${DASHBOARD_COOKIE_NAME}=${clear ? "" : encodeURIComponent(token)}`,
@@ -1358,13 +1750,8 @@ function getDashboardSessionRecord(token) {
 }
 
 function dashboardAuthenticate(req) {
-  const authHeader = req.headers["authorization"];
-  const token =
-    authHeader && authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7)
-      : getDashboardCookieToken(req);
+  const token = getDashboardSessionToken(req);
   if (!token) return null;
-  if (!getDashboardSessionRecord(token)) return null;
   return {
     user_id: "dashboard-admin",
     device_id: DEVICE_ID || "local",
@@ -2057,10 +2444,16 @@ async function dispatchHostScheduleThroughTransientAcp(
 
 function createSchedulerSessionDispatcher(
   activeSessionManager,
-  { acpProviderRunner } = {}
+  { acpProviderRunner, matrixFacade } = {}
 ) {
   if (!acpProviderRunner || typeof acpProviderRunner.run !== "function") {
     throw new Error("Scheduler dispatcher requires transient ACP provider runner");
+  }
+  if (
+    !matrixFacade ||
+    typeof matrixFacade.deliverLoopExecutionFromScheduler !== "function"
+  ) {
+    throw new Error("Scheduler dispatcher requires Route C Matrix facade authority");
   }
   return {
     async dispatchHostScheduleDirect({
@@ -2147,10 +2540,6 @@ function createSchedulerSessionDispatcher(
       if (!session) {
         throw new Error(`Session ${sessionId} not found`);
       }
-      const matrixFacade = getMatrixFacade();
-      if (typeof matrixFacade?.deliverLoopExecutionFromScheduler !== "function") {
-        throw new Error("Route C Matrix Loop dispatcher is unavailable");
-      }
       return await matrixFacade.deliverLoopExecutionFromScheduler({
         sessionId: session.id,
         userId,
@@ -2226,6 +2615,21 @@ function getSessionLoopCrudErrorStatus(err) {
   if (/not found/i.test(message)) return 404;
   if (/already exists/i.test(message)) return 409;
   return 400;
+}
+
+function serializeSessionLoopCrudError(err) {
+  const reconciliation = err?.loopReconciliation || null;
+  return {
+    error: err?.message || String(err),
+    error_code: err?.code || null,
+    scheduler_command: "session_loop_gui",
+    ...(reconciliation
+      ? {
+          reconciliation,
+          actionable_retry: "Refresh this Loop panel and retry.",
+        }
+      : {}),
+  };
 }
 
 function getHostSchedulerCrudErrorStatus(err) {
@@ -3060,6 +3464,15 @@ function resolveSchedulerTargetToDirectProviderRun({ targetBinding }) {
 }
 
 const sessionManager = new SessionManager();
+const voiceInputSingleFlight = new VoiceInputSingleFlight();
+const voiceInputUsageStore = new VoiceInputUsageStore({
+  configDir: getConfigDir(),
+});
+const voiceInputRecordingCollector = new VoiceInputRecordingCollector({
+  getHostConfig: readConfig,
+  isOwnerCaptureEnabled: () =>
+    readVoiceInputPrivateSettings(getConfigDir()).owner_capture_enabled === true,
+});
 const sessionListPreviewService = new SessionListPreviewService();
 const browserRootProjectIndex = new BrowserRootProjectIndex({ logger: console });
 setTranscriptSiteProjectFolderResolver((projectId) =>
@@ -3127,6 +3540,7 @@ routeCMatrixFacade = createRouteCMatrixFacade({
   },
   onCommittedMatrixEvent: async (matrixEvent) => {
     sessionListPreviewService.invalidateRoom(matrixEvent?.room_id);
+    voiceInputRecordingCollector.observeCommittedMatrixEvent(matrixEvent);
     const result =
       await apnsCompleteMessageDispatcher.dispatchCommittedMatrixEvent(matrixEvent);
     if (result?.notificationReleased === true && result?.candidate) {
@@ -3138,6 +3552,7 @@ const schedulerSessionDispatcher = createSchedulerSessionDispatcher(
   sessionManager,
   {
     acpProviderRunner: schedulerAcpProviderRunner,
+    matrixFacade: routeCMatrixFacade,
   }
 );
 const schedulerRunner = new SchedulerRunner({
@@ -3159,7 +3574,7 @@ const providerAuthManager = new ProviderAuthManager({
 const terminalSessionManager = new TerminalSessionManager();
 let lastHostRestartRestoreStatus = null;
 const telegramRealAdapter = createTelegramBotApiAdapter();
-const telegramMockAdapter = createTelegramMockAdapter();
+const telegramMediaTransactionStore = new TelegramMediaTransactionStore();
 const telegramMockDebugGateClosedAdapter = {
   kind: "mock",
   async getBotIdentity() {
@@ -3173,12 +3588,36 @@ const telegramMockDebugGateClosedAdapter = {
   },
 };
 const telegramMockRuntimeSessionIds = new Set();
+const telegramMockAdaptersBySessionId = new Map();
+
+function getOrCreateTelegramMockAdapter(sessionId) {
+  const normalizedSessionId = normalizeString(sessionId);
+  if (!normalizedSessionId) {
+    throw new Error("Telegram Mock runtime requires a session id");
+  }
+  let adapter = telegramMockAdaptersBySessionId.get(normalizedSessionId);
+  if (!adapter) {
+    const identityHash = createHash("sha256")
+      .update(normalizedSessionId)
+      .digest("hex")
+      .slice(0, 12);
+    adapter = createTelegramMockAdapter({
+      botIdentity: {
+        id: identityHash,
+        username: `oysterun_p080_${identityHash}_bot`,
+      },
+    });
+    telegramMockAdaptersBySessionId.set(normalizedSessionId, adapter);
+  }
+  return adapter;
+}
+
 const telegramBridgeManager = createTelegramBridgeManager({
   adapter: telegramRealAdapter,
   selectAdapter: ({ session, defaultAdapter }) =>
     session?.id && telegramMockRuntimeSessionIds.has(session.id)
       ? isTelegramMockRuntimeDebugGateOpen()
-        ? telegramMockAdapter
+        ? getOrCreateTelegramMockAdapter(session.id)
         : telegramMockDebugGateClosedAdapter
       : defaultAdapter,
   getSession: (sessionId) => sessionManager.getSession(sessionId),
@@ -3199,6 +3638,45 @@ const telegramBridgeManager = createTelegramBridgeManager({
       sourceLabel: "telegram_runtime_bridge_inbound",
       telegram,
     }),
+  storeMatrixMedia: async ({
+    binding,
+    buffer,
+    filename,
+    mimetype,
+    idempotencyKey,
+  }) => {
+    const stored = createRouteCMatrixMediaUpload({
+      bodyBuffer: buffer,
+      filename,
+      contentType: mimetype,
+      binding,
+      idempotencyKey,
+    });
+    return stored.response_body;
+  },
+  commitMatrixMediaMessage: async ({
+    session,
+    uploads,
+    caption,
+    clientRequestId,
+    telegram,
+  }) =>
+    routeCMatrixFacade.writeHostUserMediaMessageEvent({
+      session,
+      uploads,
+      caption,
+      clientRequestId,
+      telegram,
+    }),
+  resolveMatrixMedia: async ({ binding, contentUri }) => {
+    const media = readRouteCMatrixMediaContentUri({ contentUri, binding });
+    return {
+      buffer: media.buffer,
+      filename: media.filename,
+      mimetype: media.contentType,
+      byte_size: media.buffer.length,
+    };
+  },
   deliverMatrixUserEvent: async ({
     session,
     binding,
@@ -3227,6 +3705,8 @@ const telegramBridgeManager = createTelegramBridgeManager({
     readMatrixTranscriptMessagesAfter({ binding, afterSeq, limit }),
   readLatestCommittedSeq: ({ binding }) =>
     readMatrixTranscriptLatestCommittedSeq({ binding }),
+  transactionStore: telegramMediaTransactionStore,
+  getMediaMaxBytes: () => getRouteCMatrixMediaMaxUploadSize(),
   logger: console,
 });
 let tunnelAgent = null;
@@ -3948,11 +4428,28 @@ async function refreshTelegramBridgeSession(session, reason) {
     );
     return {
       status: "telegram_bridge_refresh_failed",
+      reason:
+        normalizeString(err?.code) || "telegram_bridge_refresh_failed",
       session_id: session.id,
       token_redacted: true,
       allowed_users_redacted: true,
     };
   }
+}
+
+async function reloadPersistedSessionTelegramConfig(
+  session,
+  reason,
+  { ownedBeforeRestart = false } = {}
+) {
+  return restorePersistedTelegramSession({
+    session,
+    reason,
+    ownedBeforeRestart,
+    resolveConfig: resolveAgentRuntimeConfig,
+    buildConfig: buildResolvedSessionTelegramConfig,
+    refreshSession: refreshTelegramBridgeSession,
+  });
 }
 
 function buildSessionTelegramRuntimeStatusPayload(session) {
@@ -3972,6 +4469,8 @@ function buildSessionTelegramRuntimeStatusPayload(session) {
     disabled: runtime?.disabled === true,
     disabled_reason: normalizeString(runtime?.disabled_reason),
     owner_session_id: normalizeString(runtime?.owner_session_id),
+    owner_kind: normalizeString(runtime?.owner_kind),
+    pending: runtime?.pending === true,
     listener_count: Number.isInteger(runtime?.listener_count)
       ? runtime.listener_count
       : 0,
@@ -3996,6 +4495,29 @@ function buildSessionTelegramRuntimeStatusPayload(session) {
     last_outbound_scan:
       runtime?.last_outbound_scan && typeof runtime.last_outbound_scan === "object"
         ? runtime.last_outbound_scan
+        : null,
+    restoration:
+      session?.telegramRestore && typeof session.telegramRestore === "object"
+        ? {
+            status: normalizeString(session.telegramRestore.status),
+            reason: normalizeString(session.telegramRestore.reason),
+            listening: session.telegramRestore.listening === true,
+            disabled: session.telegramRestore.disabled === true,
+            disabled_reason: normalizeString(
+              session.telegramRestore.disabled_reason
+            ),
+            owner_session_id: normalizeString(
+              session.telegramRestore.owner_session_id
+            ),
+            owner_kind: normalizeString(session.telegramRestore.owner_kind),
+            owned_before_restart:
+              session.telegramRestore.owned_before_restart === true,
+            persisted_config_reloaded:
+              session.telegramRestore.persisted_config_reloaded === true,
+            runtime_only_values_persisted: false,
+            token_redacted: true,
+            allowed_users_redacted: true,
+          }
         : null,
     token_redacted: true,
     allowed_users_redacted: true,
@@ -4177,9 +4699,9 @@ function clearTelegramMockRuntimeForSession(sessionId, reason) {
     };
   }
   const wasBound = telegramMockRuntimeSessionIds.delete(normalizedSessionId);
-  if (wasBound) {
-    telegramMockAdapter.clear();
-  }
+  const adapter = telegramMockAdaptersBySessionId.get(normalizedSessionId);
+  if (adapter) adapter.clear();
+  telegramMockAdaptersBySessionId.delete(normalizedSessionId);
   return {
     mock_runtime_was_bound: wasBound,
     mock_capture_cleared: wasBound,
@@ -4249,8 +4771,11 @@ function normalizeTelegramMockMessageRequest(body = {}) {
   };
 }
 
-function serializeTelegramMockSentMessages() {
-  return telegramMockAdapter.getSentMessages().map((entry, index) => ({
+function serializeTelegramMockSentMessages(sessionId) {
+  const adapter = telegramMockAdaptersBySessionId.get(
+    normalizeString(sessionId)
+  );
+  return (adapter?.getSentMessages() || []).map((entry, index) => ({
     index,
     operation: normalizeString(entry.operation) || "sendMessage",
     message_id:
@@ -4305,7 +4830,34 @@ async function interruptSessionFromTelegramBridge(session) {
     "telegram_interrupt"
   );
   if (interruptedShellExecIds.length === 0) {
-    sessionManager.interruptSession(session.id);
+    const interruptResult = await sessionManager.interruptSession(session.id);
+    if (interruptResult.accepted !== true) {
+      await requireRouteCSessionControlSemanticCommit({
+        session,
+        stage: "telegram_interrupt_not_accepted",
+        event: {
+          type: "control.outcome",
+          control_request_id: controlRequestId,
+          control_kind: "interrupt",
+          control_family: "session_control",
+          control_origin: "telegram",
+          actor: "telegram",
+          outcome: "rejected",
+          control_outcome: "rejected",
+          target_id: session.id,
+          target_session_id: session.id,
+          semantic_body: "Telegram interrupt was not accepted by the provider.",
+          source_label: "telegram_runtime_bridge_interrupt",
+          durable: true,
+          replay_policy: "always",
+        },
+      });
+      return {
+        status: "telegram_interrupt_not_accepted",
+        session_id: session.id,
+        interrupt_result: interruptResult,
+      };
+    }
   }
   await requireRouteCSessionControlSemanticCommit({
     session,
@@ -5101,6 +5653,52 @@ function readBody(req) {
 
 function readJsonBody(req) {
   return readBody(req);
+}
+
+function readBoundedJsonBody(req, maxBytes) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const rawContentLength = req.headers["content-length"];
+    const contentLength =
+      typeof rawContentLength === "string"
+        ? Number.parseInt(rawContentLength, 10)
+        : null;
+    if (
+      Number.isInteger(contentLength) &&
+      contentLength > maxBytes
+    ) {
+      req.resume();
+      rejectPromise(new Error("Request body exceeds the bounded limit"));
+      return;
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    req.on("data", (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        req.resume();
+        rejectPromise(new Error("Request body exceeds the bounded limit"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try {
+        resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        rejectPromise(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(error);
+    });
+  });
 }
 
 function respond(res, status, body) {
@@ -5969,6 +6567,14 @@ function isBoundaryTestRuntime() {
   return normalizeString(process.env.OYSTERUN_BOUNDARY_TEST) === "1";
 }
 
+function loadActiveHostLifecycleToolchainBundle() {
+  return loadVerifiedActiveHostNodeNpmLifecycleToolchainBundle({
+    configDir: getConfigDir(),
+    packageRoot: REPO_ROOT,
+    env: process.env,
+  });
+}
+
 const OYSTERUN_NPM_PACKAGE_NAME = "oysterun";
 const OYSTERUN_UPDATE_DEFAULT_REGISTRY_URL = "https://registry.npmjs.org";
 const OYSTERUN_UPDATE_RELEASE_CHANNEL = "latest";
@@ -6026,6 +6632,11 @@ function resolveOysterunUpdateRegistry() {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("OYSTERUN_UPDATE_REGISTRY_URL must use http or https.");
   }
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      "OYSTERUN_UPDATE_REGISTRY_URL must not contain embedded credentials."
+    );
+  }
   return {
     url: parsed.toString().replace(/\/$/, ""),
     source: override ? "override" : "npm",
@@ -6033,26 +6644,62 @@ function resolveOysterunUpdateRegistry() {
   };
 }
 
-function isRouteCUpdateVerificationStackName(stackName) {
-  return /^test[0-9]+$/.test(stackName) || /^test_w[0-9]+$/.test(stackName);
-}
-
 function isOysterunUpdateSupported({ registry = null } = {}) {
   const stackName = getActiveStackName();
   if (stackName === "production") return true;
-  if (!isRouteCUpdateVerificationStackName(stackName)) return false;
-  if (registry) return registry.override_active === true;
-  try {
-    return resolveOysterunUpdateRegistry().override_active === true;
-  } catch {
-    return false;
+  if (isRouteCUpdateVerificationStackName(stackName)) {
+    if (registry) return registry.override_active === true;
+    try {
+      return resolveOysterunUpdateRegistry().override_active === true;
+    } catch {
+      return false;
+    }
   }
+  let resolvedRegistry = registry;
+  if (!resolvedRegistry) {
+    try {
+      resolvedRegistry = resolveOysterunUpdateRegistry();
+    } catch {
+      return false;
+    }
+  }
+  return evaluateOysterunUpdateSupport({
+    activeStackName: stackName,
+    registry: resolvedRegistry,
+    config: readConfig(),
+    cloudIdentity: readCloudIdentity(),
+    env: process.env,
+  }).supported;
+}
+
+function getOysterunUpdateSupportFailureReason({ registry = null } = {}) {
+  const stackName = getActiveStackName();
+  if (stackName === "production") return null;
+  if (isRouteCUpdateVerificationStackName(stackName)) {
+    return "Route C update verification requires OYSTERUN_UPDATE_REGISTRY_URL.";
+  }
+  let resolvedRegistry = registry;
+  if (!resolvedRegistry) {
+    try {
+      resolvedRegistry = resolveOysterunUpdateRegistry();
+    } catch {
+      return "OYSTERUN_UPDATE_REGISTRY_URL must be valid before task update verification.";
+    }
+  }
+  return evaluateOysterunUpdateSupport({
+    activeStackName: stackName,
+    registry: resolvedRegistry,
+    config: readConfig(),
+    cloudIdentity: readCloudIdentity(),
+    env: process.env,
+  }).reason;
 }
 
 function assertOysterunPackageUpdateSupported({ registry = null } = {}) {
   if (isOysterunUpdateSupported({ registry })) return;
+  const reason = getOysterunUpdateSupportFailureReason({ registry });
   throw new Error(
-    "Oysterun package update is only available on the production npm Host stack or a Route C verification stack with OYSTERUN_UPDATE_REGISTRY_URL."
+    `Oysterun package update is only available on the production npm Host stack, a Route C verification stack with OYSTERUN_UPDATE_REGISTRY_URL, or an exact registered task update-verification stack with OYSTERUN_UPDATE_REGISTRY_STATE_PATH.${reason ? ` ${reason}` : ""}`
   );
 }
 
@@ -6116,60 +6763,23 @@ function getCachedNewestVersion(source = "status") {
 }
 
 function reconcileOysterunUpdateOperation(currentVersion) {
-  const operation = readUpdateOperationState({ configDir: getConfigDir() });
+  let operation = readUpdateOperationState({ configDir: getConfigDir() });
   if (!operation.operation_id) return null;
   const targetVersion = normalizeString(operation.target_version);
   const targetVersionComparison = targetVersion
     ? compareOysterunSemver(currentVersion, targetVersion)
     : null;
-  const restartRestore = readHostRestartRestoreState({ configDir: getConfigDir() });
-  const restartRestoreConsumed =
-    operation.running === true &&
-    operation.status === "restart_scheduled" &&
-    normalizeString(operation.restart_id) &&
-    restartRestore?.state === "consumed" &&
-    restartRestore?.restart_id === operation.restart_id &&
-    restartRestore?.trigger === "host_preferences_update_restart";
-  if (
-    operation.running === true &&
-    targetVersion &&
-    targetVersionComparison !== null &&
-    targetVersionComparison >= 0
-  ) {
-    return writeUpdateOperationState(
-      {
-        ...operation,
-        status: "update_complete",
-        phase: "Updated",
-        running: false,
-        final_observed_version: currentVersion,
-        error: null,
-        error_redacted: true,
-      },
-      { configDir: getConfigDir() }
-    );
-  }
-  if (restartRestoreConsumed && targetVersion) {
-    return writeUpdateOperationState(
-      {
-        ...operation,
-        status: "version_mismatch",
-        phase: "Restart complete, version mismatch",
-        running: false,
-        final_observed_version: currentVersion,
-        error: "Host restart completed but observed package version does not match requested update target.",
-        error_redacted: true,
-      },
-      { configDir: getConfigDir() }
-    );
-  }
+  // P090's detached transaction runner is the only owner allowed to publish
+  // update_complete, rolled_back, or rollback_failed. Seeing the target files
+  // from a replacement Host is not enough: health, exact version, rollback
+  // retention, and operation-tree cleanup must finish first.
   if (
     operation.status === "update_complete" &&
     targetVersion &&
     targetVersionComparison !== null &&
     targetVersionComparison < 0
   ) {
-    return writeUpdateOperationState(
+    operation = writeUpdateOperationState(
       {
         ...operation,
         status: "version_mismatch",
@@ -6182,6 +6792,30 @@ function reconcileOysterunUpdateOperation(currentVersion) {
       { configDir: getConfigDir() }
     );
   }
+  if (shouldRequireUpdateOperationRecovery(operation)) {
+    const restartOnly = operation.transaction_kind === "restart_only";
+    operation = writeUpdateOperationState(
+      {
+        ...operation,
+        status: restartOnly
+          ? "restart_recovery_required"
+          : "update_recovery_required",
+        phase: restartOnly
+          ? "Restart recovery required"
+          : "Update recovery required",
+        running: false,
+        recovery_required_at: new Date().toISOString(),
+        recovery_reason: restartOnly
+          ? "The Host restart runner did not publish a terminal receipt before its bounded lease expired."
+          : "The update restart runner did not publish a terminal receipt before its bounded lease expired.",
+        recovery_boundary: operation.status,
+        error:
+          "The update transaction needs operator recovery before another update or restart.",
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+  }
   return operation;
 }
 
@@ -6189,9 +6823,12 @@ function serializeOysterunUpdateOperation(operation) {
   if (!operation?.operation_id) return null;
   return {
     operation_id: operation.operation_id,
+    transaction_kind: operation.transaction_kind,
+    requested_action: operation.requested_action,
     status: operation.status,
     phase: operation.phase,
-    running: operation.running === true,
+    running: isUpdateOperationRunning(operation),
+    blocking: isUpdateOperationBlocking(operation),
     requested_at: operation.requested_at,
     updated_at: operation.updated_at,
     handoff_started_at: operation.handoff_started_at,
@@ -6201,14 +6838,625 @@ function serializeOysterunUpdateOperation(operation) {
     channel: operation.channel,
     target_version: operation.target_version,
     newest_version: operation.newest_version,
+    prepared_version: operation.prepared_version,
+    activated_version: operation.activated_version,
+    last_working_version: operation.last_working_version,
     registry_source: operation.registry_source,
     npm_command_redacted: operation.npm_command_redacted,
+    node_version: operation.node_version,
+    node_abi: operation.node_abi,
+    npm_version: operation.npm_version,
+    toolchain_identity_digest: operation.toolchain_identity_digest,
+    preflight_status: operation.preflight_status,
+    disk_status: operation.disk_status,
+    package_load_status: operation.package_load_status,
+    configuration_status: operation.configuration_status,
+    service_status: operation.service_status,
+    session_restore_status: operation.session_restore_status,
+    next_safe_action: operation.next_safe_action,
+    preparation_result_status: operation.preparation_result_status,
+    terminal_result_status: operation.terminal_result_status,
+    operation_cleanup_completed:
+      operation.operation_cleanup_completed === true,
+    rollback_completed: operation.rollback_completed === true,
     restart_id: operation.restart_id,
+    runner_started_at: operation.runner_started_at,
+    runner_lease_expires_at: operation.runner_lease_expires_at,
+    recovery_required_at: operation.recovery_required_at,
+    recovery_reason: operation.recovery_reason,
+    recovery_boundary: operation.recovery_boundary,
+    reconciled_at: operation.reconciled_at,
+    reconciliation_outcome: operation.reconciliation_outcome,
+    superseded_by_version: operation.superseded_by_version,
+    reconciliation_receipt_published: Boolean(
+      operation.reconciliation_receipt_path
+    ),
+    original_evidence_digest: operation.original_evidence_digest,
+    recovery_attempt_count: operation.recovery_attempt_count,
     final_observed_version: operation.final_observed_version,
+    health_status: operation.health_status,
+    restart_restore_status: operation.restart_restore_status,
     error: operation.error,
     error_redacted: operation.error_redacted === true,
     log_path_returned: false,
   };
+}
+
+function isProcessRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readBoundedRecoveryResultReceipt(operation) {
+  const configuredPath = normalizeString(operation?.result_path);
+  if (!configuredPath) {
+    return { status: "missing", receipt: null, boundary: null };
+  }
+  const logDir = resolve(getConfigDir(), "operation_logs");
+  const resultPath = resolve(configuredPath);
+  const relation = relative(logDir, resultPath);
+  if (
+    relation.startsWith("..") ||
+    relation === "" ||
+    relation.includes("..")
+  ) {
+    return {
+      status: "unsafe_path",
+      receipt: null,
+      boundary: "result_receipt_outside_operation_log_boundary",
+    };
+  }
+  if (!existsSync(resultPath)) {
+    return { status: "missing", receipt: null, boundary: null };
+  }
+  try {
+    if (statSync(resultPath).size > 1024 * 1024) {
+      return {
+        status: "oversized",
+        receipt: null,
+        boundary: "result_receipt_exceeds_bounded_size",
+      };
+    }
+    const receipt = JSON.parse(readFileSync(resultPath, "utf8"));
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+      throw new Error("result receipt root is not an object");
+    }
+    if (
+      normalizeString(receipt.operation_id) &&
+      receipt.operation_id !== operation.operation_id
+    ) {
+      return {
+        status: "operation_mismatch",
+        receipt: null,
+        boundary: "result_receipt_operation_mismatch",
+      };
+    }
+    return { status: "read", receipt, boundary: null };
+  } catch {
+    return {
+      status: "invalid",
+      receipt: null,
+      boundary: "result_receipt_invalid",
+    };
+  }
+}
+
+function writeRecoveryReconciliationReceipt(path, payload) {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  renameSync(temporary, path);
+}
+
+function readVerifiedRecoveryReconciliationReceipt({
+  path,
+  operationId,
+  supersededByVersion,
+}) {
+  if (statSync(path).size > 1024 * 1024) {
+    throw new Error(
+      "The existing recovery reconciliation receipt exceeds its bounded size."
+    );
+  }
+  const receipt = JSON.parse(readFileSync(path, "utf8"));
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    Array.isArray(receipt) ||
+    receipt.operation_id !== operationId ||
+    receipt.superseded_by_version !== supersededByVersion ||
+    receipt.outcome !== "superseded_reconciled" ||
+    receipt.schema_version !== 2 ||
+    !/^[a-f0-9]{64}$/.test(receipt.original_operation_evidence_sha256 || "") ||
+    receipt.original_evidence_preserved !== true ||
+    receipt.cleanup_completed !== false ||
+    receipt.original_evidence_deleted !== false ||
+    receipt.package_mutated !== false ||
+    receipt.host_restarted !== false ||
+    receipt.updater_started !== false ||
+    receipt.secret_fields_redacted !== true ||
+    !normalizeString(receipt.reconciled_at)
+  ) {
+    throw new Error(
+      "The existing recovery reconciliation receipt is incomplete or contradictory."
+    );
+  }
+  return receipt;
+}
+
+function readVerifiedCompletedRestartReconciliationReceipt({
+  path,
+  operationId,
+  completedVersion,
+}) {
+  if (statSync(path).size > 1024 * 1024) {
+    throw new Error(
+      "The completed-restart reconciliation receipt exceeds its bounded size."
+    );
+  }
+  const receipt = JSON.parse(readFileSync(path, "utf8"));
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    Array.isArray(receipt) ||
+    receipt.schema_version !== 2 ||
+    receipt.operation_id !== operationId ||
+    receipt.completed_version !== completedVersion ||
+    receipt.outcome !== "completed_restart_reconciled" ||
+    receipt.current_host_healthy !== true ||
+    receipt.restart_restore_status !== "consumed" ||
+    receipt.session_restore_status !== "consumed_without_replay" ||
+    !/^[a-f0-9]{64}$/.test(receipt.original_operation_evidence_sha256 || "") ||
+    receipt.original_evidence_preserved !== true ||
+    receipt.cleanup_completed !== false ||
+    receipt.original_evidence_deleted !== false ||
+    receipt.package_mutated !== false ||
+    receipt.host_restarted !== false ||
+    receipt.updater_started !== false ||
+    receipt.secret_fields_redacted !== true ||
+    !normalizeString(receipt.reconciled_at)
+  ) {
+    throw new Error(
+      "The completed-restart reconciliation receipt is incomplete or contradictory."
+    );
+  }
+  return receipt;
+}
+
+function validateRetainedCompletedRestartEvidenceRoot(resultReceipt) {
+  if (!resultReceipt || typeof resultReceipt !== "object") {
+    return "preparation_receipt_missing";
+  }
+  const activeRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const globalPrefix = resolve(activeRoot, "../../..");
+  const operationRoot = resolve(normalizeString(resultReceipt.operation_root) || ".");
+  const operationName = basename(operationRoot);
+  if (
+    resolve(normalizeString(resultReceipt.active_package_root) || ".") !==
+      activeRoot ||
+    dirname(operationRoot) !== globalPrefix ||
+    !operationName.startsWith(".oysterun-update-") ||
+    !existsSync(operationRoot) ||
+    !statSync(operationRoot).isDirectory() ||
+    resolve(normalizeString(resultReceipt.previous_package_root) || ".") !==
+      join(operationRoot, "previous-oysterun") ||
+    resolve(normalizeString(resultReceipt.failed_package_root) || ".") !==
+      join(operationRoot, "failed-oysterun")
+  ) {
+    return "retained_update_evidence_root_not_verified";
+  }
+  return null;
+}
+
+const P117_RECOVERY_PLANNING_STATUSES = new Set([
+  "update_recovery_required",
+  "restart_recovery_required",
+  "native_abi_mismatch",
+  "runtime_validation_failed",
+  "config_compatibility_failed",
+  "activation_failed",
+  "preparation_failed",
+  "staging_install_failed",
+  "restart_schedule_failed",
+  "post_restart_health_failed",
+  "rollback_failed",
+  "failed",
+  "install_failed",
+]);
+
+function digestOriginalLifecycleEvidence(operation, resultReceipt) {
+  const canonical = JSON.stringify({
+    operation,
+    result_receipt:
+      resultReceipt?.status === "read" ? resultReceipt.receipt : null,
+    result_receipt_status: resultReceipt?.status || "missing",
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+function maybeCloseSupersededOysterunUpdateRecovery() {
+  const currentVersion = readOysterunPackageVersion();
+  let operation = reconcileOysterunUpdateOperation(currentVersion);
+  if (!operation?.operation_id) {
+    return {
+      status: "no_lifecycle_operation",
+      reconciled: false,
+      recovery_boundary: "operation_identity_missing",
+      recovery_plan: null,
+      update_operation: null,
+    };
+  }
+  if (operation.status === "superseded_reconciled") {
+    const configuredReceiptPath = normalizeString(
+      operation.reconciliation_receipt_path
+    );
+    const logDir = resolve(getConfigDir(), "operation_logs");
+    const receiptPath = configuredReceiptPath
+      ? resolve(configuredReceiptPath)
+      : null;
+    const relation = receiptPath ? relative(logDir, receiptPath) : "";
+    try {
+      if (
+        !receiptPath ||
+        relation.startsWith("..") ||
+        relation === "" ||
+        relation.includes("..")
+      ) {
+        throw new Error("automatic closeout receipt path is unavailable");
+      }
+      readVerifiedRecoveryReconciliationReceipt({
+        path: receiptPath,
+        operationId: operation.operation_id,
+        supersededByVersion: operation.superseded_by_version,
+      });
+    } catch {
+      const recoveryPlan = buildHostLifecycleRecoveryPlan({
+        operation: { ...operation, channel: null, target_version: null },
+        currentVersion,
+        runnerAlive: false,
+        supersededEvaluation: {
+          eligible: false,
+          recovery_boundary: "automatic_closeout_receipt_not_verified",
+        },
+      });
+      return {
+        status: "update_recovery_unresolved",
+        reconciled: false,
+        idempotent: true,
+        recovery_boundary: "automatic_closeout_receipt_not_verified",
+        recovery_plan: recoveryPlan,
+        recovery_action: recoveryPlan.user_action,
+        update_operation: serializeOysterunUpdateOperation(operation),
+      };
+    }
+    return {
+      status: "superseded_reconciled",
+      reconciled: true,
+      idempotent: true,
+      recovery_boundary: null,
+      recovery_plan: null,
+      update_operation: serializeOysterunUpdateOperation(operation),
+    };
+  }
+
+  if (
+    operation.status === "update_complete" &&
+    operation.reconciliation_outcome === "completed_restart_reconciled"
+  ) {
+    const configuredReceiptPath = normalizeString(
+      operation.reconciliation_receipt_path
+    );
+    const logDir = resolve(getConfigDir(), "operation_logs");
+    const receiptPath = configuredReceiptPath
+      ? resolve(configuredReceiptPath)
+      : null;
+    const relation = receiptPath ? relative(logDir, receiptPath) : "";
+    try {
+      if (
+        !receiptPath ||
+        relation.startsWith("..") ||
+        relation === "" ||
+        relation.includes("..")
+      ) {
+        throw new Error("completed-restart receipt path is unavailable");
+      }
+      readVerifiedCompletedRestartReconciliationReceipt({
+        path: receiptPath,
+        operationId: operation.operation_id,
+        completedVersion: currentVersion,
+      });
+      return {
+        status: "completed_restart_reconciled",
+        reconciled: true,
+        idempotent: true,
+        recovery_boundary: null,
+        recovery_plan: null,
+        update_operation: serializeOysterunUpdateOperation(operation),
+      };
+    } catch {
+      operation = writeUpdateOperationState(
+        {
+          ...operation,
+          status: "update_recovery_required",
+          phase: "Update recovery evidence needs attention",
+          running: false,
+          recovery_required_at: new Date().toISOString(),
+          recovery_boundary: "completed_restart_receipt_not_verified",
+          next_safe_action: null,
+          error:
+            "The completed update receipt is incomplete or contradictory.",
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+    }
+  }
+
+  const resultReceipt = readBoundedRecoveryResultReceipt(operation);
+  if (!P117_RECOVERY_PLANNING_STATUSES.has(operation.status)) {
+    return {
+      status: "lifecycle_operation_observed",
+      reconciled: false,
+      idempotent: true,
+      recovery_boundary: null,
+      recovery_plan: null,
+      update_operation: serializeOysterunUpdateOperation(operation),
+    };
+  }
+
+  let identity = null;
+  let identityBoundary = null;
+  if (P117_RECOVERY_PLANNING_STATUSES.has(operation.status)) {
+    try {
+      identity = loadActiveHostLifecycleToolchainBundle();
+    } catch {
+      identityBoundary = "current_runtime_identity_not_verified";
+    }
+  }
+  const runtimeStatus = readHostRuntimeMetadataStatus(getConfigDir());
+  const currentHostHealthy = checkRouteCMatrixStorageHealth().status === "ok";
+  const runnerAlive =
+    isProcessRunning(operation.runner_pid) ||
+    isProcessRunning(operation.lifecycle_owner_pid);
+  const completedRestartEvidenceBoundary =
+    validateRetainedCompletedRestartEvidenceRoot(resultReceipt.receipt);
+  const completedRestartEvaluation = evaluateCompletedRestartRecovery({
+    operation,
+    currentVersion,
+    runtimeMetadata:
+      runtimeStatus.status === "available" ? runtimeStatus.metadata : null,
+    currentPid: process.pid,
+    identityDigest: identity?.toolchain_identity_digest || null,
+    stackName: getActiveStackName(),
+    hostHealthy: currentHostHealthy,
+    runnerAlive,
+    resultReceipt: resultReceipt.receipt,
+    resultReceiptBoundary:
+      identityBoundary ||
+      resultReceipt.boundary ||
+      completedRestartEvidenceBoundary,
+    restartRestoreState: readHostRestartRestoreState({
+      configDir: getConfigDir(),
+    }),
+  });
+  if (completedRestartEvaluation.eligible) {
+    const safeOperationId = operation.operation_id.replace(/[^a-z0-9_-]/gi, "-");
+    const receiptPath = join(
+      getConfigDir(),
+      "operation_logs",
+      `oysterun-recovery-completed-restart-${safeOperationId}.json`
+    );
+    const evidenceDigest = digestOriginalLifecycleEvidence(
+      operation,
+      resultReceipt
+    );
+    if (!existsSync(receiptPath)) {
+      writeRecoveryReconciliationReceipt(receiptPath, {
+        schema_version: 2,
+        operation_id: operation.operation_id,
+        original_status: operation.status,
+        original_recovery_boundary: operation.recovery_boundary,
+        completed_version: currentVersion,
+        current_runtime_pid: process.pid,
+        current_runtime_stack: getActiveStackName(),
+        current_runtime_identity_digest: identity.toolchain_identity_digest,
+        current_host_healthy: true,
+        restart_restore_status: "consumed",
+        session_restore_status: "consumed_without_replay",
+        outcome: "completed_restart_reconciled",
+        reconciled_at: new Date().toISOString(),
+        original_operation_evidence_sha256: evidenceDigest,
+        original_evidence_deleted: false,
+        original_evidence_preserved: true,
+        cleanup_completed: false,
+        package_mutated: false,
+        host_restarted: false,
+        updater_started: false,
+        secret_fields_redacted: true,
+      });
+    }
+    const reconciliationReceipt =
+      readVerifiedCompletedRestartReconciliationReceipt({
+        path: receiptPath,
+        operationId: operation.operation_id,
+        completedVersion: currentVersion,
+      });
+    const reconciled = writeUpdateOperationState(
+      {
+        ...operation,
+        status: "update_complete",
+        phase: "Updated",
+        running: false,
+        final_observed_version: currentVersion,
+        terminal_result_status: "update_complete",
+        operation_cleanup_completed: false,
+        rollback_completed: false,
+        restart_restore_status: "consumed",
+        service_status: "healthy",
+        session_restore_status: "consumed_without_replay",
+        runner_pid: null,
+        lifecycle_owner_pid: null,
+        runner_lease_expires_at: null,
+        next_safe_action: null,
+        reconciled_at: reconciliationReceipt.reconciled_at,
+        reconciliation_outcome: "completed_restart_reconciled",
+        reconciliation_receipt_path: receiptPath,
+        original_evidence_digest: evidenceDigest,
+        recovery_boundary: null,
+        error: null,
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+    return {
+      status: "completed_restart_reconciled",
+      reconciled: true,
+      idempotent: true,
+      recovery_boundary: null,
+      recovery_plan: null,
+      package_mutated: false,
+      host_restarted: false,
+      updater_started: false,
+      update_operation: serializeOysterunUpdateOperation(reconciled),
+    };
+  }
+  const evaluation =
+    operation.status === "update_recovery_required"
+      ? evaluateSupersededUpdateRecovery({
+          operation,
+          currentVersion,
+          currentVersionIsLater:
+            Boolean(operation.target_version) &&
+            compareOysterunSemver(currentVersion, operation.target_version) > 0,
+          runtimeMetadata:
+            runtimeStatus.status === "available" ? runtimeStatus.metadata : null,
+          currentPid: process.pid,
+          identityDigest: identity?.toolchain_identity_digest || null,
+          stackName: getActiveStackName(),
+          hostHealthy: currentHostHealthy,
+          runnerAlive,
+          resultReceiptBoundary: identityBoundary || resultReceipt.boundary,
+        })
+      : {
+          eligible: false,
+          recovery_boundary:
+            identityBoundary || resultReceipt.boundary || operation.recovery_boundary || null,
+          boundaries: [
+            identityBoundary ||
+              resultReceipt.boundary ||
+              operation.recovery_boundary ||
+              "recovery_action_required",
+          ],
+        };
+  if (!evaluation.eligible) {
+    const recoveryPlan = buildHostLifecycleRecoveryPlan({
+      operation,
+      preparationReceipt: resultReceipt.receipt,
+      currentVersion,
+      runnerAlive,
+      supersededEvaluation: evaluation,
+    });
+    return {
+      status: "update_recovery_unresolved",
+      reconciled: false,
+      idempotent: true,
+      recovery_boundary: evaluation.recovery_boundary,
+      recovery_plan: recoveryPlan,
+      recovery_action: recoveryPlan.user_action,
+      update_operation: serializeOysterunUpdateOperation(operation),
+    };
+  }
+
+  const safeOperationId = operation.operation_id.replace(/[^a-z0-9_-]/gi, "-");
+  const receiptPath = join(
+    getConfigDir(),
+    "operation_logs",
+    `oysterun-recovery-automatic-closeout-${safeOperationId}.json`
+  );
+  if (!existsSync(receiptPath)) {
+    writeRecoveryReconciliationReceipt(receiptPath, {
+      schema_version: 2,
+      operation_id: operation.operation_id,
+      original_status: operation.status,
+      requested_version: operation.target_version,
+      requested_channel: operation.channel,
+      original_result_receipt_status: resultReceipt.status,
+      original_operation_cleanup_completed:
+        operation.operation_cleanup_completed === true,
+      original_rollback_completed: operation.rollback_completed === true,
+      original_operation_evidence_sha256: digestOriginalLifecycleEvidence(
+        operation,
+        resultReceipt
+      ),
+      original_result_receipt_sha256:
+        resultReceipt.status === "read"
+          ? createHash("sha256")
+              .update(JSON.stringify(resultReceipt.receipt))
+              .digest("hex")
+          : null,
+      superseded_by_version: currentVersion,
+      current_runtime_pid: process.pid,
+      current_runtime_stack: getActiveStackName(),
+      current_runtime_identity_digest:
+        identity.toolchain_identity_digest,
+      current_host_healthy: currentHostHealthy,
+      outcome: "superseded_reconciled",
+      reconciled_at: new Date().toISOString(),
+      original_evidence_deleted: false,
+      original_evidence_preserved: true,
+      cleanup_completed: false,
+      package_mutated: false,
+      host_restarted: false,
+      updater_started: false,
+      secret_fields_redacted: true,
+    });
+  }
+  const reconciliationReceipt = readVerifiedRecoveryReconciliationReceipt({
+    path: receiptPath,
+    operationId: operation.operation_id,
+    supersededByVersion: currentVersion,
+  });
+  const reconciledAt = reconciliationReceipt.reconciled_at;
+  const reconciled = writeUpdateOperationState(
+    {
+      ...operation,
+      status: "superseded_reconciled",
+      phase: "Previous recovery reconciled",
+      running: false,
+      terminal_result_status: "superseded_reconciled",
+      final_observed_version: currentVersion,
+      reconciled_at: reconciledAt,
+      reconciliation_outcome: "superseded_reconciled",
+      superseded_by_version: currentVersion,
+      reconciliation_receipt_path: receiptPath,
+      original_evidence_digest:
+        reconciliationReceipt.original_operation_evidence_sha256,
+      next_safe_action: null,
+      recovery_boundary: null,
+      error_redacted: true,
+    },
+    { configDir: getConfigDir() }
+  );
+  return {
+    status: "superseded_reconciled",
+    reconciled: true,
+    idempotent: true,
+    recovery_boundary: null,
+    recovery_plan: null,
+    package_mutated: false,
+    host_restarted: false,
+    updater_started: false,
+    update_operation: serializeOysterunUpdateOperation(reconciled),
+  };
+}
+
+function reconcileSupersededOysterunUpdateRecovery() {
+  return maybeCloseSupersededOysterunUpdateRecovery();
 }
 
 function buildOysterunBetaUpdateStatusPayload(extra = {}) {
@@ -6217,7 +7465,8 @@ function buildOysterunBetaUpdateStatusPayload(extra = {}) {
   const classification = betaVersion
     ? classifyOysterunBetaVersion({ currentVersion, betaVersion })
     : { relation: "unknown", install_available: false };
-  const operation = reconcileOysterunUpdateOperation(currentVersion);
+  const recoveryResolution = maybeCloseSupersededOysterunUpdateRecovery();
+  const operation = readUpdateOperationState({ configDir: getConfigDir() });
   const updateSupported = isOysterunUpdateSupported();
   return {
     status: extra.status || "beta_update_status",
@@ -6251,6 +7500,7 @@ function buildOysterunBetaUpdateStatusPayload(extra = {}) {
         ? extra.handoff_seconds
         : operation?.handoff_seconds || null,
     update_operation: serializeOysterunUpdateOperation(operation),
+    recovery_plan: recoveryResolution.recovery_plan || null,
     restart_restore:
       extra.restart_restore && typeof extra.restart_restore === "object"
         ? extra.restart_restore
@@ -6276,7 +7526,8 @@ function buildOysterunUpdateStatusPayload(extra = {}) {
   const newestVersion =
     normalizeString(extra.newest_version || extra.latest_version) ||
     getCachedNewestVersion(source);
-  const operation = reconcileOysterunUpdateOperation(currentVersion);
+  const recoveryResolution = maybeCloseSupersededOysterunUpdateRecovery();
+  const operation = readUpdateOperationState({ configDir: getConfigDir() });
   const updateAvailable = newestVersion
     ? compareOysterunSemver(newestVersion, currentVersion) === 1
     : false;
@@ -6326,6 +7577,7 @@ function buildOysterunUpdateStatusPayload(extra = {}) {
         ? extra.handoff_seconds
         : operation?.handoff_seconds || null,
     update_operation: serializeOysterunUpdateOperation(operation),
+    recovery_plan: recoveryResolution.recovery_plan || null,
     restart_restore:
       extra.restart_restore && typeof extra.restart_restore === "object"
         ? extra.restart_restore
@@ -6565,95 +7817,25 @@ async function checkOysterunNpmBetaUpdate() {
   });
 }
 
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`;
-}
-
-function buildUpdateOperationStateShellCommand(statePatch) {
-  const statePath = getUpdateOperationStatePath(getConfigDir());
-  const payload = {
-    ...statePatch,
-    updated_at: "__NOW__",
-    error_redacted: true,
-  };
-  const script = [
-    "const fs = require('fs');",
-    "const path = require('path');",
-    `const statePath = ${JSON.stringify(statePath)};`,
-    `const payload = ${JSON.stringify(payload)};`,
-    "payload.updated_at = new Date().toISOString();",
-    "fs.mkdirSync(path.dirname(statePath), { recursive: true });",
-    "fs.writeFileSync(statePath, JSON.stringify(payload, null, 2) + '\\n', 'utf8');",
-  ].join(" ");
-  return `${shellQuote(process.execPath)} -e ${shellQuote(script)}`;
-}
-
-function buildHostRestartLoginGateReleaseShellCommand({ gateId, reason }) {
-  const gatePath = getHostRestartLoginGatePath(getConfigDir());
-  const normalizedGateId = normalizeString(gateId);
-  const normalizedReason = normalizeString(reason);
-  if (!normalizedGateId || !normalizedReason) {
-    throw new Error("restart login gate id and release reason are required");
+function resolveOysterunUpdateRestartRunner(toolchain) {
+  const nodeBin = toolchain?.node_path;
+  if (!normalizeString(nodeBin)) {
+    throw new Error("Oysterun update restart runner requires the verified Host Node");
   }
-  const script = [
-    "const fs = require('fs');",
-    "const path = require('path');",
-    `const gatePath = ${JSON.stringify(gatePath)};`,
-    `const gateId = ${JSON.stringify(normalizedGateId)};`,
-    `const reason = ${JSON.stringify(normalizedReason)};`,
-    "if (!fs.existsSync(gatePath)) process.exit(0);",
-    "const gate = JSON.parse(fs.readFileSync(gatePath, 'utf8'));",
-    "if (gate.gate_id !== gateId || gate.state !== 'blocked') process.exit(0);",
-    "gate.state = 'released';",
-    "gate.released_at = new Date().toISOString();",
-    "gate.release_reason = reason;",
-    "fs.mkdirSync(path.dirname(gatePath), { recursive: true });",
-    "const temporary = gatePath + '.' + process.pid + '.' + Date.now() + '.tmp';",
-    "fs.writeFileSync(temporary, JSON.stringify(gate, null, 2) + '\\n', 'utf8');",
-    "fs.renameSync(temporary, gatePath);",
-  ].join(" ");
-  return `${shellQuote(process.execPath)} -e ${shellQuote(script)}`;
-}
-
-function resolveOysterunUpdateRestartCommand() {
-  const nodeBin = process.execPath;
-  const oysterunCliScript = join(REPO_ROOT, "bin", "oysterun.mjs");
-  if (!existsSync(oysterunCliScript) || !statSync(oysterunCliScript).isFile()) {
+  const runnerScript = join(
+    REPO_ROOT,
+    "tool_scripts",
+    "oysterun_update_restart_runner.mjs"
+  );
+  if (!existsSync(runnerScript) || !statSync(runnerScript).isFile()) {
     throw new Error(
-      `Oysterun package restart CLI script is missing: ${oysterunCliScript}`
+      `Oysterun update restart transaction runner is missing: ${runnerScript}`
     );
   }
   return {
     nodeBin,
-    oysterunCliScript,
-    shellCommand: `${shellQuote(nodeBin)} ${shellQuote(oysterunCliScript)} service:restart`,
+    runnerScript,
   };
-}
-
-function buildUpdateOperationRestartClaimShellCommand({ operationId }) {
-  const statePath = getUpdateOperationStatePath(getConfigDir());
-  const script = [
-    "const fs = require('fs');",
-    "const path = require('path');",
-    `const statePath = ${JSON.stringify(statePath)};`,
-    `const operationId = ${JSON.stringify(operationId)};`,
-    "let state;",
-    "try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch (err) { console.error(`[oysterun-update] cannot read update operation state: ${err.message}`); process.exit(2); }",
-    "if (!state || state.operation_id !== operationId) { console.error('[oysterun-update] restart claim skipped: operation id mismatch'); process.exit(2); }",
-    "if (state.status !== 'restart_scheduled') { console.error(`[oysterun-update] restart claim skipped: status=${state.status}`); process.exit(2); }",
-    "const now = new Date().toISOString();",
-    "state.status = 'restart_runner_started';",
-    "state.phase = 'Restarting...';",
-    "state.running = true;",
-    "state.restart_runner = 'detached_one_shot';",
-    "state.restart_runner_started_at = now;",
-    "state.updated_at = now;",
-    "state.error = null;",
-    "state.error_redacted = true;",
-    "fs.mkdirSync(path.dirname(statePath), { recursive: true });",
-    "fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n', 'utf8');",
-  ].join(" ");
-  return `${shellQuote(process.execPath)} -e ${shellQuote(script)}`;
 }
 
 function buildActiveShellExecRestartSnapshot() {
@@ -6849,6 +8031,7 @@ function buildHostRestartRuntimeSnapshot({ trigger }) {
     scheduler: schedulerService.snapshotHostRestartState(),
     terminal: terminalSessionManager.snapshotHostRestartState(),
     shell_execs: buildActiveShellExecRestartSnapshot(),
+    telegram: telegramBridgeManager.snapshotHostRestartState(),
     prompt_replay_policy: HOST_RESTART_RESTORE_NO_PROMPT_REPLAY_POLICY,
     matrix_transcript_mutation: false,
   };
@@ -6878,6 +8061,102 @@ function assertHostRestartSchedulingAvailable() {
     throw new Error(`Host restart script is missing: ${restartScript}`);
   }
   return { stackName, restartScript };
+}
+
+function runCompleteHostLifecyclePreflight({
+  toolchain,
+  allowOperationId = null,
+  expectedCurrentHostCwd = null,
+} = {}) {
+  const { stackName } = assertHostRestartSchedulingAvailable();
+  const preflightScript = join(
+    REPO_ROOT,
+    "tool_scripts",
+    "preflight_oysterun_restart.sh"
+  );
+  if (!existsSync(preflightScript) || !statSync(preflightScript).isFile()) {
+    throw new Error(`Host lifecycle preflight is missing: ${preflightScript}`);
+  }
+  const args = [
+    preflightScript,
+    "--stack",
+    stackName,
+    "--expected-host-pid",
+    String(process.pid),
+    ...(allowOperationId
+      ? ["--allow-operation-id", allowOperationId]
+      : []),
+    ...(expectedCurrentHostCwd
+      ? ["--expected-retained-current-host-cwd", expectedCurrentHostCwd]
+      : []),
+  ];
+  const result = spawnSync("/bin/bash", args, {
+    cwd: REPO_ROOT,
+    env: buildNodeNpmChildEnvironment(toolchain, {
+      ...process.env,
+      OYSTERUN_RELEASE_STACK: stackName,
+      OYSTERUN_STACK: stackName,
+      OYSTERUN_NODE_BIN: toolchain.node_path,
+      OYSTERUN_NPM_CLI: toolchain.npm_cli_path,
+    }),
+    encoding: "utf8",
+    stdio: "pipe",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = redactUpdateLogValue(
+      `${result.stderr || ""}${result.stdout || ""}`.trim()
+    );
+    const error = new Error(
+      `Host lifecycle preflight failed before restore or stop${
+        detail ? `: ${detail}` : "."
+      }`
+    );
+    error.code = "oysterun_lifecycle_preflight_failed";
+    throw error;
+  }
+  return {
+    status: "lifecycle_preflight_passed",
+    stack_name: stackName,
+    host_port: PORT,
+    expected_host_pid: process.pid,
+    toolchain_identity_digest: toolchain.toolchain_identity_digest,
+    restore_snapshot_created: false,
+    host_stopped: false,
+    package_mutated: false,
+  };
+}
+
+function resolveRetainedCurrentHostCwdForPreflight({
+  receipt,
+  operationId,
+  expectedVersion,
+}) {
+  const paths = validateRestartReceipt({
+    receipt,
+    operationId,
+    activePackageRoot: REPO_ROOT,
+    configDir: getConfigDir(),
+  });
+  if (
+    normalizeString(receipt.expected_version) !== expectedVersion ||
+    normalizeString(receipt.prepared_version) !== expectedVersion ||
+    normalizeString(receipt.activated_version) !== expectedVersion
+  ) {
+    throw new Error(
+      "Update preparation receipt version does not match the exact activated update."
+    );
+  }
+  const retainedCurrentHostCwd = join(paths.previousRoot, "host-service");
+  if (
+    !existsSync(retainedCurrentHostCwd) ||
+    !statSync(retainedCurrentHostCwd).isDirectory()
+  ) {
+    throw new Error(
+      "Update preparation receipt has no retained current Host service directory."
+    );
+  }
+  return realpathSync(retainedCurrentHostCwd);
 }
 
 function writeHostRestartOperationLog({ trigger, transaction }) {
@@ -6940,6 +8219,12 @@ function prepareHostRestartRestore({ trigger }) {
   };
 }
 
+function prepareHostRestartRestoreAfterLifecyclePreflight({ trigger }) {
+  const toolchain = loadActiveHostLifecycleToolchainBundle();
+  runCompleteHostLifecyclePreflight({ toolchain });
+  return prepareHostRestartRestore({ trigger });
+}
+
 function buildHostRuntimeMetadataStatus() {
   return readHostRuntimeMetadataStatus(getConfigDir());
 }
@@ -6983,11 +8268,27 @@ function serializeProviderModelRefreshResult(result = {}) {
   };
 }
 
-function assertNoOysterunUpdateOperationRunning() {
+function assertNoOysterunUpdateOperationBlocking() {
   const operation = reconcileOysterunUpdateOperation(readOysterunPackageVersion());
-  if (operation?.running === true) {
-    throw new Error("An Oysterun update or restart operation is already running.");
-  }
+  if (!isUpdateOperationBlocking(operation)) return;
+  const recoveryRequired =
+    operation.status === "update_recovery_required" ||
+    operation.status === "restart_recovery_required" ||
+    [
+      "complete_update_and_restart",
+      "repair_and_restart",
+      "restore_and_restart",
+    ].includes(operation.next_safe_action);
+  const error = new Error(
+    recoveryRequired
+      ? "The previous Oysterun update needs recovery before another update or Host restart."
+      : "An Oysterun update or restart operation is already running."
+  );
+  error.code =
+    recoveryRequired
+      ? "oysterun_lifecycle_recovery_required"
+      : "oysterun_lifecycle_in_progress";
+  throw error;
 }
 
 function releaseHostRestartLoginGateSafely({ gateId, reason, source }) {
@@ -7009,189 +8310,685 @@ function releaseHostRestartLoginGateSafely({ gateId, reason, source }) {
 
 async function scheduleOysterunPackageUpdate({
   channel = OYSTERUN_UPDATE_RELEASE_CHANNEL,
+  source = "host_preferences",
+  recoveryKind = null,
+  recoveryOperation = null,
 } = {}) {
-  const betaUpdate = channel === OYSTERUN_UPDATE_CHANNEL_BETA;
+  const repairRequested = recoveryKind === "repair_and_restart";
+  const betaUpdate = repairRequested
+    ? recoveryOperation?.channel === OYSTERUN_UPDATE_CHANNEL_BETA
+    : channel === OYSTERUN_UPDATE_CHANNEL_BETA;
   if (!betaUpdate && channel !== OYSTERUN_UPDATE_RELEASE_CHANNEL) {
     throw new Error("Unsupported Oysterun update channel.");
   }
-  if (betaUpdate) assertHostPreferencesBetaUpdateEnabled();
+  if (betaUpdate && !repairRequested) assertHostPreferencesBetaUpdateEnabled();
   const stackName = getActiveStackName();
   const resolvedChannel = betaUpdate
     ? OYSTERUN_UPDATE_CHANNEL_BETA
     : normalizeOysterunUpdateChannel();
   const registry = resolveOysterunUpdateRegistry();
   assertOysterunPackageUpdateSupported({ registry });
-  assertNoOysterunUpdateOperationRunning();
-  const updateCheck = betaUpdate
-    ? await checkOysterunNpmBetaUpdate()
-    : await checkOysterunNpmUpdate({ source: "update_run" });
+  if (repairRequested) {
+    const observed = readUpdateOperationState({ configDir: getConfigDir() });
+    const resolution = maybeCloseSupersededOysterunUpdateRecovery();
+    if (
+      !recoveryOperation?.operation_id ||
+      observed.operation_id !== recoveryOperation.operation_id ||
+      resolution.recovery_plan?.user_action?.kind !== "repair_and_restart" ||
+      observed.running === true ||
+      isProcessRunning(observed.runner_pid)
+    ) {
+      const error = new Error(
+        "The repair request no longer matches the single durable Host lifecycle operation."
+      );
+      error.code = "oysterun_lifecycle_recovery_changed";
+      throw error;
+    }
+    recoveryOperation = observed;
+  } else {
+    assertNoOysterunUpdateOperationBlocking();
+  }
+  let toolchain;
+  try {
+    toolchain = loadActiveHostLifecycleToolchainBundle();
+  } catch (error) {
+    const code =
+      error?.code === "OYSTERUN_NPM_IDENTITY_FAILED"
+        ? "npm_identity_failed"
+        : "runtime_identity_failed";
+    writeOysterunUpdateOperationLog(code, {
+      requested_at: new Date().toISOString(),
+      source: betaUpdate ? "beta_manual" : "manual",
+      channel: resolvedChannel,
+      current_version: readOysterunPackageVersion(),
+      error: error?.message || String(error),
+      network_started: false,
+      login_gate_activated: false,
+      restore_snapshot_created: false,
+      package_mutated: false,
+    });
+    throw error;
+  }
+  const recoveryBaseline = repairRequested ? { ...recoveryOperation } : null;
+  let operationState = repairRequested ? recoveryOperation : null;
+  if (repairRequested) {
+    recoveryOperation = writeUpdateOperationState(
+      {
+        ...recoveryOperation,
+        status: "recovery_preflight",
+        phase: "Checking repair readiness",
+        running: true,
+        lifecycle_owner_pid: process.pid,
+        runner_lease_expires_at: new Date(
+          Date.now() + UPDATE_RESTART_RUNNER_LEASE_MS
+        ).toISOString(),
+        requested_action: "repair_and_restart",
+        next_safe_action: "repair_and_restart",
+        error: null,
+      },
+      { configDir: getConfigDir() }
+    );
+  }
+  let initialPreflight;
+  try {
+    initialPreflight = runCompleteHostLifecyclePreflight({
+      toolchain,
+      allowOperationId: repairRequested ? recoveryOperation.operation_id : null,
+    });
+  } catch (error) {
+    if (repairRequested) {
+      writeUpdateOperationState(
+        {
+          ...recoveryBaseline,
+          running: false,
+          lifecycle_owner_pid: null,
+          preflight_status: "failed",
+          recovery_boundary: "repair_preflight_failed",
+          next_safe_action: "repair_and_restart",
+          error: redactUpdateLogValue(error?.message || String(error)),
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+    }
+    throw error;
+  }
+  if (!repairRequested) {
+    operationState = writeUpdateOperationState(
+      {
+        operation_id: null,
+        status: "resolving_update",
+        phase: "Checking the requested update",
+        running: true,
+        transaction_kind: betaUpdate
+          ? "update_beta_and_restart"
+          : "update_latest_and_restart",
+        requested_action: betaUpdate
+          ? "update_beta_and_restart"
+          : "update_latest_and_restart",
+        lifecycle_owner_pid: process.pid,
+        source: source === "terminal" ? "terminal" : "host_preferences",
+        channel: resolvedChannel,
+        current_version: readOysterunPackageVersion(),
+        node_version: toolchain.node_version,
+        node_abi: toolchain.node_abi,
+        npm_version: toolchain.npm_version,
+        toolchain_identity_digest: toolchain.toolchain_identity_digest,
+        preflight_status: initialPreflight.status,
+        runner_lease_expires_at: new Date(
+          Date.now() + UPDATE_RESTART_RUNNER_LEASE_MS
+        ).toISOString(),
+        next_safe_action: null,
+        error: null,
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+  }
+  let updateCheck = null;
+  try {
+    updateCheck = repairRequested
+      ? null
+      : betaUpdate
+        ? await checkOysterunNpmBetaUpdate()
+        : await checkOysterunNpmUpdate({ source: "update_run" });
+  } catch (error) {
+    if (!repairRequested) {
+      writeUpdateOperationState(
+        {
+          ...operationState,
+          status: "update_check_failed",
+          phase: "Update check did not finish",
+          running: false,
+          lifecycle_owner_pid: null,
+          runner_lease_expires_at: null,
+          terminal_result_status: "update_check_failed",
+          next_safe_action: null,
+          error: redactUpdateLogValue(error?.message || String(error)),
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+    }
+    throw error;
+  }
   const exactVersion = normalizeString(
-    betaUpdate ? updateCheck.beta_version : updateCheck.newest_version
+    repairRequested
+      ? recoveryOperation.target_version
+      : betaUpdate
+        ? updateCheck.beta_version
+        : updateCheck.newest_version
   );
   if (!exactVersion) {
+    if (!repairRequested) {
+      writeUpdateOperationState(
+        {
+          ...operationState,
+          status: "update_check_failed",
+          phase: "Update version was unavailable",
+          running: false,
+          lifecycle_owner_pid: null,
+          runner_lease_expires_at: null,
+          terminal_result_status: "update_check_failed",
+          next_safe_action: null,
+          error: "The registry did not provide an exact Oysterun version.",
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+    }
     throw new Error(`Could not resolve exact Oysterun package version for ${resolvedChannel}`);
   }
-  if (betaUpdate && updateCheck.install_available !== true) {
+  if (betaUpdate && !repairRequested && updateCheck.install_available !== true) {
+    writeUpdateOperationState(
+      {
+        ...operationState,
+        status: "update_check_failed",
+        phase: "No newer Beta is available",
+        running: false,
+        lifecycle_owner_pid: null,
+        runner_lease_expires_at: null,
+        terminal_result_status: "update_check_failed",
+        next_safe_action: null,
+        error: "The npm beta version is not newer than the installed version.",
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
     throw new Error("The npm beta version is not newer than the installed version.");
   }
+  if (repairRequested) {
+    let metadata;
+    try {
+      metadata = await fetchOysterunNpmPackageMetadata(registry);
+    } catch (error) {
+      writeUpdateOperationState(
+        {
+          ...recoveryBaseline,
+          running: false,
+          lifecycle_owner_pid: null,
+          recovery_boundary: "repair_registry_resolution_failed",
+          next_safe_action: "repair_and_restart",
+          error: redactUpdateLogValue(error?.message || String(error)),
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+      throw error;
+    }
+    if (
+      !metadata?.versions ||
+      typeof metadata.versions !== "object" ||
+      metadata.versions[exactVersion]?.version !== exactVersion
+    ) {
+      const error = new Error(
+        "The exact Oysterun version required for repair is unavailable from the configured registry."
+      );
+      writeUpdateOperationState(
+        {
+          ...recoveryBaseline,
+          running: false,
+          lifecycle_owner_pid: null,
+          recovery_boundary: "repair_target_unavailable",
+          next_safe_action: "repair_and_restart",
+          error: error.message,
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+      throw error;
+    }
+  }
   const currentVersion = readOysterunPackageVersion();
-  const restartHandoff = createHostRestartHandoff();
-  const restartRestore = prepareHostRestartRestore({
-    trigger: "host_preferences_update_restart",
-  });
+  const restartRunner = resolveOysterunUpdateRestartRunner(toolchain);
   const logDir = join(getConfigDir(), "operation_logs");
   mkdirSync(logDir, { recursive: true });
-  const logPath = join(
-    logDir,
-    `oysterun-update-${new Date().toISOString().replace(/[:.]/g, "-")}.log`
-  );
   const packageSpec = `${OYSTERUN_NPM_PACKAGE_NAME}@${exactVersion}`;
-  const redactedInstallCommand = `npm install -g ${packageSpec} --prefer-online${
+  const redactedInstallCommand = `[host-node] [matching-npm-cli] install -g ${packageSpec} --prefer-online${
     registry.override_active ? " --registry [redacted-update-registry]" : ""
   }`;
-  const operationState = writeUpdateOperationState(
+  const provenance = buildBoundedNodeNpmProvenance(toolchain);
+  const transactionKind = repairRequested
+    ? "repair_and_restart"
+    : betaUpdate
+      ? "update_beta_and_restart"
+      : "update_latest_and_restart";
+  const recoveryAttempt = repairRequested
+    ? (recoveryOperation.recovery_attempt_count || 0) + 1
+    : 0;
+  operationState = writeUpdateOperationState(
     {
-      status: "update_restart_scheduled",
-      phase: "Waiting to start...",
+      ...(repairRequested ? recoveryOperation : {}),
+      operation_id: repairRequested
+        ? recoveryOperation.operation_id
+        : operationState.operation_id,
+      status: repairRequested ? "preparing_repair" : "preparing_update",
+      phase: repairRequested ? "Preparing repair" : "Preparing update",
       running: true,
-      ...restartHandoff,
-      source: betaUpdate ? "beta_manual" : "manual",
+      transaction_kind: transactionKind,
+      requested_action: transactionKind,
+      lifecycle_owner_pid: process.pid,
+      source: source === "terminal" ? "terminal" : "host_preferences",
       channel: resolvedChannel,
       current_version: currentVersion,
       target_version: exactVersion,
       newest_version: exactVersion,
       registry_source: registry.source,
       npm_command_redacted: redactedInstallCommand,
-      restart_id: normalizeString(restartRestore.restart_restore?.restart_id),
+      node_version: toolchain.node_version,
+      node_abi: toolchain.node_abi,
+      npm_version: toolchain.npm_version,
+      toolchain_identity_digest: toolchain.toolchain_identity_digest,
+      preflight_status: initialPreflight.status,
+      prior_result_path: repairRequested ? recoveryOperation.result_path : null,
+      recovery_attempt_count: recoveryAttempt,
+      next_safe_action: null,
       error_redacted: true,
     },
     { configDir: getConfigDir() }
   );
+  const attemptSuffix = recoveryAttempt ? `-repair-${recoveryAttempt}` : "";
+  const logPath = join(
+    logDir,
+    `oysterun-update-${operationState.operation_id}${attemptSuffix}.log`
+  );
+  const resultPath = join(
+    logDir,
+    `oysterun-update-${operationState.operation_id}${attemptSuffix}-preparation.json`
+  );
   const operationLog = writeOysterunUpdateOperationLog("update-restart", {
+    operation_id: operationState.operation_id,
     requested_at: operationState.requested_at,
-    source: betaUpdate ? "beta_manual" : "manual",
+    source: repairRequested ? "repair_manual" : betaUpdate ? "beta_manual" : "manual",
     channel: resolvedChannel,
     current_version: currentVersion,
     newest_version: exactVersion,
     resolved_target_version: exactVersion,
     npm_command: redactedInstallCommand,
-    restart_id: operationState.restart_id,
     registry_source: registry.source,
+    node_version: provenance.node_version,
+    node_abi: provenance.node_abi,
+    npm_version: provenance.npm_version,
+    node_path_bounded: JSON.stringify(provenance.node_path_bounded),
+    npm_cli_path_bounded: JSON.stringify(provenance.npm_cli_path_bounded),
+    toolchain_identity_digest: provenance.toolchain_identity_digest,
+    login_gate_activated: false,
+    restore_snapshot_created: false,
   });
-  const installFailedStateCommand = buildUpdateOperationStateShellCommand({
-    ...operationState,
-    status: "install_failed",
-    phase: "Install failed",
-    running: false,
-    error:
-      "Package install, runtime validation, or active Host config compatibility validation failed before restart.",
-  });
-  const installingStateCommand = buildUpdateOperationStateShellCommand({
-    ...operationState,
-    status: "installing",
-    phase: "Installing...",
-    running: true,
-    error: null,
-  });
-  const restartPhaseStateCommand = buildUpdateOperationStateShellCommand({
-    ...operationState,
-    status: "restart_scheduled",
-    phase: "Restarting...",
-    running: true,
-    error: null,
-  });
-  const restartFailedStateCommand = buildUpdateOperationStateShellCommand({
-    ...operationState,
-    status: "restart_schedule_failed",
-    phase: "Updated, restart required",
-    running: false,
-    error: "npm install succeeded but Host restart scheduling failed.",
-  });
-  let restartCommand;
+  const updateInstallerArgs = [
+    join(REPO_ROOT, "tool_scripts", "install_oysterun_update.mjs"),
+    "--package-spec",
+    packageSpec,
+    "--expected-version",
+    exactVersion,
+    "--active-package-root",
+    REPO_ROOT,
+    "--node-bin",
+    toolchain.node_path,
+    "--npm-cli",
+    toolchain.npm_cli_path,
+    "--identity-digest",
+    toolchain.toolchain_identity_digest,
+    "--config-dir",
+    getConfigDir(),
+    "--result-path",
+    resultPath,
+    "--operation-id",
+    operationState.operation_id,
+    "--retain-for-restart",
+    "1",
+    ...(repairRequested ? ["--force-reinstall", "1"] : []),
+    ...(registry.override_active ? ["--registry", registry.url] : []),
+  ];
+  operationState = writeUpdateOperationState(
+    {
+      ...operationState,
+      status: "installing",
+      phase: repairRequested ? "Repairing installation" : "Preparing update",
+      running: true,
+      result_path: resultPath,
+      operation_log_path: logPath,
+      runner_pid: null,
+      runner_lease_expires_at: new Date(
+        Date.now() + UPDATE_RESTART_RUNNER_LEASE_MS
+      ).toISOString(),
+      error: null,
+    },
+    { configDir: getConfigDir() }
+  );
+  const logFd = openSync(logPath, "a");
+  let preparationChild;
   try {
-    restartCommand = resolveOysterunUpdateRestartCommand();
-  } catch (err) {
-    const message = err?.message || "Host restart scheduling failed.";
-    writeUpdateOperationState(
+    preparationChild = spawn(toolchain.node_path, updateInstallerArgs, {
+      cwd: REPO_ROOT,
+      env: buildNodeNpmChildEnvironment(toolchain, process.env),
+      stdio: ["ignore", logFd, logFd],
+    });
+    operationState = writeUpdateOperationState(
       {
         ...operationState,
-        status: "restart_schedule_failed",
-        phase: "Updated, restart required",
+        runner_pid: preparationChild.pid,
+        runner_started_at: new Date().toISOString(),
+      },
+      { configDir: getConfigDir() }
+    );
+  } finally {
+    closeSync(logFd);
+  }
+  try {
+    await new Promise((resolvePreparation, rejectPreparation) => {
+      preparationChild.once("error", rejectPreparation);
+      preparationChild.once("close", (code, signal) => {
+        if (code === 0) {
+          resolvePreparation();
+          return;
+        }
+        rejectPreparation(
+          new Error(
+            `Oysterun update preparation failed before restart (exit=${code}, signal=${signal || "none"}).`
+          )
+        );
+      });
+    });
+  } catch (error) {
+    let result = null;
+    try {
+      result = JSON.parse(readFileSync(resultPath, "utf8"));
+    } catch {
+      // The deterministic runner log remains the receipt if the child fails
+      // before it can publish its atomic structured result.
+    }
+    const failureCode = normalizeString(result?.failure_code) || "staging_install_failed";
+    operationState = writeUpdateOperationState(
+      {
+        ...operationState,
+        status: failureCode,
+        phase: failureCode.replaceAll("_", " "),
         running: false,
-        error: message,
+        lifecycle_owner_pid: null,
+        runner_pid: null,
+        runner_lease_expires_at: null,
+        preparation_result_status: normalizeString(result?.status) || "missing",
+        prepared_version: normalizeString(result?.prepared_version),
+        activated_version: normalizeString(result?.activated_version),
+        last_working_version: normalizeString(
+          result?.last_working_version || result?.previous_version
+        ),
+        disk_status: normalizeString(result?.disk_status),
+        package_load_status: normalizeString(result?.package_load_status),
+        configuration_status: normalizeString(result?.configuration_status),
+        next_safe_action: "repair_and_restart",
+        error: normalizeString(result?.error) || error.message,
         error_redacted: true,
       },
       { configDir: getConfigDir() }
     );
-    throw err;
+    throw error;
   }
-  const restartClaimCommand = buildUpdateOperationRestartClaimShellCommand({
-    operationId: operationState.operation_id,
-  });
-  const updateInstallerCommand = [
-    shellQuote(restartCommand.nodeBin),
-    shellQuote(join(REPO_ROOT, "tool_scripts", "install_oysterun_update.mjs")),
-    "--package-spec",
-    shellQuote(packageSpec),
-    "--expected-version",
-    shellQuote(exactVersion),
-    "--active-package-root",
-    shellQuote(REPO_ROOT),
-    "--node-bin",
-    shellQuote(restartCommand.nodeBin),
-    "--config-dir",
-    shellQuote(getConfigDir()),
-    ...(registry.override_active
-      ? ["--registry", shellQuote(registry.url)]
-      : []),
-  ].join(" ");
-  const restartLoginGate = activateHostRestartLoginGate({
-    configDir: getConfigDir(),
-    restartId: operationState.restart_id,
-    operationId: operationState.operation_id,
-    mode: betaUpdate ? "beta" : "latest",
-    handoffStartedAt: restartHandoff.handoff_started_at,
-    executeNotBefore: restartHandoff.execute_not_before,
-  });
-  const installFailedGateReleaseCommand =
-    buildHostRestartLoginGateReleaseShellCommand({
-      gateId: restartLoginGate.gate_id,
-      reason: "update_install_failed_before_restart",
-    });
-  const restartFailedGateReleaseCommand =
-    buildHostRestartLoginGateReleaseShellCommand({
-      gateId: restartLoginGate.gate_id,
-      reason: "update_restart_runner_failed",
-    });
-  const command = [
-    "set -euo pipefail",
-    'export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
-    `export OYSTERUN_NODE_BIN=${shellQuote(restartCommand.nodeBin)}`,
-    `echo "[oysterun-update] start $(date -u +%Y-%m-%dT%H:%M:%SZ)"`,
-    installingStateCommand,
-    `${updateInstallerCommand} || { ${installFailedStateCommand}; ${installFailedGateReleaseCommand}; exit 1; }`,
-    `echo "[oysterun-update] install and runtime validation complete $(date -u +%Y-%m-%dT%H:%M:%SZ)"`,
-    restartPhaseStateCommand,
-    `echo "[oysterun-update] one-shot restart runner claim $(date -u +%Y-%m-%dT%H:%M:%SZ)"`,
-    `if ${restartClaimCommand}; then echo "[oysterun-update] restart runner start $(date -u +%Y-%m-%dT%H:%M:%SZ)"; ${restartCommand.shellCommand} || { ${restartFailedStateCommand}; ${restartFailedGateReleaseCommand}; exit 1; }; else echo "[oysterun-update] restart runner skipped because operation was already claimed or completed $(date -u +%Y-%m-%dT%H:%M:%SZ)"; fi`,
-  ].join("\n");
-  setTimeout(() => {
-    const child = spawn("bash", ["-lc", `${command} >> ${shellQuote(logPath)} 2>&1`], {
-      cwd: REPO_ROOT,
-      detached: true,
-      env: {
-        ...process.env,
-        OYSTERUN_RELEASE_STACK: stackName,
-        OYSTERUN_STACK: stackName,
-        OYSTERUN_NODE_BIN: restartCommand.nodeBin,
+  let retainedPreparationResult;
+  try {
+    retainedPreparationResult = JSON.parse(readFileSync(resultPath, "utf8"));
+  } catch (error) {
+    operationState = writeUpdateOperationState(
+      {
+        ...operationState,
+        status: "runtime_validation_failed",
+        phase: "Preparation receipt missing",
+        running: false,
+        lifecycle_owner_pid: null,
+        runner_pid: null,
+        runner_lease_expires_at: null,
+        preparation_result_status: "missing",
+        next_safe_action: "repair_and_restart",
+        error: `Update preparation completed without a readable result receipt: ${error.message}`,
+        error_redacted: true,
       },
-      stdio: "ignore",
+      { configDir: getConfigDir() }
+    );
+    throw new Error(operationState.error);
+  }
+  if (retainedPreparationResult.status !== "activation_pending_restart") {
+    throw new Error(
+      "Update preparation did not retain a verified prior package for restart rollback."
+    );
+  }
+  operationState = writeUpdateOperationState(
+    {
+      ...operationState,
+      status: "prepared_update",
+      phase: repairRequested ? "Repair prepared" : "Update prepared",
+      running: true,
+      runner_pid: null,
+      runner_lease_expires_at: new Date(
+        Date.now() + UPDATE_RESTART_RUNNER_LEASE_MS
+      ).toISOString(),
+      prepared_version: normalizeString(
+        retainedPreparationResult.prepared_version
+      ),
+      activated_version: normalizeString(
+        retainedPreparationResult.activated_version
+      ),
+      last_working_version: normalizeString(
+        retainedPreparationResult.last_working_version ||
+          retainedPreparationResult.previous_version
+      ),
+      preparation_result_status: retainedPreparationResult.status,
+      disk_status: normalizeString(retainedPreparationResult.disk_status),
+      package_load_status: normalizeString(
+        retainedPreparationResult.package_load_status
+      ),
+      configuration_status: normalizeString(
+        retainedPreparationResult.configuration_status
+      ),
+      next_safe_action: "complete_update_and_restart",
+      error: null,
+    },
+    { configDir: getConfigDir() }
+  );
+
+  const restartRunnerBaseOptions = {
+    operation_id: operationState.operation_id,
+    result_path: resultPath,
+    active_package_root: REPO_ROOT,
+    config_dir: getConfigDir(),
+    node_bin: toolchain.node_path,
+    npm_cli: toolchain.npm_cli_path,
+    identity_digest: toolchain.toolchain_identity_digest,
+    stack: stackName,
+    health_url: `http://127.0.0.1:${PORT}/health`,
+  };
+
+  const buildRestartRunnerArgs = ({
+    loginGateId = null,
+    restartId = null,
+    rollbackBeforeRestart = false,
+  } = {}) => [
+    restartRunner.runnerScript,
+    "--transaction-kind",
+    transactionKind,
+    "--operation-id",
+    operationState.operation_id,
+    "--result-path",
+    resultPath,
+    "--active-package-root",
+    REPO_ROOT,
+    "--config-dir",
+    getConfigDir(),
+    "--node-bin",
+    toolchain.node_path,
+    "--npm-cli",
+    toolchain.npm_cli_path,
+    "--identity-digest",
+    toolchain.toolchain_identity_digest,
+    "--stack",
+    stackName,
+    "--health-url",
+    `http://127.0.0.1:${PORT}/health`,
+    ...(loginGateId ? ["--login-gate-id", loginGateId] : []),
+    ...(restartId ? ["--restart-id", restartId] : []),
+    ...(rollbackBeforeRestart ? ["--rollback-before-restart", "1"] : []),
+  ];
+
+  let restartRestore;
+  let restartHandoff;
+  let restartLoginGate;
+  try {
+    const retainedCurrentHostCwd = resolveRetainedCurrentHostCwdForPreflight({
+      receipt: retainedPreparationResult,
+      operationId: operationState.operation_id,
+      expectedVersion: exactVersion,
     });
+    runCompleteHostLifecyclePreflight({
+      toolchain,
+      allowOperationId: operationState.operation_id,
+      expectedCurrentHostCwd: retainedCurrentHostCwd,
+    });
+    restartRestore = prepareHostRestartRestore({
+      trigger:
+        source === "terminal"
+          ? repairRequested
+            ? "terminal_repair_restart"
+            : "terminal_update_restart"
+          : repairRequested
+            ? "host_preferences_repair_restart"
+            : "host_preferences_update_restart",
+    });
+    restartHandoff = createHostRestartHandoff();
+    operationState = writeUpdateOperationState(
+      {
+        ...operationState,
+        status: "restart_scheduled",
+        phase: "Ready to restart",
+        running: true,
+        ...restartHandoff,
+        restart_id: normalizeString(restartRestore.restart_restore?.restart_id),
+        runner_started_at: null,
+        runner_lease_expires_at: new Date(
+          Date.now() +
+            UPDATE_RESTART_RUNNER_LEASE_MS +
+            restartHandoff.handoff_seconds * 1000
+        ).toISOString(),
+        preparation_result_status: retainedPreparationResult.status,
+        runner_pid: null,
+        error: null,
+      },
+      { configDir: getConfigDir() }
+    );
+    restartLoginGate = activateHostRestartLoginGate({
+      configDir: getConfigDir(),
+      restartId: operationState.restart_id,
+      operationId: operationState.operation_id,
+      mode: repairRequested ? "repair" : betaUpdate ? "beta" : "latest",
+      handoffStartedAt: restartHandoff.handoff_started_at,
+      executeNotBefore: restartHandoff.execute_not_before,
+    });
+  } catch (handoffError) {
+    const rollbackLogFd = openSync(logPath, "a");
+    let rollbackChild;
+    try {
+      rollbackChild = spawn(
+        restartRunner.nodeBin,
+        buildRestartRunnerArgs({
+          loginGateId: restartLoginGate?.gate_id || null,
+          restartId: operationState.restart_id,
+          rollbackBeforeRestart: true,
+        }),
+        {
+          cwd: REPO_ROOT,
+          env: buildNodeNpmChildEnvironment(toolchain, process.env),
+          stdio: ["ignore", rollbackLogFd, rollbackLogFd],
+        }
+      );
+    } finally {
+      closeSync(rollbackLogFd);
+    }
+    await new Promise((resolveRollback, rejectRollback) => {
+      rollbackChild.once("error", rejectRollback);
+      rollbackChild.once("close", (code) => {
+        if (code === 0) resolveRollback();
+        else rejectRollback(new Error(`pre-restart rollback failed with exit ${code}`));
+      });
+    });
+    throw handoffError;
+  }
+  setTimeout(() => {
+    const current = readUpdateOperationState({ configDir: getConfigDir() });
+    if (
+      current.operation_id !== operationState.operation_id ||
+      current.status !== "restart_scheduled"
+    ) {
+      return;
+    }
+    const restartLogFd = openSync(logPath, "a");
+    let child;
+    try {
+      const restartRunnerArgs = buildRestartRunnerArgs({
+        loginGateId: restartLoginGate.gate_id,
+        restartId: operationState.restart_id,
+      });
+      child = spawn(
+        restartRunner.nodeBin,
+        restartRunnerArgs,
+        {
+          cwd: REPO_ROOT,
+          detached: true,
+          env: buildNodeNpmChildEnvironment(toolchain, {
+            ...process.env,
+            OYSTERUN_RELEASE_STACK: stackName,
+            OYSTERUN_STACK: stackName,
+            OYSTERUN_LIFECYCLE_OPERATION_ID: operationState.operation_id,
+          }),
+          stdio: ["ignore", restartLogFd, restartLogFd],
+        }
+      );
+    } finally {
+      closeSync(restartLogFd);
+    }
     child.once("error", () => {
-      releaseHostRestartLoginGateSafely({
-        gateId: restartLoginGate.gate_id,
-        reason: "update_runner_spawn_failed",
-        source: "Update runner spawn failure",
+      writeUpdateOperationState(
+        {
+          ...operationState,
+          status: "restart_schedule_failed",
+          phase: "Restart runner unavailable; rolling back",
+          running: true,
+          error: "Verified package activation succeeded but the restart runner could not start.",
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+      void runUpdateRestartTransaction({
+        ...restartRunnerBaseOptions,
+        login_gate_id: restartLoginGate.gate_id,
+        restart_id: operationState.restart_id,
+        rollback_before_restart: "1",
+      }).catch((rollbackError) => {
+        console.error(
+          `[oysterun-update] restart runner spawn and in-process rollback failed: ${
+            redactUpdateLogValue(
+              rollbackError?.message || String(rollbackError)
+            )
+          }`
+        );
       });
     });
     child.once("exit", (code) => {
@@ -7204,7 +9001,7 @@ async function scheduleOysterunPackageUpdate({
     });
     child.unref();
   }, getHostRestartHandoffDelayMs(restartHandoff.execute_not_before)).unref();
-  if (betaUpdate) {
+  if (betaUpdate && !repairRequested) {
     return buildOysterunBetaUpdateStatusPayload({
       status: "beta_update_scheduled",
       source: "manual",
@@ -7220,7 +9017,7 @@ async function scheduleOysterunPackageUpdate({
     });
   }
   return buildOysterunUpdateStatusPayload({
-    status: "update_scheduled",
+    status: repairRequested ? "repair_scheduled" : "update_scheduled",
     channel: resolvedChannel,
     source: "manual",
     newest_version: exactVersion,
@@ -7235,30 +9032,389 @@ async function scheduleOysterunPackageUpdate({
   });
 }
 
+async function schedulePreparedLifecycleRecovery({
+  kind,
+  source = "host_preferences",
+} = {}) {
+  if (!["complete_update_and_restart", "restore_and_restart"].includes(kind)) {
+    throw new Error("Unsupported prepared Host recovery action.");
+  }
+  const resolution = maybeCloseSupersededOysterunUpdateRecovery();
+  let operationState = readUpdateOperationState({ configDir: getConfigDir() });
+  if (
+    resolution.recovery_plan?.user_action?.kind !== kind ||
+    operationState.running === true ||
+    isProcessRunning(operationState.runner_pid)
+  ) {
+    const error = new Error(
+      "The recovery request no longer matches the single durable Host lifecycle operation."
+    );
+    error.code = "oysterun_lifecycle_recovery_changed";
+    throw error;
+  }
+  const preparation = readBoundedRecoveryResultReceipt(operationState);
+  if (
+    preparation.status !== "read" ||
+    preparation.receipt?.operation_id !== operationState.operation_id
+  ) {
+    const error = new Error(
+      "The retained package receipt required for this recovery action is unavailable or belongs to another operation."
+    );
+    error.code = "oysterun_lifecycle_recovery_receipt_unavailable";
+    throw error;
+  }
+  const { stackName } = assertHostRestartSchedulingAvailable();
+  const toolchain = loadActiveHostLifecycleToolchainBundle();
+  const recoveryBaseline = { ...operationState };
+  operationState = writeUpdateOperationState(
+    {
+      ...operationState,
+      status: "recovery_preflight",
+      phase: "Checking recovery readiness",
+      running: true,
+      lifecycle_owner_pid: process.pid,
+      runner_lease_expires_at: new Date(
+        Date.now() + UPDATE_RESTART_RUNNER_LEASE_MS
+      ).toISOString(),
+      requested_action: kind,
+      next_safe_action: kind,
+      error: null,
+    },
+    { configDir: getConfigDir() }
+  );
+  try {
+    const expectedRetainedCurrentHostCwd =
+      kind === "complete_update_and_restart"
+        ? resolveRetainedCurrentHostCwdForPreflight({
+            receipt: preparation.receipt,
+            operationId: operationState.operation_id,
+            expectedVersion: operationState.target_version,
+          })
+        : null;
+    runCompleteHostLifecyclePreflight({
+      toolchain,
+      allowOperationId: operationState.operation_id,
+      ...(expectedRetainedCurrentHostCwd
+        ? { expectedCurrentHostCwd: expectedRetainedCurrentHostCwd }
+        : {}),
+    });
+  } catch (error) {
+    writeUpdateOperationState(
+      {
+        ...recoveryBaseline,
+        running: false,
+        lifecycle_owner_pid: null,
+        preflight_status: "failed",
+        recovery_boundary: "recovery_preflight_failed",
+        next_safe_action: kind,
+        error: redactUpdateLogValue(error?.message || String(error)),
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+    throw error;
+  }
+  let restartRestore;
+  let restartHandoff;
+  let restartLoginGate;
+  try {
+    restartRestore = prepareHostRestartRestore({
+      trigger:
+        source === "terminal"
+          ? `terminal_${kind}`
+          : `host_preferences_${kind}`,
+    });
+    restartHandoff = createHostRestartHandoff();
+    operationState = writeUpdateOperationState(
+      {
+        ...operationState,
+        status: "restart_scheduled",
+        phase:
+          kind === "restore_and_restart"
+            ? "Ready to restore and restart"
+            : "Ready to complete update and restart",
+        running: true,
+        transaction_kind: kind,
+        requested_action: kind,
+        lifecycle_owner_pid: process.pid,
+        source: source === "terminal" ? "terminal" : "host_preferences",
+        ...restartHandoff,
+        restart_id: normalizeString(restartRestore.restart_restore?.restart_id),
+        runner_started_at: null,
+        runner_lease_expires_at: new Date(
+          Date.now() +
+            UPDATE_RESTART_RUNNER_LEASE_MS +
+            restartHandoff.handoff_seconds * 1000
+        ).toISOString(),
+        next_safe_action: kind,
+        error: null,
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+    restartLoginGate = activateHostRestartLoginGate({
+      configDir: getConfigDir(),
+      restartId: operationState.restart_id,
+      operationId: operationState.operation_id,
+      mode: kind === "restore_and_restart" ? "restore" : "complete",
+      handoffStartedAt: restartHandoff.handoff_started_at,
+      executeNotBefore: restartHandoff.execute_not_before,
+    });
+  } catch (error) {
+    writeUpdateOperationState(
+      {
+        ...recoveryBaseline,
+        running: false,
+        lifecycle_owner_pid: null,
+        recovery_boundary: "recovery_handoff_preparation_failed",
+        next_safe_action: kind,
+        error: redactUpdateLogValue(error?.message || String(error)),
+        error_redacted: true,
+      },
+      { configDir: getConfigDir() }
+    );
+    throw error;
+  }
+  const runner = resolveOysterunUpdateRestartRunner(toolchain);
+  const runnerArgs = [
+    runner.runnerScript,
+    "--transaction-kind",
+    kind,
+    "--operation-id",
+    operationState.operation_id,
+    "--result-path",
+    operationState.result_path,
+    "--active-package-root",
+    REPO_ROOT,
+    "--config-dir",
+    getConfigDir(),
+    "--node-bin",
+    toolchain.node_path,
+    "--npm-cli",
+    toolchain.npm_cli_path,
+    "--identity-digest",
+    toolchain.toolchain_identity_digest,
+    "--stack",
+    stackName,
+    "--health-url",
+    `http://127.0.0.1:${PORT}/health`,
+    "--login-gate-id",
+    restartLoginGate.gate_id,
+    "--restart-id",
+    operationState.restart_id,
+    ...(kind === "restore_and_restart"
+      ? ["--restore-before-restart", "1"]
+      : []),
+  ];
+  const logDir = join(getConfigDir(), "operation_logs");
+  mkdirSync(logDir, { recursive: true });
+  const logPath = join(
+    logDir,
+    `oysterun-${kind}-${operationState.operation_id}.log`
+  );
+  operationState = writeUpdateOperationState(
+    { ...operationState, operation_log_path: logPath },
+    { configDir: getConfigDir() }
+  );
+  setTimeout(() => {
+    const current = readUpdateOperationState({ configDir: getConfigDir() });
+    if (
+      current.operation_id !== operationState.operation_id ||
+      current.status !== "restart_scheduled" ||
+      current.requested_action !== kind
+    ) {
+      return;
+    }
+    const logFd = openSync(logPath, "a");
+    let child;
+    try {
+      child = spawn(runner.nodeBin, runnerArgs, {
+        cwd: REPO_ROOT,
+        detached: true,
+        env: buildNodeNpmChildEnvironment(toolchain, {
+          ...process.env,
+          OYSTERUN_RELEASE_STACK: stackName,
+          OYSTERUN_STACK: stackName,
+          OYSTERUN_LIFECYCLE_OPERATION_ID: operationState.operation_id,
+        }),
+        stdio: ["ignore", logFd, logFd],
+      });
+    } finally {
+      closeSync(logFd);
+    }
+    child.once("error", (error) => {
+      writeUpdateOperationState(
+        {
+          ...operationState,
+          status: "update_recovery_required",
+          phase: "Recovery action could not start",
+          running: false,
+          runner_pid: null,
+          runner_lease_expires_at: null,
+          recovery_required_at: new Date().toISOString(),
+          recovery_boundary: "recovery_runner_spawn_failed",
+          next_safe_action: kind,
+          error: redactUpdateLogValue(error?.message || String(error)),
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
+      releaseHostRestartLoginGateSafely({
+        gateId: restartLoginGate.gate_id,
+        reason: "recovery_runner_spawn_failed",
+        source: "Recovery runner spawn failure",
+      });
+    });
+    child.once("exit", (code) => {
+      if (code === 0) return;
+      releaseHostRestartLoginGateSafely({
+        gateId: restartLoginGate.gate_id,
+        reason: "recovery_runner_failed",
+        source: "Recovery runner exit",
+      });
+    });
+    child.unref();
+  }, getHostRestartHandoffDelayMs(restartHandoff.execute_not_before)).unref();
+
+  return buildOysterunUpdateStatusPayload({
+    status: `${kind}_scheduled`,
+    source: "manual",
+    newest_version: operationState.target_version,
+    restart_restore: restartRestore.restart_restore,
+    ...restartHandoff,
+  });
+}
+
 function scheduleHostRestart({
   redirectUrl = null,
-  restartRestore = null,
-  restartHandoff = createHostRestartHandoff(),
+  source = "host_preferences",
+  trigger = "host_preferences_restart_host",
 } = {}) {
-  const { stackName, restartScript } = assertHostRestartSchedulingAvailable();
+  assertNoOysterunUpdateOperationBlocking();
+  const { stackName } = assertHostRestartSchedulingAvailable();
+  const toolchain = loadActiveHostLifecycleToolchainBundle();
+  runCompleteHostLifecyclePreflight({ toolchain });
+  const restartRestore = prepareHostRestartRestore({ trigger });
+  const restartHandoff = createHostRestartHandoff();
+  const currentVersion = readOysterunPackageVersion();
+  let operationState = writeUpdateOperationState(
+    {
+      status: "restart_scheduled",
+      phase: "Ready to restart",
+      running: true,
+      transaction_kind: "restart_only",
+      lifecycle_owner_pid: process.pid,
+      source: source === "terminal" ? "terminal" : "host_preferences",
+      channel: null,
+      current_version: currentVersion,
+      target_version: currentVersion,
+      node_version: toolchain.node_version,
+      node_abi: toolchain.node_abi,
+      npm_version: toolchain.npm_version,
+      toolchain_identity_digest: toolchain.toolchain_identity_digest,
+      preflight_status: "lifecycle_preflight_passed",
+      ...restartHandoff,
+      restart_id: normalizeString(
+        restartRestore.restart_restore?.restart_id
+      ),
+      runner_started_at: null,
+      runner_lease_expires_at: new Date(
+        Date.now() +
+          UPDATE_RESTART_RUNNER_LEASE_MS +
+          restartHandoff.handoff_seconds * 1000
+      ).toISOString(),
+      operation_cleanup_completed: false,
+      restart_restore_status: "prepared",
+      error: null,
+      error_redacted: true,
+    },
+    { configDir: getConfigDir() }
+  );
+  const logDir = join(getConfigDir(), "operation_logs");
+  mkdirSync(logDir, { recursive: true });
+  const logPath = join(
+    logDir,
+    `oysterun-restart-${operationState.operation_id}.log`
+  );
+  operationState = writeUpdateOperationState(
+    { ...operationState, operation_log_path: logPath },
+    { configDir: getConfigDir() }
+  );
   const restartLoginGate = activateHostRestartLoginGate({
     configDir: getConfigDir(),
-    restartId: restartRestore?.restart_id,
+    restartId: operationState.restart_id,
+    operationId: operationState.operation_id,
     mode: "restart",
     handoffStartedAt: restartHandoff.handoff_started_at,
     executeNotBefore: restartHandoff.execute_not_before,
   });
   setTimeout(() => {
-    const child = spawn(restartScript, ["--stack", stackName], {
-      cwd: REPO_ROOT,
-      detached: true,
-      env: {
-        ...process.env,
-        OYSTERUN_STACK: stackName,
-      },
-      stdio: "ignore",
-    });
+    const current = readUpdateOperationState({ configDir: getConfigDir() });
+    if (
+      current.operation_id !== operationState.operation_id ||
+      current.status !== "restart_scheduled"
+    ) {
+      return;
+    }
+    const runner = resolveOysterunUpdateRestartRunner(toolchain);
+    const runnerArgs = [
+      runner.runnerScript,
+      "--transaction-kind",
+      "restart_only",
+      "--operation-id",
+      operationState.operation_id,
+      "--active-package-root",
+      REPO_ROOT,
+      "--config-dir",
+      getConfigDir(),
+      "--node-bin",
+      toolchain.node_path,
+      "--npm-cli",
+      toolchain.npm_cli_path,
+      "--identity-digest",
+      toolchain.toolchain_identity_digest,
+      "--stack",
+      stackName,
+      "--health-url",
+      `http://127.0.0.1:${PORT}/health`,
+      "--login-gate-id",
+      restartLoginGate.gate_id,
+      "--restart-id",
+      operationState.restart_id,
+    ];
+    const logFd = openSync(logPath, "a");
+    let child;
+    try {
+      child = spawn(toolchain.node_path, runnerArgs, {
+        cwd: REPO_ROOT,
+        detached: true,
+        env: buildNodeNpmChildEnvironment(toolchain, {
+          ...process.env,
+          OYSTERUN_RELEASE_STACK: stackName,
+          OYSTERUN_STACK: stackName,
+          OYSTERUN_LIFECYCLE_OPERATION_ID: operationState.operation_id,
+        }),
+        stdio: ["ignore", logFd, logFd],
+      });
+    } finally {
+      closeSync(logFd);
+    }
     child.once("error", () => {
+      writeUpdateOperationState(
+        {
+          ...operationState,
+          status: "restart_recovery_required",
+          phase: "Restart recovery required",
+          running: false,
+          recovery_required_at: new Date().toISOString(),
+          recovery_reason:
+            "The canonical restart runner could not start; the current Host state requires bounded recovery.",
+          recovery_boundary: "restart_runner_spawn_failed",
+          error: "The canonical restart runner could not start.",
+          error_redacted: true,
+        },
+        { configDir: getConfigDir() }
+      );
       releaseHostRestartLoginGateSafely({
         gateId: restartLoginGate.gate_id,
         reason: "restart_runner_spawn_failed",
@@ -7279,12 +9435,56 @@ function scheduleHostRestart({
     status: "restart_scheduled",
     stack_name: stackName,
     redirect_url: normalizeString(redirectUrl),
-    restart_restore: restartRestore,
+    restart_restore: restartRestore.restart_restore,
+    update_operation: serializeOysterunUpdateOperation(operationState),
     restart_login_gate: buildHostRestartLoginGateStatus({
       configDir: getConfigDir(),
     }),
     ...restartHandoff,
   };
+}
+
+async function scheduleHostLifecycleTransaction({
+  kind,
+  source = "host_preferences",
+  redirectUrl = null,
+} = {}) {
+  if (kind === "restart_only") {
+    return scheduleHostRestart({
+      redirectUrl,
+      source,
+      trigger:
+        source === "terminal"
+          ? "terminal_service_restart_restore_sessions"
+          : "host_preferences_restart_host",
+    });
+  }
+  if (kind === "update_latest_and_restart") {
+    return scheduleOysterunPackageUpdate({
+      channel: OYSTERUN_UPDATE_RELEASE_CHANNEL,
+      source,
+    });
+  }
+  if (kind === "update_beta_and_restart") {
+    return scheduleOysterunPackageUpdate({
+      channel: OYSTERUN_UPDATE_CHANNEL_BETA,
+      source,
+    });
+  }
+  if (kind === "repair_and_restart") {
+    return scheduleOysterunPackageUpdate({
+      source,
+      recoveryKind: kind,
+      recoveryOperation: readUpdateOperationState({ configDir: getConfigDir() }),
+    });
+  }
+  if (
+    kind === "complete_update_and_restart" ||
+    kind === "restore_and_restart"
+  ) {
+    return schedulePreparedLifecycleRecovery({ kind, source });
+  }
+  throw new Error("Unsupported Host lifecycle transaction kind.");
 }
 
 function buildBrowseRoots() {
@@ -7402,12 +9602,21 @@ function validateSessionDefaultsProviderPermissionRequest({
   }
 }
 
-function buildHostPreferencesPayload() {
+function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
   const config = readConfig();
   const configuredDirectHostUrl = normalizeString(
     config.direct_host_url || config.public_base_url
   );
   const activeDirectHostUrl = normalizeString(DIRECT_HOST_URL);
+  const managedEndpoint = normalizeString(
+    tunnelAgent?.publicUrl || config.managed_endpoint
+  );
+  const managedTunnelRuntime = deriveManagedTunnelRuntimeStatus({
+    enabled: config.managed_tunnel_enabled === true,
+    persistedStatus: config.managed_tunnel_status,
+    persistedEndpoint: managedEndpoint,
+    tunnelStatus: tunnelAgent?.status || null,
+  });
   const payload = {
     connection_mode: CONNECTION_MODE,
     platform: process.platform,
@@ -7416,6 +9625,8 @@ function buildHostPreferencesPayload() {
       config.debug_host_preferences_full_disk_access_block_enabled === true,
     debug_host_preferences_beta_update_enabled:
       config.debug_host_preferences_beta_update_enabled === true,
+    debug_notification_diagnostics_ui_enabled:
+      config.debug_notification_diagnostics_ui_enabled === true,
     folder_access_settings_uri: supportsMacFolderAccessPermissions()
       ? FULL_DISK_ACCESS_SETTINGS_URI
       : null,
@@ -7430,6 +9641,10 @@ function buildHostPreferencesPayload() {
     daily_telemetry_host_id_present:
       Boolean(normalizeString(config.host_id)),
     daily_telemetry: getHostTelemetryStatus({ config }),
+    voice_input: buildVoiceInputStatus({
+      config,
+      configDir: getConfigDir(),
+    }),
     debug_show_capability_ui: config.debug_show_capability_ui === true,
     show_interface_style_in_session_setup_profile:
       config.show_interface_style_in_session_setup_profile === true,
@@ -7438,6 +9653,16 @@ function buildHostPreferencesPayload() {
     public_base_url: configuredDirectHostUrl,
     direct_host_url: configuredDirectHostUrl,
     active_direct_host_url: activeDirectHostUrl,
+    managed_tunnel_enabled: config.managed_tunnel_enabled === true,
+    managed_tunnel_status: managedTunnelRuntime.status,
+    managed_tunnel_status_reason: managedTunnelRuntime.reason,
+    managed_tunnel_status_detail: managedTunnelRuntime.detail,
+    managed_tunnel_setup_status: managedTunnelRuntime.persisted_status,
+    managed_endpoint: managedTunnelRuntime.endpoint,
+    managed_tunnel_quota:
+      managedTunnelQuota && typeof managedTunnelQuota === "object"
+        ? { ...managedTunnelQuota }
+        : null,
     direct_host_url_restart_required:
       Boolean(configuredDirectHostUrl) &&
       Boolean(activeDirectHostUrl) &&
@@ -7467,6 +9692,22 @@ function buildHostPreferencesPayload() {
     payload.error = err.message;
   }
   return payload;
+}
+
+async function buildHostPreferencesPayloadWithManagedTunnelQuota() {
+  let managedTunnelQuota = null;
+  if (managedWebRtcSignalingService) {
+    try {
+      managedTunnelQuota =
+        await managedWebRtcSignalingService.getQuotaStatus({ force: true });
+    } catch (error) {
+      managedTunnelQuota = {
+        state: "unavailable",
+        error: String(error?.message || error),
+      };
+    }
+  }
+  return buildHostPreferencesPayload({ managedTunnelQuota });
 }
 
 function resolveSessionNotificationMatrixRoomId({
@@ -7697,6 +9938,25 @@ async function sendApnsTestNotification() {
   ];
 }
 
+async function uploadOwnerVoiceInputCaptureBestEffort(payload) {
+  if (!payload) return null;
+  try {
+    return await uploadOwnerVoiceInputCapture({
+      backendUrl: BACKEND_URL,
+      backendStage: BACKEND_STAGE,
+      deviceToken: DEVICE_TOKEN,
+      ...payload,
+    });
+  } catch (err) {
+    console.warn("[oysterun-voice-input] owner capture upload failed", {
+      capture_id: payload.captureId,
+      session_id: payload.sessionId,
+      error: err?.message || String(err),
+    });
+    return null;
+  }
+}
+
 function getDashboardCredentialConfig() {
   const config = readConfig();
   return {
@@ -7717,33 +9977,36 @@ function getDashboardCredentialError() {
   return null;
 }
 
-function createDirectHostLoginBootstrapQr() {
+function createHostLoginBootstrapQr() {
   const config = readConfig();
   const hostId = normalizeString(config.host_id || config.device_id || DEVICE_ID);
-  const directHostUrl = normalizeString(
-    config.direct_host_url || config.public_base_url || DIRECT_HOST_URL
-  );
-  if (config.connection_mode !== "direct") {
-    throw new Error("Direct Host login QR is only available in direct mode.");
-  }
   if (!hostId) {
-    throw new Error("host_id is required to create a Direct Host login QR.");
+    throw new Error("host_id is required to create a Host login QR.");
   }
-  if (!directHostUrl) {
-    throw new Error(
-      "direct_host_url is required to create a Direct Host login QR."
-    );
-  }
+  const connectionMode = config.connection_mode === "cloud" ? "cloud" : "direct";
+  const managedTunnelRuntime = deriveManagedTunnelRuntimeStatus({
+    enabled: config.managed_tunnel_enabled === true,
+    persistedStatus: config.managed_tunnel_status,
+    persistedEndpoint: tunnelAgent?.publicUrl || config.managed_endpoint,
+    tunnelStatus: tunnelAgent?.status || null,
+  });
+  const target = selectHostLoginQrTarget({
+    connectionMode,
+    directHostUrl:
+      config.direct_host_url || config.public_base_url || DIRECT_HOST_URL,
+    managedEndpoint: managedTunnelRuntime.endpoint,
+    managedTunnelStatus: managedTunnelRuntime.status,
+  });
   const bootstrap = createHostLoginBootstrapToken();
   const qrPayload = buildDirectHostLoginQrPayload({
     hostId,
-    directHostUrl,
+    directHostUrl: target.host_url,
     bootstrapToken: bootstrap.token,
     expiresAt: bootstrap.expires_at,
   });
   const compactQrPayload = buildCompactDirectHostLoginQrPayload({
     hostId,
-    directHostUrl,
+    directHostUrl: target.host_url,
     bootstrapToken: bootstrap.token,
     expiresAt: bootstrap.expires_at,
   });
@@ -7751,7 +10014,10 @@ function createDirectHostLoginBootstrapQr() {
   return {
     status: "bootstrap_token_created",
     host_id: hostId,
-    direct_host_url: directHostUrl,
+    connection_mode: connectionMode,
+    endpoint_kind: target.endpoint_kind,
+    host_url: target.host_url,
+    direct_host_url: target.host_url,
     expires_at: bootstrap.expires_at,
     ttl_seconds: Math.round(bootstrap.ttl_ms / 1000),
     qr_payload: qrPayload,
@@ -7839,6 +10105,27 @@ function normalizeHostPreferencesSessionDefaults(
   const currentRuntimeCapabilities =
     currentSessionDefaults.runtime_capabilities ??
     currentSessionDefaults.runtimeCapabilities;
+  const resolveProviderDefaults = (providerId) => {
+    const merged = {
+      ...(currentSessionDefaults[providerId] || {}),
+      ...(requestedSessionDefaults[providerId] || {}),
+    };
+    const selection = resolveProviderModelCatalogSelection(
+      providerId,
+      {
+        model: merged.model,
+        reasoning_effort: merged.reasoning_effort,
+      },
+      { config: options.config || {} }
+    );
+    return {
+      ...merged,
+      model: selection.model,
+      reasoning_effort: selection.reasoningEffort,
+    };
+  };
+  const claudeDefaults = resolveProviderDefaults("claude");
+  const codexDefaults = resolveProviderDefaults("codex");
   return normalizeSessionDefaults({
     ...currentSessionDefaults,
     ...requestedSessionDefaults,
@@ -7851,16 +10138,14 @@ function normalizeHostPreferencesSessionDefaults(
         )
       : currentSessionDefaults.interface_type,
     claude: {
-      ...(currentSessionDefaults.claude || {}),
-      ...(requestedSessionDefaults.claude || {}),
+      ...claudeDefaults,
       permission_mode: providerPermissionDebugModeEnabled
         ? requestedSessionDefaults.claude?.permission_mode ??
           currentSessionDefaults.claude?.permission_mode
         : getDefaultProviderPermissionPolicy("claude"),
     },
     codex: {
-      ...(currentSessionDefaults.codex || {}),
-      ...(requestedSessionDefaults.codex || {}),
+      ...codexDefaults,
       approval_policy: providerPermissionDebugModeEnabled
         ? requestedSessionDefaults.codex?.approval_policy ??
           currentSessionDefaults.codex?.approval_policy
@@ -7924,19 +10209,15 @@ function readWritableAgentConfig(
   return parsed;
 }
 
-const ROUTEC_RESUMABLE_HISTORY_RUNTIMES = new Set([
-  "claude",
-  "codex",
-  "debug-routec-structural-replay",
-]);
+const PRODUCT_FIXTURE_PROVIDER_ID_SET = new Set(PRODUCT_FIXTURE_PROVIDER_IDS);
 
 function resolveProviderResumeMetadataFromHistory(sourceRecord, resumeAdapter) {
   const runtime = normalizeString(sourceRecord?.runtime);
-  if (!runtime || !ROUTEC_RESUMABLE_HISTORY_RUNTIMES.has(runtime)) {
+  if (!runtime) {
     return {
       ok: false,
-      reason: "unsupported_runtime",
-      message: `Unsupported resume runtime: ${runtime || "missing"}`,
+      reason: "resume_runtime_missing",
+      message: "Source session Resume runtime is missing",
     };
   }
 
@@ -7951,13 +10232,29 @@ function resolveProviderResumeMetadataFromHistory(sourceRecord, resumeAdapter) {
     };
   }
 
-  const providerResumeId =
-    runtime === "codex"
-      ? normalizeString(sourceRecord.provider_thread_id) ||
-        normalizeString(sourceRecord.provider_resume_id)
-      : runtime === "debug-routec-structural-replay"
-      ? normalizeString(sourceRecord.session_id)
-      : normalizeString(sourceRecord.provider_resume_id);
+  const resumeIdentityKind = getAdapterResumeIdentityKind(resumeAdapter);
+  if (!resumeIdentityKind) {
+    return {
+      ok: false,
+      reason: "adapter_resume_identity_contract_missing",
+      message: `Provider "${runtime}" has no valid Resume identity contract`,
+    };
+  }
+  if (
+    resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND &&
+    !PRODUCT_FIXTURE_PROVIDER_ID_SET.has(runtime)
+  ) {
+    return {
+      ok: false,
+      reason: "host_session_resume_identity_not_allowed",
+      message: `Provider "${runtime}" cannot use Host session Resume identity`,
+    };
+  }
+
+  const providerResumeId = resolveAdapterResumeIdentityFromHistory(
+    resumeAdapter,
+    sourceRecord
+  );
   if (!providerResumeId) {
     return {
       ok: false,
@@ -7970,6 +10267,81 @@ function resolveProviderResumeMetadataFromHistory(sourceRecord, resumeAdapter) {
     ok: true,
     runtime,
     providerResumeId,
+    resumeIdentityKind,
+  };
+}
+
+function resolveNextFixtureResumeGeneration(sourceRecord, resumeIdentityKind) {
+  if (resumeIdentityKind !== HOST_SESSION_RESUME_IDENTITY_KIND) return null;
+  let currentGeneration;
+  try {
+    currentGeneration = normalizeFixtureResumeGeneration(
+      sourceRecord?.fixture_resume_generation,
+      0
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "fixture_resume_generation_invalid",
+      message: err.message,
+    };
+  }
+  if (currentGeneration >= Number.MAX_SAFE_INTEGER) {
+    return {
+      ok: false,
+      reason: "fixture_resume_generation_exhausted",
+      message: "Fixture Resume generation is exhausted",
+    };
+  }
+  return { ok: true, generation: currentGeneration + 1 };
+}
+
+function buildHistoryResumeDisposition(record, matrixTranscriptAvailable) {
+  const unavailable = (reason, resumeIdentityKind = null) => ({
+    session_id: record.session_id,
+    resume_supported: false,
+    resume_identity_kind: resumeIdentityKind,
+    resume_unavailable_reason: reason,
+  });
+  if (!matrixTranscriptAvailable) {
+    return unavailable("matrix_timeline_missing");
+  }
+  const runtime = normalizeString(record.runtime);
+  if (!runtime) return unavailable("resume_runtime_missing");
+  let adapter;
+  try {
+    adapter = sessionManager.getAdapter(runtime);
+  } catch {
+    return unavailable("provider_unavailable");
+  }
+  const identity = resolveProviderResumeMetadataFromHistory(record, adapter);
+  if (!identity.ok) {
+    return unavailable(
+      identity.reason,
+      getAdapterResumeIdentityKind(adapter)
+    );
+  }
+  if (
+    identity.resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND &&
+    !normalizeString(record.model)
+  ) {
+    return unavailable(
+      "fixture_resume_model_missing",
+      identity.resumeIdentityKind
+    );
+  }
+  const generation = resolveNextFixtureResumeGeneration(
+    record,
+    identity.resumeIdentityKind
+  );
+  if (generation?.ok === false) {
+    return unavailable(generation.reason, identity.resumeIdentityKind);
+  }
+  return {
+    session_id: record.session_id,
+    resume_supported: true,
+    resume_identity_kind: identity.resumeIdentityKind,
+    resume_unavailable_reason: null,
   };
 }
 
@@ -7985,6 +10357,38 @@ function serializeProviderUnavailableError(err) {
     configured_command: err.command || null,
     config_key: err.configKey || null,
   };
+}
+
+function isProviderRuntimeReadinessError(err) {
+  return (
+    typeof err?.code === "string" &&
+    (err.code.startsWith("claude_acp_") ||
+      err.code === "provider_runtime_startup_failed")
+  );
+}
+
+async function waitForProviderRuntimeReadiness(session) {
+  if (typeof session?.waitUntilReady === "function") {
+    await session.waitUntilReady();
+  }
+  return session;
+}
+
+function serializeProviderRuntimeReadinessError(err, session) {
+  return buildProviderRuntimeStartupFailureResponse({
+    provider: session?.provider || "claude",
+    error: err,
+    session,
+  });
+}
+
+async function cleanupFailedProviderRuntime(sessionManager, session) {
+  if (!session?.id || !sessionManager.getSession(session.id)) return;
+  try {
+    await sessionManager.killSession(session.id);
+  } catch {
+    session.kill?.();
+  }
 }
 
 function isProductSkillRequirementError(err) {
@@ -8274,10 +10678,6 @@ function stripSandboxModeConfig(config) {
 function applySharedConfigUpdates(config, body = {}) {
   let changed = stripSandboxModeConfig(config);
 
-  if (Object.prototype.hasOwnProperty.call(body, "session_name")) {
-    config.session_name = normalizeSessionName(body.session_name) || undefined;
-    changed = true;
-  }
   if (Object.prototype.hasOwnProperty.call(body, "model")) {
     config.model = body.model || undefined;
     ensureConfigBranch(config, "interface").model = body.model || undefined;
@@ -8684,7 +11084,7 @@ function buildSessionProfileConfigPayload(
 
 function buildLiveSessionProfileConfigPayload(session, options = {}) {
   if (!session) return null;
-  return buildSessionProfileConfigPayload(
+  const configuredProfile = buildSessionProfileConfigPayload(
     session.cwd,
     session.provider || "claude",
     session.model || null,
@@ -8698,6 +11098,7 @@ function buildLiveSessionProfileConfigPayload(session, options = {}) {
         : {}),
     }
   );
+  return buildLiveSessionProfilePayload(configuredProfile, session);
 }
 
 function buildLiveSessionProfileConfigPayloadForClaims(session, claims = null) {
@@ -8717,13 +11118,8 @@ function buildSessionProfileConfigPayloadForClaims(
   });
 }
 
-async function serializeProviderCatalogEntry(provider, config = readConfig()) {
-  return {
-    ...serializeProvider(provider, config),
-    auth_status: serializeProviderAuthStatus(
-      await providerAuthManager.getStatus(provider.id, config)
-    ),
-  };
+function serializeProviderCatalogEntry(provider, config = readConfig()) {
+  return serializeProvider(provider, config);
 }
 
 async function getBlockingProviderAuthStatus(
@@ -9092,6 +11488,9 @@ function serializePendingControlRequests(session) {
 
 function getEffectiveProviderResumeId(session) {
   if (!session) return null;
+  if (session.resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND) {
+    return null;
+  }
   return session.providerResumeId || session.resumeSessionId || null;
 }
 
@@ -9363,11 +11762,7 @@ const WEBSITE_UNAVAILABLE_MESSAGES = Object.freeze({
   unavailable: "Website is unavailable.",
 });
 
-function resolveSessionWebsiteProjectFolder(session) {
-  const agentId = normalizeString(session?.agentId);
-  if (!agentId) {
-    throw new Error("Session agent_id is required for Website settings");
-  }
+function resolveSessionWebsiteProject(session) {
   const sessionFolder = normalizeString(session?.cwd);
   if (!sessionFolder) {
     const err = new Error(
@@ -9377,17 +11772,9 @@ function resolveSessionWebsiteProjectFolder(session) {
     throw err;
   }
   try {
-    const project = browserRootProjectIndex.resolveWebsiteProjectForFolder(
+    return browserRootProjectIndex.resolveWebsiteProjectForFolder(
       sessionFolder
     );
-    if (project.project_id !== agentId) {
-      const err = new Error(
-        `Session folder Browser Root project ${project.project_id} does not match ${agentId}.`
-      );
-      err.code = "session_folder_outside_browser_root";
-      throw err;
-    }
-    return project.agent_folder;
   } catch (err) {
     if (err?.code === "session_folder_outside_browser_root") {
       throw err;
@@ -9401,7 +11788,7 @@ function resolveSessionWebsiteProjectFolder(session) {
     }
     if (err?.code === "browser_root_project_id_collision") {
       const wrapped = new Error(
-        `Website settings cannot resolve ${agentId} because multiple Default Browse Root folders use that project id. Rename one folder, then retry.`
+        "Website settings cannot resolve this folder because multiple Default Browse Root folders use the same project id. Rename one folder, then retry."
       );
       wrapped.code = err.code;
       throw wrapped;
@@ -9422,7 +11809,10 @@ function buildUnavailableWebsiteMetadata(
   } = {}
 ) {
   const reasonCode = reason || "unavailable";
-  const entryPath = buildAgentSiteBasePath(agentId);
+  const normalizedProjectId = normalizeString(agentId);
+  const entryPath = normalizedProjectId
+    ? buildAgentSiteBasePath(normalizedProjectId)
+    : null;
   return {
     enabled: enabled === true,
     configured: configured === true,
@@ -10192,14 +12582,33 @@ function parseServedSiteRoute(routePrefix, pathname) {
     return { error: "agent_id path segment required" };
   }
 
-  return {
-    agentId: decodeURIComponent(rawAgentId),
-    rawRelativePath: remainingParts.join("/"),
-  };
+  try {
+    return {
+      agentId: decodeURIComponent(rawAgentId),
+      rawRelativePath: remainingParts.join("/"),
+    };
+  } catch {
+    return { error: "invalid project id" };
+  }
 }
 
 function parseAgentSiteRoute(pathname) {
   return parseServedSiteRoute("/sites/", pathname);
+}
+
+function respondWebsiteRouteNotFound(res, reason = "website_unavailable") {
+  return respondText(
+    res,
+    404,
+    `Website unavailable\n\nNo Website is available for this project. Open the Website from Oysterun or check the project id.\n\nReason: ${reason}`,
+    { "Cache-Control": "no-store" }
+  );
+}
+
+function respondWebsitePageNotFound(res) {
+  return respondText(res, 404, "Website page not found", {
+    "Cache-Control": "no-store",
+  });
 }
 
 function resolveAgentFolderForSite(agentId) {
@@ -10430,17 +12839,18 @@ function buildAgentWebsiteMetadata(agentId, folderPath = null) {
 }
 
 function buildSessionWebsiteMetadata(session) {
-  let websiteProjectFolder = null;
+  let websiteProject = null;
   let metadata = null;
   try {
-    websiteProjectFolder = resolveSessionWebsiteProjectFolder(session);
+    websiteProject = resolveSessionWebsiteProject(session);
     metadata = buildAgentWebsiteMetadata(
-      session?.agentId || null,
-      websiteProjectFolder
+      websiteProject.project_id,
+      websiteProject.agent_folder
     );
+    metadata.project_id = websiteProject.project_id;
     metadata.browser_root_authorized = true;
   } catch (err) {
-    metadata = buildUnavailableWebsiteMetadata(session?.agentId || null, {
+    metadata = buildUnavailableWebsiteMetadata(null, {
       reason:
         err?.code === "browser_root_project_id_collision"
           ? "project_id_conflict"
@@ -10479,25 +12889,14 @@ function buildBrowserRootWebsiteMetadataForClaims(agentId, claims = null) {
 
 function buildFolderWebsiteMetadataForClaims(
   folderPath,
-  claims = null,
-  expectedAgentId = null
+  claims = null
 ) {
-  const fallbackAgentId = deriveBrowserRootProjectId(basename(folderPath));
+  const fallbackProjectId = deriveBrowserRootProjectId(basename(folderPath));
   try {
     const project =
       browserRootProjectIndex.resolveWebsiteProjectForFolder(folderPath);
-    if (
-      expectedAgentId &&
-      project.project_id !== normalizeString(expectedAgentId)
-    ) {
-      const mismatch = new Error(
-        "Session folder does not match the Browser Root project identity"
-      );
-      mismatch.code = "session_folder_outside_browser_root";
-      throw mismatch;
-    }
     return {
-      agent_id: project.project_id,
+      project_id: project.project_id,
       website: {
         ...buildAgentWebsiteMetadataForClaims(
           project.project_id,
@@ -10513,9 +12912,9 @@ function buildFolderWebsiteMetadataForClaims(
     };
   } catch (err) {
     return {
-      agent_id: fallbackAgentId,
+      project_id: fallbackProjectId,
       website: {
-        ...buildUnavailableWebsiteMetadata(fallbackAgentId, {
+        ...buildUnavailableWebsiteMetadata(fallbackProjectId, {
           reason:
             err?.code === "browser_root_project_id_collision"
               ? "project_id_conflict"
@@ -10580,7 +12979,7 @@ function buildSessionWebsiteMetadataForClaims(session, claims = null) {
   const metadata = buildSessionWebsiteMetadata(session);
   let websiteProjectFolder = null;
   try {
-    websiteProjectFolder = resolveSessionWebsiteProjectFolder(session);
+    websiteProjectFolder = resolveSessionWebsiteProject(session).agent_folder;
   } catch {
     // The unavailable metadata above carries the actionable Browser Root reason.
   }
@@ -10602,13 +13001,24 @@ const P94_AGENT_SITE_TEMPLATE_PATH = join(
 function resolveP86WebsiteAgentFolder(agentId, body = null) {
   const requestedFolder =
     normalizeString(body?.agent_folder) || normalizeString(body?.agentFolder);
-  const projectFolder = browserRootProjectIndex.resolveProjectFolder(agentId);
   if (requestedFolder) {
-    if (realpathSync(requestedFolder) !== realpathSync(projectFolder)) {
+    const project = browserRootProjectIndex.resolveWebsiteProjectForFolder(
+      requestedFolder
+    );
+    if (agentId && agentId !== project.project_id) {
       throw new Error("Requested website folder does not match target authority");
     }
+    return project.agent_folder;
   }
-  return projectFolder;
+  return browserRootProjectIndex.resolveProjectFolder(agentId);
+}
+
+function resolveP86WebsiteAgentFolderFromSearchParams(agentId, searchParams) {
+  const requestedFolder = normalizeString(searchParams?.get("agent_folder"));
+  return resolveP86WebsiteAgentFolder(
+    agentId,
+    requestedFolder ? { agent_folder: requestedFolder } : null
+  );
 }
 
 function resolveAgentOperationFolder({
@@ -10645,13 +13055,66 @@ function resolveAgentOperationFolder({
 }
 
 function buildP86WebsiteStatusPayload(agentId, folder) {
+  const metadata = buildAgentWebsiteMetadata(agentId, folder);
   return {
     status: "website_status",
     contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
     agent_id: agentId,
     agent_folder: folder,
-    website: buildAgentWebsiteMetadata(agentId, folder),
+    project_id: agentId,
+    url:
+      metadata.available === true
+        ? metadata.canonical_entry_path || metadata.entry_path
+        : null,
+    website: metadata,
     raw_local_path_returned: false,
+  };
+}
+
+async function buildP86WebsiteUrlPayload(agentId, folder, requestedPath = "") {
+  const metadata = buildAgentWebsiteMetadata(agentId, folder);
+  if (metadata.available !== true) {
+    const error = new Error("Website is not available for canonical URL resolution.");
+    error.code = metadata.reason || "website_unavailable";
+    error.httpStatus = 409;
+    throw error;
+  }
+  if (
+    !tunnelAgent?.alive ||
+    typeof tunnelAgent.readRegisteredManagedRoute !== "function"
+  ) {
+    const error = new Error(
+      "Registered Oysterun managed-tunnel route is unavailable.",
+    );
+    error.code = "managed_route_readback_unavailable";
+    error.httpStatus = 503;
+    throw error;
+  }
+  let routeReadback;
+  try {
+    routeReadback = await tunnelAgent.readRegisteredManagedRoute();
+  } catch {
+    const error = new Error(
+      "Registered Oysterun managed-tunnel route is unavailable.",
+    );
+    error.code = "managed_route_readback_unavailable";
+    error.httpStatus = 503;
+    throw error;
+  }
+  const site = resolveSiteRoot(folder, agentId);
+  return {
+    ...buildWebsiteCanonicalUrlPayload({
+      projectId: agentId,
+      siteRoot: site.rootPath,
+      requestedPath,
+      routeReadback,
+    }),
+    contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
+    agent_id: agentId,
+    project_id: agentId,
+    website: metadata,
+    entry_path: metadata.entry_path,
+    canonical_entry_path: metadata.canonical_entry_path,
   };
 }
 
@@ -10762,7 +13225,7 @@ function isMissingProjectWebsiteNoop(updates = {}) {
 }
 
 function persistBrowserRootWebsiteSettings({
-  agentId,
+  projectId = null,
   body = {},
   requestedFolder = null,
   initialize = false,
@@ -10773,24 +13236,24 @@ function persistBrowserRootWebsiteSettings({
   status = dryRun ? "website_settings_dry_run" : "website_settings_updated",
   contract = null,
 } = {}) {
-  const normalizedAgentId = normalizeString(agentId);
-  if (!normalizedAgentId) throw new Error("agent_id required");
+  const normalizedProjectId = normalizeString(projectId);
   const updates = normalizeWebsiteConfigUpdates(body);
-  let folder;
+  let project;
   try {
     if (requestedFolder) {
-      const project =
+      project =
         browserRootProjectIndex.resolveWebsiteProjectForFolder(requestedFolder);
-      if (project.project_id !== normalizedAgentId) {
-        const err = new Error(
-          "Requested website folder does not match Browser Root project identity"
+      if (
+        normalizedProjectId &&
+        normalizedProjectId !== project.project_id
+      ) {
+        throw new Error(
+          "Requested website folder does not match target project authority"
         );
-        err.code = "session_folder_outside_browser_root";
-        throw err;
       }
-      folder = project.agent_folder;
     } else {
-      folder = browserRootProjectIndex.resolveProjectFolder(normalizedAgentId);
+      if (!normalizedProjectId) throw new Error("project_id required");
+      project = browserRootProjectIndex.resolveProject(normalizedProjectId);
     }
   } catch (err) {
     if (
@@ -10800,16 +13263,19 @@ function persistBrowserRootWebsiteSettings({
     ) {
       return {
         status: "website_settings_not_applicable",
-        agent_id: normalizedAgentId,
+        project_id: normalizedProjectId,
+        agent_id: normalizedProjectId,
         agent_folder: null,
         config_mutated: false,
-        website: buildUnavailableWebsiteMetadata(normalizedAgentId, {
+        website: buildUnavailableWebsiteMetadata(normalizedProjectId, {
           reason: "browser_root_project_not_found",
         }),
       };
     }
     throw err;
   }
+  const resolvedProjectId = project.project_id;
+  const folder = project.agent_folder;
   const existing = readAgentConfigLayers(folder);
   const effectiveAccess = updates.web_access || existing.web.access || "owner_only";
   const effectivePassword = updates.web_password || existing.web.password || "";
@@ -10821,7 +13287,7 @@ function persistBrowserRootWebsiteSettings({
     throw new Error("Website Password is required when Website Access is Password.");
   }
   if (requireInitialized) {
-    resolveInitializedWebsiteForToggle(normalizedAgentId, folder);
+    resolveInitializedWebsiteForToggle(resolvedProjectId, folder);
   }
 
   const shouldInitialize = initialize || updates.web_enabled === true;
@@ -10840,7 +13306,9 @@ function persistBrowserRootWebsiteSettings({
   const plan = {
     status,
     ...(contract ? { contract } : {}),
-    agent_id: normalizedAgentId,
+    project_id: resolvedProjectId,
+    // P86 Website CLI responses retain agent_id as a compatibility-shaped alias.
+    agent_id: resolvedProjectId,
     agent_folder: folder,
     config_path: existing.configPath,
     site_root: ".oysterun/site",
@@ -10860,7 +13328,7 @@ function persistBrowserRootWebsiteSettings({
     let scaffold = null;
     if (shouldInitialize) {
       scaffold = ensureP94AgentWebsiteScaffold({
-        agentId: normalizedAgentId,
+        agentId: resolvedProjectId,
         folder,
         access: effectiveAccess,
         createAssetsDir,
@@ -10881,7 +13349,7 @@ function persistBrowserRootWebsiteSettings({
       ...plan,
       config_mutated: result.changed === true,
       index_created: scaffold?.index_created === true,
-      website: buildAgentWebsiteMetadata(normalizedAgentId, folder),
+      website: buildAgentWebsiteMetadata(resolvedProjectId, folder),
     };
   } catch (err) {
     restoreOptionalFile(existing.configPath, configSnapshot);
@@ -10965,6 +13433,10 @@ function classifyRouteCRequestTrafficEndpoint(method, requestPath) {
   }
   if (requestPath === "/session/snapshot") return "session_snapshot";
   if (requestPath === "/session/messages") return "session_messages";
+  if (requestPath === "/session/messages/search")
+    return "session_messages_search";
+  if (requestPath === "/session/messages-around")
+    return "session_messages_around";
   if (requestPath === "/session/status") return "session_status";
   if (requestPath === "/session/chat-binding") return "session_chat_binding";
   if (requestPath === "/session/start") return "session_start";
@@ -11205,9 +13677,11 @@ const server = createServer(async (req, res) => {
         connection_mode: CONNECTION_MODE,
         sessions: sessionManager.sessions.size,
         tunnel: tunnelAgent ? {
-          provider: TUNNEL_PROVIDER,
+          provider: MANAGED_TUNNEL_ENABLED ? "frp" : TUNNEL_PROVIDER,
           alive: tunnelAgent.alive,
           publicUrl: tunnelAgent.publicUrl,
+          managed: MANAGED_TUNNEL_ENABLED,
+          status: tunnelAgent.status || null,
         } : null,
         device_id: DEVICE_ID,
         matrix_storage: matrixStorage,
@@ -11359,7 +13833,7 @@ const server = createServer(async (req, res) => {
       const routePrefix = "/sites/";
       const route = parseAgentSiteRoute(path);
       if (!route || route.error) {
-        return respondText(res, 400, route?.error || "Invalid website route");
+        return respondWebsiteRouteNotFound(res, "invalid_project_id");
       }
 
       const { agentId, rawRelativePath } = route;
@@ -11376,10 +13850,18 @@ const server = createServer(async (req, res) => {
       let site;
       try {
         const agentFolder = resolveAgentFolderForSite(agentId);
+        if (!agentFolder) {
+          return respondWebsiteRouteNotFound(res, "unknown_project");
+        }
         site = resolveSiteRoot(agentFolder, agentId);
       } catch (err) {
         const status = err.code === "ENOENT" ? 404 : 400;
-        return respondText(res, status, err.message);
+        if (status === 404) {
+          return respondWebsiteRouteNotFound(res, "website_not_configured");
+        }
+        return respondText(res, status, "Website unavailable", {
+          "Cache-Control": "no-store",
+        });
       }
 
       const ownerClaims = dashboardAuthenticate(req);
@@ -11525,7 +14007,10 @@ const server = createServer(async (req, res) => {
         return;
       } catch (err) {
         const status = err.code === "ENOENT" ? 404 : 400;
-        return respondText(res, status, err.message);
+        if (status === 404) return respondWebsitePageNotFound(res);
+        return respondText(res, status, "Website unavailable", {
+          "Cache-Control": "no-store",
+        });
       }
     }
 
@@ -11739,6 +14224,154 @@ const server = createServer(async (req, res) => {
       return respond(res, 401, { error: "Invalid credentials" });
     }
 
+    if (path.startsWith("/connectivity/webrtc/")) {
+      const dashboardToken = getDashboardSessionToken(req);
+      if (!dashboardToken) {
+        return respond(res, 401, {
+          error: "Managed WebRTC requires an authenticated Host owner session",
+          code: "managed_webrtc_owner_auth_required",
+        });
+      }
+      const requestOrigin = readFirstHeaderValue(req.headers.origin);
+      const hostOrigin = deriveRequestHostOrigin(req);
+      if (!requestOrigin || !hostOrigin || requestOrigin !== hostOrigin) {
+        return respond(res, 403, {
+          error: "Managed WebRTC signaling origin is not allowed",
+          code: "managed_webrtc_origin_rejected",
+        });
+      }
+      if (!MANAGED_TUNNEL_ENABLED || !managedWebRtcSignalingService) {
+        return respond(res, 409, {
+          error: "Managed WebRTC is not enabled for this Host",
+          code: "managed_webrtc_not_enabled",
+        });
+      }
+      if (req.method !== "POST") {
+        return respond(res, 405, {
+          error: "Managed WebRTC signaling requires POST",
+          code: "managed_webrtc_method_not_allowed",
+        });
+      }
+      let body;
+      try {
+        body = await readBoundedJsonBody(req, 512 * 1024);
+      } catch (error) {
+        return respond(res, 400, {
+          error: error.message,
+          code: "managed_webrtc_invalid_request",
+        });
+      }
+      try {
+        const clientInstanceId = normalizeBrowserClientInstanceId(
+          body.client_instance_id
+        );
+        const browserReferenceHash = hashBrowserClientReference(
+          dashboardToken,
+          clientInstanceId
+        );
+        if (path === "/connectivity/webrtc/status") {
+          return respond(
+            res,
+            200,
+            managedWebRtcSignalingService.status(browserReferenceHash)
+          );
+        }
+        if (path === "/connectivity/webrtc/configuration") {
+          return respond(res, 200, {
+            ...(await managedWebRtcSignalingService.browserConfiguration()),
+            client_instance_id: clientInstanceId,
+            cloud_api_url: BACKEND_URL,
+            cloud_api_stage: BACKEND_STAGE,
+          });
+        }
+        if (path === "/connectivity/webrtc/browser-ticket") {
+          const ticket =
+            await managedWebRtcSignalingService.issueBrowserTicket({
+              browserReferenceHash,
+              connectionAttemptId: body.connection_attempt_id,
+              dtlsFingerprintSha256: body.dtls_fingerprint_sha256,
+            });
+          return respond(res, 200, {
+            status: "managed_webrtc_ticket_issued",
+            credential: ticket.credential,
+            credential_id: ticket.credential_id,
+            expires_at: ticket.expires_at,
+            connection_attempt_id: body.connection_attempt_id,
+            client_instance_id: clientInstanceId,
+          });
+        }
+        if (path === "/connectivity/webrtc/connect") {
+          const result =
+            await managedWebRtcSignalingService.acceptBrowserOffer({
+              browserReferenceHash,
+              dashboardToken,
+              clientInstanceId,
+              clientAuthorityKind: body.client_authority_kind,
+              ticket: body.ticket,
+              connectionAttemptId: body.connection_attempt_id,
+              dtlsFingerprintSha256: body.dtls_fingerprint_sha256,
+              offer: body.offer,
+              candidates: body.candidates,
+            });
+          return respond(res, 201, result);
+        }
+        if (path === "/connectivity/webrtc/diagnostic") {
+          const event = managedWebRtcSignalingService.recordBrowserDiagnostic(
+            browserReferenceHash,
+            body.event
+          );
+          return respond(res, 202, {
+            status: "managed_webrtc_diagnostic_recorded",
+            event_type: event.event_type,
+            client_instance_id: clientInstanceId,
+          });
+        }
+        if (path === "/connectivity/webrtc/disconnect") {
+          const result = await managedWebRtcSignalingService.disconnectClient(
+            browserReferenceHash,
+            {
+              connectionId: normalizeBrowserConnectionId(body.connection_id),
+              reason: normalizeBrowserCloseReason(body.reason),
+            }
+          );
+          return respond(res, 200, {
+            ...result,
+            client_instance_id: clientInstanceId,
+          });
+        }
+        return respond(res, 404, {
+          error: "Managed WebRTC signaling endpoint not found",
+          code: "managed_webrtc_endpoint_not_found",
+        });
+      } catch (error) {
+        const statusCode =
+          Number.isInteger(error.status) &&
+          error.status >= 400 &&
+          error.status <= 599
+            ? error.status
+            : error.code === "managed_webrtc_not_configured"
+              ? 409
+              : /invalid|must|required|exceeds|does not match/i.test(
+                    error.message
+                  )
+                ? 400
+                : 502;
+        appendHostRuntimeDiagnostic({
+          level: "warning",
+          kind: "managed_webrtc_signaling_failed",
+          request_path: path,
+          response_kind: "bounded_signaling_error",
+          error: serializeRuntimeError(error),
+          raw_secret_material_exposed: false,
+        });
+        return respond(res, statusCode, {
+          error: error.message,
+          code: error.code || "managed_webrtc_signaling_failed",
+          raw_secret_material_exposed: false,
+        });
+      }
+    }
+
     if (req.method === "POST" && path === "/admin/restart-prepare") {
       const serviceControlClaims = authenticateLocalServiceControlRequest(req);
       let restartPrepareClaims = serviceControlClaims;
@@ -11752,7 +14385,7 @@ const server = createServer(async (req, res) => {
         return respond(
           res,
           201,
-          prepareHostRestartRestore({
+          prepareHostRestartRestoreAfterLifecyclePreflight({
             trigger:
               normalizeString(body.trigger) ||
               (serviceControlClaims
@@ -11762,6 +14395,85 @@ const server = createServer(async (req, res) => {
         );
       } catch (err) {
         return respond(res, 409, { error: err.message });
+      }
+    }
+
+    // ── Shared local/dashboard Host lifecycle transaction control ──
+    // These routes must remain before generic dashboard authentication so the
+    // owner-only loopback service token can reach the same coordinator used by
+    // Host Preferences without acquiring a dashboard credential.
+    if (
+      (req.method === "GET" && path === "/admin/lifecycle-status") ||
+      (req.method === "POST" && path === "/admin/lifecycle-run")
+    ) {
+      const serviceControlClaims = authenticateLocalServiceControlRequest(req);
+      let lifecycleClaims = serviceControlClaims;
+      if (!lifecycleClaims) {
+        lifecycleClaims = authenticate(req, res);
+        if (!lifecycleClaims) return;
+        if (!requireDashboardMode(lifecycleClaims, res)) return;
+      }
+      if (req.method === "GET") {
+        return respond(res, 200, buildOysterunUpdateStatusPayload());
+      }
+      try {
+        const body = await readJsonBody(req);
+        const config = readConfig();
+        const redirectUrl = normalizeString(
+          config.direct_host_url || config.public_base_url || DIRECT_HOST_URL
+        );
+        return respond(
+          res,
+          202,
+          await scheduleHostLifecycleTransaction({
+            kind: normalizeString(body.kind),
+            source: serviceControlClaims ? "terminal" : "host_preferences",
+            redirectUrl,
+          })
+        );
+      } catch (err) {
+        return respond(res, 409, { error: err.message, code: err.code || null });
+      }
+    }
+
+    if (req.method === "GET" && path === "/admin/lifecycle-diagnostics") {
+      const serviceControlClaims = authenticateLocalServiceControlRequest(req);
+      let lifecycleClaims = serviceControlClaims;
+      if (!lifecycleClaims) {
+        lifecycleClaims = authenticate(req, res);
+        if (!lifecycleClaims) return;
+        if (!requireDashboardMode(lifecycleClaims, res)) return;
+      }
+      const resolution = maybeCloseSupersededOysterunUpdateRecovery();
+      const operation = readUpdateOperationState({ configDir: getConfigDir() });
+      return respond(
+        res,
+        200,
+        serializeHostLifecycleDiagnosticSummary({
+          operation,
+          recoveryPlan: resolution.recovery_plan,
+          currentVersion: readOysterunPackageVersion(),
+        })
+      );
+    }
+
+    if (req.method === "POST" && path === "/admin/update-reconcile") {
+      const serviceControlClaims = authenticateLocalServiceControlRequest(req);
+      let reconcileClaims = serviceControlClaims;
+      if (!reconcileClaims) {
+        reconcileClaims = authenticate(req, res);
+        if (!reconcileClaims) return;
+        if (!requireDashboardMode(reconcileClaims, res)) return;
+      }
+      try {
+        await readJsonBody(req);
+        return respond(
+          res,
+          200,
+          reconcileSupersededOysterunUpdateRecovery()
+        );
+      } catch (err) {
+        return respond(res, 409, { error: err.message, code: err.code || null });
       }
     }
 
@@ -12384,7 +15096,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && path === "/auth/bootstrap-token") {
       if (!requireDashboardMode(claims, res)) return;
       try {
-        return respond(res, 201, createDirectHostLoginBootstrapQr());
+        return respond(res, 201, createHostLoginBootstrapQr());
       } catch (err) {
         return respond(res, 400, { error: err.message });
       }
@@ -12417,20 +15129,17 @@ const server = createServer(async (req, res) => {
         const redirectUrl = normalizeString(
           config.direct_host_url || config.public_base_url || DIRECT_HOST_URL
         );
-        assertHostRestartSchedulingAvailable();
-        const restartRestore = prepareHostRestartRestore({
-          trigger: "host_preferences_restart_host",
-        });
         return respond(
           res,
           202,
-          scheduleHostRestart({
+          await scheduleHostLifecycleTransaction({
+            kind: "restart_only",
             redirectUrl,
-            restartRestore: restartRestore.restart_restore,
+            source: "host_preferences",
           })
         );
       } catch (err) {
-        return respond(res, 409, { error: err.message });
+        return respond(res, 409, { error: err.message, code: err.code || null });
       }
     }
 
@@ -12470,7 +15179,10 @@ const server = createServer(async (req, res) => {
         return respond(
           res,
           202,
-          await scheduleOysterunPackageUpdate()
+          await scheduleHostLifecycleTransaction({
+            kind: "update_latest_and_restart",
+            source: "host_preferences",
+          })
         );
       } catch (err) {
         return respond(res, 409, { error: err.message });
@@ -12498,8 +15210,9 @@ const server = createServer(async (req, res) => {
         return respond(
           res,
           202,
-          await scheduleOysterunPackageUpdate({
-            channel: OYSTERUN_UPDATE_CHANNEL_BETA,
+          await scheduleHostLifecycleTransaction({
+            kind: "update_beta_and_restart",
+            source: "host_preferences",
           })
         );
       } catch (err) {
@@ -12784,10 +15497,8 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/providers") {
       const config = readConfig();
       return respond(res, 200, {
-        providers: await Promise.all(
-          listProviders({ config }).map((provider) =>
-            serializeProviderCatalogEntry(provider, config)
-          )
+        providers: listProviders({ config }).map((provider) =>
+          serializeProviderCatalogEntry(provider, config)
         ),
       });
     }
@@ -12811,10 +15522,9 @@ const server = createServer(async (req, res) => {
           provider: providerId,
           refresh: serializeProviderModelRefreshResult(refresh),
           provider_model_refresh: providerModelRefreshRunner.getStatus(),
-          providers: await Promise.all(
-            listProviders({ config: refreshedConfig }).map((provider) =>
+          providers: listProviders({ config: refreshedConfig }).map(
+            (provider) =>
               serializeProviderCatalogEntry(provider, refreshedConfig)
-            )
           ),
           secret_fields_redacted: true,
         });
@@ -12944,6 +15654,44 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    if (req.method === "GET" && path === "/website/url") {
+      const agentId = normalizeString(url.searchParams.get("agent_id"));
+      if (!agentId) {
+        return respond(res, 400, { error: "agent_id query param required" });
+      }
+      const auth = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "website:read",
+        agentId,
+      });
+      if (!auth) return;
+      try {
+        const folder = resolveP86WebsiteAgentFolderFromSearchParams(
+          agentId,
+          url.searchParams
+        );
+        const payload = await buildP86WebsiteUrlPayload(
+          agentId,
+          folder,
+          url.searchParams.get("path") || "",
+        );
+        return respond(res, 200, payload);
+      } catch (err) {
+        const reason = /^[a-z0-9_]+$/.test(String(err?.code || ""))
+          ? err.code
+          : "website_canonical_url_unavailable";
+        const statusCode = Number.isInteger(err?.httpStatus)
+          ? err.httpStatus
+          : 404;
+        return respond(res, statusCode, {
+          status: "website_url_unavailable",
+          reason,
+          error: "Canonical Website URL is unavailable.",
+          contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
+          raw_local_path_returned: false,
+        });
+      }
+    }
+
     if (req.method === "GET" && path === "/website/status") {
       const agentId = normalizeString(url.searchParams.get("agent_id"));
       if (!agentId) {
@@ -12955,7 +15703,10 @@ const server = createServer(async (req, res) => {
       });
       if (!auth) return;
       try {
-        const folder = resolveP86WebsiteAgentFolder(agentId);
+        const folder = resolveP86WebsiteAgentFolderFromSearchParams(
+          agentId,
+          url.searchParams
+        );
         return respond(res, 200, buildP86WebsiteStatusPayload(agentId, folder));
       } catch (err) {
         return respond(res, 404, {
@@ -13039,7 +15790,7 @@ const server = createServer(async (req, res) => {
         if (!auth) return;
         const dryRun = body.dry_run === true;
         const result = persistBrowserRootWebsiteSettings({
-          agentId,
+          projectId: agentId,
           body: {
             web_enabled: true,
             web_access: body.access || body.web_access || "owner_only",
@@ -13083,7 +15834,7 @@ const server = createServer(async (req, res) => {
         const enabling = path === "/website/enable";
         const dryRun = body.dry_run === true;
         const result = persistBrowserRootWebsiteSettings({
-          agentId,
+          projectId: agentId,
           body: { web_enabled: enabling },
           requestedFolder: body.agent_folder || body.agentFolder || null,
           requireInitialized: enabling,
@@ -13125,7 +15876,7 @@ const server = createServer(async (req, res) => {
         const access = normalizeAgentWebAccess(body.access || body.web_access);
         const dryRun = body.dry_run === true;
         const result = persistBrowserRootWebsiteSettings({
-          agentId,
+          projectId: agentId,
           body: { web_access: access },
           requestedFolder: body.agent_folder || body.agentFolder || null,
           dryRun,
@@ -13163,7 +15914,7 @@ const server = createServer(async (req, res) => {
         }
         const dryRun = body.dry_run === true;
         const result = persistBrowserRootWebsiteSettings({
-          agentId,
+          projectId: agentId,
           body: { web_password: password },
           requestedFolder: body.agent_folder || body.agentFolder || null,
           dryRun,
@@ -13782,7 +16533,11 @@ const server = createServer(async (req, res) => {
       if (!requireDashboardMode(claims, res)) return;
       try {
         recordTelemetryFeature("host_preferences");
-        return respond(res, 200, buildHostPreferencesPayload());
+        return respond(
+          res,
+          200,
+          await buildHostPreferencesPayloadWithManagedTunnelQuota()
+        );
       } catch (err) {
         return respond(res, 400, { error: err.message });
       }
@@ -13832,15 +16587,24 @@ const server = createServer(async (req, res) => {
           !Object.prototype.hasOwnProperty.call(body, "direct_host_url") &&
           !Object.prototype.hasOwnProperty.call(body, "claude_command") &&
           !Object.prototype.hasOwnProperty.call(body, "codex_command") &&
-          !Object.prototype.hasOwnProperty.call(body, "session_defaults")
+          !Object.prototype.hasOwnProperty.call(body, "session_defaults") &&
+          !Object.prototype.hasOwnProperty.call(body, "voice_input")
         ) {
           return respond(res, 400, {
             error:
-              "display_name, notification_sound_web_enabled, notification_sound_app_enabled, daily_telemetry_enabled, default_browse_path, direct_host_url, claude_command, codex_command, or session_defaults required",
+              "display_name, notification_sound_web_enabled, notification_sound_app_enabled, daily_telemetry_enabled, default_browse_path, direct_host_url, claude_command, codex_command, session_defaults, or voice_input required",
           });
         }
 
         const updates = {};
+        const providerCommandIntent = {
+          claude: currentConfig.provider_command_intent?.claude ||
+            (currentConfig.claude_command ? "manual" : "auto"),
+          codex: currentConfig.provider_command_intent?.codex ||
+            (currentConfig.codex_command ? "manual" : "auto"),
+        };
+        let hasProviderCommandUpdate = false;
+        let pendingVoiceInputPrivateUpdate = null;
 
         if (Object.prototype.hasOwnProperty.call(body, "display_name")) {
           const rawDisplayName = body.display_name;
@@ -13910,6 +16674,78 @@ const server = createServer(async (req, res) => {
           }
         }
 
+        if (Object.prototype.hasOwnProperty.call(body, "voice_input")) {
+          const requestedVoiceInput = body.voice_input;
+          if (
+            !requestedVoiceInput ||
+            typeof requestedVoiceInput !== "object" ||
+            Array.isArray(requestedVoiceInput)
+          ) {
+            return respond(res, 400, {
+              error: "voice_input must be an object",
+            });
+          }
+          if (typeof requestedVoiceInput.enabled !== "boolean") {
+            return respond(res, 400, {
+              error: "voice_input.enabled must be a boolean",
+            });
+          }
+          const tokenAction =
+            normalizeString(requestedVoiceInput.token_action) || "retain";
+          const privateSettings = resolveVoiceInputPrivateSettingsUpdate(
+            getConfigDir(),
+            {
+              tokenAction,
+              openaiApiToken: requestedVoiceInput.openai_api_token,
+            }
+          );
+          const enabled =
+            tokenAction === "clear" ? false : requestedVoiceInput.enabled;
+          if (enabled && !privateSettings.openai_api_token) {
+            return respond(res, 400, {
+              error:
+                "Voice Input requires an OpenAI API token before it can be enabled",
+            });
+          }
+          if (enabled && !isVoiceInputTokenValidated(privateSettings)) {
+            return respond(res, 400, {
+              error:
+                "Voice Input requires a successfully tested OpenAI API token before it can be enabled",
+            });
+          }
+          updates.voice_input = { enabled };
+          if (tokenAction !== "retain") {
+            const previousPrivateSettings =
+              resolveVoiceInputPrivateSettingsUpdate(getConfigDir(), {
+                tokenAction: "retain",
+              });
+            pendingVoiceInputPrivateUpdate = {
+              apply: {
+                tokenAction,
+                openaiApiToken: requestedVoiceInput.openai_api_token,
+              },
+              rollback: previousPrivateSettings.openai_api_token
+                ? {
+                    tokenAction: "set",
+                    openaiApiToken: previousPrivateSettings.openai_api_token,
+                    ...(isVoiceInputTokenValidated(previousPrivateSettings)
+                      ? {
+                          validation: {
+                            validatedAt:
+                              previousPrivateSettings.validated_at,
+                            model: previousPrivateSettings.validated_model,
+                            sampleExact:
+                              previousPrivateSettings.validated_sample_exact ===
+                              true,
+                          },
+                        }
+                      : {}),
+                  }
+                : { tokenAction: "clear" },
+            };
+          }
+        }
+
         if (Object.prototype.hasOwnProperty.call(body, "default_browse_path")) {
           const rawPath = body.default_browse_path;
           if (typeof rawPath !== "string") {
@@ -13941,6 +16777,10 @@ const server = createServer(async (req, res) => {
             typeof rawClaudeCommand === "string" && rawClaudeCommand.trim()
               ? rawClaudeCommand.trim()
               : null;
+          providerCommandIntent.claude = updates.claude_command
+            ? "manual"
+            : "disabled";
+          hasProviderCommandUpdate = true;
         }
 
         if (Object.prototype.hasOwnProperty.call(body, "codex_command")) {
@@ -13958,6 +16798,14 @@ const server = createServer(async (req, res) => {
             typeof rawCodexCommand === "string" && rawCodexCommand.trim()
               ? rawCodexCommand.trim()
               : null;
+          providerCommandIntent.codex = updates.codex_command
+            ? "manual"
+            : "disabled";
+          hasProviderCommandUpdate = true;
+        }
+
+        if (hasProviderCommandUpdate) {
+          updates.provider_command_intent = providerCommandIntent;
         }
 
         if (
@@ -13999,13 +16847,39 @@ const server = createServer(async (req, res) => {
             currentConfig.session_defaults || {},
             body.session_defaults,
             {
+              config: currentConfig,
               providerPermissionDebugModeEnabled:
                 isProviderPermissionDebugModeEnabled(currentConfig),
             }
           );
         }
 
-        writeConfig(updates);
+        let voiceInputPrivateApplied = false;
+        try {
+          if (pendingVoiceInputPrivateUpdate) {
+            updateVoiceInputPrivateSettings(
+              getConfigDir(),
+              pendingVoiceInputPrivateUpdate.apply
+            );
+            voiceInputPrivateApplied = true;
+          }
+          writeConfig(updates);
+        } catch (err) {
+          if (voiceInputPrivateApplied) {
+            try {
+              updateVoiceInputPrivateSettings(
+                getConfigDir(),
+                pendingVoiceInputPrivateUpdate.rollback
+              );
+            } catch (rollbackErr) {
+              throw new Error(
+                `Host Preferences save failed and Voice Input private settings rollback also failed: ${rollbackErr.message}`,
+                { cause: err }
+              );
+            }
+          }
+          throw err;
+        }
         if (Object.prototype.hasOwnProperty.call(updates, "default_browse_path")) {
           browserRootProjectIndex.refresh({
             reason: "default_browse_path_changed",
@@ -14015,10 +16889,265 @@ const server = createServer(async (req, res) => {
         recordTelemetryFeature("host_preferences");
         return respond(res, 200, {
           status: "updated",
-          preferences: buildHostPreferencesPayload(),
+          preferences:
+            await buildHostPreferencesPayloadWithManagedTunnelQuota(),
         });
       } catch (err) {
         return respond(res, 400, { error: err.message });
+      }
+    }
+
+    if (
+      req.method === "GET" &&
+      path === "/dev/preferences/voice-input/sample"
+    ) {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const audio = readVoiceInputSampleAudio();
+        res.writeHead(200, {
+          "Content-Type": VOICE_INPUT_SAMPLE_MIME,
+          "Content-Length": String(audio.length),
+          "Content-Disposition": 'inline; filename="D1.wav"',
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(audio);
+        return;
+      } catch (err) {
+        return respond(res, 500, {
+          error: err.message,
+          code: "voice_input_sample_unavailable",
+        });
+      }
+    }
+
+    if (
+      req.method === "GET" &&
+      path === "/dev/preferences/voice-input/usage"
+    ) {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        return respond(res, 200, voiceInputUsageStore.getUsageStats());
+      } catch (err) {
+        return respond(res, 500, {
+          error: err.message,
+          code: "voice_input_usage_unavailable",
+        });
+      }
+    }
+
+    if (
+      req.method === "POST" &&
+      path === "/dev/preferences/voice-input/test"
+    ) {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const rawBody = await readRawBody(req);
+        let body = {};
+        if (rawBody.length > 0) {
+          try {
+            body = JSON.parse(rawBody.toString());
+          } catch {
+            return respond(res, 400, { error: "Invalid JSON body" });
+          }
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(body, "openai_api_token") &&
+          typeof body.openai_api_token !== "string"
+        ) {
+          return respond(res, 400, {
+            error: "openai_api_token must be a string",
+          });
+        }
+        const privateSettings = readVoiceInputPrivateSettings(getConfigDir());
+        const candidateToken =
+          normalizeString(body.openai_api_token) ||
+          privateSettings.openai_api_token;
+        const result = await testAndSaveVoiceInputToken({
+          configDir: getConfigDir(),
+          token: candidateToken,
+          usageRecorder: (event) =>
+            voiceInputUsageStore.recordEvent(event),
+        });
+        return respond(res, 200, {
+          status: "voice_input_test_completed",
+          ...result,
+          voice_input: buildVoiceInputStatus({
+            config: readConfig(),
+            configDir: getConfigDir(),
+          }),
+        });
+      } catch (err) {
+        return respond(res, 400, {
+          error: err.message,
+          code: err.code || "voice_input_test_failed",
+          provider_status: err.providerStatus || null,
+          provider_request_id: err.providerRequestId || null,
+        });
+      }
+    }
+
+    if (
+      req.method === "POST" &&
+      path === "/session/voice-input/transcribe"
+    ) {
+      let sessionId = null;
+      let singleFlightStarted = false;
+      let ownerCaptureBase = null;
+      try {
+        const { fields, file } = await parseVoiceInputMultipart(req);
+        sessionId = normalizeString(fields.session_id);
+        const session = requireSessionCapability(
+          claims,
+          sessionId,
+          "can_chat",
+          res
+        );
+        if (!session) return;
+        const status = buildVoiceInputStatus({
+          config: readConfig(),
+          configDir: getConfigDir(),
+        });
+        if (!status.available) {
+          return respond(res, 409, {
+            error: "Voice Input is not enabled and configured",
+            code: "voice_input_unavailable",
+          });
+        }
+        if (!voiceInputSingleFlight.begin(sessionId)) {
+          return respond(res, 409, {
+            error: "Voice Input transcription is already in progress",
+            code: "voice_input_in_flight",
+          });
+        }
+        singleFlightStarted = true;
+        const metadata = validateVoiceInputMetadata({
+          captureId: fields.capture_id,
+          recordingId: fields.recording_id,
+          segmentIndex: fields.segment_index,
+          durationMs: fields.duration_ms,
+          audioSha256: fields.audio_sha256,
+        });
+        const recordedMime = normalizeString(fields.recorded_mime);
+        if (
+          recordedMime &&
+          normalizeString(file.mimeType) &&
+          recordedMime.split(";")[0].trim().toLowerCase() !==
+            file.mimeType.split(";")[0].trim().toLowerCase()
+        ) {
+          return respond(res, 400, {
+            error: "Voice Input recorded MIME does not match uploaded file",
+            code: "voice_input_mime_mismatch",
+          });
+        }
+        const resolvedFile = resolveVoiceInputFilename({
+          filename: file.filename,
+          mimeType: recordedMime || file.mimeType,
+          captureId: metadata.captureId,
+        });
+        const actualSha = sha256VoiceInputAudio(file.audio);
+        if (metadata.audioSha256 && metadata.audioSha256 !== actualSha) {
+          return respond(res, 400, {
+            error: "Voice Input audio SHA-256 does not match",
+            code: "voice_input_sha_mismatch",
+          });
+        }
+        const privateSettings = readVoiceInputPrivateSettings(getConfigDir());
+        if (privateSettings.owner_capture_enabled) {
+          let recentContext = [];
+          try {
+            recentContext = readRecentCompletedAssistantContext(session.id);
+          } catch (err) {
+            console.warn("[oysterun-voice-input] context capture failed", {
+              session_id: session.id,
+              error: err?.message || String(err),
+            });
+          }
+          ownerCaptureBase = {
+            captureId: metadata.captureId,
+            recordingId: metadata.recordingId,
+            segmentIndex: metadata.segmentIndex,
+            sessionId: session.id,
+            agentId: session.agentId || session.agent_id || null,
+            audio: file.audio,
+            filename: resolvedFile.filename,
+            mimeType: resolvedFile.mimeType,
+            audioSha256: actualSha,
+            audioSizeBytes: file.audio.length,
+            recordedDurationMs: metadata.durationMs,
+            context: recentContext,
+            providerModel: VOICE_INPUT_MODEL,
+            promptVersion: VOICE_INPUT_PROMPT_VERSION,
+            promptSha256: VOICE_INPUT_PROMPT_SHA256,
+          };
+        }
+        const result = await transcribeVoiceInputAudio({
+          audio: file.audio,
+          filename: resolvedFile.filename,
+          mimeType: resolvedFile.mimeType,
+          token: privateSettings.openai_api_token,
+          requestKind: "composer_transcription",
+          recordedDurationMs: metadata.durationMs,
+          usageRecorder: (event) =>
+            voiceInputUsageStore.recordEvent(event),
+        });
+        await uploadOwnerVoiceInputCaptureBestEffort(
+          ownerCaptureBase
+            ? {
+                ...ownerCaptureBase,
+                transcriptionStatus: "completed",
+                providerStatus: result.provider_status,
+                providerRequestId: result.provider_request_id,
+                providerDurationMs: result.duration_ms,
+                providerInputTokens: result.usage?.input_tokens ?? null,
+                providerOutputTokens: result.usage?.output_tokens ?? null,
+                providerTotalTokens: result.usage?.total_tokens ?? null,
+                providerAudioInputTokens:
+                  result.usage?.audio_input_tokens ?? null,
+                providerTextInputTokens:
+                  result.usage?.text_input_tokens ?? null,
+                pricingSnapshotId: result.pricing_snapshot_id,
+                estimatedCostNanoUsd: result.estimated_cost_nano_usd,
+                transcript: result.transcript,
+              }
+            : null
+        );
+        return respond(res, 200, {
+          status: "voice_input_transcribed",
+          session_id: session.id,
+          capture_id: metadata.captureId,
+          audio_sha256: actualSha,
+          ...result,
+        });
+      } catch (err) {
+        await uploadOwnerVoiceInputCaptureBestEffort(
+          ownerCaptureBase
+            ? {
+                ...ownerCaptureBase,
+                transcriptionStatus: "failed",
+                providerStatus: err.providerStatus || null,
+                providerRequestId: err.providerRequestId || null,
+                providerDurationMs: err.providerDurationMs || null,
+                providerError: err.providerError || null,
+                errorCode: err.code || "voice_input_transcription_failed",
+                errorMessage: err.message || String(err),
+              }
+            : null
+        );
+        return respond(
+          res,
+          err.code === "voice_input_provider_timeout" ? 504 : 400,
+          {
+            error: err.message,
+            code: err.code || "voice_input_transcription_failed",
+            provider_status: err.providerStatus || null,
+            provider_request_id: err.providerRequestId || null,
+          }
+        );
+      } finally {
+        if (singleFlightStarted) {
+          voiceInputSingleFlight.end(sessionId);
+        }
       }
     }
 
@@ -14134,7 +17263,7 @@ const server = createServer(async (req, res) => {
           imageInputEnabled: resolved.runtime.imageInputEnabled === true,
           webAccess: website.access || "owner_only",
           webEnabled: website.enabled === true,
-          websiteAgentId: websiteAuthority.agent_id,
+          websiteProjectId: websiteAuthority.project_id,
           websiteEligible: website.browser_root_authorized === true,
           notifications: serializeAgentNotificationConfig(
             resolved.layers.notifications
@@ -14206,8 +17335,7 @@ const server = createServer(async (req, res) => {
         const resolved = resolveAgentRuntimeConfig(folder);
         const website = buildFolderWebsiteMetadataForClaims(
           summary.folderPath,
-          claims,
-          agent_id
+          claims
         ).website;
         return respond(res, 200, {
           agent_id,
@@ -14356,7 +17484,7 @@ const server = createServer(async (req, res) => {
             reason: "agent_config_before_website_persist",
           });
           websiteMutation = persistBrowserRootWebsiteSettings({
-            agentId: agent_id,
+            projectId: buildFolderWebsiteMetadataForClaims(folder).project_id,
             body: splitConfig.website,
             requestedFolder: folder,
             initialize: splitConfig.website.web_enabled === true,
@@ -14376,7 +17504,7 @@ const server = createServer(async (req, res) => {
               ...websiteMutation.website,
               browser_root_authorized: true,
             }
-          : buildFolderWebsiteMetadataForClaims(folder, claims, agent_id).website,
+          : buildFolderWebsiteMetadataForClaims(folder, claims).website,
         website_config_mutated: websiteMutation?.config_mutated === true,
       });
     }
@@ -14637,18 +17765,28 @@ const server = createServer(async (req, res) => {
         res
       );
       if (!session) return;
+      let schedules;
+      try {
+        schedules = schedulerService.listSessionLoopSchedulesForGui({
+          hostSessionId: session.id,
+          agentId: session.agentId,
+          agentFolder: session.cwd,
+        });
+      } catch (err) {
+        return respond(
+          res,
+          getSessionLoopCrudErrorStatus(err),
+          serializeSessionLoopCrudError(err)
+        );
+      }
       return respond(res, 200, {
         status: "session_loop_schedules",
         session_id: session.id,
         agent_id: session.agentId,
-        schedules: schedulerService.listSessionLoopSchedulesForGui({
-          hostSessionId: session.id,
-          agentId: session.agentId,
-          agentFolder: session.cwd,
-        }),
+        schedules,
         serialization_scope: "authenticated_current_session_loop_gui",
         storage_owner: "agent_folder_oysterun_loops_json",
-        runtime_state_owner: "host_session_memory_only",
+        runtime_state_owner: SESSION_LOOP_RUNTIME_OWNER,
         host_owned_scheduler_db: false,
         generic_cli_serialization_remains_redacted: true,
         browser_local_storage_owner: false,
@@ -14699,10 +17837,11 @@ const server = createServer(async (req, res) => {
           ...sessionRefResolutionResponseFields(sessionTarget.resolution),
         });
       } catch (err) {
-        return respond(res, getSessionLoopCrudErrorStatus(err), {
-          error: err.message,
-          scheduler_command: "session_loop_gui",
-        });
+        return respond(
+          res,
+          getSessionLoopCrudErrorStatus(err),
+          serializeSessionLoopCrudError(err)
+        );
       }
     }
 
@@ -14807,10 +17946,11 @@ const server = createServer(async (req, res) => {
           ...sessionRefResolutionResponseFields(sessionTarget.resolution),
         });
       } catch (err) {
-        return respond(res, getSessionLoopCrudErrorStatus(err), {
-          error: err.message,
-          scheduler_command: "session_loop_gui",
-        });
+        return respond(
+          res,
+          getSessionLoopCrudErrorStatus(err),
+          serializeSessionLoopCrudError(err)
+        );
       }
     }
 
@@ -15348,16 +18488,18 @@ const server = createServer(async (req, res) => {
             : undefined,
           installOysterunSkills: body.install_oysterun_skills === true,
         });
+        await waitForProviderRuntimeReadiness(session);
         logProviderStartupEvent({
           event: "session_start_response",
           ...startupPreflight.diagnostic,
           phase: "sessionManager.start",
           success: true,
-          history_written: true,
+          history_written: session.historyCommitted === true,
           ready: session._ready === true,
         });
       } catch (err) {
         recordTelemetryCounter("provider_start_failed_count");
+        await cleanupFailedProviderRuntime(sessionManager, session);
         logProviderStartupEvent({
           event: "session_start_response",
           ...startupPreflight.diagnostic,
@@ -15365,7 +18507,7 @@ const server = createServer(async (req, res) => {
           success: false,
           error_code: err.code || "session_manager_start_failed",
           message: err.message || String(err),
-          history_written: false,
+          history_written: session?.historyCommitted === true,
           ready: false,
         });
         if (isProviderUnavailableError(err)) {
@@ -15380,6 +18522,13 @@ const server = createServer(async (req, res) => {
             res,
             err.statusCode || 409,
             serializeProductSkillRequirementError(err)
+          );
+        }
+        if (isProviderRuntimeReadinessError(err)) {
+          return respond(
+            res,
+            503,
+            serializeProviderRuntimeReadinessError(err, session)
           );
         }
         throw err;
@@ -15480,6 +18629,7 @@ const server = createServer(async (req, res) => {
         provider_transport: session.transport || null,
         model: session.model,
         reasoning_effort: session.reasoningEffort,
+        provider_applied_config: session.providerAppliedConfig || null,
         provider_info: serializeProvider(resolved.runtime.providerInfo),
         agent_folder: resolvedFolder,
         interface_type: summary?.interfaceType || interface_type || "coding",
@@ -15936,11 +19086,13 @@ const server = createServer(async (req, res) => {
       );
       if (!session) return;
       telegramMockRuntimeSessionIds.add(session.id);
+      getOrCreateTelegramMockAdapter(session.id);
       let telegramConfigRequest = {};
       try {
         telegramConfigRequest = normalizeTelegramConfigPayload(body);
       } catch (err) {
         telegramMockRuntimeSessionIds.delete(session.id);
+        telegramMockAdaptersBySessionId.delete(session.id);
         return respond(res, 400, {
           error: err.message,
           status: "telegram_mock_runtime_bind_rejected",
@@ -15960,6 +19112,7 @@ const server = createServer(async (req, res) => {
         );
       } catch (err) {
         telegramMockRuntimeSessionIds.delete(session.id);
+        telegramMockAdaptersBySessionId.delete(session.id);
         return respond(res, 409, {
           error: err.message || String(err),
           status: "telegram_mock_runtime_bind_rejected",
@@ -16006,9 +19159,11 @@ const server = createServer(async (req, res) => {
         });
       }
       if (request.kind === "update") {
-        telegramMockAdapter.queueUpdate(request.update);
+        getOrCreateTelegramMockAdapter(session.id).queueUpdate(request.update);
       } else {
-        telegramMockAdapter.queueMessage(request.message);
+        getOrCreateTelegramMockAdapter(session.id).queueMessage(
+          request.message
+        );
       }
       return respond(res, 200, {
         status: "telegram_mock_update_queued",
@@ -16043,7 +19198,9 @@ const server = createServer(async (req, res) => {
         poll,
         deterministic_poll: true,
         long_poll_timeout_seconds: 0,
-        capture_count: telegramMockAdapter.getSentMessages().length,
+        capture_count: getOrCreateTelegramMockAdapter(
+          session.id
+        ).getSentMessages().length,
         ...buildTelegramMockRuntimeProof(session),
       });
     }
@@ -16058,7 +19215,7 @@ const server = createServer(async (req, res) => {
         res
       );
       if (!session) return;
-      const sent_messages = serializeTelegramMockSentMessages();
+      const sent_messages = serializeTelegramMockSentMessages(session.id);
       return respond(res, 200, {
         status: "telegram_mock_capture_read",
         sent_messages,
@@ -16243,29 +19400,6 @@ const server = createServer(async (req, res) => {
         res
       );
       if (!session) return;
-      const persistSharedConfig =
-        body.update_config === true ||
-        body.persist_config === true ||
-        body.persist_shared_config === true;
-      if (persistSharedConfig) {
-        if (
-          !isRuntimeCapabilityOnly(claims) &&
-          !requireAgentCapability(
-            claims,
-            session.agentId,
-            "can_manage_config",
-            res
-          )
-        ) {
-          return;
-        }
-        if (!session.cwd) {
-          return respond(res, 400, {
-            error: "session rename config save requires a session folder",
-          });
-        }
-      }
-
       try {
         const resolvedSessionName = normalizeSessionName(session_name);
         if (!resolvedSessionName) {
@@ -16278,11 +19412,6 @@ const server = createServer(async (req, res) => {
         ) {
           throw new Error(buildSessionNameConflictMessage(resolvedSessionName));
         }
-        const configPersistResult = persistSharedConfig
-          ? persistAgentConfigUpdates(session.cwd, {
-              session_name: resolvedSessionName,
-            })
-          : null;
         const { session: renamedSession, changed } =
           sessionManager.renameSession(session.id, resolvedSessionName);
         return respond(res, 200, {
@@ -16290,10 +19419,10 @@ const server = createServer(async (req, res) => {
           session_id: renamedSession.id,
           session_name: renamedSession.sessionName || null,
           agent_id: renamedSession.agentId,
-          current_session_only: !persistSharedConfig,
-          config_mutated: persistSharedConfig,
-          shared_config_mutated: persistSharedConfig,
-          shared_config_changed: configPersistResult?.changed === true,
+          current_session_only: true,
+          config_mutated: false,
+          shared_config_mutated: false,
+          shared_config_changed: false,
           ...sessionRefResolutionResponseFields(sessionTarget.resolution),
         });
       } catch (err) {
@@ -16427,7 +19556,7 @@ const server = createServer(async (req, res) => {
 
       let interruptResult;
       try {
-        interruptResult = sessionManager.interruptSession(session.id);
+        interruptResult = await sessionManager.interruptSession(session.id);
       } catch (err) {
         await writeRouteCSessionControlSemanticEvent(session, {
           type: "control.outcome",
@@ -16448,6 +19577,45 @@ const server = createServer(async (req, res) => {
           replay_policy: "always",
         });
         throw err;
+      }
+      if (interruptResult?.accepted !== true) {
+        await requireRouteCSessionControlSemanticCommit({
+          session,
+          stage: "session_interrupt_not_accepted",
+          event: {
+            type: "control.outcome",
+            control_request_id: controlRequestId,
+            control_kind: "interrupt",
+            control_family: "session_control",
+            control_origin: "user",
+            actor: claims.user_id || "oysterun-ui",
+            outcome: "rejected",
+            control_outcome: "rejected",
+            target_id: session.id,
+            target_session_id: session.id,
+            semantic_body: "Interrupt was not accepted by the provider.",
+            source_label: "host_session_interrupt_api",
+            durable: true,
+            replay_policy: "always",
+          },
+        });
+        return respond(res, 409, {
+          status: "not_interrupted",
+          session_id: session.id,
+          agent_id: session.agentId,
+          interrupt_result: interruptResult,
+          interrupt_outcome: interruptResult?.status || "failed",
+          provider_interrupt_attempted:
+            interruptResult?.provider_interrupt_attempted === true,
+          interrupt_idempotent: interruptResult?.idempotent === true,
+          ...(includeInterruptDiagnosticProof
+            ? {
+                routec_p186_interrupt_diagnostic_proof:
+                  buildInterruptDiagnosticProof(interruptResult),
+              }
+            : {}),
+          ...sessionRefResolutionResponseFields(sessionTarget.resolution),
+        });
       }
       await requireRouteCSessionControlSemanticCommit({
         session,
@@ -16646,6 +19814,13 @@ const server = createServer(async (req, res) => {
         res
       );
       if (!currentSession) return;
+      const telegramRuntimeBeforeRestart =
+        telegramBridgeManager.runtimeStatus(currentSession.id);
+      const telegramOwnedBeforeRestart =
+        telegramRuntimeBeforeRestart?.listening === true ||
+        telegramRuntimeBeforeRestart?.pending === true;
+      const telegramMockOwnedBeforeRestart =
+        telegramRuntimeBeforeRestart?.adapter_kind === "mock";
 
       // Report restarting before the stop/start cycle
       reportSessionState(
@@ -16776,6 +19951,24 @@ const server = createServer(async (req, res) => {
         });
       }
 
+      let sessionLoopReset;
+      try {
+        sessionLoopReset =
+          schedulerService.resetSessionLoopRuntimeStateForLifecycle({
+            hostSessionId: currentSession.id,
+            agentId: currentSession.agentId,
+            agentFolder: currentSession.cwd,
+            reason: "session_restart_default_off",
+          });
+      } catch (err) {
+        return respond(res, 500, {
+          error: err.message || String(err),
+          code: "session_loop_lifecycle_reset_failed",
+          session_id: currentSession.id,
+          session_restart_started: false,
+        });
+      }
+
       let restarted;
       try {
         restarted = await sessionManager.restartSession(
@@ -16790,6 +19983,13 @@ const server = createServer(async (req, res) => {
             serializeProviderUnavailableError(err)
           );
         }
+        if (isProviderRuntimeReadinessError(err)) {
+          return respond(
+            res,
+            503,
+            serializeProviderRuntimeReadinessError(err, null)
+          );
+        }
         throw err;
       }
       restarted.notificationConfig = currentSession?.notificationConfig || {
@@ -16799,7 +19999,21 @@ const server = createServer(async (req, res) => {
       };
       restarted.notificationConfigUpdatedAt =
         currentSession?.notificationConfigUpdatedAt || null;
-      emitSessionLifecycleEvent(restarted, "resume");
+      if (
+        telegramMockOwnedBeforeRestart &&
+        isTelegramMockRuntimeDebugGateOpen()
+      ) {
+        telegramMockRuntimeSessionIds.add(restarted.id);
+      }
+      const telegramRestore = await reloadPersistedSessionTelegramConfig(
+        restarted,
+        "session_restart_restore",
+        { ownedBeforeRestart: telegramOwnedBeforeRestart }
+      );
+      emitSessionLifecycleEvent(restarted, "resume", {
+        session_loop_reset: sessionLoopReset,
+        telegram_restore_status: telegramRestore.status,
+      });
       // "started" event will fire and report "active" automatically
 
       recordTelemetryCounter("session_restarted_count");
@@ -16829,6 +20043,7 @@ const server = createServer(async (req, res) => {
           claims
         ),
         telegram_runtime: buildSessionTelegramRuntimeStatusPayload(restarted),
+        telegram_restore: telegramRestore,
         profile_config: buildLiveSessionProfileConfigPayloadForClaims(
           restarted,
           claims
@@ -16846,6 +20061,7 @@ const server = createServer(async (req, res) => {
           sessionId: restarted.id,
           session: restarted,
         }),
+        session_loop_reset: sessionLoopReset,
         resumed: true,
         ...sessionRefResolutionResponseFields(sessionTarget.resolution),
       });
@@ -16899,6 +20115,12 @@ const server = createServer(async (req, res) => {
         );
       }
 
+      const pendingControlRequests = serializePendingControlRequests(session);
+      const providerLifecycle = sessionManager.getRouteCProviderLifecycle(
+        session.id,
+        { pendingControlRequests }
+      );
+
       return respond(res, 200, {
         agent_id: session.agentId,
         session_id: session.id,
@@ -16906,6 +20128,7 @@ const server = createServer(async (req, res) => {
         provider: session.provider || "claude",
         model: session.model || null,
         reasoning_effort: session.reasoningEffort || null,
+        provider_applied_config: session.providerAppliedConfig || null,
         permission_mode: session.permissionMode ?? null,
         approval_policy: session.approvalPolicy ?? null,
         sandbox_mode: session.sandboxMode ?? null,
@@ -16940,8 +20163,14 @@ const server = createServer(async (req, res) => {
           sessionId: session.id,
           session,
         }),
+        voice_input: buildVoiceInputStatus({
+          config: readConfig(),
+          configDir: getConfigDir(),
+        }),
         workspace_policy: serializeWorkspacePolicy(session.workspacePolicy),
-        pending_control_requests: serializePendingControlRequests(session),
+        pending_control_requests: pendingControlRequests,
+        provider_lifecycle: providerLifecycle,
+        status_observed_at: new Date().toISOString(),
         ...sessionRefResolutionResponseFields(sessionTarget.resolution),
       });
     }
@@ -17080,13 +20309,13 @@ const server = createServer(async (req, res) => {
         ) {
           return;
         }
-        const websiteProjectFolder = hasWebsiteRequest
-          ? resolveSessionWebsiteProjectFolder(session)
+        const websiteProject = hasWebsiteRequest
+          ? resolveSessionWebsiteProject(session)
           : null;
         const websiteMutation = hasWebsiteRequest
           ? persistBrowserRootWebsiteSettings({
-              agentId: session.agentId,
-              requestedFolder: websiteProjectFolder,
+              projectId: websiteProject.project_id,
+              requestedFolder: websiteProject.agent_folder,
               body: {
                 ...(hasWebAccessRequest ? { web_access: nextWebAccess } : {}),
                 ...(hasWebsiteEnabledRequest
@@ -17468,8 +20697,23 @@ const server = createServer(async (req, res) => {
       }
 
       const pendingControlRequests = serializePendingControlRequests(session);
-
-      return respond(res, 200, {
+      const actionableOutbox =
+        sessionManager.getActionableOutboxSnapshot(session.id);
+      const canonicalLifecycleClient =
+        readFirstHeaderValue(req.headers["x-oysterun-routec"]) ===
+        "canonical-provider-lifecycle";
+      const compactMatrixTranscriptRead = {
+        committed_transcript_truth:
+          matrixTranscriptRead?.committed_transcript_truth ||
+          "matrix_room_timeline",
+        host_db_transcript_product_truth: false,
+        product_local_transcript_replay_shortcut_used: false,
+        host_owned_matrix_read_authority: true,
+        host_owned_matrix_json_timeline_read: true,
+        preview_read_only: true,
+      };
+      const snapshot = {
+        schema_version: "routec.session_lifecycle_snapshot.v2",
         agent_id: session.agentId,
         session_id: session.id,
         session_name: session.sessionName || null,
@@ -17487,14 +20731,461 @@ const server = createServer(async (req, res) => {
         matrix_product_transcript_truth: true,
         legacy_debug_transcript_read: false,
         product_legacy_transcript_caller_allowed: false,
-        matrix_transcript_read: matrixTranscriptRead,
+        matrix_transcript_read: compactMatrixTranscriptRead,
         delivery: sessionManager.getDeliverySummary(session.id),
-        outbox: sessionManager.getOutboxSnapshot(session.id),
+        ...(canonicalLifecycleClient
+          ? { actionable_outbox: actionableOutbox }
+          : { outbox: actionableOutbox }),
         pending_control_requests: pendingControlRequests,
         provider_lifecycle: sessionManager.getRouteCProviderLifecycle(
           session.id,
           { pendingControlRequests }
         ),
+      };
+      const revision = buildSessionLifecycleRevision(snapshot);
+      const knownRevision = normalizeString(
+        url.searchParams.get("known_revision")
+      );
+      if (knownRevision && knownRevision === revision) {
+        return respond(res, 200, {
+          schema_version: "routec.session_lifecycle_snapshot.v2",
+          session_id: session.id,
+          revision,
+          unchanged: true,
+        });
+      }
+      return respond(res, 200, {
+        ...snapshot,
+        revision,
+        unchanged: false,
+      });
+    }
+
+    if (req.method === "GET" && path === "/session/outbox-diagnostics") {
+      const session_id = normalizeString(url.searchParams.get("session_id"));
+      const session = requireSessionCapability(
+        claims,
+        session_id,
+        "can_chat",
+        res
+      );
+      if (!session) return;
+      const messageId = normalizeString(url.searchParams.get("message_id"));
+      const before = normalizeString(url.searchParams.get("before"));
+      const rawLimit = normalizeString(url.searchParams.get("limit"));
+      const limit = rawLimit ? Number(rawLimit) : 20;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return respond(res, 400, {
+          error: "limit must be an integer from 1 to 100",
+        });
+      }
+      if (
+        before &&
+        (!Number.isInteger(Number(before)) || Number(before) < 0)
+      ) {
+        return respond(res, 400, {
+          error: "before must be a non-negative integer cursor",
+        });
+      }
+      const diagnostics = sessionManager.getOutboxDiagnostics(session.id, {
+        limit,
+        before,
+        messageId,
+      });
+      return respond(res, 200, {
+        schema_version: "routec.session_outbox_diagnostics.v1",
+        session_id: session.id,
+        ...diagnostics,
+      });
+    }
+
+    // ── GET /session/messages/search?session_id=…&q=… ──
+    if (req.method === "GET" && path === "/session/messages/search") {
+      const sessionTarget = resolveLiveSessionReferenceOrRespond({
+        sessionId: url.searchParams.get("session_id"),
+        sessionRef: url.searchParams.get("session_ref"),
+        res,
+      });
+      if (!sessionTarget) return;
+      const session_id = sessionTarget.sessionId;
+      const targetSession = sessionManager.getSession(session_id);
+      if (!targetSession) {
+        return respond(res, 404, { error: "Session not found" });
+      }
+      const requestedAgentId = normalizeString(url.searchParams.get("agent_id"));
+      if (requestedAgentId && requestedAgentId !== targetSession.agentId) {
+        return respond(res, 403, {
+          error: "Matrix search target does not match session agent",
+          reason: "target_session_agent_mismatch",
+        });
+      }
+      const agent_id = requestedAgentId || targetSession.agentId;
+      let runtimeAuth = null;
+      if (isRuntimeCapabilityOnly(claims)) {
+        runtimeAuth = requireRuntimeCapability(claims, res, {
+          scope: "session:read_transcript",
+          sessionId: session_id,
+          agentId: agent_id,
+        });
+        if (!runtimeAuth) return;
+      } else if (!requireAgentCapability(claims, agent_id, "can_chat", res)) {
+        return;
+      }
+
+      const searchQuery = normalizeString(
+        url.searchParams.get("q") || url.searchParams.get("query")
+      );
+      if (!searchQuery) {
+        return respond(res, 400, {
+          error: "q query param required",
+          reason: "matrix_search_query_required",
+        });
+      }
+      let limit;
+      try {
+        limit = parseTranscriptSearchLimit(url.searchParams.get("limit"));
+      } catch (err) {
+        return respond(res, 400, {
+          error: err.message,
+          reason: "matrix_search_limit_invalid",
+        });
+      }
+      const nextBatchCursor = normalizeString(url.searchParams.get("next_batch"));
+      const senderFilter = url.searchParams
+        .getAll("sender")
+        .map((value) => normalizeString(value))
+        .filter(Boolean);
+
+      let binding;
+      try {
+        binding = requireRouteCMatrixRoomBinding(session_id);
+      } catch (err) {
+        if (isRouteCMatrixBindingNotFoundError(err)) {
+          return respond(res, 503, {
+            error: "Matrix search binding is unavailable for session",
+            reason: "matrix_search_binding_unavailable",
+            committed_transcript_truth: "matrix_room_timeline",
+            host_db_transcript_product_truth: false,
+          });
+        }
+        throw err;
+      }
+      if (binding.host_agent_id !== agent_id) {
+        return respond(res, 403, {
+          error: "Matrix search binding does not match agent",
+          reason: "matrix_search_binding_agent_mismatch",
+          committed_transcript_truth: "matrix_room_timeline",
+          host_db_transcript_product_truth: false,
+        });
+      }
+
+      let backendNextBatch = null;
+      try {
+        backendNextBatch = decodeMatrixSearchCursor({
+          cursor: nextBatchCursor,
+          sessionId: session_id,
+          roomId: binding.matrix_room_id,
+          searchQuery,
+          senderFilter,
+          limit,
+        });
+      } catch (err) {
+        return respond(res, 400, {
+          errcode: "M_INVALID_PARAM",
+          error: err.message,
+          reason: "matrix_search_cursor_invalid_or_incompatible",
+        });
+      }
+
+      let matrixSearch;
+      try {
+        matrixSearch = searchRouteCMatrixRoomEvents({
+          binding,
+          searchTerm: searchQuery,
+          limit,
+          nextBatchToken: backendNextBatch,
+          senderFilter,
+        });
+      } catch (err) {
+        if (Number.isInteger(err?.status) && err?.body) {
+          return respond(res, err.status, err.body);
+        }
+        return respond(res, 503, {
+          error: "Matrix search storage read failed",
+          reason: "matrix_search_storage_unavailable",
+          retryable: true,
+          committed_transcript_truth: "matrix_room_timeline",
+          host_db_transcript_product_truth: false,
+        });
+      }
+
+      const roomEvents = matrixSearch.search_categories.room_events;
+      const results = roomEvents.results.map((entry) => {
+        const event = entry.result;
+        const eventId = normalizeString(event.event_id);
+        return {
+          event_id: eventId,
+          matrix_room_id: event.room_id,
+          room_id: event.room_id,
+          sender: event.sender,
+          origin_server_ts: event.origin_server_ts,
+          category: entry.category,
+          preview: matrixSearchResultPreview(event),
+          open_path: `/app/sessions/${encodeURIComponent(
+            session_id
+          )}/chat?focus_event_id=${encodeURIComponent(eventId)}`,
+        };
+      });
+      const returnedNextBatch = encodeMatrixSearchCursor({
+        backendCursor: roomEvents.next_batch || null,
+        sessionId: session_id,
+        roomId: binding.matrix_room_id,
+        searchQuery,
+        senderFilter,
+        limit,
+      });
+      const crossSessionSearch = Boolean(
+        runtimeAuth?.actorSession?.id && runtimeAuth.actorSession.id !== session_id
+      );
+      return respond(res, 200, {
+        status: "chat_search_results",
+        contract: "p133_matrix_search_parity_v1",
+        session_id,
+        session_ref: sessionTarget.resolution?.session_ref || null,
+        agent_id,
+        matrix_room_id: binding.matrix_room_id,
+        query: searchQuery,
+        order_by: "recent",
+        limit,
+        count: results.length,
+        results,
+        messages: results,
+        matches: results,
+        next_batch: returnedNextBatch,
+        page: {
+          limit,
+          returned: results.length,
+          next_batch: returnedNextBatch,
+          has_more: Boolean(returnedNextBatch),
+        },
+        committed_transcript_truth: "matrix_room_timeline",
+        matrix_product_transcript_truth: true,
+        host_db_transcript_product_truth: false,
+        legacy_transcript_search_used: false,
+        legacy_transcript_search_endpoint_used: false,
+        cross_session_search: crossSessionSearch,
+        search_surface: crossSessionSearch
+          ? "session_messages_matrix_target_session"
+          : "session_messages_matrix_current_session",
+        product_endpoint: "/session/messages/search",
+        matrix_search_authority: "host_owned",
+        shared_gui_cli_matrix_search_backend: true,
+        gui_matrix_search_endpoint: "/_matrix/client/v3/search",
+        pagination_contract: "opaque_next_batch_v1",
+        raw_matrix_access_token_required: false,
+        ...sessionRefResolutionResponseFields(sessionTarget.resolution),
+      });
+    }
+
+    // ── GET /session/messages-around?session_id=…&event_id=… ──
+    if (req.method === "GET" && path === "/session/messages-around") {
+      const sessionTarget = resolveLiveSessionReferenceOrRespond({
+        sessionId: url.searchParams.get("session_id"),
+        sessionRef: url.searchParams.get("session_ref"),
+        res,
+      });
+      if (!sessionTarget) return;
+      const session_id = sessionTarget.sessionId;
+      const targetSession = sessionManager.getSession(session_id);
+      if (!targetSession) {
+        return respond(res, 404, { error: "Session not found" });
+      }
+      const requestedAgentId = normalizeString(url.searchParams.get("agent_id"));
+      if (requestedAgentId && requestedAgentId !== targetSession.agentId) {
+        return respond(res, 403, {
+          error: "Matrix exact context target does not match session agent",
+          reason: "target_session_agent_mismatch",
+        });
+      }
+      const agent_id = requestedAgentId || targetSession.agentId;
+      let runtimeAuth = null;
+      if (isRuntimeCapabilityOnly(claims)) {
+        runtimeAuth = requireRuntimeCapability(claims, res, {
+          scope: "session:read_transcript",
+          sessionId: session_id,
+          agentId: agent_id,
+        });
+        if (!runtimeAuth) return;
+      } else if (!requireAgentCapability(claims, agent_id, "can_chat", res)) {
+        return;
+      }
+
+      const eventId = normalizeString(url.searchParams.get("event_id"));
+      if (!eventId) {
+        return respond(res, 400, {
+          error: "event_id query param required",
+          reason: "event_identity_required",
+        });
+      }
+      let before;
+      let after;
+      try {
+        before = parseTranscriptContextSide(
+          url.searchParams.get("before"),
+          "before"
+        );
+        after = parseTranscriptContextSide(
+          url.searchParams.get("after"),
+          "after"
+        );
+      } catch (err) {
+        return respond(res, 400, {
+          error: err.message,
+          reason: "matrix_context_radius_invalid",
+        });
+      }
+      if (!eventId.startsWith("$") || eventId.length < 2) {
+        return respond(res, 422, {
+          status: "chat_messages_around_unsupported_identity",
+          session_id,
+          agent_id,
+          target_event_id: eventId,
+          target_found: false,
+          before,
+          after,
+          target_message: null,
+          messages_before: [],
+          messages_after: [],
+          messages: [],
+          error: "Exact context requires a committed Matrix server event ID",
+          reason: "unsupported_event_identity",
+          target_identity_kind: "unsupported_non_server_identity",
+          sequential_page_scan_used: false,
+          bounded_scan_exhausted: false,
+          raw_matrix_access_token_required: false,
+        });
+      }
+
+      let binding;
+      try {
+        binding = requireRouteCMatrixRoomBinding(session_id);
+      } catch (err) {
+        if (isRouteCMatrixBindingNotFoundError(err)) {
+          return respond(res, 503, {
+            error: "Matrix exact context binding is unavailable for session",
+            reason: "matrix_context_binding_unavailable",
+            committed_transcript_truth: "matrix_room_timeline",
+            host_db_transcript_product_truth: false,
+          });
+        }
+        throw err;
+      }
+      if (binding.host_agent_id !== agent_id) {
+        return respond(res, 403, {
+          error: "Matrix exact context binding does not match agent",
+          reason: "matrix_context_binding_agent_mismatch",
+          committed_transcript_truth: "matrix_room_timeline",
+          host_db_transcript_product_truth: false,
+        });
+      }
+
+      let exactContext;
+      try {
+        exactContext = readMatrixTranscriptContext({
+          binding,
+          eventId,
+          before,
+          after,
+        });
+      } catch (err) {
+        const projectionInvalid =
+          err?.code === "MATRIX_CONTEXT_PROJECTION_INVALID";
+        return respond(res, projectionInvalid ? 502 : 503, {
+          error: projectionInvalid
+            ? "Matrix exact context projection is invalid"
+            : "Matrix exact context storage read failed",
+          reason: projectionInvalid
+            ? "matrix_context_projection_invalid"
+            : "matrix_context_storage_unavailable",
+          retryable: !projectionInvalid,
+          committed_transcript_truth: "matrix_room_timeline",
+          host_db_transcript_product_truth: false,
+          sequential_page_scan_used: false,
+        });
+      }
+
+      const targetFound = exactContext !== null;
+      const messagesBefore = exactContext?.messages_before || [];
+      const messagesAfter = exactContext?.messages_after || [];
+      const targetMessage = exactContext?.target_message || null;
+      const crossSessionSearch = Boolean(
+        runtimeAuth?.actorSession?.id &&
+          runtimeAuth.actorSession.id !== session_id
+      );
+      return respond(res, 200, {
+        status: targetFound
+          ? "chat_messages_around"
+          : "chat_messages_around_not_found",
+        session_id,
+        session_ref: sessionTarget.resolution?.session_ref || null,
+        agent_id,
+        matrix_room_id: binding.matrix_room_id,
+        target_event_id: eventId,
+        target_identity_kind: "matrix_server_event_id",
+        target_found: targetFound,
+        before,
+        after,
+        target_message: targetMessage,
+        messages_before: messagesBefore,
+        messages_after: messagesAfter,
+        messages: exactContext?.messages || [],
+        committed_transcript_truth: "matrix_room_timeline",
+        matrix_product_transcript_truth: true,
+        host_db_transcript_product_truth: false,
+        legacy_transcript_search_used: false,
+        legacy_transcript_search_endpoint_used: false,
+        cross_session_search: crossSessionSearch,
+        context_surface: crossSessionSearch
+          ? "session_messages_matrix_target_session"
+          : "session_messages_matrix_current_session",
+        lookup_strategy: "matrix_event_context",
+        direct_event_lookup: true,
+        product_endpoint: "/session/messages-around",
+        matrix_context_authority: "host_owned",
+        returned_before: messagesBefore.length,
+        returned_after: messagesAfter.length,
+        window_complete_before:
+          exactContext?.context.window_complete_before || false,
+        window_complete_after:
+          exactContext?.context.window_complete_after || false,
+        context_scan: {
+          endpoint: "/session/messages-around",
+          page_limit: null,
+          max_pages: 0,
+          scanned_pages: 0,
+          scanned_messages: 0,
+          next_after_seq: null,
+          latest_seq: null,
+          bounded_scan_exhausted: false,
+          target_identity_fields: targetMessage
+            ? [targetMessage.matrix_event_id, targetMessage.message_id].filter(
+                (value, index, values) =>
+                  typeof value === "string" && values.indexOf(value) === index
+              )
+            : [],
+          returned_before: messagesBefore.length,
+          returned_after: messagesAfter.length,
+          window_complete_before:
+            exactContext?.context.window_complete_before || false,
+          window_complete_after:
+            exactContext?.context.window_complete_after || false,
+          lookup_strategy: "matrix_event_context",
+          direct_event_lookup: true,
+          sequential_page_scan_used: false,
+        },
+        exact_context_read: exactContext?.context || null,
+        raw_matrix_access_token_required: false,
+        ...sessionRefResolutionResponseFields(sessionTarget.resolution),
       });
     }
 
@@ -17507,7 +21198,37 @@ const server = createServer(async (req, res) => {
       });
       if (!sessionTarget) return;
       const session_id = sessionTarget.sessionId;
-      const agent_id = normalizeString(url.searchParams.get("agent_id"));
+      const recentTailPresent = url.searchParams.has("recent_tail");
+      const rawRecentTail = normalizeString(url.searchParams.get("recent_tail"));
+      if (recentTailPresent && rawRecentTail !== "true") {
+        return respond(res, 400, {
+          error: "recent_tail query param must be true when present",
+        });
+      }
+      const recentTailRequested = rawRecentTail === "true";
+      let targetSession = null;
+      if (recentTailRequested) {
+        targetSession = sessionManager.getSession(session_id);
+        if (!targetSession) {
+          return respond(res, 404, { error: "Session not found" });
+        }
+      }
+      const requestedAgentId = normalizeString(
+        url.searchParams.get("agent_id")
+      );
+      if (
+        recentTailRequested &&
+        requestedAgentId &&
+        requestedAgentId !== targetSession.agentId
+      ) {
+        return respond(res, 403, {
+          error: "Recent Matrix transcript target does not match session agent",
+          committed_transcript_truth: "matrix_room_timeline",
+          host_db_transcript_product_truth: false,
+        });
+      }
+      const agent_id =
+        requestedAgentId || (recentTailRequested ? targetSession.agentId : "");
       if (!agent_id) {
         return respond(res, 400, { error: "agent_id query param required" });
       }
@@ -17525,8 +21246,12 @@ const server = createServer(async (req, res) => {
       let limit;
       let afterSeq;
       try {
-        limit = parseTranscriptPageLimit(url.searchParams.get("limit"));
-        afterSeq = parseTranscriptAfterSeq(url.searchParams.get("after_seq"));
+        limit = recentTailRequested
+          ? parseTranscriptRecentLimit(url.searchParams.get("limit"))
+          : parseTranscriptPageLimit(url.searchParams.get("limit"));
+        afterSeq = recentTailRequested
+          ? 0
+          : parseTranscriptAfterSeq(url.searchParams.get("after_seq"));
       } catch (err) {
         return respond(res, 400, { error: err.message });
       }
@@ -17541,11 +21266,13 @@ const server = createServer(async (req, res) => {
             host_db_transcript_product_truth: false,
           });
         }
-        syncResult = readMatrixTranscriptMessagesAfter({
-          binding,
-          afterSeq,
-          limit,
-        });
+        syncResult = recentTailRequested
+          ? readMatrixTranscriptRecentTail({ binding, limit })
+          : readMatrixTranscriptMessagesAfter({
+              binding,
+              afterSeq,
+              limit,
+            });
       } catch (err) {
         if (isRouteCMatrixBindingNotFoundError(err)) {
           return respond(res, 404, {
@@ -17561,7 +21288,18 @@ const server = createServer(async (req, res) => {
         agent_id,
         session_id,
         messages: syncResult.messages,
-        sync: syncResult.sync,
+        ...(recentTailRequested
+          ? {
+              recent: syncResult.recent,
+              oldest_returned_seq: syncResult.recent.oldest_returned_seq,
+              newest_returned_seq: syncResult.recent.newest_returned_seq,
+              latest_committed_seq: syncResult.recent.latest_committed_seq,
+              older_rows_exist: syncResult.recent.older_rows_exist,
+              bounded_committed_tail: true,
+              one_bounded_matrix_tail_read: true,
+              legacy_session_history_used: false,
+            }
+          : { sync: syncResult.sync }),
         committed_transcript_truth: "matrix_room_timeline",
         host_db_transcript_product_truth: false,
         transcript_surface_classification: "product_matrix_path",
@@ -17806,31 +21544,44 @@ const server = createServer(async (req, res) => {
       if (!requireAgentCapability(claims, agent_id, "can_chat", res)) return;
 
       const transcripts = [];
+      const resumeDispositions = [];
       for (const record of getSessionHistory()) {
         if (record.agent_id !== agent_id || !record.session_id) continue;
         const binding = getRouteCMatrixRoomBinding(record.session_id);
-        if (!binding) continue;
+        let matrixTranscriptAvailable = false;
+        let transcript = null;
         try {
-          const proof = getRouteCMatrixRoomTimelineReplaySourceProof({
-            sourceBinding: binding,
-          });
-          if (!proof || proof.source_event_count <= 0) continue;
-          transcripts.push({
-            session_id: record.session_id,
-            session_name: record.session_name || record.session_id,
-            matrix_room_id: binding.matrix_room_id,
-            source_event_count: proof.source_event_count,
-            committed_transcript_truth: "matrix_room_timeline",
-            db_transcript_copy_product_truth: false,
-          });
-        } catch (err) {
-          continue;
+          if (binding) {
+            const proof = getRouteCMatrixRoomTimelineReplaySourceProof({
+              sourceBinding: binding,
+            });
+            matrixTranscriptAvailable = proof?.source_has_timeline === true;
+            if (matrixTranscriptAvailable) {
+              transcript = {
+                session_id: record.session_id,
+                session_name: record.session_name || record.session_id,
+                matrix_room_id: binding.matrix_room_id,
+                source_has_timeline: true,
+                source_snapshot_latest_seq:
+                  proof.source_snapshot_latest_seq ?? null,
+                committed_transcript_truth: "matrix_room_timeline",
+                db_transcript_copy_product_truth: false,
+              };
+            }
+          }
+        } catch {
+          matrixTranscriptAvailable = false;
         }
+        if (transcript) transcripts.push(transcript);
+        resumeDispositions.push(
+          buildHistoryResumeDisposition(record, matrixTranscriptAvailable)
+        );
       }
 
       return respond(res, 200, {
         agent_id,
         transcripts,
+        resume_dispositions: resumeDispositions,
         matrix_timeline_membership_source: "routec_matrix_room_timeline",
         matrix_timeline_replay_required: true,
         committed_transcript_truth: "matrix_room_timeline",
@@ -18081,12 +21832,21 @@ const server = createServer(async (req, res) => {
             runtimeCapabilityGrant.redactionValues,
           installOysterunSkills: body.install_oysterun_skills === true,
         });
+        await waitForProviderRuntimeReadiness(session);
       } catch (err) {
+        await cleanupFailedProviderRuntime(sessionManager, session);
         if (isProviderUnavailableError(err)) {
           return respond(
             res,
             err.statusCode || 503,
             serializeProviderUnavailableError(err)
+          );
+        }
+        if (isProviderRuntimeReadinessError(err)) {
+          return respond(
+            res,
+            503,
+            serializeProviderRuntimeReadinessError(err, session)
           );
         }
         throw err;
@@ -18196,6 +21956,7 @@ const server = createServer(async (req, res) => {
         provider_transport: session.transport || null,
         model: session.model,
         reasoning_effort: session.reasoningEffort,
+        provider_applied_config: session.providerAppliedConfig || null,
         provider_info: serializeConfiguredProvider(session.provider || "claude"),
         session_setup_proof_contract:
           OYSTERUN_SESSION_SETUP_PROVIDER_MODEL_PERMISSION_PROOF_CONTRACT,
@@ -18350,30 +22111,94 @@ const server = createServer(async (req, res) => {
       if (explicitProvider.error) {
         return respond(res, 400, { error: explicitProvider.error });
       }
-      const resumeProvider =
-        explicitProvider.requestedProvider ||
-        (sourceRecord.runtime === "debug-routec-structural-replay"
-          ? sourceRecord.runtime
-          : undefined);
+      const sourceRuntime = normalizeString(sourceRecord.runtime);
+      if (!sourceRuntime) {
+        return respond(res, 409, {
+          error: "Source session Resume runtime is missing",
+          code: "resume_runtime_missing",
+        });
+      }
+      if (
+        explicitProvider.requestedProvider &&
+        explicitProvider.requestedProvider !== sourceRuntime
+      ) {
+        return respond(res, 409, {
+          error: `Source session runtime "${sourceRuntime}" does not match requested runtime "${explicitProvider.requestedProvider}"`,
+          code: "same_session_resume_runtime_mismatch",
+          source_runtime: sourceRuntime,
+          requested_runtime: explicitProvider.requestedProvider,
+        });
+      }
+      const resumeProvider = sourceRuntime;
+      let resumeAdapter;
+      try {
+        resumeAdapter = sessionManager.getAdapter(resumeProvider);
+      } catch (err) {
+        return respond(res, 409, {
+          error: `Provider "${resumeProvider}" is unavailable for same-session Resume: ${err.message}`,
+          code: "same_session_resume_provider_unavailable",
+          provider: resumeProvider,
+        });
+      }
+      const sourceProviderMetadata = resolveProviderResumeMetadataFromHistory(
+        sourceRecord,
+        resumeAdapter
+      );
+      if (!sourceProviderMetadata.ok) {
+        const code =
+          sourceProviderMetadata.reason === "provider_resume_metadata_missing"
+            ? "provider_resume_metadata_missing"
+            : sourceProviderMetadata.reason === "provider_resume_unsupported"
+            ? "same_session_resume_provider_unsupported"
+            : sourceProviderMetadata.reason;
+        return respond(res, 409, {
+          error: sourceProviderMetadata.message,
+          code,
+          session_id: sourceSessionId,
+        });
+      }
+      const fixtureGeneration = resolveNextFixtureResumeGeneration(
+        sourceRecord,
+        sourceProviderMetadata.resumeIdentityKind
+      );
+      if (fixtureGeneration?.ok === false) {
+        return respond(res, 409, {
+          error: fixtureGeneration.message,
+          code: fixtureGeneration.reason,
+          session_id: sourceSessionId,
+        });
+      }
+      const sourceFixtureModel =
+        sourceProviderMetadata.resumeIdentityKind ===
+        HOST_SESSION_RESUME_IDENTITY_KIND
+          ? normalizeString(sourceRecord.model)
+          : null;
+      if (
+        sourceProviderMetadata.resumeIdentityKind ===
+          HOST_SESSION_RESUME_IDENTITY_KIND &&
+        !sourceFixtureModel
+      ) {
+        return respond(res, 409, {
+          error: "Source fixture session model is missing",
+          code: "fixture_resume_model_missing",
+          session_id: sourceSessionId,
+        });
+      }
+      const resumeProofBody = {
+        ...body,
+        provider: resumeProvider,
+        ...(sourceProviderMetadata.resumeIdentityKind ===
+        HOST_SESSION_RESUME_IDENTITY_KIND
+          ? { model: sourceFixtureModel }
+          : {}),
+      };
       const resolved = resolveAgentRuntimeConfig(
         resolvedFolder,
-        buildRuntimeOverridesFromBody(
-          body,
-          resumeProvider
-        )
+        buildRuntimeOverridesFromBody(resumeProofBody, resumeProvider)
       );
-      const resumeProofBody =
-        resumeProvider === "debug-routec-structural-replay"
-          ? {
-              ...body,
-              provider: resumeProvider,
-              model:
-                normalizeString(sourceRecord.model) || resolved.runtime.model,
-            }
-          : body;
       try {
         validateProviderPermissionRequest({
-          body,
+          body: resumeProofBody,
           providerId: resolved.runtime.provider,
           config: readConfig(),
           source: "session_resume",
@@ -18434,42 +22259,6 @@ const server = createServer(async (req, res) => {
         );
       }
 
-      const resumeAdapter = sessionManager.getAdapter(
-        resolved.runtime.provider
-      );
-      if (
-        typeof resumeAdapter.supportsResume !== "function" ||
-        resumeAdapter.supportsResume() !== true
-      ) {
-        return respond(res, 409, {
-          error: `Provider "${resolved.runtime.provider}" does not support same-session Resume`,
-          code: "same_session_resume_provider_unsupported",
-        });
-      }
-
-      const sourceProviderMetadata = resolveProviderResumeMetadataFromHistory(
-        sourceRecord,
-        resumeAdapter
-      );
-      if (sourceProviderMetadata.reason === "unsupported_runtime") {
-        return respond(res, 409, { error: sourceProviderMetadata.message });
-      }
-      if (sourceProviderMetadata.reason === "provider_resume_unsupported") {
-        return respond(res, 409, {
-          error: `Provider "${resolved.runtime.provider}" does not support same-session Resume`,
-          code: "same_session_resume_provider_unsupported",
-        });
-      }
-      if (
-        sourceProviderMetadata.reason === "provider_resume_metadata_missing"
-      ) {
-        return respond(res, 409, {
-          error: "Source session is missing provider resume metadata",
-          code: "provider_resume_metadata_missing",
-          session_id: sourceSessionId,
-        });
-      }
-
       let sourceMatrixBinding;
       let sourceMatrixReplayProof;
       try {
@@ -18526,6 +22315,7 @@ const server = createServer(async (req, res) => {
           resumeSessionId: sourceProviderMetadata.providerResumeId,
           resume: true,
           fork: false,
+          fixtureResumeGeneration: fixtureGeneration?.generation,
           model: resolved.runtime.model,
           reasoningEffort: resolved.runtime.reasoningEffort,
           reasoningEffortSource: resolved.runtime.reasoningEffortSource,
@@ -18546,12 +22336,21 @@ const server = createServer(async (req, res) => {
             runtimeCapabilityGrant.redactionValues,
           installOysterunSkills: body.install_oysterun_skills === true,
         });
+        await waitForProviderRuntimeReadiness(session);
       } catch (err) {
+        await cleanupFailedProviderRuntime(sessionManager, session);
         if (isProviderUnavailableError(err)) {
           return respond(
             res,
             err.statusCode || 503,
             serializeProviderUnavailableError(err)
+          );
+        }
+        if (isProviderRuntimeReadinessError(err)) {
+          return respond(
+            res,
+            503,
+            serializeProviderRuntimeReadinessError(err, session)
           );
         }
         throw err;
@@ -18580,12 +22379,37 @@ const server = createServer(async (req, res) => {
       session.telegramConfig = buildResolvedSessionTelegramConfig(
         resolved.layers
       );
+      let sessionLoopReset;
+      try {
+        sessionLoopReset =
+          schedulerService.resetSessionLoopRuntimeStateForLifecycle({
+            hostSessionId: session.id,
+            agentId: session.agentId,
+            agentFolder: session.cwd,
+            reason: "same_session_resume_default_off",
+          });
+      } catch (err) {
+        try {
+          await sessionManager.killSession(session.id);
+        } catch (killErr) {
+          console.error(
+            `[session/resume] Failed to stop lifecycle-unreconciled session ${session.id}: ${killErr.message}`
+          );
+        }
+        return respond(res, 500, {
+          error: err.message || String(err),
+          code: "session_loop_lifecycle_reconcile_failed",
+          session_id: session.id,
+          same_session_resume: false,
+        });
+      }
       void refreshTelegramBridgeSession(session, "session_resume");
       const bookkeepingWarnings = [...(session.bookkeepingWarnings || [])];
 
       emitSessionLifecycleEvent(session, "resume", {
         source_session_id: sourceSessionId,
         same_session_resume: true,
+        session_loop_reset: sessionLoopReset,
       });
       const sessionSetupProof = buildSessionSetupProviderModelPermissionProof({
         body: resumeProofBody,
@@ -18636,8 +22460,11 @@ const server = createServer(async (req, res) => {
         provider_resume_id: getEffectiveProviderResumeId(session),
         provider_thread_id: session.threadId || null,
         provider_transport: session.transport || null,
+        resume_identity_kind: session.resumeIdentityKind || null,
+        fixture_resume_generation: session.fixtureResumeGeneration,
         model: session.model,
         reasoning_effort: session.reasoningEffort,
+        provider_applied_config: session.providerAppliedConfig || null,
         provider_info: serializeConfiguredProvider(session.provider || "claude"),
         session_setup_proof_contract:
           OYSTERUN_SESSION_SETUP_PROVIDER_MODEL_PERMISSION_PROOF_CONTRACT,
@@ -18681,6 +22508,7 @@ const server = createServer(async (req, res) => {
         direct_matrix_harness_write_used: false,
         routec_host_owned_matrix_storage: true,
         same_session_resume: true,
+        session_loop_reset: sessionLoopReset,
         routec_matrix_binding_key: session.id,
         copied_transcript_to_child_session: false,
         alive: session.alive,
@@ -19032,6 +22860,7 @@ wss.on("connection", (ws, req) => {
       provider: session?.provider || null,
       model: session?.model || null,
       reasoning_effort: session?.reasoningEffort || null,
+      provider_applied_config: session?.providerAppliedConfig || null,
       permission_mode: session?.permissionMode ?? null,
       approval_policy: session?.approvalPolicy ?? null,
       sandbox_mode: session?.sandboxMode ?? null,
@@ -19255,17 +23084,14 @@ function buildTunnelAgentOpts(provider) {
   };
 
   if (provider === "frp") {
-    if (!FRP_SERVER_ADDR || !FRP_SERVER_PORT || !FRP_TOKEN || !FRP_SUBDOMAIN || !FRP_SUBDOMAIN_HOST) {
+    if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
       return null;
     }
     return {
       ...sharedOpts,
-      frpServerAddr: FRP_SERVER_ADDR,
-      frpServerPort: FRP_SERVER_PORT,
-      frpToken: FRP_TOKEN,
-      frpSubdomain: FRP_SUBDOMAIN,
-      frpSubdomainHost: FRP_SUBDOMAIN_HOST,
       configDir: join(getConfigDir(), "frp"),
+      bootstrapHost: MANAGED_TUNNEL_BOOTSTRAP_HOST,
+      managedDomain: MANAGED_TUNNEL_DOMAIN,
     };
   }
 
@@ -19295,6 +23121,7 @@ async function ensureHostCloudRegistration() {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
+    const registrationRequest = ensureCloudRegistrationRequest();
     const resp = await fetch(buildCloudApiUrl(backendUrl, "/api/device/register", BACKEND_STAGE), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -19305,6 +23132,7 @@ async function ensureHostCloudRegistration() {
         local_service_port: PORT,
         connection_mode: CONNECTION_MODE,
         direct_host_url: CONNECTION_MODE === "direct" ? normalizeString(DIRECT_HOST_URL) : null,
+        ...registrationRequest,
       }),
       signal: ctrl.signal,
     });
@@ -19325,6 +23153,9 @@ async function ensureHostCloudRegistration() {
       device_signing_public_key: data.device_signing_public_key,
       device_signing_kid: data.device_signing_kid,
       cloud_public_key: data.device_signing_public_key,
+      cloud_registration_state: "registered",
+      registration_request_id: null,
+      registration_request_credential: null,
       backend_url: backendUrl,
       direct_host_url: data.direct_host_url || normalizeString(DIRECT_HOST_URL),
       registered_at: new Date().toISOString(),
@@ -19348,7 +23179,222 @@ async function ensureHostCloudRegistration() {
   }
 }
 
-function reconcileHostRestartRestoreOnBoot() {
+async function restoreTelegramListenersAfterHostRestart({
+  snapshot,
+  sessionRestore,
+}) {
+  const restoredSessionIds = (sessionRestore?.restored || [])
+    .map((entry) => normalizeString(entry?.session_id))
+    .filter(Boolean);
+  const restoredSessions = restoredSessionIds
+    .map((sessionId) => sessionManager.getSession(sessionId))
+    .filter(Boolean);
+  const telegramSnapshot =
+    snapshot?.telegram && typeof snapshot.telegram === "object"
+      ? snapshot.telegram
+      : null;
+  const ownerRecords = Array.isArray(telegramSnapshot?.owners)
+    ? telegramSnapshot.owners
+    : null;
+  const legacyOwnershipSnapshot = ownerRecords === null;
+  const priorOwnerIds = new Set(
+    (ownerRecords || [])
+      .map((entry) => normalizeString(entry?.session_id))
+      .filter(Boolean)
+  );
+  const ownerRecordBySessionId = new Map(
+    (ownerRecords || [])
+      .map((entry) => [normalizeString(entry?.session_id), entry])
+      .filter(([sessionId]) => Boolean(sessionId))
+  );
+  const orderedOwnerIds = (ownerRecords || [])
+    .filter((entry) => entry?.ownership_status === "active")
+    .map((entry) => normalizeString(entry?.session_id))
+    .filter(Boolean);
+  for (const entry of ownerRecords || []) {
+    const sessionId = normalizeString(entry?.session_id);
+    if (sessionId && !orderedOwnerIds.includes(sessionId)) {
+      orderedOwnerIds.push(sessionId);
+    }
+  }
+  const orderedSessionIds = [
+    ...orderedOwnerIds.filter((sessionId) =>
+      restoredSessionIds.includes(sessionId)
+    ),
+    ...restoredSessionIds.filter(
+      (sessionId) => !orderedOwnerIds.includes(sessionId)
+    ),
+  ];
+
+  const configBySessionId = new Map();
+  const configFailures = new Map();
+  const ownershipIdentityBySessionId = new Map();
+  for (const session of restoredSessions) {
+    try {
+      const resolved = resolveAgentRuntimeConfig(session.cwd);
+      const telegramConfig = buildResolvedSessionTelegramConfig(
+        resolved.layers
+      );
+      session.telegramConfig = telegramConfig;
+      configBySessionId.set(session.id, telegramConfig);
+      if (normalizeString(telegramConfig.botToken)) {
+        ownershipIdentityBySessionId.set(session.id, {
+          agent_folder_identity_hash: createHash("sha256")
+            .update(realpathSync(session.cwd))
+            .digest("hex")
+            .slice(0, 16),
+          bot_identity_hash: createHash("sha256")
+            .update(String(telegramConfig.botToken))
+            .digest("hex")
+            .slice(0, 16),
+        });
+      }
+    } catch (err) {
+      configFailures.set(
+        session.id,
+        normalizeString(err?.code) || "telegram_restore_config_resolution_failed"
+      );
+    }
+  }
+
+  const legacyAmbiguousSessions = new Map();
+  if (legacyOwnershipSnapshot) {
+    const eligibleOwnershipRecords = [];
+    for (const session of restoredSessions) {
+      const config = configBySessionId.get(session.id);
+      if (
+        config?.enabled !== true ||
+        config?.botTokenConfigured !== true ||
+        !normalizeString(config?.botToken) ||
+        config?.allowedUsersConfigured !== true ||
+        !Array.isArray(config?.allowedUsers) ||
+        config.allowedUsers.length === 0
+      ) {
+        continue;
+      }
+      let canonicalFolder = null;
+      try {
+        canonicalFolder = realpathSync(session.cwd);
+      } catch {
+        configFailures.set(session.id, "telegram_agent_folder_unreadable");
+      }
+      eligibleOwnershipRecords.push({
+        session_id: session.id,
+        canonical_agent_folder: canonicalFolder,
+        bot_identity_hash: createHash("sha256")
+          .update(String(config.botToken))
+          .digest("hex"),
+      });
+    }
+    for (const [sessionId, reason] of classifyLegacyTelegramOwnerAmbiguity(
+      eligibleOwnershipRecords
+    )) {
+      legacyAmbiguousSessions.set(sessionId, reason);
+    }
+  }
+
+  const results = [];
+  const unavailablePriorOwnerRecords = (ownerRecords || []).filter(
+    (entry) =>
+      !restoredSessionIds.includes(normalizeString(entry?.session_id))
+  );
+  for (const sessionId of orderedSessionIds) {
+    const session = sessionManager.getSession(sessionId);
+    if (!session) continue;
+    const configFailure = configFailures.get(sessionId);
+    if (configFailure) {
+      appendUnavailableTelegramOwnerRecord(
+        unavailablePriorOwnerRecords,
+        ownerRecordBySessionId.get(sessionId)
+      );
+      const result = {
+        session_id: sessionId,
+        status: "telegram_restore_config_resolution_failed",
+        reason: configFailure,
+        listening: false,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+      session.telegramRestore = result;
+      results.push(result);
+      continue;
+    }
+    const ambiguity = legacyAmbiguousSessions.get(sessionId);
+    if (ambiguity) {
+      const result = {
+        session_id: sessionId,
+        status: "telegram_owner_reselection_required",
+        reason: ambiguity,
+        listening: false,
+        persisted_config_reloaded: true,
+        runtime_only_values_persisted: false,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+      session.telegramRestore = result;
+      results.push(result);
+      continue;
+    }
+    const ownershipIdentity = ownershipIdentityBySessionId.get(sessionId);
+    const unavailablePriorOwner =
+      !priorOwnerIds.has(sessionId) && ownershipIdentity
+        ? findUnavailableTelegramOwnerConflict(
+            unavailablePriorOwnerRecords,
+            ownershipIdentity
+          )
+        : null;
+    if (unavailablePriorOwner) {
+      const result = {
+        session_id: sessionId,
+        status: "telegram_owner_reselection_required",
+        reason: "prior_telegram_owner_restore_unavailable",
+        listening: false,
+        persisted_config_reloaded: true,
+        runtime_only_values_persisted: false,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+      session.telegramRestore = result;
+      results.push(result);
+      continue;
+    }
+    if (
+      ownerRecordBySessionId.get(sessionId)?.adapter_kind === "mock" &&
+      isTelegramMockRuntimeDebugGateOpen()
+    ) {
+      telegramMockRuntimeSessionIds.add(sessionId);
+    }
+    const result = await reloadPersistedSessionTelegramConfig(
+      session,
+      "host_restart_restore",
+      { ownedBeforeRestart: priorOwnerIds.has(sessionId) }
+    );
+    results.push({ session_id: sessionId, ...result });
+    if (priorOwnerIds.has(sessionId) && result.listening !== true) {
+      const ownerRecord = ownerRecordBySessionId.get(sessionId);
+      appendUnavailableTelegramOwnerRecord(
+        unavailablePriorOwnerRecords,
+        ownerRecord
+      );
+    }
+  }
+  return {
+    status: "telegram_restart_restore_complete",
+    legacy_ownership_snapshot: legacyOwnershipSnapshot,
+    prior_owner_count: priorOwnerIds.size,
+    restored_session_count: results.length,
+    listening_count: results.filter((entry) => entry.listening === true).length,
+    reselection_required_count: results.filter(
+      (entry) => entry.status === "telegram_owner_reselection_required"
+    ).length,
+    results,
+    prompt_replay: false,
+    terminal_command_replay: false,
+    raw_credentials_serialized: false,
+  };
+}
+
+async function reconcileHostRestartRestoreOnBoot() {
   const existing = readHostRestartRestoreState({ configDir: getConfigDir() });
   const activeStack = getActiveStackName();
   const validation = validateConsumableHostRestartRestoreState({
@@ -19378,11 +23424,18 @@ function reconcileHostRestartRestoreOnBoot() {
         }),
     }
   );
+  const telegramRestore = await restoreTelegramListenersAfterHostRestart({
+    snapshot,
+    sessionRestore,
+  });
   const loopRestore = schedulerService.restoreSessionLoopRestartState(
     snapshot.loops || {},
     {
       restartId: existing.restart_id,
       restoredAt,
+      restoredSessionIds: sessionRestore.restored.map(
+        (entry) => entry.session_id
+      ),
     }
   );
   const schedulerRestore = schedulerService.markHostRestartInterruptedRuns({
@@ -19403,6 +23456,7 @@ function reconcileHostRestartRestoreOnBoot() {
   const restoreResult = {
     restored_at: restoredAt,
     session_restore: sessionRestore,
+    telegram_restore: telegramRestore,
     loop_restore: loopRestore,
     scheduler_restore: schedulerRestore,
     terminal_restore: terminalRestore,
@@ -19429,6 +23483,7 @@ function reconcileHostRestartRestoreOnBoot() {
     consumed: consumed.status === "consumed",
     restart_restore: buildHostRestartRestoreSummary(consumed.transaction),
     session_restore: sessionRestore,
+    telegram_restore: telegramRestore,
     loop_restore: loopRestore,
     scheduler_restore: schedulerRestore,
     terminal_restore: terminalRestore,
@@ -19447,12 +23502,40 @@ function reconcileHostRestartRestoreOnBoot() {
   return lastHostRestartRestoreStatus;
 }
 
-reconcileHostRestartRestoreOnBoot();
+await reconcileHostRestartRestoreOnBoot();
 removeObsoleteAgentRegistry(getConfigDir());
 browserRootProjectIndex.start();
 schedulerRunner.start();
 
 await ensureHostCloudRegistration();
+if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
+  managedWebRtcSignalingService = new ManagedWebRtcSignalingService({
+    backendUrl: BACKEND_URL,
+    backendStage: BACKEND_STAGE,
+    deviceId: DEVICE_ID,
+    deviceToken: DEVICE_TOKEN,
+    loopbackOrigin: `http://127.0.0.1:${PORT}`,
+    buildCloudApiUrl,
+    iceTransportPolicy: MANAGED_TUNNEL_RELAY_ONLY_DEBUG_ENABLED
+      ? "relay"
+      : "all",
+    cloudDiagnosticReportingEnabled: true,
+    transportUsageCircuitStore: new TransportUsageCircuitStore({
+      path: join(getConfigDir(), "connectivity", "transport-usage-circuits.json"),
+      onEvidence: (evidence) => {
+        const record = buildManagedWebRtcLogRecord({
+          event_type: "managed_webrtc_usage_report_failed",
+          ...evidence,
+        });
+        if (record) console.error(`[managed-webrtc] ${JSON.stringify(record)}`);
+      },
+    }),
+    diagnostic: (event) => {
+      const record = buildManagedWebRtcLogRecord(event);
+      if (record) console.log(`[managed-webrtc] ${JSON.stringify(record)}`);
+    },
+  });
+}
 hostTelemetryScheduler = startHostTelemetryScheduler({ logger: console });
 
 if (!normalizeString(DEVICE_TOKEN)) {
@@ -19464,6 +23547,25 @@ if (!normalizeString(DEVICE_TOKEN)) {
         : "Set OYSTERUN_BACKEND_URL only for local Cloud development and restart, or run setup.mjs --enable-cloud.")
   );
 }
+
+const STARTUP_NODE_NPM_LIFECYCLE_TOOLCHAIN = (() => {
+  if (isBoundaryTestRuntime()) return null;
+  try {
+    return loadActiveHostLifecycleToolchainBundle();
+  } catch (err) {
+    appendHostRuntimeDiagnostic({
+      level: "error",
+      kind: "host_startup_node_npm_identity_failed",
+      response_kind: "startup_aborted",
+      error: serializeRuntimeError(err),
+      raw_secret_material_exposed: false,
+    });
+    console.error(
+      `[oysterun-host] Node/npm runtime identity verification failed before listen: ${err.message}`
+    );
+    throw err;
+  }
+})();
 
 server.listen(PORT, () => {
   try {
@@ -19495,6 +23597,8 @@ server.listen(PORT, () => {
         null,
       connectionMode: CONNECTION_MODE,
       directHostUrl: CONNECTION_MODE === "direct" ? DIRECT_HOST_URL : null,
+      packageVersion: readOysterunPackageVersion(),
+      nodeNpmLifecycleToolchain: STARTUP_NODE_NPM_LIFECYCLE_TOOLCHAIN,
     });
     console.log(
       `[oysterun-host] Runtime metadata written to ${runtimeMetadata.path}`
@@ -19543,18 +23647,30 @@ server.listen(PORT, () => {
     console.log(`[oysterun-host] Direct mode enabled (local Host login only)`);
   }
 
-  // Start tunnel agent (frp / ngrok) only in Cloud mode when device is registered
-  if (CONNECTION_MODE === "cloud" && DEVICE_ID) {
-    const tunnelOpts = buildTunnelAgentOpts(TUNNEL_PROVIDER);
+  // Managed Bootstrap is independent of the explicit Direct recovery origin.
+  // During the bounded P037 rollout it is enabled only for allowlisted Hosts.
+  const activeTunnelProvider = MANAGED_TUNNEL_ENABLED
+    ? "frp"
+    : CONNECTION_MODE === "cloud" && TUNNEL_PROVIDER === "ngrok"
+      ? "ngrok"
+      : null;
+  if (activeTunnelProvider && DEVICE_ID) {
+    const tunnelOpts = buildTunnelAgentOpts(activeTunnelProvider);
     if (tunnelOpts) {
-      tunnelAgent = createTunnelAgent(TUNNEL_PROVIDER, tunnelOpts);
+      tunnelAgent = createTunnelAgent(activeTunnelProvider, tunnelOpts);
 
       tunnelAgent.on("ready", (url) => {
-        console.log(`[oysterun-host] Tunnel ready (${TUNNEL_PROVIDER}): ${url}`);
+        console.log(`[oysterun-host] Tunnel ready (${activeTunnelProvider}): ${url}`);
       });
 
       tunnelAgent.on("exit", (code) => {
-        console.error(`[oysterun-host] Tunnel exited (${TUNNEL_PROVIDER}, code=${code}). Tunnel is down.`);
+        console.error(`[oysterun-host] Tunnel exited (${activeTunnelProvider}, code=${code}). Tunnel is down.`);
+      });
+
+      tunnelAgent.on("start_error", (err) => {
+        console.error(
+          `[oysterun-host] Managed Tunnel start error: ${err.message}`
+        );
       });
 
       Promise.resolve(tunnelAgent.start()).catch((err) => {
@@ -19562,15 +23678,19 @@ server.listen(PORT, () => {
       });
     } else {
       console.log(
-        `[oysterun-host] Tunnel provider "${TUNNEL_PROVIDER}" missing required config — skipping tunnel start`,
+        `[oysterun-host] Tunnel provider "${activeTunnelProvider}" missing required config — skipping tunnel start`,
       );
     }
-  } else if (CONNECTION_MODE === "cloud") {
+  } else if (MANAGED_TUNNEL_ENABLED) {
     console.log(
-      `[oysterun-host] Cloud mode selected but device registration is not configured`
+      `[oysterun-host] Managed Tunnel enabled but Cloud registration is not configured`
+    );
+  } else if (CONNECTION_MODE === "cloud" && TUNNEL_PROVIDER === "frp") {
+    console.log(
+      "[oysterun-host] Legacy FRP credentials are no longer used; Managed Tunnel rollout is disabled"
     );
   } else {
-    console.log(`[oysterun-host] Running without Cloud registration`);
+    console.log(`[oysterun-host] Running without a managed tunnel`);
   }
 });
 

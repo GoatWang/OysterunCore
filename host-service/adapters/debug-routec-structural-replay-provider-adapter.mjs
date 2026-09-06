@@ -6,6 +6,11 @@ import {
   buildSizedStructuralReplayText,
   validateStructuralReplayManifest,
 } from "../debug-routec-structural-replay.mjs";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  assertHostSessionFixtureStart,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 
 const DEFAULT_BATCH_SIZE = 50;
 const DEFAULT_BATCH_DELAY_MS = 1;
@@ -224,7 +229,22 @@ export class DebugRouteCStructuralReplayProviderAdapter {
     return null;
   }
 
-  startSession({ sessionId, cwd, agentId, model }) {
+  getResumeIdentityKind() {
+    return HOST_SESSION_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return normalizeResumeIdentity(record?.session_id);
+  }
+
+  startSession({
+    sessionId,
+    cwd,
+    agentId,
+    model,
+    resumeSessionId,
+    fixtureResumeGeneration,
+  }) {
     return new DebugRouteCStructuralReplayProviderSession({
       id: sessionId,
       cwd,
@@ -232,6 +252,11 @@ export class DebugRouteCStructuralReplayProviderAdapter {
       model,
       manifest: this.manifest || loadManifestFromEnv(this.env),
       batchDelayMs: readBatchDelayMs(this.env),
+      fixtureResumeGeneration: assertHostSessionFixtureStart({
+        sessionId,
+        resumeSessionId,
+        fixtureResumeGeneration,
+      }),
     });
   }
 
@@ -280,6 +305,7 @@ export class DebugRouteCStructuralReplayProviderSession extends EventEmitter {
     this.manifest = validateStructuralReplayManifest(options.manifest);
     this.providerResumeId = null;
     this.providerThreadId = null;
+    this.fixtureResumeGeneration = options.fixtureResumeGeneration;
     this.alive = true;
     this._ready = false;
     this._pendingTurnId = null;

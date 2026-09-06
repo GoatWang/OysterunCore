@@ -23,6 +23,7 @@ import {
   SESSION_LOOP_DUE_DISPATCH_PATH,
   SESSION_LOOP_RUNTIME_OWNER,
   SessionLoopDefinitionService,
+  SessionLoopLifecycleStore,
 } from "./session-loop-definitions.mjs";
 import {
   recordHostTelemetryCounter,
@@ -124,11 +125,6 @@ function buildLoopCommandForParser({ intervalToken, prompt }) {
 
 function isObjectRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function buildSchedulerMessageId(schedule, triggeredAt) {
-  const digest = hashText(`${schedule.id}:${triggeredAt}`).slice(0, 32);
-  return `scheduler_loop_${digest}`;
 }
 
 function buildHostScheduleMessageId(schedule, triggeredAt) {
@@ -660,10 +656,7 @@ export class SchedulerService {
     portableDefinitionStore = null,
     clock = () => new Date(),
     recheckMs = SCHEDULER_BUSY_RECHECK_MS,
-    sessionLoopService = new SessionLoopDefinitionService({
-      clock,
-      recheckMs,
-    }),
+    sessionLoopService = null,
   } = {}) {
     this.store = store;
     this.portableDefinitionStore =
@@ -677,7 +670,16 @@ export class SchedulerService {
         clock,
       });
     this.mailStore = mailStore;
-    this.sessionLoopService = sessionLoopService;
+    this.sessionLoopService =
+      sessionLoopService ||
+      new SessionLoopDefinitionService({
+        clock,
+        recheckMs,
+        lifecycleStore: new SessionLoopLifecycleStore({
+          configDir: store.configDir,
+          clock,
+        }),
+      });
     this.getHostOrigin = getHostOrigin;
     this.clock = clock;
     this.recheckMs = recheckMs;
@@ -921,6 +923,24 @@ export class SchedulerService {
       hostSessionId,
       reason,
     });
+  }
+
+  resetSessionLoopRuntimeStateForLifecycle({
+    hostSessionId,
+    agentId,
+    agentFolder,
+    reason,
+  }) {
+    return this.sessionLoopService.resetRuntimeSessionForLifecycle({
+      hostSessionId,
+      agentId,
+      agentFolder,
+      reason,
+    });
+  }
+
+  cancelAllSessionLoopRuntimeAuthority(opts = {}) {
+    return this.sessionLoopService.cancelAllRuntimeAuthority(opts);
   }
 
   buildGuiLoopMetadata({ parsed, startAt, endAt }) {
@@ -1457,14 +1477,26 @@ export class SchedulerService {
         status: "skipped",
         schedule_id: definition.id,
         next_run_at: skipped.next_run_at,
+        retry_at: skipped.pending_occurrence?.retry_at || null,
+        occurrence_id: skipped.pending_occurrence?.occurrence_id || null,
         recheck_ms: this.recheckMs,
         reason: skipped.last_error,
         storage_owner: SESSION_LOOP_DEFINITION_STORAGE_OWNER,
         runtime_state_owner: SESSION_LOOP_RUNTIME_OWNER,
       };
     }
-    const messageId = buildSchedulerMessageId(definition, triggeredAt);
+    if (!state.pending_occurrence) {
+      throw new Error("Due Loop is missing its durable occurrence authority");
+    }
+    const occurrenceId = state.pending_occurrence.occurrence_id;
+    const messageId = state.pending_occurrence.message_id;
     try {
+      this.sessionLoopService.recordExecutionStarted({
+        runtime,
+        definition,
+        state,
+        triggeredAt,
+      });
       const queuedMessage = await dispatcher.dispatchLoopMatrixEvent({
         sessionId: runtime.host_session_id,
         userId: LOOP_SCHEDULER_USER_ID,
@@ -1474,6 +1506,13 @@ export class SchedulerService {
         schedule: serializedSchedule,
         triggeredAt,
       });
+      if (
+        queuedMessage?.delivered === false ||
+        (Object.prototype.hasOwnProperty.call(queuedMessage || {}, "event_id") &&
+          !queuedMessage.event_id)
+      ) {
+        throw new Error("Loop Matrix append did not commit an event");
+      }
       const dispatchedMessageId =
         typeof queuedMessage?.id === "string" && queuedMessage.id.trim()
           ? queuedMessage.id.trim()
@@ -1484,22 +1523,32 @@ export class SchedulerService {
             queuedMessage.event_id.trim()
           ? queuedMessage.event_id.trim()
           : messageId;
-      const nextRunAt = addMilliseconds(triggeredAt, definition.interval_ms);
-      this.sessionLoopService.recordDispatched({
+      const nextRunAt =
+        state.enabled === true && state.cadence_anchor_at
+          ? this.sessionLoopService.computeNextRunAtAfter({
+              definition,
+              state,
+              after: triggeredAt,
+            })
+          : null;
+      const committedState = this.sessionLoopService.recordDispatched({
         runtime,
         definition,
         state,
+        occurrenceId,
         triggeredAt,
         nextRunAt,
         dispatchedMessageId,
+        matrixEventId: queuedMessage?.event_id || null,
       });
       return {
         status: "dispatched",
         schedule_id: definition.id,
         run_id: `runtime_${messageId}`,
+        occurrence_id: occurrenceId,
         dispatched_message_id: dispatchedMessageId,
-        next_run_at: nextRunAt,
-        trigger_basis: "actual_trigger_time",
+        next_run_at: committedState.next_run_at,
+        trigger_basis: "durable_cadence_anchor",
         host_dispatch_path: SESSION_LOOP_DUE_DISPATCH_PATH,
         matrix_event_id: queuedMessage?.event_id || null,
         matrix_room_id: queuedMessage?.matrix_room_id || null,
@@ -1511,14 +1560,18 @@ export class SchedulerService {
         runtime,
         definition,
         state,
+        occurrenceId,
         triggeredAt,
         reason: err.message || String(err),
       });
       return {
         status: "failed",
         schedule_id: definition.id,
+        occurrence_id:
+          failed.pending_occurrence?.occurrence_id || occurrenceId,
         error: failed.last_error,
         next_run_at: failed.next_run_at,
+        retry_at: failed.pending_occurrence?.retry_at || null,
         storage_owner: SESSION_LOOP_DEFINITION_STORAGE_OWNER,
         runtime_state_owner: SESSION_LOOP_RUNTIME_OWNER,
       };

@@ -3,8 +3,8 @@
 /**
  * First-run setup for Oysterun host service.
  *
- * Default behavior configures direct/local Host access.
- * Cloud registration is optional and must be enabled explicitly.
+ * Source-local behavior configures direct/local Host access. The packaged
+ * release setup uses Oysterun Managed Tunnel by default.
  *
  * Usage:
  *   node setup.mjs                               # Configure direct/local Host mode
@@ -13,9 +13,9 @@
  *   node setup.mjs --dashboard-user your-user    # Set local login username
  *   node setup.mjs --dashboard-password secret   # Set local login password
  *   node setup.mjs --enable-cloud-direct         # Register direct-IP Host with Oysterun Cloud
- *   node setup.mjs --enable-cloud                # Register this Host with Oysterun Cloud
+ *   node setup.mjs --enable-cloud                # Register this Host with Oysterun Managed Tunnel
  *   node setup.mjs --backend-url <url>           # Custom Cloud backend URL
- *   node setup.mjs --show-qr                     # Re-show Cloud onboarding QR
+ *   node setup.mjs --show-qr                     # Generate a fresh Host login QR
  *   node setup.mjs --non-interactive             # Accept defaults without prompting
  */
 
@@ -24,10 +24,15 @@ import {
   getDefaultConfig,
   getDirectSetupDefaults,
   readConfig,
+  readRawConfigSource,
   writeConfig,
   getConfigPath,
   getConfigDir,
   getCloudIdentityPath,
+  readCloudIdentity,
+  clearCloudIdentity,
+  ensureCloudRegistrationRequest,
+  writeCloudIdentity,
   getConfigValue,
   normalizePublicBaseUrlInput,
   buildCloudApiUrl,
@@ -36,13 +41,23 @@ import {
   resolveDefaultBrowsePath,
   resolveDirectoryPath,
 } from "./config.mjs";
+import {
+  buildDirectRuntimeTransition,
+  requireCoherentManagedIdentity,
+  requireForgettableTerminalIdentity,
+  reusableRegistration,
+} from "./managed-identity-lifecycle.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 import {
   buildCompactDirectHostLoginQrPayload,
   buildDirectHostLoginQrPayload,
   createHostLoginBootstrapToken,
 } from "./host-login-bootstrap-tokens.mjs";
-import { detectProviderCommands } from "./provider-command-detection.mjs";
+import {
+  buildProviderCommandConfigUpdates,
+  providerCommandValues,
+  resolveProviderCommands,
+} from "./provider-command-detection.mjs";
 import { execFile, execFileSync } from "child_process";
 import { createInterface } from "readline";
 import { basename, dirname, join, resolve } from "path";
@@ -53,23 +68,98 @@ import { promisify } from "util";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(__dirname);
-const releaseServiceScript = join(repoRoot, "tool_scripts", "oysterun_release_service.sh");
+const defaultReleaseServiceScript = join(
+  repoRoot,
+  "tool_scripts",
+  "oysterun_release_service.sh"
+);
+const releaseServiceScript =
+  process.env.NODE_ENV === "test" &&
+  process.env.OYSTERUN_SETUP_RELEASE_SERVICE_SCRIPT
+    ? resolve(process.env.OYSTERUN_SETUP_RELEASE_SERVICE_SCRIPT)
+    : defaultReleaseServiceScript;
 const OYSTERUN_PHONE_APP_DOWNLOAD_URL = "https://oysterun.com";
 const execFileAsync = promisify(execFile);
 const SETUP_TOTAL_STEPS = 7;
+const SETUP_CANCELLED_MESSAGE = "Installation cancelled; no changes were made.";
+
+function managedIdentitySource(config) {
+  return { ...config, ...readCloudIdentity() };
+}
+
+function taskEnvironmentRegistrationBinding() {
+  const taskRef = String(
+    process.env.OYSTERUN_TEST_ENVIRONMENT_TASK_REF || ""
+  ).trim();
+  const resourceKind = String(
+    process.env.OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND || ""
+  ).trim();
+  const providerVmId = String(
+    process.env.OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID || ""
+  ).trim();
+  if (!taskRef && !resourceKind && !providerVmId) return {};
+  if (!taskRef || !new Set(["local_mac", "provider_vm"]).has(resourceKind)) {
+    throw new Error(
+      "Task enrollment requires OYSTERUN_TEST_ENVIRONMENT_TASK_REF and resource kind local_mac or provider_vm"
+    );
+  }
+  if (resourceKind === "provider_vm" && !providerVmId) {
+    throw new Error("provider_vm task enrollment requires provider VM ID");
+  }
+  if (resourceKind === "local_mac" && providerVmId) {
+    throw new Error("local_mac task enrollment must not include provider VM ID");
+  }
+  return {
+    environment_lifecycle: "disposable_task",
+    task_ref: taskRef,
+    resource_kind: resourceKind,
+    provider_vm_id: providerVmId || null,
+  };
+}
 
 function printDetectedProviderStatus(detectedCommands) {
   console.log("  Detected providers:");
   console.log(
-    `  Claude: ${detectedCommands.claude_command || "disabled (not detected)"}`
+    `  Claude: ${detectedCommands.claude_command || "unavailable (not detected)"}`
   );
   console.log(
-    `  Codex: ${detectedCommands.codex_command || "disabled (not detected)"}`
+    `  Codex: ${detectedCommands.codex_command || "unavailable (not detected)"}`
   );
 }
 
 function hasDetectedProvider(detectedCommands) {
   return Boolean(detectedCommands.claude_command || detectedCommands.codex_command);
+}
+
+function parseSetupProviderFallbackDirectories(env = process.env) {
+  if (!Object.prototype.hasOwnProperty.call(env, "OYSTERUN_SETUP_PROVIDER_FALLBACK_DIRS")) {
+    return undefined;
+  }
+  if (env.NODE_ENV !== "test") {
+    throw new Error(
+      "OYSTERUN_SETUP_PROVIDER_FALLBACK_DIRS is only supported under NODE_ENV=test"
+    );
+  }
+  const configured = String(env.OYSTERUN_SETUP_PROVIDER_FALLBACK_DIRS || "").trim();
+  if (!configured) return [];
+  return configured.split(":").map((directory) => ({
+    directory,
+    source: "test_env",
+  }));
+}
+
+function resolveSetupProviderState(config, options = {}) {
+  const env = options.env || process.env;
+  const fallbackDirectories = parseSetupProviderFallbackDirectories(env);
+  const providerOptions = { env };
+  if (fallbackDirectories !== undefined) {
+    providerOptions.fallbackDirectories = fallbackDirectories;
+  }
+  const resolutions = resolveProviderCommands(config, providerOptions);
+  return {
+    detectedCommands: providerCommandValues(resolutions),
+    configUpdates: buildProviderCommandConfigUpdates(config, resolutions),
+  };
 }
 
 function printNoProviderWarning() {
@@ -94,8 +184,7 @@ async function confirmProviderPreflight(detectedCommands) {
   );
   if (continueSetup) return true;
 
-  console.log("\n  Setup stopped.");
-  console.log("  Install Claude Code or Codex for this OS user, then run `oysterun setup` again.");
+  console.log(`\n  ${SETUP_CANCELLED_MESSAGE}`);
   return false;
 }
 
@@ -135,9 +224,10 @@ function parseArgs() {
       opts.nonInteractive = true;
     } else if (args[i] === "--reset") {
       opts.reset = true;
+    } else if (args[i] === "--forget-deprovisioned-identity") {
+      opts.forgetDeprovisionedIdentity = true;
     } else if (args[i] === "--release-setup") {
       opts.releaseSetup = true;
-      opts.enableCloudDirect = true;
       opts.installService = true;
     } else if (args[i] === "--install-service") {
       opts.installService = true;
@@ -150,6 +240,14 @@ function parseArgs() {
     } else if (args[i] === "--service-stack" && args[i + 1]) {
       opts.serviceStack = args[++i];
     }
+  }
+  if (opts.enableCloud && opts.enableCloudDirect) {
+    throw new Error(
+      "--enable-cloud and --enable-cloud-direct cannot be used together"
+    );
+  }
+  if (opts.releaseSetup && !opts.enableCloudDirect) {
+    opts.enableCloud = true;
   }
   return opts;
 }
@@ -493,7 +591,10 @@ async function prepareHostRestartRestoreFromSetup({ hostUrl }) {
   }
 }
 
-async function maybeInstallOrStartReleaseService(opts, { hostUrl }) {
+async function maybeInstallOrStartReleaseService(
+  opts,
+  { hostUrl, openBrowserUrl = hostUrl }
+) {
   if (!opts.installService && !opts.startService && !opts.noStartService) {
     return { handled: false, started: false, serviceAlreadyRunning: false };
   }
@@ -536,8 +637,8 @@ async function maybeInstallOrStartReleaseService(opts, { hostUrl }) {
         console.log(
           `  Restore prepare unavailable (${restorePrepare.reason || "unknown"}).`
         );
-        console.log(
-          "  Restarting will close existing live runtime sessions and running loops; chat history remains."
+        throw new Error(
+          "Running Host setup/install requires verified restart restore preparation before service mutation."
         );
       }
     }
@@ -550,7 +651,9 @@ async function maybeInstallOrStartReleaseService(opts, { hostUrl }) {
         : "install";
     runReleaseService(serviceCommand, [], opts, { quiet: true });
     console.log(`\n  ✓ Oysterun Host is running at ${hostUrl}`);
-    await maybeOpenSetupBrowser(`${hostUrl}/app/sessions`);
+    if (openBrowserUrl) {
+      await maybeOpenSetupBrowser(`${openBrowserUrl}/app/sessions`);
+    }
     return { handled: true, started: true, serviceAlreadyRunning };
   } else {
     console.log(
@@ -848,23 +951,6 @@ async function promptDirectHostUrl({ port, existingUrl, optsUrl }) {
   }
 }
 
-function clearCloudRegistration() {
-  return {
-    connection_mode: "direct",
-    host_id: null,
-    host_credential: null,
-    device_id: null,
-    onboarding_token: null,
-    onboarding_url: null,
-    device_signing_public_key: null,
-    device_signing_kid: null,
-    cloud_public_key: null,
-    device_token: null,
-    ngrok_domain: null,
-    registered_at: null,
-  };
-}
-
 function createDirectHostLoginQrPayload({ hostId, directHostUrl }) {
   const bootstrap = createHostLoginBootstrapToken();
   const verbose = buildDirectHostLoginQrPayload({
@@ -907,7 +993,25 @@ function printDirectHostLoginQr({ hostId, directHostUrl }) {
   return qrPayload;
 }
 
-async function configureDirectMode(opts, config, detectedCommands) {
+function printManagedHostLoginQr({ hostId, managedEndpoint }) {
+  const qrPayload = createDirectHostLoginQrPayload({
+    hostId,
+    directHostUrl: managedEndpoint,
+  });
+  console.log("\n  Managed Host login QR:\n");
+  qrcode.generate(
+    JSON.stringify(buildTerminalDirectHostLoginQrPayload(qrPayload)),
+    { small: true }
+  );
+  console.log(`\n  Host ID: ${hostId}`);
+  console.log(`  Managed Endpoint: ${managedEndpoint}`);
+  console.log(`  QR expires at: ${qrPayload.verbose.expires_at}`);
+  return qrPayload;
+}
+
+async function configureDirectMode(opts, config, providerState) {
+  const { detectedCommands, configUpdates: providerCommandUpdates } =
+    providerState;
   const directSetupDefaults = getDirectSetupDefaults();
   const defaultConfig = getDefaultConfig();
   const currentDisplayName = config.display_name || directSetupDefaults.display_name;
@@ -955,19 +1059,21 @@ async function configureDirectMode(opts, config, detectedCommands) {
     }
   }
   const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config);
+  const directRuntimeTransition = buildDirectRuntimeTransition(
+    managedIdentitySource(config)
+  );
 
   writeConfig(
     withOptionalDefaultBrowseRoot(
       {
-        ...clearCloudRegistration(),
+        ...directRuntimeTransition,
         display_name: displayName,
         port,
         public_base_url: publicBaseUrl,
         direct_host_url: publicBaseUrl,
         dashboard_user: dashboardUser,
         dashboard_password_hash: dashboardPasswordHash,
-        claude_command: detectedCommands.claude_command,
-        codex_command: detectedCommands.codex_command,
+        ...providerCommandUpdates,
         ...telemetryUpdates,
       },
       defaultBrowseRoot
@@ -994,7 +1100,15 @@ async function configureDirectMode(opts, config, detectedCommands) {
   }
 }
 
-async function configureCloudDirectMode(opts, config, backendUrl, backendStage, detectedCommands) {
+async function configureCloudDirectMode(
+  opts,
+  config,
+  backendUrl,
+  backendStage,
+  providerState
+) {
+  const { detectedCommands, configUpdates: providerCommandUpdates } =
+    providerState;
   const directSetupDefaults = getDirectSetupDefaults();
   const defaultConfig = getDefaultConfig();
   if (isInteractiveSetup()) {
@@ -1009,7 +1123,9 @@ async function configureCloudDirectMode(opts, config, backendUrl, backendStage, 
   const displayName = (
     opts.displayName !== undefined
       ? opts.displayName
-      : await promptWithDefault("Name this Host", displayNameDefault)
+      : opts.nonInteractive
+        ? displayNameDefault
+        : await promptWithDefault("Name this Host", displayNameDefault)
   ).trim() || null;
   const portValue = String(
     parseInt(getConfigValue("port", "OYSTERUN_PORT") || String(defaultConfig.port), 10)
@@ -1056,28 +1172,37 @@ async function configureCloudDirectMode(opts, config, backendUrl, backendStage, 
   }
   const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config);
 
-  console.log(`\n  Registering direct-IP Host with backend at ${backendUrl}...`);
-
-  const resp = await fetch(buildCloudApiUrl(backendUrl, "/api/device/register", backendStage), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      device_type: "macmini",
-      display_name: displayName,
-      app_version: "0.1.0",
-      local_service_port: port,
-      connection_mode: "direct",
-      direct_host_url: directHostUrl,
-    }),
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    console.error(`  Direct Host registration failed (${resp.status}): ${text}`);
-    process.exit(1);
+  const managedIdentity = managedIdentitySource(config);
+  requireCoherentManagedIdentity(managedIdentity);
+  let data = reusableRegistration(managedIdentity);
+  if (data) {
+    console.log(`\n  Reusing existing Host identity: ${data.device_id}`);
+  } else {
+    console.log(`\n  Registering direct-IP Host with backend at ${backendUrl}...`);
+    const registrationRequest = ensureCloudRegistrationRequest();
+    const resp = await fetch(
+      buildCloudApiUrl(backendUrl, "/api/device/register", backendStage),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_type: "macmini",
+          display_name: displayName,
+          app_version: "0.1.0",
+          local_service_port: port,
+          connection_mode: "direct",
+          direct_host_url: directHostUrl,
+          ...taskEnvironmentRegistrationBinding(),
+          ...registrationRequest,
+        }),
+      }
+    );
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Direct Host registration failed (${resp.status}): ${text}`);
+    }
+    data = await resp.json();
   }
-
-  const data = await resp.json();
   const hostId = data.host_id || data.device_id;
   const hostCredential = data.host_credential || data.device_token;
   if (!hostId || !hostCredential) {
@@ -1097,8 +1222,13 @@ async function configureCloudDirectMode(opts, config, backendUrl, backendStage, 
         device_signing_public_key: data.device_signing_public_key,
         device_signing_kid: data.device_signing_kid,
         cloud_public_key: data.device_signing_public_key,
+        cloud_registration_state: "registered",
+        registration_request_id: null,
+        registration_request_credential: null,
         backend_url: backendUrl,
         tunnel_provider: "none",
+        managed_tunnel_enabled: false,
+        managed_endpoint: null,
         frp_server_addr: null,
         frp_server_port: null,
         frp_token: null,
@@ -1112,8 +1242,7 @@ async function configureCloudDirectMode(opts, config, backendUrl, backendStage, 
         dashboard_user: "admin",
         dashboard_password_hash: dashboardPasswordHash,
         registered_at: new Date().toISOString(),
-        claude_command: detectedCommands.claude_command,
-        codex_command: detectedCommands.codex_command,
+        ...providerCommandUpdates,
         ...telemetryUpdates,
       },
       defaultBrowseRoot
@@ -1159,88 +1288,510 @@ async function configureCloudDirectMode(opts, config, backendUrl, backendStage, 
   }
 }
 
-async function configureCloudMode(opts, config, backendUrl, backendStage, detectedCommands) {
+async function allocateManagedEndpoint({
+  backendUrl,
+  backendStage,
+  deviceToken,
+}) {
+  try {
+    const outcome = await fetchSetupCloud(
+      buildCloudApiUrl(
+        backendUrl,
+        "/api/connectivity/host/route",
+        backendStage
+      ),
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${deviceToken}` },
+      },
+      "Managed Endpoint allocation"
+    );
+    const response = outcome.response;
+    if (!response) {
+      return {
+        route: null,
+        error: outcome.error,
+      };
+    }
+    if (!response.ok) {
+      return {
+        route: null,
+        error:
+          `Managed Endpoint allocation failed (${response.status}): ` +
+          (await response.text()),
+      };
+    }
+    const route = await response.json();
+    const managedEndpoint = normalizePublicBaseUrlInput(
+      route?.managed_endpoint
+    );
+    if (!managedEndpoint || !managedEndpoint.startsWith("https://")) {
+      throw new Error(
+        "Managed Endpoint allocation response is missing a valid HTTPS endpoint"
+      );
+    }
+    return {
+      route: {
+        ...route,
+        managed_endpoint: managedEndpoint,
+      },
+      error: null,
+    };
+  } catch (error) {
+    return {
+      route: null,
+      error: `Managed Endpoint allocation is pending: ${error.message}`,
+    };
+  }
+}
+
+function managedTunnelDirectFallback(config, port) {
+  return (
+    normalizePublicBaseUrlInput(
+      config.direct_host_url || config.public_base_url
+    ) || `http://localhost:${port}`
+  );
+}
+
+function printManagedTunnelPending({ error, directHostUrl }) {
+  console.warn(`\n  ${error}`);
+  console.warn("  Oysterun remains available through Direct Host access.");
+  console.warn(`  Direct Host URL: ${directHostUrl}`);
+  console.warn("  Inspect Connector diagnostics with `oysterun service:logs`.");
+  console.warn(
+    "  Host log: ~/.oysterun/logs/oysterun-host.log"
+  );
+  console.warn(
+    "  Run `oysterun setup` later to retry the same Host identity."
+  );
+}
+
+async function readManagedConnectorFailure(directHostUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_000);
+  try {
+    const healthUrl = new URL("/health", `${directHostUrl}/`).toString();
+    const response = await fetch(healthUrl, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const lastError = payload?.tunnel?.status?.last_error;
+    return typeof lastError === "string" && lastError.trim()
+      ? lastError.trim().slice(0, 512)
+      : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function managedSetupPort(opts, config, defaultConfig) {
+  const requestedPort =
+    opts.port ??
+    (Number.isInteger(config.port) ? config.port : null) ??
+    parsePortInput(getConfigValue("port", "OYSTERUN_PORT")) ??
+    defaultConfig.port;
+  const port = parsePortInput(requestedPort);
+  if (!port) {
+    throw new Error(`Invalid port: ${requestedPort}`);
+  }
+  if (
+    !(await isPortAvailable(port)) &&
+    !isPortOccupiedByManagedReleaseService(port, opts)
+  ) {
+    throw new Error(
+      `Local Host port ${port} is already in use; use --port to select another local listener port`
+    );
+  }
+  return port;
+}
+
+async function managedSetupPasswordHash(opts, config) {
+  const currentPasswordHash =
+    typeof config.dashboard_password_hash === "string" &&
+    config.dashboard_password_hash.trim()
+      ? config.dashboard_password_hash
+      : null;
+  const requestedPassword =
+    opts.hostPassword !== undefined
+      ? opts.hostPassword
+      : opts.dashboardPassword !== undefined
+        ? opts.dashboardPassword
+        : null;
+
+  if (requestedPassword !== null) {
+    return hashDashboardPassword(
+      requireNonEmptyPassword(requestedPassword, "Host password")
+    );
+  }
+  if (opts.nonInteractive) {
+    if (currentPasswordHash) return currentPasswordHash;
+    throw new Error(
+      "Host password required for non-interactive Managed Tunnel setup; use --host-password"
+    );
+  }
+  return promptOptionalPasswordUpdate({
+    label: "Host password",
+    hasExistingPasswordHash: Boolean(currentPasswordHash),
+    currentPasswordHash,
+  });
+}
+
+function positiveIntegerEnv(name, fallback) {
+  const value = Number.parseInt(String(process.env[name] || ""), 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function setupCloudRetryDelays() {
+  const configured = String(
+    process.env.OYSTERUN_SETUP_CLOUD_RETRY_DELAYS_MS || ""
+  ).trim();
+  if (!configured) return [0, 500, 1_500];
+  const delays = configured.split(",").map((value) => {
+    const delay = Number.parseInt(value.trim(), 10);
+    if (!Number.isInteger(delay) || delay < 0) {
+      throw new Error(
+        "OYSTERUN_SETUP_CLOUD_RETRY_DELAYS_MS must contain non-negative integers"
+      );
+    }
+    return delay;
+  });
+  if (delays.length === 0) {
+    throw new Error("Managed setup Cloud retry schedule cannot be empty");
+  }
+  return delays;
+}
+
+function waitForDelay(milliseconds) {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, milliseconds);
+  });
+}
+
+function shouldRetrySetupCloudStatus(status) {
+  return [408, 425, 429].includes(status) || status >= 500;
+}
+
+async function fetchSetupCloud(url, options, operation) {
+  const requestTimeoutMs = positiveIntegerEnv(
+    "OYSTERUN_SETUP_CLOUD_REQUEST_TIMEOUT_MS",
+    8_000
+  );
+  const retryDelays = setupCloudRetryDelays();
+  let lastError = null;
+
+  for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+    if (retryDelays[attempt] > 0) {
+      await waitForDelay(retryDelays[attempt]);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    try {
+      const response = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+      });
+      if (
+        response.ok ||
+        !shouldRetrySetupCloudStatus(response.status) ||
+        attempt === retryDelays.length - 1
+      ) {
+        return { response, error: null };
+      }
+      lastError = `${operation} failed (${response.status})`;
+      await response.arrayBuffer();
+    } catch (error) {
+      lastError =
+        error?.name === "AbortError"
+          ? `${operation} timed out after ${requestTimeoutMs}ms`
+          : `${operation} failed: ${error.message}`;
+      if (attempt === retryDelays.length - 1) {
+        return { response: null, error: lastError };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    response: null,
+    error: lastError || `${operation} failed`,
+  };
+}
+
+function isManagedRegistrationDenied(response) {
+  return response?.status === 401 || response?.status === 403;
+}
+
+async function waitForManagedRouteHealth({
+  backendUrl,
+  backendStage,
+  deviceToken,
+  expectedManagedEndpoint,
+}) {
+  const timeoutMs = positiveIntegerEnv(
+    "OYSTERUN_SETUP_ROUTE_HEALTH_TIMEOUT_MS",
+    45_000
+  );
+  const pollMs = positiveIntegerEnv(
+    "OYSTERUN_SETUP_ROUTE_HEALTH_POLL_MS",
+    1_000
+  );
+  const deadline = Date.now() + timeoutMs;
+  let lastError = "Managed Endpoint route has not reported healthy";
+
+  while (Date.now() < deadline) {
+    const requestTimeoutMs = Math.min(5_000, Math.max(1, deadline - Date.now()));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    try {
+      const response = await fetch(
+        buildCloudApiUrl(
+          backendUrl,
+          "/api/connectivity/host/route",
+          backendStage
+        ),
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${deviceToken}` },
+          signal: controller.signal,
+        }
+      );
+      if (response.ok) {
+        const route = await response.json();
+        const managedEndpoint = normalizePublicBaseUrlInput(
+          route?.managed_endpoint
+        );
+        if (
+          route?.healthy === true &&
+          route?.status === "healthy" &&
+          managedEndpoint === expectedManagedEndpoint
+        ) {
+          return { healthy: true, route, error: null };
+        }
+        lastError =
+          route?.status === "healthy"
+            ? "Managed Endpoint health response did not match the allocated route"
+            : `Managed Endpoint route status is ${route?.status || "unknown"}`;
+      } else {
+        lastError = `Managed Endpoint health check failed (${response.status})`;
+        if ([400, 401, 403, 404].includes(response.status)) {
+          return { healthy: false, route: null, error: lastError };
+        }
+      }
+    } catch (error) {
+      lastError =
+        error?.name === "AbortError"
+          ? "Managed Endpoint health check timed out"
+          : `Managed Endpoint health check failed: ${error.message}`;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (Date.now() < deadline) {
+      await waitForDelay(Math.min(pollMs, deadline - Date.now()));
+    }
+  }
+
+  return { healthy: false, route: null, error: lastError };
+}
+
+async function startAndVerifyManagedHost({
+  opts,
+  backendUrl,
+  backendStage,
+  deviceToken,
+  directHostUrl,
+  managedEndpoint,
+}) {
+  const serviceResult = await maybeInstallOrStartReleaseService(opts, {
+    hostUrl: directHostUrl,
+    openBrowserUrl: null,
+  });
+  if (!serviceResult.started) {
+    console.log(
+      `\n  Managed Endpoint allocated. Start Oysterun to activate the Bootstrap Connector.`
+    );
+    console.log(`  Managed Endpoint: ${managedEndpoint}`);
+    return {
+      serviceResult,
+      routeHealth: {
+        healthy: false,
+        route: null,
+        error: "Host service was not started",
+      },
+    };
+  }
+
+  console.log("  Waiting for the Bootstrap Connector and Managed Endpoint...");
+  const routeHealth = await waitForManagedRouteHealth({
+    backendUrl,
+    backendStage,
+    deviceToken,
+    expectedManagedEndpoint: managedEndpoint,
+  });
+  if (routeHealth.healthy) {
+    writeConfig({
+      managed_tunnel_enabled: true,
+      managed_tunnel_status: "ready",
+    });
+    console.log(`\n  ✓ Managed Tunnel is ready`);
+    console.log(`  Managed Endpoint: ${managedEndpoint}`);
+    await maybeOpenSetupBrowser(`${managedEndpoint}/app/sessions`);
+  } else {
+    writeConfig({
+      managed_tunnel_enabled: true,
+      managed_tunnel_status: "pending",
+    });
+    const connectorFailure =
+      await readManagedConnectorFailure(directHostUrl);
+    printManagedTunnelPending({
+      error:
+        `${routeHealth.error}.` +
+        (connectorFailure
+          ? ` Connector reason: ${connectorFailure}.`
+          : "") +
+        " The Connector will continue retrying while " +
+        "the Host service is running.",
+      directHostUrl,
+    });
+    await maybeOpenSetupBrowser(`${directHostUrl}/app/sessions`);
+  }
+  return { serviceResult, routeHealth };
+}
+
+async function configureCloudMode(
+  opts,
+  config,
+  backendUrl,
+  backendStage,
+  providerState
+) {
+  const { detectedCommands, configUpdates: providerCommandUpdates } =
+    providerState;
   const directSetupDefaults = getDirectSetupDefaults();
   const defaultConfig = getDefaultConfig();
-  if (config.device_id && config.connection_mode === "cloud" && !opts.reset) {
-    console.log(`\n  Already registered as device: ${config.device_id}`);
-    console.log(`  Backend: ${backendUrl}`);
-    if (config.onboarding_url) {
-      console.log(`  Onboarding URL: ${config.onboarding_url}`);
-      if (opts.showQr) {
-        printOnboardingQr(config.onboarding_url, config.device_id);
-      } else {
-        console.log("\n  Use --show-qr to display the QR code again.");
-      }
-      console.log("  Use --reset to re-register.\n");
-    }
-    return;
+
+  if (isInteractiveSetup()) {
+    console.log("\n  Oysterun Host runs on this Mac or Linux computer.");
+    console.log(
+      "  Oysterun Managed Tunnel connects your browser and iPhone without public IP or Port setup."
+    );
   }
+  printSetupStep(1, "Host name");
   const displayNameDefault = config.display_name || directSetupDefaults.display_name;
   const displayName = (
     opts.displayName !== undefined
       ? opts.displayName
       : opts.nonInteractive
         ? displayNameDefault
-        : await promptWithDefault("Farm display name", displayNameDefault)
+        : await promptWithDefault("Name this Host", displayNameDefault)
   ).trim() || null;
-  const ngrokDomain = opts.ngrokDomain
-    || getConfigValue("ngrok_domain", "OYSTERUN_NGROK_DOMAIN")
-    || (opts.nonInteractive
-      ? ""
-      : await prompt("Ngrok static domain (e.g. 'foo.ngrok-free.dev', or press Enter to skip): "));
-  const portValue = String(
-    parseInt(getConfigValue("port", "OYSTERUN_PORT") || String(defaultConfig.port), 10)
+  const port = await managedSetupPort(opts, config, defaultConfig);
+  printSetupStep(2, "Project folders");
+  const defaultBrowseRoot = await promptDefaultBrowseRootForSetup(opts, config);
+  printSetupStep(3, "Host password");
+  const dashboardPasswordHash = await managedSetupPasswordHash(opts, config);
+  const dashboardUser = config.dashboard_user || "admin";
+  const directHostUrl = managedTunnelDirectFallback(config, port);
+
+  printSetupStep(4, "Managed connectivity");
+  const managedIdentity = managedIdentitySource(config);
+  requireCoherentManagedIdentity(managedIdentity);
+  let data = reusableRegistration(managedIdentity);
+  if (data) {
+    console.log(`  Reusing existing Host identity: ${data.device_id}`);
+  } else {
+    console.log(`  Registering with backend at ${backendUrl}...`);
+    const registrationRequest = ensureCloudRegistrationRequest();
+    const registrationOutcome = await fetchSetupCloud(
+      buildCloudApiUrl(backendUrl, "/api/device/register", backendStage),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_type: "macmini",
+          display_name: displayName,
+          app_version: "0.1.0",
+          local_service_port: port,
+          connection_mode: "cloud",
+          ...taskEnvironmentRegistrationBinding(),
+          ...registrationRequest,
+        }),
+      },
+      "Cloud registration"
+    );
+    const response = registrationOutcome.response;
+    if (!response || !response.ok) {
+      const registrationError = response
+        ? `Cloud registration failed (${response.status}): ${await response.text()}`
+        : registrationOutcome.error;
+      const registrationDenied = isManagedRegistrationDenied(response);
+      if (registrationDenied) {
+        writeCloudIdentity({ cloud_registration_state: "denied" });
+      }
+      const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config);
+      writeConfig(
+        withOptionalDefaultBrowseRoot(
+          {
+            connection_mode: "direct",
+            tunnel_provider: "none",
+            managed_tunnel_enabled: false,
+            managed_tunnel_status: registrationDenied ? "denied" : "pending",
+            managed_endpoint: null,
+            port,
+            display_name: displayName,
+            public_base_url: directHostUrl,
+            direct_host_url: directHostUrl,
+            dashboard_user: dashboardUser,
+            dashboard_password_hash: dashboardPasswordHash,
+            ...providerCommandUpdates,
+            ...telemetryUpdates,
+          },
+          defaultBrowseRoot
+        )
+      );
+      printManagedTunnelPending({
+        error: registrationError,
+        directHostUrl,
+      });
+      await maybeInstallOrStartReleaseService(opts, {
+        hostUrl: directHostUrl,
+      });
+      return;
+    }
+    data = await response.json();
+    if (!data.device_id || !data.device_token) {
+      throw new Error(
+        "Cloud registration response missing device_id/device_token"
+      );
+    }
+  }
+
+  const existingManagedEndpoint = normalizePublicBaseUrlInput(
+    config.managed_endpoint
   );
-  const portInput = opts.port !== undefined
-    ? String(opts.port)
-    : await promptWithDefault("Host port", portValue);
-  const port = parseInt(portInput, 10);
-  if (!Number.isInteger(port) || port <= 0) {
-    throw new Error(`Invalid port: ${portInput}`);
+  let allocation;
+  if (
+    existingManagedEndpoint &&
+    existingManagedEndpoint.startsWith("https://")
+  ) {
+    allocation = {
+      route: { managed_endpoint: existingManagedEndpoint },
+      error: null,
+    };
+  } else {
+    console.log("  Allocating Oysterun Managed Endpoint...");
+    allocation = await allocateManagedEndpoint({
+      backendUrl,
+      backendStage,
+      deviceToken: data.device_token,
+    });
   }
-  const defaultBrowseRoot = opts.nonInteractive
-    ? undefined
-    : await promptDefaultBrowseRootForSetup(opts, config);
-  const telemetryUpdates = opts.nonInteractive
-    ? {}
-    : await promptDailyTelemetryConsentForSetup(config);
-
-  console.log(`\n  Registering with backend at ${backendUrl}...`);
-
-  const resp = await fetch(buildCloudApiUrl(backendUrl, "/api/device/register", backendStage), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      device_type: "macmini",
-      display_name: displayName,
-      app_version: "0.1.0",
-      local_service_port: port,
-    }),
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    console.error(`  Registration failed (${resp.status}): ${text}`);
-    process.exit(1);
-  }
-
-  const data = await resp.json();
-
-  // Pull tunnel credentials provisioned during register so server.mjs has
-  // everything it needs to spawn FrpAgent on first boot. Without these, the
-  // host service would log "skipping tunnel start" and the tunnel never
-  // comes up unless the user manually fills the frp_* env vars.
-  console.log(`  Fetching tunnel credentials...`);
-  const credResp = await fetch(buildCloudApiUrl(backendUrl, "/api/device/me/tunnel-credentials", backendStage), {
-    headers: { Authorization: `Bearer ${data.device_token}` },
-  });
-  if (!credResp.ok) {
-    const text = await credResp.text();
-    console.error(`  Tunnel credentials fetch failed (${credResp.status}): ${text}`);
-    process.exit(1);
-  }
-  const creds = await credResp.json();
+  const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config);
+  const managedTunnelAllocated = Boolean(allocation.route);
 
   writeConfig(
     withOptionalDefaultBrowseRoot(
@@ -1252,20 +1803,30 @@ async function configureCloudMode(opts, config, backendUrl, backendStage, detect
         device_signing_public_key: data.device_signing_public_key,
         device_signing_kid: data.device_signing_kid,
         cloud_public_key: data.device_signing_public_key,
+        cloud_registration_state: "registered",
+        registration_request_id: null,
+        registration_request_credential: null,
         device_token: data.device_token,
         backend_url: backendUrl,
-        tunnel_provider: creds.tunnel_provider,
-        frp_server_addr: creds.frp_server_addr,
-        frp_server_port: creds.frp_server_port,
-        frp_token: creds.frp_token,
-        frp_subdomain: creds.frp_subdomain,
-        frp_subdomain_host: creds.frp_subdomain_host,
-        ngrok_domain: ngrokDomain || creds.ngrok_domain || null,
+        tunnel_provider: managedTunnelAllocated ? "frp" : "none",
+        managed_tunnel_enabled: managedTunnelAllocated,
+        managed_tunnel_status: "pending",
+        managed_endpoint:
+          allocation.route?.managed_endpoint || null,
+        frp_server_addr: null,
+        frp_server_port: null,
+        frp_token: null,
+        frp_subdomain: null,
+        frp_subdomain_host: null,
+        ngrok_domain: null,
         port,
         display_name: displayName,
+        public_base_url: directHostUrl,
+        direct_host_url: directHostUrl,
+        dashboard_user: dashboardUser,
+        dashboard_password_hash: dashboardPasswordHash,
         registered_at: new Date().toISOString(),
-        claude_command: detectedCommands.claude_command,
-        codex_command: detectedCommands.codex_command,
+        ...providerCommandUpdates,
         ...telemetryUpdates,
       },
       defaultBrowseRoot
@@ -1276,46 +1837,59 @@ async function configureCloudMode(opts, config, backendUrl, backendStage, detect
   console.log(`  Device ID: ${data.device_id}`);
   console.log(`  Cloud stage: ${backendStage}`);
   console.log(`  Default Browse Root: ${defaultBrowseRoot || config.default_browse_path || resolveDefaultBrowsePath()}`);
-  console.log(`  Tunnel hostname: ${creds.tunnel_hostname}  (${creds.tunnel_provider})`);
-  console.log(`  Onboarding URL: ${data.onboarding_url}`);
-  printDetectedProviderStatus(detectedCommands);
-
-  if (!opts.nonInteractive) {
-    await maybeShowPhoneAppDownloadStep();
+  console.log(
+    `  Oysterun Managed Endpoint: ${
+      allocation.route?.managed_endpoint || "(pending)"
+    }`
+  );
+  if (data.onboarding_url) {
+    console.log(`  Onboarding URL: ${data.onboarding_url}`);
   }
-  printSetupStep(7, "Login QR");
-  printOnboardingQr(data.onboarding_url, data.device_id);
+  console.log(`  Local Host URL: ${directHostUrl}`);
+  console.log(`  Local login user: ${dashboardUser}`);
+  printDetectedProviderStatus(detectedCommands);
 
   console.log(`\n  Config saved to ${getConfigPath()}`);
   console.log(`  Cloud identity saved to ${getCloudIdentityPath()}`);
-  console.log(`\n  Next steps:`);
-  console.log(`    1. Scan the QR code above with the Oysterun app`);
-  console.log(`    2. Run: oysterun`);
-  console.log(`       (${creds.tunnel_provider} tunnel will auto-start at ${creds.tunnel_hostname})`);
-  console.log();
-}
+  if (!allocation.route) {
+    printManagedTunnelPending({
+      error: allocation.error,
+      directHostUrl,
+    });
+    await maybeInstallOrStartReleaseService(opts, {
+      hostUrl: directHostUrl,
+    });
+    return;
+  }
 
-function printOnboardingQr(onboardingUrl, deviceId) {
-  console.log("\n  Scan this QR code with the Oysterun app to claim your farm:\n");
-  qrcode.generate(onboardingUrl, { small: true });
-  console.log(`\n  URL: ${onboardingUrl}`);
-  console.log(`  Device ID: ${deviceId}\n`);
+  await maybeShowPhoneAppDownloadStep();
+  const activation = await startAndVerifyManagedHost({
+    opts,
+    backendUrl,
+    backendStage,
+    deviceToken: data.device_token,
+    directHostUrl,
+    managedEndpoint: allocation.route.managed_endpoint,
+  });
+  if (!activation.routeHealth.healthy) return;
+
+  printManagedHostLoginQr({
+    hostId: data.device_id,
+    managedEndpoint: allocation.route.managed_endpoint,
+  });
+  console.log("  Scan the JSON login QR above with the Oysterun app.");
+  console.log("  Browser and iPhone use the same Managed Endpoint.");
+  console.log("  Use --reset only when you intend to replace this Host identity.\n");
 }
 
 // ── Main ─────────────────────────────────────────────────────
 
 async function main() {
   const opts = parseArgs();
-  const defaultConfig = getDefaultConfig();
-
-  const backendUrl = opts.backendUrl
-    || resolveCloudBackendUrl(defaultConfig);
-  const backendStage = resolveCloudBackendStage(defaultConfig);
-
-  const config = readConfig();
 
   // ── --show-qr: Re-display existing QR ──────────────────
   if (opts.showQr && !opts.enableCloud) {
+    const config = readConfig();
     if (config.connection_mode === "direct" && config.host_id && config.direct_host_url) {
       printDirectHostLoginQr({
         hostId: config.host_id,
@@ -1324,41 +1898,80 @@ async function main() {
       console.log();
       return;
     }
-    if (config.connection_mode !== "cloud" || !config.onboarding_url) {
+    if (
+      config.connection_mode !== "cloud" ||
+      !config.device_id ||
+      !config.managed_endpoint
+    ) {
       console.error("No Host QR found. Run setup with --enable-cloud-direct or --enable-cloud first.");
       process.exit(1);
     }
-    printOnboardingQr(config.onboarding_url, config.device_id);
+    printManagedHostLoginQr({
+      hostId: config.device_id,
+      managedEndpoint: config.managed_endpoint,
+    });
     return;
   }
 
-  // ── --reset: Clear config and re-register ──────────────
+  // ── Identity reset/forget is explicit and Cloud-terminal only ──
+  let config = null;
   if (opts.reset) {
-    const confirm = await prompt("This will reset your Cloud registration and return this Host to direct mode. Continue? (y/N) ");
-    if (confirm.toLowerCase() !== "y") {
-      console.log("Aborted.");
-      process.exit(0);
-    }
-    writeConfig(clearCloudRegistration());
-    console.log("Cloud registration cleared. This Host is now back in direct mode.\n");
+    throw new Error(
+      "--reset cannot replace a Cloud identity. Deprovision it first, then use --forget-deprovisioned-identity."
+    );
+  }
+  if (opts.forgetDeprovisionedIdentity) {
+    config = readConfig();
+    requireForgettableTerminalIdentity(managedIdentitySource(config));
+    clearCloudIdentity();
+    writeConfig({
+      connection_mode: "direct",
+      tunnel_provider: "none",
+      managed_tunnel_enabled: false,
+      managed_tunnel_status: "disabled",
+      managed_endpoint: null,
+    });
+    console.log("Terminal Cloud identity forgotten locally; Direct mode preserved.\n");
+    return;
   }
 
-  const detectedCommands = detectProviderCommands();
+  const preconfirmationConfig = readRawConfigSource();
+  const providerState = resolveSetupProviderState(preconfirmationConfig);
+  const { detectedCommands } = providerState;
   if (!(await confirmProviderPreflight(detectedCommands))) {
     return;
   }
 
+  const defaultConfig = getDefaultConfig();
+  const backendUrl = opts.backendUrl
+    || resolveCloudBackendUrl(defaultConfig);
+  const backendStage = resolveCloudBackendStage(defaultConfig);
+  config = config || readConfig();
+  const confirmedProviderState = resolveSetupProviderState(config);
+
   if (opts.enableCloudDirect) {
-    await configureCloudDirectMode(opts, readConfig(), backendUrl, backendStage, detectedCommands);
+    await configureCloudDirectMode(
+      opts,
+      config,
+      backendUrl,
+      backendStage,
+      confirmedProviderState
+    );
     return;
   }
 
   if (opts.enableCloud) {
-    await configureCloudMode(opts, readConfig(), backendUrl, backendStage, detectedCommands);
+    await configureCloudMode(
+      opts,
+      config,
+      backendUrl,
+      backendStage,
+      confirmedProviderState
+    );
     return;
   }
 
-  await configureDirectMode(opts, readConfig(), detectedCommands);
+  await configureDirectMode(opts, config, confirmedProviderState);
 }
 
 main().catch((err) => {

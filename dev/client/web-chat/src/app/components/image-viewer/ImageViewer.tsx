@@ -20,6 +20,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
 
     const handleDownload = async () => {
+      if (src.startsWith('blob:')) {
+        FileSaver.saveAs(src, alt);
+        return;
+      }
       const fileContent = await downloadMedia(src);
       FileSaver.saveAs(fileContent, alt);
     };
@@ -93,5 +97,5 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         </Box>
       </Box>
     );
-  }
+  },
 );

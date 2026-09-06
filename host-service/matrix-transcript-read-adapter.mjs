@@ -3,6 +3,7 @@ import { getRouteCMatrixActorByUserId } from "./matrix-room-binding.mjs";
 import {
   readRouteCMatrixRoomLatestPreviewCheckpoint,
   readRouteCMatrixRoomLatestPreviewRows,
+  readRouteCMatrixRoomContext,
   readRouteCMatrixRoomMessages,
 } from "./routec-matrix-storage-adapter.mjs";
 import { OYSTERUN_SEMANTIC_NAMESPACE } from "./matrix-event-writer.mjs";
@@ -11,6 +12,7 @@ const DEFAULT_MATRIX_TRANSCRIPT_LIMIT = 20;
 const MAX_MATRIX_TRANSCRIPT_LIMIT = 100;
 const LAST_MESSAGE_PREVIEW_MAX_LENGTH = 80;
 const LAST_MESSAGE_PREVIEW_MATRIX_PAGE_LIMIT = 20;
+const MAX_MATRIX_TRANSCRIPT_CONTEXT_SIDE = 25;
 const LAST_MESSAGE_PREVIEW_SKIPPED_MESSAGE_TYPES = new Set([
   "control_status",
   "runtime_error",
@@ -32,6 +34,63 @@ function normalizeLimit(limit) {
   if (!Number.isInteger(numeric) || numeric < 1)
     return DEFAULT_MATRIX_TRANSCRIPT_LIMIT;
   return Math.min(numeric, MAX_MATRIX_TRANSCRIPT_LIMIT);
+}
+
+function normalizeContextSideLimit(value, label) {
+  const numeric = Number(value);
+  if (
+    !Number.isSafeInteger(numeric) ||
+    numeric < 0 ||
+    numeric > MAX_MATRIX_TRANSCRIPT_CONTEXT_SIDE
+  ) {
+    throw new Error(
+      `${label} must be an integer from 0 to ${MAX_MATRIX_TRANSCRIPT_CONTEXT_SIDE}`
+    );
+  }
+  return numeric;
+}
+
+function matrixContextProjectionError(message) {
+  return Object.assign(new Error(message), {
+    code: "MATRIX_CONTEXT_PROJECTION_INVALID",
+  });
+}
+
+function assertExactContextProjection({
+  context,
+  eventId,
+  beforeLimit,
+  afterLimit,
+}) {
+  if (
+    !isObject(context) ||
+    !isObject(context.event) ||
+    context.event.event_id !== eventId ||
+    !Array.isArray(context.events_before) ||
+    !Array.isArray(context.events_after)
+  ) {
+    throw matrixContextProjectionError(
+      "Matrix exact context response does not preserve the requested target identity"
+    );
+  }
+  if (
+    context.events_before.length > beforeLimit ||
+    context.events_after.length > afterLimit
+  ) {
+    throw matrixContextProjectionError(
+      "Matrix exact context response exceeds the requested bounded window"
+    );
+  }
+  const allEventIds = [
+    ...context.events_before.map((event) => event?.event_id),
+    context.event.event_id,
+    ...context.events_after.map((event) => event?.event_id),
+  ];
+  if (allEventIds.filter((candidate) => candidate === eventId).length !== 1) {
+    throw matrixContextProjectionError(
+      "Matrix exact context response must contain the target exactly once"
+    );
+  }
 }
 
 function eventStreamSeq(event, fallbackSeq) {
@@ -229,6 +288,9 @@ function matrixEventToTranscriptMessage({ binding, event, index }) {
     provider:
       semanticString(semantic.provider) || semanticString(semantic.provider_id),
     provider_turn_id: semanticString(semantic.provider_turn_id),
+    terminal_exec_id:
+      semanticString(semantic.terminal_exec_id) ||
+      semanticString(semantic.exec_id),
     provider_turn_id_kind: semanticString(semantic.provider_turn_id_kind),
     provider_runtime_event_index: semanticNumber(
       semantic.provider_runtime_event_index
@@ -265,8 +327,12 @@ function transcriptProof(readResult) {
     host_owned_matrix_read_authority: true,
     host_owned_matrix_json_timeline_read: true,
     preview_read_only: true,
-    routec_messages_checkpoint_proof:
-      readResult.routec_messages_checkpoint_proof || null,
+    ...(readResult.routec_messages_checkpoint_proof
+      ? {
+          routec_messages_checkpoint_proof:
+            readResult.routec_messages_checkpoint_proof,
+        }
+      : {}),
   };
 }
 
@@ -337,20 +403,6 @@ export function readMatrixTranscriptLatestPreview({
   };
 }
 
-function latestSeq(readResult) {
-  const proofLatestSeq = Number(
-    readResult?.routec_messages_checkpoint_proof?.latest_bound_room_stream_seq
-  );
-  if (Number.isSafeInteger(proofLatestSeq) && proofLatestSeq >= 0) {
-    return proofLatestSeq;
-  }
-  const chunk = Array.isArray(readResult.chunk) ? readResult.chunk : [];
-  return chunk.reduce(
-    (max, event, index) => Math.max(max, eventStreamSeq(event, index + 1)),
-    0
-  );
-}
-
 export function readMatrixTranscriptMessagesAfter({
   binding,
   afterSeq = 0,
@@ -372,7 +424,9 @@ export function readMatrixTranscriptMessagesAfter({
       matrixEventToTranscriptMessage({ binding, event, index })
     )
     .filter((message) => message.content || message.message_type !== "message");
-  const currentLatestSeq = latestSeq(readResult);
+  const currentLatestSeq = readRouteCMatrixRoomLatestPreviewCheckpoint({
+    binding,
+  }).latest_committed_seq;
   return {
     messages,
     sync: {
@@ -383,9 +437,121 @@ export function readMatrixTranscriptMessagesAfter({
           : normalizedAfterSeq,
       latest_seq: currentLatestSeq,
       returned: messages.length,
-      has_more:
-        messages.length > 0 &&
-        messages[messages.length - 1].seq < currentLatestSeq,
+      has_more: readResult.has_more === true,
+    },
+    matrix_transcript_read: transcriptProof(readResult),
+  };
+}
+
+export function readMatrixTranscriptContext({
+  binding,
+  eventId,
+  before = 5,
+  after = 5,
+  readContext = readRouteCMatrixRoomContext,
+}) {
+  const beforeLimit = normalizeContextSideLimit(before, "before");
+  const afterLimit = normalizeContextSideLimit(after, "after");
+  const context = readContext({
+    binding,
+    eventId,
+    beforeLimit,
+    afterLimit,
+  });
+  if (!context) return null;
+  assertExactContextProjection({
+    context,
+    eventId,
+    beforeLimit,
+    afterLimit,
+  });
+  const messagesBefore = context.events_before
+    .slice()
+    .reverse()
+    .map((event, index) =>
+      matrixEventToTranscriptMessage({ binding, event, index })
+    );
+  const targetMessage = matrixEventToTranscriptMessage({
+    binding,
+    event: context.event,
+    index: messagesBefore.length,
+  });
+  const messagesAfter = context.events_after.map((event, index) =>
+    matrixEventToTranscriptMessage({
+      binding,
+      event,
+      index: messagesBefore.length + 1 + index,
+    })
+  );
+  return {
+    target_message: targetMessage,
+    messages_before: messagesBefore,
+    messages_after: messagesAfter,
+    messages: [...messagesBefore, targetMessage, ...messagesAfter],
+    context: {
+      start: context.start,
+      end: context.end,
+      requested_before: beforeLimit,
+      requested_after: afterLimit,
+      returned_before: messagesBefore.length,
+      returned_after: messagesAfter.length,
+      window_complete_before: messagesBefore.length === beforeLimit,
+      window_complete_after: messagesAfter.length === afterLimit,
+      target_included_exactly_once: true,
+      chronological: true,
+      bounded_event_count: messagesBefore.length + 1 + messagesAfter.length,
+      maximum_event_count: beforeLimit + 1 + afterLimit,
+      host_owned_matrix_context: true,
+      direct_event_lookup: true,
+      sequential_page_scan_used: false,
+      ...(context.routec_context_focus_proof
+        ? { routec_context_focus_proof: context.routec_context_focus_proof }
+        : {}),
+    },
+  };
+}
+
+export function readMatrixTranscriptRecentTail({
+  binding,
+  limit = DEFAULT_MATRIX_TRANSCRIPT_LIMIT,
+}) {
+  const normalizedLimit = normalizeLimit(limit);
+  const readResult = readRouteCMatrixRoomMessages({
+    binding,
+    limit: normalizedLimit,
+    direction: "b",
+    fromSeq: null,
+    requestedFromToken: null,
+    toSeq: null,
+    requestedToToken: null,
+  });
+  const tailEvents = Array.isArray(readResult.chunk) ? readResult.chunk : [];
+  const latestCommittedSeq =
+    tailEvents.length > 0
+      ? Math.max(
+          ...tailEvents.map((event, index) => eventStreamSeq(event, index + 1))
+        )
+      : 0;
+  const newestFirst = tailEvents
+    .map((event, index) =>
+      matrixEventToTranscriptMessage({ binding, event, index })
+    )
+    .filter((message) => message.content || message.message_type !== "message");
+  const messages = newestFirst.reverse();
+  const returnedSeqs = messages.map((message) => message.seq);
+  return {
+    messages,
+    recent: {
+      limit: normalizedLimit,
+      returned: messages.length,
+      oldest_returned_seq:
+        returnedSeqs.length > 0 ? Math.min(...returnedSeqs) : null,
+      newest_returned_seq:
+        returnedSeqs.length > 0 ? Math.max(...returnedSeqs) : null,
+      latest_committed_seq: latestCommittedSeq,
+      older_rows_exist: readResult.has_more === true,
+      chronological: true,
+      one_bounded_matrix_tail_read: true,
     },
     matrix_transcript_read: transcriptProof(readResult),
   };
@@ -423,14 +589,7 @@ export function readMatrixTranscriptPage({
     oldestSeq === null
       ? null
       : messages.find((message) => message.seq === oldestSeq) || null;
-  const proof = readResult.routec_messages_checkpoint_proof || {};
-  const earliestBoundRoomStreamSeq = Number(
-    proof.earliest_bound_room_stream_seq
-  );
-  const hasMore =
-    oldestSeq !== null &&
-    Number.isSafeInteger(earliestBoundRoomStreamSeq) &&
-    oldestSeq > earliestBoundRoomStreamSeq;
+  const hasMore = readResult.has_more === true;
   return {
     messages,
     page: {
@@ -450,17 +609,17 @@ export function readMatrixTranscriptPage({
 }
 
 export function readMatrixTranscriptLatestCommittedSeq({ binding }) {
-  const readResult = readRouteCMatrixRoomMessages({
-    binding,
-    limit: 1,
-    direction: "b",
-    fromSeq: null,
-    requestedFromToken: null,
-    toSeq: null,
-    requestedToToken: null,
-  });
+  const checkpoint = readRouteCMatrixRoomLatestPreviewCheckpoint({ binding });
   return {
-    latest_committed_seq: latestSeq(readResult),
-    matrix_transcript_read: transcriptProof(readResult),
+    latest_committed_seq: checkpoint.latest_committed_seq,
+    matrix_transcript_read: {
+      committed_transcript_truth: "matrix_room_timeline",
+      host_db_transcript_product_truth: false,
+      product_local_transcript_replay_shortcut_used: false,
+      host_owned_matrix_read_authority: true,
+      host_owned_matrix_json_timeline_read: true,
+      preview_read_only: true,
+      dedicated_preview_query: true,
+    },
   };
 }

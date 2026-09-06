@@ -1,5 +1,10 @@
 import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
+import { style } from '@vanilla-extract/css';
 import { DefaultReset, config } from 'folds';
+
+export const TimelineScrollBoundary = style({
+  overscrollBehaviorY: 'contain',
+});
 
 export const TimelineFloat = recipe({
   base: [

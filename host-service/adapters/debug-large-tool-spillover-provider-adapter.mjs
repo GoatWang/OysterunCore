@@ -1,4 +1,10 @@
 import { EventEmitter } from "events";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  assertHostSessionFixtureStart,
+  buildFixtureProviderTurnId,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 
 const PROVIDER_ID = "debug-large-tool-spillover";
 const MAX_TOOL_EVENT_COUNT = 10_000;
@@ -97,7 +103,7 @@ export class DebugLargeToolSpilloverProviderAdapter {
   getCapabilities() {
     return {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       permissionResponses: false,
       historyImport: false,
       interrupt: true,
@@ -109,12 +115,32 @@ export class DebugLargeToolSpilloverProviderAdapter {
     return null;
   }
 
-  startSession({ sessionId, cwd, agentId, model }) {
+  getResumeIdentityKind() {
+    return HOST_SESSION_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return normalizeResumeIdentity(record?.session_id);
+  }
+
+  startSession({
+    sessionId,
+    cwd,
+    agentId,
+    model,
+    resumeSessionId,
+    fixtureResumeGeneration,
+  }) {
     return new DebugLargeToolSpilloverProviderSession({
       id: sessionId,
       cwd,
       agentId,
       model,
+      fixtureResumeGeneration: assertHostSessionFixtureStart({
+        sessionId,
+        resumeSessionId,
+        fixtureResumeGeneration,
+      }),
     });
   }
 
@@ -143,7 +169,7 @@ export class DebugLargeToolSpilloverProviderAdapter {
   }
 
   supportsResume() {
-    return false;
+    return true;
   }
 
   supportsPermissionResponses() {
@@ -162,6 +188,7 @@ export class DebugLargeToolSpilloverProviderSession extends EventEmitter {
     this.model = options.model || "spillover-fake";
     this.providerResumeId = null;
     this.providerThreadId = null;
+    this.fixtureResumeGeneration = options.fixtureResumeGeneration;
     this.alive = true;
     this._ready = false;
     this._turnSequence = 0;
@@ -218,7 +245,11 @@ export class DebugLargeToolSpilloverProviderSession extends EventEmitter {
       throw new Error(`Spillover Fake session ${this.id} is already running`);
     }
     const count = parseToolEventCount(payload);
-    const turnId = `debug-large-tool-spillover-turn-${++this._turnSequence}`;
+    const turnId = buildFixtureProviderTurnId(
+      PROVIDER_ID,
+      this.fixtureResumeGeneration,
+      ++this._turnSequence
+    );
     this._pendingTurnId = turnId;
     this.queueTimer(() => {
       if (!this.alive || this._pendingTurnId !== turnId) return;

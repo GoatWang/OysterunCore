@@ -5,7 +5,6 @@ import { basename, dirname, isAbsolute, join } from "path";
 import { fileURLToPath } from "url";
 import { resolveDefaultBrowsePathAsync, resolveDirectoryPathAsync } from "./config.mjs";
 import { completeSchedulerSessionSetupPayloadForRuntime } from "./scheduler-setup-snapshot-contract.mjs";
-import { deriveBrowserRootProjectId } from "./browser-root-project-index.mjs";
 import {
   normalizePortableSchedulerDefinitionsToHostTimezone,
   normalizePortableSetupSnapshot,
@@ -113,7 +112,6 @@ async function normalizeCopiedDemoAgentSchedulers(copiedPath) {
   }
   const timestamp = nowIso();
   const hostTimezone = getHostSystemTimezone();
-  const projectId = deriveBrowserRootProjectId(basename(copiedPath));
   const normalizedSchedulers = payload.schedulers.map((entry) => {
     const schedule = JSON.parse(JSON.stringify(entry));
     if (!isObjectRecord(schedule) || !isObjectRecord(schedule.setup_snapshot)) {
@@ -125,7 +123,10 @@ async function normalizeCopiedDemoAgentSchedulers(copiedPath) {
     }
     const id = randomUUID();
     schedule.id = id;
-    schedule.agent_id = projectId;
+    delete schedule.agent_id;
+    delete schedule.project_id;
+    delete schedule.agent_folder;
+    delete schedule.cwd;
     schedule.created_by = "oysterun-demo-agent-copy";
     schedule.enabled = true;
     schedule.status = "active";
@@ -156,12 +157,10 @@ async function normalizeCopiedDemoAgentSchedulers(copiedPath) {
       label: `demo agent scheduler ${id}`,
       requireExplicitRuntimeProof: true,
     }).sessionPayload;
-    if (isObjectRecord(schedule.metadata?.target_binding)) {
-      schedule.metadata.target_binding.kind = "setup_snapshot";
-      schedule.metadata.target_binding.agent_id = projectId;
-      schedule.metadata.target_binding.setup_snapshot = {
-        ...portableSetupSnapshot,
-      };
+    if (isObjectRecord(schedule.metadata)) {
+      delete schedule.metadata.target_binding;
+      delete schedule.metadata.portable_agent_folder;
+      delete schedule.metadata.portable_schedulers_json_path;
     }
     return schedule;
   });

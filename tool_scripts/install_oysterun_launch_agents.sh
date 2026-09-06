@@ -7,6 +7,16 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oysterun_service_common.sh
 TARGET_STACKS=(production staging)
 NO_START=0
 
+xml_escape() {
+  local value="$1"
+  value="${value//&/&amp;}"
+  value="${value//</&lt;}"
+  value="${value//>/&gt;}"
+  value="${value//\"/&quot;}"
+  value="${value//\'/&apos;}"
+  printf '%s' "${value}"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stack|-stack|-s)
@@ -53,10 +63,23 @@ fi
 INSTALL_HOST_PORT_OVERRIDE="${HOST_PORT_OVERRIDE}"
 
 NODE_BIN="$(require_node_runtime "LaunchAgent install")"
-NODE_BIN_DIR="$(dirname "${NODE_BIN}")"
-LAUNCH_AGENT_PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 ensure_dashboard_static_app "${NODE_BIN}"
+
+running_host_pid_for_install_stack() {
+  local pid=""
+  if is_macos; then
+    pid="$(launchctl_pid_for_label "${HOST_LABEL}" || true)"
+    if pid_is_running "${pid}"; then
+      printf '%s\n' "${pid}"
+      return 0
+    fi
+  fi
+  pid="$(pid_from_file "${HOST_PID_FILE}" || true)"
+  if pid_is_running "${pid}"; then
+    printf '%s\n' "${pid}"
+  fi
+}
 
 install_stack_agent() {
   local stack="$1"
@@ -66,8 +89,20 @@ install_stack_agent() {
   configure_stack_runtime
   require_host_port_configured
   ensure_runtime_dirs
+  local running_host_pid=""
+  running_host_pid="$(running_host_pid_for_install_stack)"
+  if [[ -n "${running_host_pid}" ]]; then
+    echo "[oysterun-service] Verifying active Host identity before service install migration for stack ${STACK_NAME}..."
+    preflight_host_restart_readiness "${running_host_pid}" ""
+  fi
   append_service_control_audit "service_install" "attempt" "script=tool_scripts/install_oysterun_launch_agents.sh;no_start=${NO_START}"
   sync_host_stack_port_config
+  local npm_cli=""
+  npm_cli="$(resolve_host_node_npm_runtime_identity write "${NODE_BIN}")"
+  local node_npm_identity_path=""
+  node_npm_identity_path="$(node_npm_runtime_identity_path)"
+  local launch_agent_path=""
+  launch_agent_path="$(build_launch_path "${NODE_BIN}" "${CONFIG_PATH}")"
 
   if ! is_macos; then
     echo "[oysterun-service] Linux service mode uses the pid-file Host supervisor; no launchd LaunchAgent will be installed."
@@ -91,8 +126,30 @@ install_stack_agent() {
   fi
 
   local plist_path=""
+  local custom_port_program_arguments_xml=""
+  local stacks_dir_plist_xml=""
+  local update_registry_plist_xml=""
+  local update_registry_state_plist_xml=""
   plist_path="$(launch_agent_plist_path_for_label "${HOST_LABEL}")"
   mkdir -p "$(dirname "${plist_path}")"
+
+  if [[ "${STACK_KIND}" == "custom" ]]; then
+    custom_port_program_arguments_xml="    <string>--port</string>
+    <string>${HOST_PORT}</string>"
+  fi
+  if [[ "${STACK_NAME}" != "production" ]]; then
+    stacks_dir_plist_xml="    <key>OYSTERUN_STACKS_DIR</key>
+    <string>$(xml_escape "${STACKS_DIR}")</string>"
+  fi
+
+  if [[ -n "${OYSTERUN_UPDATE_REGISTRY_URL:-}" ]]; then
+    update_registry_plist_xml="    <key>OYSTERUN_UPDATE_REGISTRY_URL</key>
+    <string>$(xml_escape "${OYSTERUN_UPDATE_REGISTRY_URL}")</string>"
+  fi
+  if [[ -n "${OYSTERUN_UPDATE_REGISTRY_STATE_PATH:-}" ]]; then
+    update_registry_state_plist_xml="    <key>OYSTERUN_UPDATE_REGISTRY_STATE_PATH</key>
+    <string>$(xml_escape "${OYSTERUN_UPDATE_REGISTRY_STATE_PATH}")</string>"
+  fi
 
   cat > "${plist_path}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -106,6 +163,7 @@ install_stack_agent() {
     <string>${ROOT_DIR}/tool_scripts/run_oysterun_host.sh</string>
     <string>--stack</string>
     <string>${STACK_NAME}</string>
+${custom_port_program_arguments_xml}
   </array>
   <key>WorkingDirectory</key>
   <string>${ROOT_DIR}</string>
@@ -113,8 +171,15 @@ install_stack_agent() {
   <dict>
     <key>OYSTERUN_NODE_BIN</key>
     <string>${NODE_BIN}</string>
+    <key>OYSTERUN_NPM_CLI</key>
+    <string>${npm_cli}</string>
+    <key>OYSTERUN_NODE_NPM_IDENTITY_PATH</key>
+    <string>${node_npm_identity_path}</string>
+${stacks_dir_plist_xml}
+${update_registry_plist_xml}
+${update_registry_state_plist_xml}
     <key>PATH</key>
-    <string>${LAUNCH_AGENT_PATH}</string>
+    <string>${launch_agent_path}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

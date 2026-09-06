@@ -1,5 +1,9 @@
 import { spawn } from "child_process";
 import { EventEmitter } from "events";
+import {
+  PROVIDER_METADATA_RESUME_IDENTITY_KIND,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 import { toProviderNativeReasoningEffort } from "../config.mjs";
 import {
   assertWorkspacePolicyCompatibility,
@@ -38,6 +42,22 @@ function isPlainObject(value) {
 
 const CODEX_CONTROL_ACK_TIMEOUT_MS = 30000;
 const CODEX_CONTROL_FOLLOWTHROUGH_TIMEOUT_MS = 120000;
+const CODEX_CHILD_THREAD_LEDGER_LIMIT = 64;
+const CODEX_CHILD_TURN_LEDGER_LIMIT = 16;
+const CODEX_COMPLETED_ROOT_TURN_LEDGER_LIMIT = 16;
+const CODEX_INTERRUPT_TIMEOUT_MS = 10000;
+
+function normalizeCodexProtocolId(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function redactCodexProviderScopeIds(params) {
+  if (!isPlainObject(params)) return params;
+  const sanitized = { ...params };
+  delete sanitized.threadId;
+  delete sanitized.turnId;
+  return sanitized;
+}
 
 function codexControlRequiresProviderResolution(kind) {
   return kind === "command" || kind === "patch";
@@ -121,6 +141,7 @@ function codexToolResultIndicatesProviderFailure(event) {
 
 function codexAcceptedControlMatchesTurnForFailure(pending, turn) {
   if (!codexControlRequiresProviderResolution(pending?.kind)) return false;
+  if (pending?.providerThreadScope === "child") return false;
   const turnId =
     typeof turn?.id === "string" && turn.id.trim() ? turn.id.trim() : null;
   if (!turnId || !pending?.activeTurnId) return true;
@@ -540,6 +561,17 @@ export class CodexAppServerAdapter {
     return typeof value === "string" && value.trim() ? value.trim() : null;
   }
 
+  getResumeIdentityKind() {
+    return PROVIDER_METADATA_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return (
+      normalizeResumeIdentity(record?.provider_thread_id) ||
+      normalizeResumeIdentity(record?.provider_resume_id)
+    );
+  }
+
   resolveCommand() {
     return this.getConfiguredCommand() || this.command;
   }
@@ -666,6 +698,9 @@ export class CodexAppServerSession extends EventEmitter {
     this.threadId = null;
     this.providerResumeId = null;
     this.activeTurnId = null;
+    this._activeChildTurns = new Map();
+    this._completedRootTurnIds = new Set();
+    this._announcedRootTurnIds = new Set();
     this.alive = true;
     this._ready = false;
     this._stdoutBuffer = "";
@@ -689,6 +724,8 @@ export class CodexAppServerSession extends EventEmitter {
     this._steerWaitTurnId = null;
     this._awaitingTurnStart = false;
     this._terminatingIntentionally = false;
+    this._interruptPromise = null;
+    this._interruptRpcPending = false;
 
     proc.stdout.on("data", (chunk) => this.consumeStdout(chunk.toString()));
     proc.stderr.on("data", (chunk) => {
@@ -879,25 +916,191 @@ export class CodexAppServerSession extends EventEmitter {
   }
 
   captureThread(thread) {
-    const nextThreadId = thread?.id || null;
-    if (typeof nextThreadId === "string" && nextThreadId) {
-      this.threadId = nextThreadId;
-      this.providerResumeId = nextThreadId;
+    const nextThreadId = normalizeCodexProtocolId(thread?.id);
+    if (!nextThreadId) {
+      throw new Error("Codex root-thread response is missing a valid thread id");
     }
+    if (this.threadId && this.threadId !== nextThreadId) {
+      throw new Error("Codex root-thread identity changed inside one live adapter");
+    }
+    this.threadId = nextThreadId;
+    this.providerResumeId = nextThreadId;
+  }
+
+  providerThreadScope(params) {
+    const providerThreadId = normalizeCodexProtocolId(params?.threadId);
+    if (!providerThreadId || !this.threadId) return "unknown";
+    return providerThreadId === this.threadId ? "root" : "child";
+  }
+
+  emitOwnershipProtocolError(method, reason) {
+    this.emit("event", {
+      type: "runtime.error",
+      provider: this.provider,
+      subtype: "codex_thread_ownership_protocol_error",
+      error: `Codex ${method} was ignored because ${reason}`,
+      context: {
+        phase: "codex_thread_ownership",
+        notification_method: method,
+        reason,
+        root_state_unchanged: true,
+      },
+    });
+  }
+
+  ensureActiveChildTurns() {
+    if (!(this._activeChildTurns instanceof Map)) {
+      this._activeChildTurns = new Map();
+    }
+    return this._activeChildTurns;
+  }
+
+  activeChildTurnCount() {
+    let count = 0;
+    for (const turns of CodexAppServerSession.prototype.ensureActiveChildTurns.call(this).values()) {
+      count += turns instanceof Set ? turns.size : 0;
+    }
+    return count;
+  }
+
+  rememberChildTurn(threadId, turnId) {
+    const children = CodexAppServerSession.prototype.ensureActiveChildTurns.call(this);
+    let turns = children.get(threadId);
+    if (!(turns instanceof Set)) {
+      if (children.size >= CODEX_CHILD_THREAD_LEDGER_LIMIT) {
+        const oldestThreadId = children.keys().next().value;
+        children.delete(oldestThreadId);
+      }
+      turns = new Set();
+      children.set(threadId, turns);
+    } else {
+      children.delete(threadId);
+      children.set(threadId, turns);
+    }
+    if (turns.size >= CODEX_CHILD_TURN_LEDGER_LIMIT && !turns.has(turnId)) {
+      turns.delete(turns.values().next().value);
+    }
+    turns.add(turnId);
+  }
+
+  forgetChildTurn(threadId, turnId) {
+    const children = CodexAppServerSession.prototype.ensureActiveChildTurns.call(this);
+    const turns = children.get(threadId);
+    if (!(turns instanceof Set)) return false;
+    const removed = turns.delete(turnId);
+    if (turns.size === 0) children.delete(threadId);
+    return removed;
+  }
+
+  rememberCompletedRootTurn(turnId) {
+    if (!(this._completedRootTurnIds instanceof Set)) {
+      this._completedRootTurnIds = new Set();
+    }
+    if (
+      this._completedRootTurnIds.size >= CODEX_COMPLETED_ROOT_TURN_LEDGER_LIMIT &&
+      !this._completedRootTurnIds.has(turnId)
+    ) {
+      this._completedRootTurnIds.delete(this._completedRootTurnIds.values().next().value);
+    }
+    this._completedRootTurnIds.add(turnId);
+  }
+
+  emitChildTurnNotice(subtype) {
+    this.emit("event", {
+      type: "session.notice",
+      provider: this.provider,
+      subtype,
+      provider_thread_scope: "child",
+      payload: {
+        active_child_count:
+          CodexAppServerSession.prototype.activeChildTurnCount.call(this),
+        identifiers_redacted: true,
+      },
+    });
+  }
+
+  emitRootTurnStarted(turnId, { conflict = false, source = "notification" } = {}) {
+    if (!(this._announcedRootTurnIds instanceof Set)) {
+      this._announcedRootTurnIds = new Set();
+    }
+    if (!conflict && this._announcedRootTurnIds.has(turnId)) {
+      this.emit("event", {
+        type: "session.notice",
+        provider: this.provider,
+        subtype: "turn.started_duplicate",
+        provider_thread_scope: "root",
+        payload: {
+          root_state_unchanged: true,
+          identifiers_redacted: true,
+        },
+      });
+      return;
+    }
+    if (!conflict) {
+      if (this._announcedRootTurnIds.size >= CODEX_COMPLETED_ROOT_TURN_LEDGER_LIMIT) {
+        this._announcedRootTurnIds.delete(this._announcedRootTurnIds.values().next().value);
+      }
+      this._announcedRootTurnIds.add(turnId);
+    }
+    this.emit("event", {
+      type: "session.notice",
+      provider: this.provider,
+      subtype: "turn.started",
+      payload: {
+        turn: { id: turnId },
+        source,
+      },
+      provider_thread_scope: "root",
+      root_turn_identity_conflict: conflict,
+    });
   }
 
   emitReady() {
+    this.providerAppliedConfig = this.buildProviderAppliedConfig();
     this.emit("event", {
       type: "session.ready",
       provider: this.provider,
       session_id: this.id,
       thread_id: this.threadId,
       model: this.model,
+      reasoning_effort: this.reasoningEffort,
       approval_policy: this.approvalPolicy,
       sandbox_mode: this.sandboxMode,
       provider_resume_id: this.providerResumeId,
       transport: this.transport,
+      provider_applied_config: this.providerAppliedConfig,
     });
+  }
+
+  buildProviderAppliedConfig() {
+    const acknowledged = Boolean(this.threadId);
+    const applicationKind = acknowledged
+      ? this.resumeSessionId
+        ? "codex_thread_resume_config"
+        : "codex_thread_start_config"
+      : "codex_thread_config_pending";
+    return {
+      model: {
+        requested_model: this.model || null,
+        applied_value: this.model || null,
+        application_kind: applicationKind,
+        applied: acknowledged,
+        acknowledged,
+      },
+      reasoning_effort: {
+        requested_effort: this.reasoningEffort || null,
+        applied_effort: this.reasoningEffort || null,
+        applied_value:
+          toProviderNativeReasoningEffort(
+            "codex",
+            this.reasoningEffort,
+            this.model
+          ) || null,
+        application_kind: applicationKind,
+        applied: acknowledged,
+        acknowledged,
+      },
+    };
   }
 
   consumeStdout(text) {
@@ -1046,6 +1249,7 @@ export class CodexAppServerSession extends EventEmitter {
       );
     fallbacks.set(requestId, {
       kind: pending.kind,
+      providerThreadScope: pending.providerThreadScope || "unknown",
       params: pending.params || {},
       itemId: pending.itemId || extractCodexControlItemId(pending.params),
       commandText: extractCodexApprovalCommandText(pending),
@@ -1092,6 +1296,8 @@ export class CodexAppServerSession extends EventEmitter {
     candidates.set(requestId, {
       ...existing,
       kind: pending.kind,
+      providerThreadScope:
+        pending.providerThreadScope || existing.providerThreadScope || "unknown",
       params: pending.params || existing.params || {},
       itemId:
         pending.itemId ||
@@ -1160,6 +1366,8 @@ export class CodexAppServerSession extends EventEmitter {
     ledger.set(requestId, {
       ...existing,
       kind: pending.kind,
+      providerThreadScope:
+        pending.providerThreadScope || existing.providerThreadScope || "unknown",
       params: pending.params || existing.params || {},
       itemId:
         pending.itemId ||
@@ -1230,6 +1438,8 @@ export class CodexAppServerSession extends EventEmitter {
     const outcome = {
       ...existing,
       kind: pending.kind,
+      providerThreadScope:
+        pending.providerThreadScope || existing.providerThreadScope || "unknown",
       params: pending.params || existing.params || {},
       itemId:
         pending.itemId ||
@@ -1304,6 +1514,8 @@ export class CodexAppServerSession extends EventEmitter {
     const fallback = {
       ...existing,
       kind: pending.kind,
+      providerThreadScope:
+        pending.providerThreadScope || existing.providerThreadScope || "unknown",
       params: pending.params || existing.params || {},
       itemId:
         pending.itemId ||
@@ -1450,6 +1662,8 @@ export class CodexAppServerSession extends EventEmitter {
     const tracker = {
       ...existing,
       kind: pending.kind,
+      providerThreadScope:
+        pending.providerThreadScope || existing.providerThreadScope || "unknown",
       params: pending.params || existing.params || {},
       itemId:
         pending.itemId ||
@@ -1818,6 +2032,7 @@ export class CodexAppServerSession extends EventEmitter {
     );
     const tracker = {
       kind: pending.kind,
+      providerThreadScope: pending.providerThreadScope || "unknown",
       params: pending.params || {},
       itemId: pending.itemId || extractCodexControlItemId(pending.params),
       commandText:
@@ -2912,6 +3127,9 @@ export class CodexAppServerSession extends EventEmitter {
   handleServerRequest(msg) {
     const requestId = String(msg.id);
     const params = msg.params || {};
+    const providerThreadScope =
+      CodexAppServerSession.prototype.providerThreadScope.call(this, params);
+    const providerTurnId = normalizeCodexProtocolId(params.turnId);
 
     if (msg.method === "item/commandExecution/requestApproval") {
       const itemId = extractCodexControlItemId(params);
@@ -2929,6 +3147,8 @@ export class CodexAppServerSession extends EventEmitter {
         params,
         providerRequestId: msg.id,
         itemId,
+        providerThreadScope,
+        activeTurnId: providerTurnId,
         commandText:
           extractCodexCommandTextFromParams(params) ||
           extractCodexCommandTextFromItem(remembered) ||
@@ -2939,7 +3159,8 @@ export class CodexAppServerSession extends EventEmitter {
         provider: this.provider,
         request_id: requestId,
         subtype: "command",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -2950,13 +3171,16 @@ export class CodexAppServerSession extends EventEmitter {
         params,
         providerRequestId: msg.id,
         itemId: extractCodexControlItemId(params),
+        providerThreadScope,
+        activeTurnId: providerTurnId,
       });
       this.emit("event", {
         type: "control.request",
         provider: this.provider,
         request_id: requestId,
         subtype: "patch",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -2966,13 +3190,16 @@ export class CodexAppServerSession extends EventEmitter {
         kind: "permissions",
         params,
         providerRequestId: msg.id,
+        providerThreadScope,
+        activeTurnId: providerTurnId,
       });
       this.emit("event", {
         type: "control.request",
         provider: this.provider,
         request_id: requestId,
         subtype: "permissions",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -2982,13 +3209,16 @@ export class CodexAppServerSession extends EventEmitter {
         kind: "user_input",
         params,
         providerRequestId: msg.id,
+        providerThreadScope,
+        activeTurnId: providerTurnId,
       });
       this.emit("event", {
         type: "control.request",
         provider: this.provider,
         request_id: requestId,
         subtype: "user_input",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -2998,13 +3228,16 @@ export class CodexAppServerSession extends EventEmitter {
         kind: "mcp_elicitation",
         params,
         providerRequestId: msg.id,
+        providerThreadScope,
+        activeTurnId: providerTurnId,
       });
       this.emit("event", {
         type: "control.request",
         provider: this.provider,
         request_id: requestId,
         subtype: "mcp_elicitation",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -3026,10 +3259,35 @@ export class CodexAppServerSession extends EventEmitter {
 
   handleNotification(method, params) {
     if (method === "thread/started") {
-      this.captureThread(params.thread || null);
-      if (this._ready) {
-        this.emitReady();
+      const notificationThreadId = normalizeCodexProtocolId(params?.thread?.id);
+      if (!notificationThreadId) {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          "thread_id_missing",
+        );
+        return;
       }
+      const scope = !this.threadId
+        ? "unknown"
+        : notificationThreadId === this.threadId
+          ? "root"
+          : "child";
+      this.emit("event", {
+        type: "session.notice",
+        provider: this.provider,
+        subtype:
+          scope === "root"
+            ? "thread.started_duplicate"
+            : scope === "child"
+              ? "child_thread.started"
+              : "thread.started_unowned",
+        provider_thread_scope: scope,
+        payload: {
+          root_state_unchanged: true,
+          identifiers_redacted: true,
+        },
+      });
       return;
     }
 
@@ -3038,32 +3296,116 @@ export class CodexAppServerSession extends EventEmitter {
         type: "session.notice",
         provider: this.provider,
         subtype: "thread.status_changed",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
 
     if (method === "turn/started") {
-      const turnId = params?.turn?.id || null;
-      if (typeof turnId === "string" && turnId) {
-        this.activeTurnId = turnId;
-        this._steerWaitTurnId = null;
+      const threadId = normalizeCodexProtocolId(params?.threadId);
+      const turnId = normalizeCodexProtocolId(params?.turn?.id);
+      if (!threadId || !turnId) {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          !threadId ? "thread_id_missing" : "turn_id_missing",
+        );
+        return;
       }
+      const scope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
+      if (scope === "child") {
+        CodexAppServerSession.prototype.rememberChildTurn.call(
+          this,
+          threadId,
+          turnId,
+        );
+        CodexAppServerSession.prototype.emitChildTurnNotice.call(
+          this,
+          "child_turn.started",
+        );
+        return;
+      }
+      if (scope !== "root") {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          "root_thread_not_established",
+        );
+        return;
+      }
+      const conflictingRootTurn =
+        Boolean(this.activeTurnId) && this.activeTurnId !== turnId;
+      if (!this.activeTurnId) this.activeTurnId = turnId;
+      if (!conflictingRootTurn) this._steerWaitTurnId = null;
       this._awaitingTurnStart = false;
-      this.emit("event", {
-        type: "session.notice",
-        provider: this.provider,
-        subtype: "turn.started",
-        payload: params,
+      CodexAppServerSession.prototype.emitRootTurnStarted.call(this, turnId, {
+        conflict: conflictingRootTurn,
+        source: "notification",
       });
       return;
     }
 
     if (method === "turn/completed") {
       const turn = params?.turn || {};
-      if (turn.id && turn.id === this.activeTurnId) {
-        this.activeTurnId = null;
+      const threadId = normalizeCodexProtocolId(params?.threadId);
+      const turnId = normalizeCodexProtocolId(turn.id);
+      if (!threadId || !turnId) {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          !threadId ? "thread_id_missing" : "turn_id_missing",
+        );
+        return;
       }
+      const scope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
+      if (scope === "child") {
+        CodexAppServerSession.prototype.forgetChildTurn.call(
+          this,
+          threadId,
+          turnId,
+        );
+        CodexAppServerSession.prototype.emitChildTurnNotice.call(
+          this,
+          "child_turn.completed",
+        );
+        return;
+      }
+      if (scope !== "root") {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          "root_thread_not_established",
+        );
+        return;
+      }
+      if (!this.activeTurnId) {
+        this.emit("event", {
+          type: "session.notice",
+          provider: this.provider,
+          subtype: this._completedRootTurnIds?.has(turnId)
+            ? "turn.completed_duplicate"
+            : "turn.completed_stale",
+          provider_thread_scope: "root",
+          payload: {
+            root_state_unchanged: true,
+            identifiers_redacted: true,
+          },
+        });
+        return;
+      }
+      if (turnId !== this.activeTurnId) {
+        CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+          this,
+          method,
+          "active_root_turn_mismatch",
+        );
+        return;
+      }
+      this.activeTurnId = null;
       this._awaitingTurnStart = false;
       this._steerWaitTurnId = null;
       const failedAcceptedControl =
@@ -3098,6 +3440,9 @@ export class CodexAppServerSession extends EventEmitter {
         type: "turn.completed",
         provider: this.provider,
         thread_id: this.threadId,
+        provider_turn_id: turnId,
+        provider_turn_id_kind: "provider_reported_turn_id",
+        provider_thread_scope: "root",
         request_id: null,
         usage: turn.usage || null,
         status: turn.status || null,
@@ -3110,22 +3455,41 @@ export class CodexAppServerSession extends EventEmitter {
           error: turn.error.message,
         });
       }
+      CodexAppServerSession.prototype.rememberCompletedRootTurn.call(
+        this,
+        turnId,
+      );
       this.drainPendingMessages();
       return;
     }
 
     if (method === "thread/compacted") {
+      const scope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
+      if (scope !== "root") {
+        if (scope === "unknown") {
+          CodexAppServerSession.prototype.emitOwnershipProtocolError.call(
+            this,
+            method,
+            "thread_id_missing_or_unknown",
+          );
+        }
+        return;
+      }
       this._awaitingTurnStart = false;
       this.emit("event", {
         type: "session.notice",
         provider: this.provider,
         subtype: "compact_boundary",
-        payload: params,
+        payload: redactCodexProviderScopeIds(params),
+        provider_thread_scope: "root",
       });
       return;
     }
 
     if (method === "item/started") {
+      const providerThreadScope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
       CodexAppServerSession.prototype.rememberControlToolItem.call(
         this,
         params.item || null
@@ -3134,18 +3498,22 @@ export class CodexAppServerSession extends EventEmitter {
         this,
         params.item || null
       )) {
+        event.provider_thread_scope = providerThreadScope;
         this.emit("event", event);
       }
       return;
     }
 
     if (method === "item/completed") {
+      const providerThreadScope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
       const item = params.item || null;
       const events = CodexAppServerSession.prototype.normalizeItemCompleted.call(
         this,
         item
       );
       for (const event of events) {
+        event.provider_thread_scope = providerThreadScope;
         this.emit("event", event);
       }
       CodexAppServerSession.prototype.noteControlFollowthroughItemCompleted.call(
@@ -3158,6 +3526,8 @@ export class CodexAppServerSession extends EventEmitter {
     }
 
     if (method === "item/agentMessage/delta") {
+      const providerThreadScope =
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params);
       const itemId = params.itemId || params.item_id || null;
       if (typeof itemId === "string" && itemId) {
         const state = this._agentMessageState.get(itemId) || { sawDelta: false };
@@ -3169,6 +3539,7 @@ export class CodexAppServerSession extends EventEmitter {
         provider: this.provider,
         text: typeof params.delta === "string" ? params.delta : "",
         delta: true,
+        provider_thread_scope: providerThreadScope,
       });
       return;
     }
@@ -3183,6 +3554,8 @@ export class CodexAppServerSession extends EventEmitter {
         stream: null,
         text: typeof params.delta === "string" ? params.delta : "",
         content: typeof params.delta === "string" ? params.delta : "",
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
@@ -3197,6 +3570,8 @@ export class CodexAppServerSession extends EventEmitter {
         stream: null,
         text: typeof params.delta === "string" ? params.delta : "",
         content: typeof params.delta === "string" ? params.delta : "",
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
@@ -3240,7 +3615,10 @@ export class CodexAppServerSession extends EventEmitter {
             provider: this.provider,
             request_id: requestId,
             subtype: "control.response_acknowledged",
-            payload: params,
+            payload: redactCodexProviderScopeIds(params),
+            provider_thread_scope:
+              pending?.providerThreadScope ||
+              CodexAppServerSession.prototype.providerThreadScope.call(this, params),
           });
           CodexAppServerSession.prototype.armPendingControlFollowthrough.call(
             this,
@@ -3282,6 +3660,8 @@ export class CodexAppServerSession extends EventEmitter {
         text,
         delta: true,
         redacted: false,
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
@@ -3305,6 +3685,8 @@ export class CodexAppServerSession extends EventEmitter {
         delta: true,
         summary: true,
         redacted: false,
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
@@ -3330,6 +3712,8 @@ export class CodexAppServerSession extends EventEmitter {
         delta: false,
         summary: true,
         redacted: false,
+        provider_thread_scope:
+          CodexAppServerSession.prototype.providerThreadScope.call(this, params),
       });
       return;
     }
@@ -3338,7 +3722,9 @@ export class CodexAppServerSession extends EventEmitter {
       type: "session.notice",
       provider: this.provider,
       subtype: method.replace(/\//g, "."),
-      payload: params,
+      payload: redactCodexProviderScopeIds(params),
+      provider_thread_scope:
+        CodexAppServerSession.prototype.providerThreadScope.call(this, params),
     });
   }
 
@@ -3508,9 +3894,27 @@ export class CodexAppServerSession extends EventEmitter {
           });
         } else {
           const result = await this.request("turn/start", this.buildTurnStartParams(nextMessage?.text || ""));
-          this.activeTurnId = result?.turn?.id || result?.turnId || this.activeTurnId;
+          const responseTurnId = normalizeCodexProtocolId(
+            result?.turn?.id || result?.turnId,
+          );
+          if (
+            responseTurnId &&
+            this.activeTurnId &&
+            this.activeTurnId !== responseTurnId
+          ) {
+            throw new Error(
+              "Codex turn/start response conflicts with the active root turn",
+            );
+          }
+          this.activeTurnId = responseTurnId || this.activeTurnId;
           if (!this.activeTurnId) {
             this._awaitingTurnStart = true;
+          } else if (responseTurnId) {
+            CodexAppServerSession.prototype.emitRootTurnStarted.call(
+              this,
+              responseTurnId,
+              { source: "turn_start_response" },
+            );
           }
         }
         this._pendingMessages.shift();
@@ -3639,7 +4043,8 @@ export class CodexAppServerSession extends EventEmitter {
         provider: this.provider,
         request_id: requestId,
         subtype: codexPendingControlKindToSubtype(pending.kind),
-        payload: pending.params,
+        payload: redactCodexProviderScopeIds(pending.params),
+        provider_thread_scope: pending.providerThreadScope || "unknown",
       }));
   }
 
@@ -3676,7 +4081,7 @@ export class CodexAppServerSession extends EventEmitter {
     }, 5000);
   }
 
-  interrupt() {
+  async interrupt() {
     if (!this.alive) throw new Error(`Session ${this.id} is not alive`);
     if (!this.threadId || !this.activeTurnId) {
       return {
@@ -3692,21 +4097,100 @@ export class CodexAppServerSession extends EventEmitter {
         raw_provider_response_exposed: false,
       };
     }
-    this.request("turn/interrupt", {
-      threadId: this.threadId,
-      turnId: this.activeTurnId,
-    }).catch((err) => this.emit("error", err));
-    return {
-      status: "accepted",
-      accepted: true,
-      idempotent: false,
-      provider: "codex",
-      provider_interrupt_attempted: true,
-      provider_interrupt_method: "turn/interrupt",
-      provider_thread_id_present: true,
-      provider_turn_id_present: true,
-      raw_provider_response_exposed: false,
-    };
+    if (this._interruptPromise) return this._interruptPromise;
+    if (this._interruptRpcPending) {
+      return {
+        status: "interrupt_pending",
+        accepted: false,
+        idempotent: true,
+        provider: "codex",
+        provider_interrupt_attempted: false,
+        provider_interrupt_method: "turn/interrupt",
+        provider_thread_id_present: true,
+        provider_turn_id_present: true,
+        reason: "provider_interrupt_still_pending",
+        raw_provider_response_exposed: false,
+      };
+    }
+
+    const targetThreadId = this.threadId;
+    const targetTurnId = this.activeTurnId;
+    this._interruptRpcPending = true;
+    const providerRequest = this.request("turn/interrupt", {
+      threadId: targetThreadId,
+      turnId: targetTurnId,
+    });
+    providerRequest.finally(() => {
+      this._interruptRpcPending = false;
+    }).catch(() => {});
+
+    let timeout;
+    const timeoutPromise = new Promise((resolve) => {
+      timeout = setTimeout(() => {
+        resolve({
+          status: "timeout",
+          accepted: false,
+          idempotent: false,
+          provider: "codex",
+          provider_interrupt_attempted: true,
+          provider_interrupt_method: "turn/interrupt",
+          provider_thread_id_present: true,
+          provider_turn_id_present: true,
+          reason: "provider_interrupt_timeout",
+          raw_provider_response_exposed: false,
+        });
+      }, CODEX_INTERRUPT_TIMEOUT_MS);
+      timeout.unref?.();
+    });
+    const outcomePromise = Promise.race([
+      providerRequest.then(
+        () => ({
+          status: "accepted",
+          accepted: true,
+          idempotent: false,
+          provider: "codex",
+          provider_interrupt_attempted: true,
+          provider_interrupt_method: "turn/interrupt",
+          provider_thread_id_present: true,
+          provider_turn_id_present: true,
+          raw_provider_response_exposed: false,
+        }),
+        (err) => {
+          const message = String(err?.message || err || "").toLowerCase();
+          const noActiveTurn = message.includes("no active turn");
+          const tooLate =
+            message.includes("already completed") ||
+            message.includes("already complete") ||
+            message.includes("not found");
+          return {
+            status: noActiveTurn
+              ? "no_active_turn"
+              : tooLate
+                ? "too_late_to_cancel"
+                : "failed",
+            accepted: false,
+            idempotent: noActiveTurn || tooLate,
+            provider: "codex",
+            provider_interrupt_attempted: true,
+            provider_interrupt_method: "turn/interrupt",
+            provider_thread_id_present: true,
+            provider_turn_id_present: true,
+            reason: noActiveTurn
+              ? "provider_root_turn_missing"
+              : tooLate
+                ? "provider_root_turn_already_terminal"
+                : "provider_interrupt_rejected",
+            raw_provider_response_exposed: false,
+          };
+        },
+      ),
+      timeoutPromise,
+    ]).finally(() => {
+      clearTimeout(timeout);
+      this._interruptPromise = null;
+    });
+    this._interruptPromise = outcomePromise;
+    return outcomePromise;
   }
 
   request(method, params) {

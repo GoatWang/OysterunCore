@@ -39,12 +39,10 @@ const DANGEROUS_OPERATIONS = new Set([
 ]);
 const CHAT_SEARCH_DEFAULT_LIMIT = 20;
 const CHAT_SEARCH_MAX_LIMIT = 100;
-const CHAT_SEARCH_PAGE_LIMIT = 100;
-const CHAT_SEARCH_MAX_PAGES = 50;
+const CHAT_RECENT_DEFAULT_LIMIT = 10;
+const CHAT_RECENT_MAX_LIMIT = 100;
 const CHAT_MESSAGES_AROUND_DEFAULT_RADIUS = 5;
 const CHAT_MESSAGES_AROUND_MAX_RADIUS = 25;
-const CHAT_MESSAGES_AROUND_PAGE_LIMIT = 100;
-const CHAT_MESSAGES_AROUND_MAX_PAGES = 50;
 
 function normalizeString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : "";
@@ -93,6 +91,18 @@ function positiveIntegerOption(options, fallback, max, label, ...keys) {
   return Math.min(parsed, max);
 }
 
+function boundedPositiveIntegerOption(options, fallback, max, label, ...keys) {
+  const raw = optionValue(options, ...keys);
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const normalized = String(raw).trim();
+  if (!/^\d+$/.test(normalized)) fail(`${label} must be a positive integer`);
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
+    fail(`${label} must be between 1 and ${max}`);
+  }
+  return parsed;
+}
+
 function nonNegativeIntegerOption(options, fallback, max, label, ...keys) {
   const raw = optionValue(options, ...keys);
   if (raw === undefined || raw === null || raw === "") return fallback;
@@ -102,7 +112,8 @@ function nonNegativeIntegerOption(options, fallback, max, label, ...keys) {
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     fail(`${label} must be a non-negative integer`);
   }
-  return Math.min(parsed, max);
+  if (parsed > max) fail(`${label} must be between 0 and ${max}`);
+  return parsed;
 }
 
 function parseBooleanOption(options, key, fallback = null) {
@@ -396,6 +407,7 @@ export async function apiRequest({
       `${method} ${path} failed (${response.status}): ${formatApiError(data)}`
     );
     error.exitCode = response.status >= 500 ? 1 : 2;
+    error.statusCode = response.status;
     error.response = data;
     throw error;
   }
@@ -425,6 +437,19 @@ function writeOutput({ stdout, options, command, result }) {
       const value = safe[key] ?? safe.result?.[key];
       if (value !== undefined && value !== null && value !== "") {
         stdout.write(`${key}: ${value}\n`);
+      }
+    }
+    if (safe.status === "chat_search_results" && Array.isArray(safe.results)) {
+      for (const searchResult of safe.results) {
+        stdout.write(
+          `${searchResult.event_id || "event"}: ${searchResult.preview || ""}\n`
+        );
+        if (searchResult.open_url) {
+          stdout.write(`open_url: ${searchResult.open_url}\n`);
+        }
+      }
+      if (safe.next_batch) {
+        stdout.write(`next_batch: ${safe.next_batch}\n`);
       }
     }
   }
@@ -477,20 +502,6 @@ function query(params) {
   return value ? `?${value}` : "";
 }
 
-function chatSearchTextFields(message) {
-  const fields = [];
-  for (const value of [message?.content, message?.text, message?.tool_summary]) {
-    if (typeof value === "string" && value.trim()) fields.push(value);
-  }
-  return [...new Set(fields)];
-}
-
-function messageMatchesChatSearch(message, queryLower) {
-  return chatSearchTextFields(message).some((value) =>
-    value.toLowerCase().includes(queryLower)
-  );
-}
-
 async function searchCurrentSessionChatMessages({ options, env, fetchFn }) {
   const targetContext = await resolveSessionMessagesTarget({
     options,
@@ -499,132 +510,46 @@ async function searchCurrentSessionChatMessages({ options, env, fetchFn }) {
   });
   const { sessionTarget, agentId } = targetContext;
   const searchQuery = requireOption(options, "query", "query", "q");
-  const queryLower = searchQuery.toLowerCase();
   const resultLimit = positiveIntegerOption(
     options,
     CHAT_SEARCH_DEFAULT_LIMIT,
     CHAT_SEARCH_MAX_LIMIT,
     "limit",
-    "limit"
+    "limit",
+    "topN"
   );
-  const matches = [];
-  let resolvedSessionId = targetContext.sessionId || sessionTarget.session_id || null;
-  let afterSeq = 0;
-  let latestSeq = null;
-  let scannedMessages = 0;
-  let scannedPages = 0;
-  let hostReportedHasMore = true;
-  let resultLimitReached = false;
-
-  while (
-    scannedPages < CHAT_SEARCH_MAX_PAGES &&
-    hostReportedHasMore &&
-    !resultLimitReached
-  ) {
-    const response = await apiRequest({
-      method: "GET",
-      path: `/session/messages${query({
-        ...sessionTarget,
-        agent_id: agentId,
-        limit: CHAT_SEARCH_PAGE_LIMIT,
-        after_seq: afterSeq,
-      })}`,
-      options,
-      env,
-      fetchFn,
-    });
-    scannedPages += 1;
-    const body = response.data;
-    if (!resolvedSessionId && body?.session_id) {
-      resolvedSessionId = body.session_id;
-    }
-    const pageMessages = Array.isArray(body?.messages) ? body.messages : [];
-    for (const message of pageMessages) {
-      scannedMessages += 1;
-      if (!messageMatchesChatSearch(message, queryLower)) continue;
-      matches.push(message);
-      if (matches.length >= resultLimit) {
-        resultLimitReached = true;
-        break;
-      }
-    }
-
-    const sync = body?.sync && typeof body.sync === "object" ? body.sync : {};
-    const nextAfterSeq = Number(sync.next_after_seq);
-    const nextLatestSeq = Number(sync.latest_seq);
-    if (Number.isSafeInteger(nextLatestSeq) && nextLatestSeq >= 0) {
-      latestSeq = nextLatestSeq;
-    }
-    hostReportedHasMore = sync.has_more === true;
-    if (
-      !hostReportedHasMore ||
-      pageMessages.length === 0 ||
-      !Number.isSafeInteger(nextAfterSeq) ||
-      nextAfterSeq <= afterSeq
-    ) {
-      hostReportedHasMore = false;
-      break;
-    }
-    afterSeq = nextAfterSeq;
-  }
-
-  const boundedScanExhausted =
-    hostReportedHasMore &&
-    scannedPages >= CHAT_SEARCH_MAX_PAGES &&
-    !resultLimitReached;
-  const envSessionId = normalizeString(env.OYSTERUN_SESSION_ID);
-  const crossSessionSearch =
-    Boolean(resolvedSessionId && envSessionId && resolvedSessionId !== envSessionId);
-
+  const nextBatch = optionalOption(options, "nextBatch");
+  const sender = optionalOption(options, "sender");
+  const response = await apiRequest({
+    method: "GET",
+    path: `/session/messages/search${query({
+      ...sessionTarget,
+      agent_id: agentId,
+      q: searchQuery,
+      limit: resultLimit,
+      sender: sender || undefined,
+      next_batch: nextBatch || undefined,
+    })}`,
+    options,
+    env,
+    fetchFn,
+  });
+  const body = response.data;
+  const results = (Array.isArray(body?.results) ? body.results : []).map(
+    (result) => ({
+      ...result,
+      open_url: result?.open_path
+        ? new URL(result.open_path, `${response.target.origin}/`).toString()
+        : null,
+    })
+  );
   return {
-    status: "chat_search_results",
-    session_id: resolvedSessionId,
-    session_ref: sessionTarget.session_ref || null,
-    agent_id: agentId,
-    query: searchQuery,
-    limit: resultLimit,
-    count: matches.length,
-    messages: matches,
-    matches,
-    committed_transcript_truth: "matrix_room_timeline",
-    matrix_product_transcript_truth: true,
-    host_db_transcript_product_truth: false,
-    legacy_transcript_search_used: false,
-    legacy_transcript_search_endpoint_used: false,
-    cross_session_search: crossSessionSearch,
-    search_surface: crossSessionSearch
-      ? "session_messages_matrix_target_session"
-      : "session_messages_matrix_current_session",
-    search_scan: {
-      endpoint: "/session/messages",
-      page_limit: CHAT_SEARCH_PAGE_LIMIT,
-      max_pages: CHAT_SEARCH_MAX_PAGES,
-      scanned_pages: scannedPages,
-      scanned_messages: scannedMessages,
-      next_after_seq: afterSeq,
-      latest_seq: latestSeq,
-      result_limit_reached: resultLimitReached,
-      bounded_scan_exhausted: boundedScanExhausted,
-      scan_complete: !hostReportedHasMore && !boundedScanExhausted,
-    },
+    ...body,
+    count: results.length,
+    results,
+    messages: results,
+    matches: results,
   };
-}
-
-function chatMessageIdentityValues(message) {
-  if (!message || typeof message !== "object") return [];
-  return [
-    message.matrix_event_id,
-    message.message_id,
-    message.event_id,
-    message.id,
-    message.matrix_event_id_hash,
-  ]
-    .filter((value) => typeof value === "string" && value.trim())
-    .map((value) => value.trim());
-}
-
-function chatMessageMatchesContextTarget(message, targetId) {
-  return chatMessageIdentityValues(message).includes(targetId);
 }
 
 async function readCurrentSessionMessagesAround({ options, env, fetchFn }) {
@@ -656,135 +581,39 @@ async function readCurrentSessionMessagesAround({ options, env, fetchFn }) {
     "after",
     "after"
   );
-  const messages = [];
-  let resolvedSessionId = targetContext.sessionId || sessionTarget.session_id || null;
-  let afterSeq = 0;
-  let latestSeq = null;
-  let scannedPages = 0;
-  let scannedMessages = 0;
-  let hostReportedHasMore = true;
-  let targetIndex = -1;
-
-  while (
-    scannedPages < CHAT_MESSAGES_AROUND_MAX_PAGES &&
-    hostReportedHasMore
-  ) {
-    const response = await apiRequest({
+  const body = (
+    await apiRequest({
       method: "GET",
-      path: `/session/messages${query({
+      path: `/session/messages-around${query({
         ...sessionTarget,
         agent_id: agentId,
-        limit: CHAT_MESSAGES_AROUND_PAGE_LIMIT,
-        after_seq: afterSeq,
+        event_id: targetId,
+        before: beforeLimit,
+        after: afterLimit,
       })}`,
       options,
       env,
       fetchFn,
-    });
-    scannedPages += 1;
-    const body = response.data;
-    if (!resolvedSessionId && body?.session_id) {
-      resolvedSessionId = body.session_id;
-    }
-    const pageMessages = Array.isArray(body?.messages) ? body.messages : [];
-    for (const message of pageMessages) {
-      messages.push(message);
-      scannedMessages += 1;
-      if (
-        targetIndex < 0 &&
-        chatMessageMatchesContextTarget(message, targetId)
-      ) {
-        targetIndex = messages.length - 1;
-      }
-    }
-
-    const sync = body?.sync && typeof body.sync === "object" ? body.sync : {};
-    const nextAfterSeq = Number(sync.next_after_seq);
-    const nextLatestSeq = Number(sync.latest_seq);
-    if (Number.isSafeInteger(nextLatestSeq) && nextLatestSeq >= 0) {
-      latestSeq = nextLatestSeq;
-    }
-    hostReportedHasMore = sync.has_more === true;
-    const canAdvance =
-      pageMessages.length > 0 &&
-      Number.isSafeInteger(nextAfterSeq) &&
-      nextAfterSeq > afterSeq;
-    if (canAdvance) afterSeq = nextAfterSeq;
-    if (targetIndex >= 0 && messages.length - targetIndex - 1 >= afterLimit) {
-      hostReportedHasMore = false;
-      break;
-    }
-    if (
-      !hostReportedHasMore ||
-      !canAdvance
-    ) {
-      hostReportedHasMore = false;
-      break;
-    }
-  }
-
-  const targetMessage = targetIndex >= 0 ? messages[targetIndex] : null;
-  const beforeStart = targetIndex >= 0 ? Math.max(0, targetIndex - beforeLimit) : 0;
-  const afterEnd =
-    targetIndex >= 0
-      ? Math.min(messages.length, targetIndex + 1 + afterLimit)
-      : 0;
-  const messagesBefore =
-    targetIndex >= 0 ? messages.slice(beforeStart, targetIndex) : [];
-  const messagesAfter =
-    targetIndex >= 0 ? messages.slice(targetIndex + 1, afterEnd) : [];
-  const boundedScanExhausted =
-    targetIndex < 0 &&
-    hostReportedHasMore &&
-    scannedPages >= CHAT_MESSAGES_AROUND_MAX_PAGES;
+    })
+  ).data;
+  const resolvedSessionId =
+    normalizeString(body?.session_id) ||
+    targetContext.sessionId ||
+    sessionTarget.session_id ||
+    null;
   const envSessionId = normalizeString(env.OYSTERUN_SESSION_ID);
   const crossSessionContext =
     Boolean(resolvedSessionId && envSessionId && resolvedSessionId !== envSessionId);
 
   return {
-    status: targetMessage
-      ? "chat_messages_around"
-      : "chat_messages_around_not_found",
+    ...body,
     session_id: resolvedSessionId,
-    session_ref: sessionTarget.session_ref || null,
-    agent_id: agentId,
-    target_event_id: targetId,
-    target_found: Boolean(targetMessage),
-    before: beforeLimit,
-    after: afterLimit,
-    target_message: targetMessage,
-    messages_before: messagesBefore,
-    messages_after: messagesAfter,
-    messages: targetMessage
-      ? [...messagesBefore, targetMessage, ...messagesAfter]
-      : [],
-    committed_transcript_truth: "matrix_room_timeline",
-    matrix_product_transcript_truth: true,
-    host_db_transcript_product_truth: false,
-    legacy_transcript_search_used: false,
-    legacy_transcript_search_endpoint_used: false,
+    session_ref: body?.session_ref || sessionTarget.session_ref || null,
+    agent_id: normalizeString(body?.agent_id) || agentId,
     cross_session_search: crossSessionContext,
     context_surface: crossSessionContext
       ? "session_messages_matrix_target_session"
       : "session_messages_matrix_current_session",
-    context_scan: {
-      endpoint: "/session/messages",
-      page_limit: CHAT_MESSAGES_AROUND_PAGE_LIMIT,
-      max_pages: CHAT_MESSAGES_AROUND_MAX_PAGES,
-      scanned_pages: scannedPages,
-      scanned_messages: scannedMessages,
-      next_after_seq: afterSeq,
-      latest_seq: latestSeq,
-      bounded_scan_exhausted: boundedScanExhausted,
-      target_identity_fields: targetMessage
-        ? chatMessageIdentityValues(targetMessage)
-        : [],
-      returned_before: messagesBefore.length,
-      returned_after: messagesAfter.length,
-      window_complete_before: targetIndex >= 0 && targetIndex - beforeLimit >= 0,
-      window_complete_after:
-        targetIndex >= 0 && messages.length - targetIndex - 1 >= afterLimit,
-    },
   };
 }
 
@@ -941,24 +770,16 @@ function resolveHistorySessionRecord(data, sessionRef) {
 }
 
 async function resolveSessionResumeTarget({ options, env, fetchFn }) {
-  const direct =
+  const requestedSessionId =
     optionalOption(options, "sessionId") ||
     optionalOption(options, "sourceSessionId");
-  if (direct) {
-    return {
-      sessionId: direct,
-      agentId: requireAgentId(options, env),
-    };
-  }
-  const sessionRef =
+  const requestedSessionRef =
     optionalOption(options, "sourceSessionRef") ||
     resolveSessionRef(options);
-  if (!sessionRef) {
-    return {
-      sessionId: requireSessionId(options, env),
-      agentId: requireAgentId(options, env),
-    };
-  }
+  const sessionRef =
+    requestedSessionId ||
+    requestedSessionRef ||
+    requireSessionId(options, env);
   const history = (await apiRequest({
     method: "GET",
     path: "/sessions/history",
@@ -971,7 +792,49 @@ async function resolveSessionResumeTarget({ options, env, fetchFn }) {
   const sessionId = normalizeString(record.session_id);
   if (!sessionId) fail(`history record for ${sessionRef} is missing session_id`);
   const agentId = normalizeString(record.agent_id) || requireAgentId(options, env);
-  return { sessionId, agentId };
+  return { sessionId, agentId, record };
+}
+
+function buildSessionResumePayload({ options, env, resumeTarget }) {
+  const body = sessionStartPayload(
+    {
+      ...options,
+      agentId: resumeTarget.agentId,
+    },
+    env
+  );
+  body.session_id = resumeTarget.sessionId;
+  body.source_session_id =
+    optionalOption(options, "sourceSessionId") || resumeTarget.sessionId;
+
+  const historyFolder = normalizeString(resumeTarget.record?.agent_folder);
+  if (!body.agent_folder && historyFolder) {
+    body.agent_folder = historyFolder;
+  }
+
+  const provider =
+    optionalOption(options, "provider") ||
+    normalizeString(resumeTarget.record?.runtime);
+  const model =
+    optionalOption(options, "model") ||
+    normalizeString(resumeTarget.record?.model);
+  if (!provider) {
+    fail(`history record for ${resumeTarget.sessionId} is missing runtime`);
+  }
+  if (!model) {
+    fail(`history record for ${resumeTarget.sessionId} is missing model`);
+  }
+  body.provider = provider;
+  body.model = model;
+
+  if (provider === "claude" && !body.permission_mode) {
+    body.permission_mode = "bypassPermissions";
+  }
+  if (provider === "codex" && !body.approval_policy) {
+    body.approval_policy = "never";
+  }
+
+  return body;
 }
 
 async function resolveLiveSessionTargetStatus({
@@ -988,6 +851,21 @@ async function resolveLiveSessionTargetStatus({
     env,
     fetchFn,
   })).data;
+}
+
+function resolveSessionUrlIdFromStatus(status, sessionTarget) {
+  const requestedSessionId = normalizeString(sessionTarget?.session_id);
+  const resolvedSessionId =
+    normalizeString(status?.resolved_session_id) ||
+    normalizeString(status?.session_ref_resolution?.resolved_session_id) ||
+    normalizeString(status?.session_id);
+  if (!resolvedSessionId) {
+    fail("session status did not return a session id");
+  }
+  if (requestedSessionId && requestedSessionId !== resolvedSessionId) {
+    fail("resolved session id does not match requested session id");
+  }
+  return resolvedSessionId;
 }
 
 async function resolveSessionMessagesTarget({ options, env, fetchFn }) {
@@ -1142,21 +1020,20 @@ async function runSessions({ action, rest, options, env, fetchFn }) {
   if (action === "url") {
     const target = resolveTarget({ options, env });
     const sessionTarget = requireSessionTarget(options, env);
-    let sessionId = sessionTarget.session_id || "";
-    if (!sessionId) {
-      const status = await resolveLiveSessionTargetStatus({
-        options,
-        env,
-        fetchFn,
-        sessionTarget,
-      });
-      sessionId = normalizeString(status?.session_id);
-    }
-    if (!sessionId) fail("session id is required");
+    const status = await resolveLiveSessionTargetStatus({
+      options,
+      env,
+      fetchFn,
+      sessionTarget,
+    });
+    const sessionId = resolveSessionUrlIdFromStatus(status, sessionTarget);
     return {
       status: "session_url",
       session_id: sessionId,
       session_ref: sessionTarget.session_ref || null,
+      resolved_session_id: sessionId,
+      session_ref_resolution: status?.session_ref_resolution || null,
+      product_path: "/session/status",
       target_url: `${target.origin}/app/sessions/${encodeURIComponent(sessionId)}/chat`,
     };
   }
@@ -1278,24 +1155,11 @@ async function runSessions({ action, rest, options, env, fetchFn }) {
       env,
       fetchFn,
     });
-    const body = {
-      session_id: resumeTarget.sessionId,
-      source_session_id:
-        optionalOption(options, "sourceSessionId") ||
-        optionalOption(options, "sessionId") ||
-        resumeTarget.sessionId,
-      agent_id: resumeTarget.agentId,
-    };
-    const folder = optionalOption(options, "agentFolder", "folder");
-    if (folder) body.agent_folder = folder;
-    const name = optionalOption(options, "sessionName");
-    if (name) body.session_name = name;
-    boolPayload(
+    const body = buildSessionResumePayload({
       options,
-      "confirmBetaProviderPermissionMode",
-      "confirm_beta_provider_permission_mode",
-      body
-    );
+      env,
+      resumeTarget,
+    });
     return (await apiRequest({
       method: "POST",
       path: action === "branch-resume" ? "/sessions/resume" : "/session/resume",
@@ -1379,10 +1243,27 @@ async function runChat({ action, rest, options, env, fetchFn }) {
     })).data;
   }
   if (action === "recent") {
+    const sessionTarget = requireSessionTarget(options, env);
+    const explicitAgentId = resolveAgentId(options, {});
+    const envSessionId = normalizeString(env.OYSTERUN_SESSION_ID);
+    const envAgentId = normalizeString(env.OYSTERUN_AGENT_ID);
+    const agentId =
+      explicitAgentId ||
+      (sessionTarget.session_id === envSessionId ? envAgentId : "");
+    const limit = boundedPositiveIntegerOption(
+      options,
+      CHAT_RECENT_DEFAULT_LIMIT,
+      CHAT_RECENT_MAX_LIMIT,
+      "chat recent --limit",
+      "limit"
+    );
     return (await apiRequest({
       method: "GET",
-      path: `/session/history${query({
-        ...requireSessionTarget(options, env),
+      path: `/session/messages${query({
+        ...sessionTarget,
+        agent_id: agentId || undefined,
+        limit,
+        recent_tail: true,
       })}`,
       options,
       env,
@@ -1766,10 +1647,26 @@ async function runNotifications({ action, options, env, fetchFn }) {
 }
 
 async function runWebsite({ action, rest, options, env, fetchFn }) {
-  if (action === "status" || action === "url") {
+  if (action === "status") {
     return (await apiRequest({
       method: "GET",
-      path: `/website/status${query({ agent_id: requireAgentId(options, env) })}`,
+      path: `/website/status${query({
+        agent_id: requireAgentId(options, env),
+        agent_folder: optionalOption(options, "agentFolder", "folder"),
+      })}`,
+      options,
+      env,
+      fetchFn,
+    })).data;
+  }
+  if (action === "url") {
+    return (await apiRequest({
+      method: "GET",
+      path: `/website/url${query({
+        agent_id: requireAgentId(options, env),
+        agent_folder: optionalOption(options, "agentFolder", "folder"),
+        path: optionalOption(options, "path"),
+      })}`,
       options,
       env,
       fetchFn,

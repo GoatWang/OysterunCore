@@ -68,6 +68,8 @@ type CustomEditorProps = {
   bottom?: ReactNode;
   before?: ReactNode;
   after?: ReactNode;
+  centerOverlay?: ReactNode;
+  editableDisabled?: boolean;
   maxHeight?: string;
   editor: Editor;
   placeholder?: string;
@@ -90,6 +92,8 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       bottom,
       before,
       after,
+      centerOverlay,
+      editableDisabled = false,
       maxHeight = '50vh',
       editor,
       placeholder,
@@ -150,32 +154,40 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
                 {before}
               </Box>
             )}
-            <Scroll
-              className={css.EditorTextareaScroll}
-              variant="SurfaceVariant"
-              style={{ maxHeight }}
-              size="300"
-              visibility="Hover"
-              hideTrack
-            >
-              <Editable
-                data-editable-name={editableName}
-                enterKeyHint={enterKeyHint}
-                className={css.EditorTextarea}
-                placeholder={placeholder}
-                renderPlaceholder={renderPlaceholder}
-                renderElement={renderElement}
-                renderLeaf={renderLeaf}
-                onKeyDown={handleKeydown}
-                onKeyUp={onKeyUp}
-                onCompositionStart={onCompositionStart}
-                onCompositionUpdate={onCompositionUpdate}
-                onCompositionEnd={onCompositionEnd}
-                onDOMBeforeInput={onDOMBeforeInput}
-                onInput={onInput}
-                onPaste={onPaste}
-              />
-            </Scroll>
+            <div className={css.EditorCenter}>
+              <Scroll
+                className={css.EditorTextareaScroll}
+                variant="SurfaceVariant"
+                style={{
+                  maxHeight,
+                  visibility: centerOverlay ? 'hidden' : undefined,
+                  pointerEvents: editableDisabled ? 'none' : undefined,
+                }}
+                size="300"
+                visibility="Hover"
+                hideTrack
+              >
+                <Editable
+                  data-editable-name={editableName}
+                  enterKeyHint={enterKeyHint}
+                  className={css.EditorTextarea}
+                  placeholder={placeholder}
+                  readOnly={editableDisabled}
+                  renderPlaceholder={renderPlaceholder}
+                  renderElement={renderElement}
+                  renderLeaf={renderLeaf}
+                  onKeyDown={handleKeydown}
+                  onKeyUp={onKeyUp}
+                  onCompositionStart={onCompositionStart}
+                  onCompositionUpdate={onCompositionUpdate}
+                  onCompositionEnd={onCompositionEnd}
+                  onDOMBeforeInput={onDOMBeforeInput}
+                  onInput={onInput}
+                  onPaste={onPaste}
+                />
+              </Scroll>
+              {centerOverlay && <div className={css.EditorCenterOverlay}>{centerOverlay}</div>}
+            </div>
             {after && (
               <Box className={css.EditorOptions} alignItems="Center" gap="100" shrink="No">
                 {after}

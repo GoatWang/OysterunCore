@@ -52,6 +52,11 @@ rule fields such as `--frequency daily --time HH:mm`, `--frequency weekly
 <ISO time>`. Do not use `--interval` for Host scheduler rows; use `chat loop
 create --interval ...` for in-session loops.
 
+Use this Scheduler skill only for Host Scheduler intent. When the user asks
+about an unqualified “Loop” in the current chat Session, route to
+`oysterun-session-chat` and report the Session Loop store instead of treating an
+empty Host Scheduler list as absence proof.
+
 ## First Scheduler Initialization
 
 The Host owns first-file initialization. For a valid Browser Root project with

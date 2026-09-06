@@ -26,10 +26,15 @@ import {
   requireProvider,
 } from "./provider-registry.mjs";
 import {
-  deleteSessionRecord,
   saveSessionRecord,
   updateSessionRecord,
 } from "./session-history.mjs";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  getAdapterResumeIdentityKind,
+  normalizeFixtureResumeGeneration,
+  resolveAdapterResumeIdentityFromHistory,
+} from "./provider-resume-contract.mjs";
 import {
   buildSessionNameConflictMessage,
   buildUniqueDefaultSessionName,
@@ -52,6 +57,11 @@ import {
   markRouteCHost2IntakeAgentTurnStarted,
   recordRouteCProviderDeliveryFailure,
 } from "./matrix-event-correlator.mjs";
+import {
+  buildActionableOutboxSnapshot,
+  paginateOutboxDiagnostics,
+  pruneTerminalOutboxHistory,
+} from "./session-lifecycle-snapshot.mjs";
 
 const OYSTERUN_REAL_CODEX_DELIVERY_MARKER =
   "oysterun_real_codex_host_provider_delivery_no_pass";
@@ -838,6 +848,9 @@ export class SessionManager extends EventEmitter {
 
   getEffectiveProviderResumeId(session) {
     if (!session) return null;
+    if (session.resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND) {
+      return null;
+    }
     return session.providerResumeId || session.resumeSessionId || null;
   }
 
@@ -967,6 +980,19 @@ export class SessionManager extends EventEmitter {
       : "idle";
     const providerId =
       delivery?.provider_id || session.provider || session.adapterId || "agent";
+    const activeRootTurnPresent = Boolean(session.activeTurnId);
+    const activeChildCount =
+      typeof session.activeChildTurnCount === "function"
+        ? session.activeChildTurnCount()
+        : 0;
+    const outboxWaitReason =
+      message?.state === "queued" && activeRootTurnPresent
+        ? "active_root_turn"
+        : message?.state === "queued"
+          ? "provider_dispatch_pending"
+          : message?.state === "ambiguous"
+            ? "provider_acceptance_ambiguous"
+            : null;
     const sourceUserEventId =
       delivery?.source_user_event_id || delivery?.target_user_event_id || null;
     return {
@@ -1005,6 +1031,12 @@ export class SessionManager extends EventEmitter {
       source_user_event_id_hash: delivery?.source_user_event_id_hash || null,
       provider_turn_id:
         delivery?.provider_turn_id || message?.providerTurnId || null,
+      root_turn_state: activeRootTurnPresent ? "active" : "idle",
+      active_root_turn_present: activeRootTurnPresent,
+      active_child_count: activeChildCount,
+      outbox_wait_reason: outboxWaitReason,
+      interrupt_state:
+        session._deliveryState === "interrupting" ? "interrupting" : "idle",
       pending_control_request_count: pendingControlRequestCount,
       updated_at:
         message?.completedAt || message?.canceledAt || message?.createdAt || null,
@@ -1347,6 +1379,50 @@ export class SessionManager extends EventEmitter {
     }));
   }
 
+  getActionableOutboxSnapshot(sessionId) {
+    const session = this.requireSession(sessionId);
+    this.enforceExpiredClaimedClaudeNoOutput(session);
+    pruneTerminalOutboxHistory(session._outbox);
+    return buildActionableOutboxSnapshot(session._outbox, {
+      canonicalDeliveryState: (state) =>
+        this.canonicalDeliveryStateForMessageState(state),
+      canRetry: (state) => this.isRetryableOutboxState(state),
+      canSkip: (state) => this.isSkippableOutboxState(state),
+    });
+  }
+
+  getOutboxDiagnostics(
+    sessionId,
+    { limit = 20, before = null, messageId = null } = {}
+  ) {
+    const session = this.requireSession(sessionId);
+    this.enforceExpiredClaimedClaudeNoOutput(session);
+    pruneTerminalOutboxHistory(session._outbox);
+    return paginateOutboxDiagnostics(session._outbox, {
+      limit,
+      before,
+      messageId,
+      serialize: (message) => ({
+        id: message.id,
+        message_id: message.id,
+        sequence: message.sequence,
+        user_id: message.userId,
+        nickname: message.nickname,
+        text: message.rawText,
+        state: message.state,
+        delivery_state: this.canonicalDeliveryStateForMessageState(
+          message.state
+        ),
+        created_at: message.createdAt,
+        completed_at: message.completedAt || null,
+        canceled_at: message.canceledAt || null,
+        ambiguity_reason: message.ambiguityReason || null,
+        error: message.error || null,
+        routec_matrix_delivery: message.routeCMatrixDelivery || null,
+      }),
+    });
+  }
+
   emitOutboxMessageEvent(session, message) {
     this.emit(
       "runtimeEvent",
@@ -1375,6 +1451,7 @@ export class SessionManager extends EventEmitter {
         routec_matrix_delivery: message.routeCMatrixDelivery || null,
       })
     );
+    pruneTerminalOutboxHistory(session._outbox);
   }
 
   emitDeliveryStateNotice(session) {
@@ -3104,6 +3181,7 @@ export class SessionManager extends EventEmitter {
   }
 
   noteOutboxProgress(session, event) {
+    if (event?.provider_thread_scope === "child") return;
     const activeMessage = this.getActiveOutboxMessage(session);
     const claimedClaudeMessage = this.findClaimedClaudeOutboxMessageForEvent(
       session,
@@ -3172,23 +3250,84 @@ export class SessionManager extends EventEmitter {
         const eventProviderTurnIdKind = eventProviderTurnId
           ? "provider_reported_turn_id"
           : null;
-        const { providerTurnId, providerTurnIdKind } =
-          this.resolveOutboxProviderTurnId(session, activeMessage, delivery, {
-            eventProviderTurnId,
-            eventProviderTurnIdKind,
-          });
+        const existingProviderTurnIdKind =
+          delivery.provider_turn_id_kind ||
+          activeMessage.providerTurnIdKind ||
+          null;
+        const canonicalProviderTurnId =
+          existingProviderTurnIdKind === "host_generated_provider_turn_id"
+            ? null
+            : delivery.provider_turn_id || activeMessage.providerTurnId || null;
+        const providerTurnResolution =
+          eventProviderTurnId &&
+          canonicalProviderTurnId &&
+          eventProviderTurnId !== canonicalProviderTurnId
+            ? {
+                providerTurnId: eventProviderTurnId,
+                providerTurnIdKind:
+                  eventProviderTurnIdKind || "provider_reported_turn_id",
+              }
+            : this.resolveOutboxProviderTurnId(
+                session,
+                activeMessage,
+                delivery,
+                {
+                  eventProviderTurnId,
+                  eventProviderTurnIdKind,
+                }
+              );
+        const { providerTurnId, providerTurnIdKind } = providerTurnResolution;
         const providerId = delivery.provider_id || session.provider || null;
         const hostDeliveryClaimId =
           delivery.provider_delivery_claim_id || activeMessage.id;
         if (providerTurnId) {
-          delivery.host2_intake_proof = markRouteCHost2IntakeAgentTurnStarted({
-            hostSessionId: delivery.host_session_id,
-            matrixRoomId: delivery.matrix_room_id,
-            serverEventId: delivery.source_user_event_id,
-            providerId,
-            providerTurnId,
-            providerTurnIdKind,
-          });
+          try {
+            delivery.host2_intake_proof =
+              markRouteCHost2IntakeAgentTurnStarted({
+                hostSessionId: delivery.host_session_id,
+                matrixRoomId: delivery.matrix_room_id,
+                serverEventId: delivery.source_user_event_id,
+                providerId,
+                providerTurnId,
+                providerTurnIdKind,
+              });
+          } catch (err) {
+            const errorCode =
+              typeof err?.code === "string" && err.code
+                ? err.code
+                : "routec_host2_turn_started_correlation_failed";
+            const errorMessage = err?.message || String(err);
+            delivery.provider_delivery_state =
+              "routec_host2_turn_started_correlation_failed";
+            delivery.provider_delivery_blocked_reason = errorCode;
+            delivery.provider_delivery_error = errorMessage;
+            activeMessage.state = "ambiguous";
+            activeMessage.error = errorMessage;
+            activeMessage.ambiguityReason = errorCode;
+            this.emitOutboxMessageEvent(session, activeMessage);
+            this.emitDeliveryStateNotice(session);
+            this.emit(
+              "runtimeEvent",
+              session.agentId,
+              this.decorateEvent(session, {
+                type: "runtime.error",
+                provider: session.provider,
+                error: {
+                  code: errorCode,
+                  message: errorMessage,
+                },
+                context: {
+                  phase: "routec_host2_turn_started_correlation",
+                  source_user_event_id: delivery.source_user_event_id,
+                  provider_delivery_claim_id: hostDeliveryClaimId,
+                  owning_message_remains_blocking: true,
+                  host_process_continues: true,
+                },
+                routec_matrix_delivery: delivery,
+              })
+            );
+            return;
+          }
         } else {
           delivery.diagnostic_host_delivery_claim_id = hostDeliveryClaimId;
           delivery.diagnostic_host_delivery_claim_id_kind =
@@ -3567,6 +3706,21 @@ export class SessionManager extends EventEmitter {
         session.model = event.model.trim();
       }
       if (
+        typeof event.reasoning_effort === "string" &&
+        event.reasoning_effort.trim()
+      ) {
+        session.reasoningEffort = event.reasoning_effort.trim();
+      }
+      if (
+        event.provider_applied_config &&
+        typeof event.provider_applied_config === "object" &&
+        !Array.isArray(event.provider_applied_config)
+      ) {
+        session.providerAppliedConfig = cloneJsonObject(
+          event.provider_applied_config
+        );
+      }
+      if (
         typeof event.permissionMode === "string" &&
         event.permissionMode.trim()
       ) {
@@ -3664,6 +3818,7 @@ export class SessionManager extends EventEmitter {
     providerStartupAttemptId = null,
     providerStartupConfiguredCommand = null,
     providerStartupResolvedCommand = null,
+    fixtureResumeGeneration,
   }) {
     const id = sessionId || randomUUID();
     if (this.sessions.has(id)) {
@@ -3681,6 +3836,30 @@ export class SessionManager extends EventEmitter {
     }
     const adapter = this.getAdapter(provider);
     this.assertConfiguredProviderCommandAvailable(provider, adapter);
+    const resumeIdentityKind = getAdapterResumeIdentityKind(adapter);
+    if (
+      resume === true &&
+      typeof adapter.supportsResume === "function" &&
+      adapter.supportsResume() === true &&
+      !resumeIdentityKind
+    ) {
+      throw new Error(
+        `Provider "${provider}" supports Resume but has no valid resume identity kind`
+      );
+    }
+    const normalizedFixtureResumeGeneration =
+      resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+        ? normalizeFixtureResumeGeneration(fixtureResumeGeneration)
+        : null;
+    if (
+      resumeIdentityKind !== HOST_SESSION_RESUME_IDENTITY_KIND &&
+      fixtureResumeGeneration !== undefined &&
+      fixtureResumeGeneration !== null
+    ) {
+      throw new Error(
+        `Provider "${provider}" cannot accept a fixture resume generation`
+      );
+    }
     const preparedRuntimeWorkspace = this.prepareProviderRuntimeWorkspace({
       cwd,
       provider,
@@ -3715,8 +3894,11 @@ export class SessionManager extends EventEmitter {
       workspacePolicy,
       assetReadablePaths,
       runtimeEnv: normalizedRuntimeEnv,
+      fixtureResumeGeneration: normalizedFixtureResumeGeneration,
     });
     session.adapterId = adapter.providerId;
+    session.resumeIdentityKind = resumeIdentityKind;
+    session.fixtureResumeGeneration = normalizedFixtureResumeGeneration;
     session.workspacePolicy = workspacePolicy ?? null;
     session.assetReadablePaths = normalizeAssetReadablePaths(
       assetReadablePaths || session.assetReadablePaths || []
@@ -3785,25 +3967,23 @@ export class SessionManager extends EventEmitter {
     session.toolsCount = Number.isInteger(session.toolsCount)
       ? session.toolsCount
       : null;
-    session.chatShellReady = session.alive === true;
+    session.providerReadinessDeferred =
+      typeof session.waitUntilReady === "function";
+    session.chatShellReady =
+      session.providerReadinessDeferred !== true && session.alive === true;
     session.providerReady = session._ready === true;
-    // Claude accepts stdin before system.init arrives. Mark the session ready
-    // immediately so chat opens and /login can be sent through the normal path,
-    // while providerReady stays false until the ACP session.ready event arrives.
-    if (
-      session.provider === "claude" &&
-      session.alive === true &&
-      session._ready !== true
-    ) {
-      session._ready = true;
-      session.providerReady = false;
-    }
     session.approvalPolicy = session.approvalPolicy ?? approvalPolicy ?? null;
     session.sandboxMode = session.sandboxMode ?? sandboxMode ?? null;
     session.dangerousMode = dangerousMode === true;
     session.sessionName = resolvedSessionName;
-    session.historyCreatedAt = new Date().toISOString();
-    session.historyRecordId = session.id;
+    session.startRequestedAt = new Date().toISOString();
+    session.historyCreatedAt =
+      session.providerReadinessDeferred === true
+        ? null
+        : session.startRequestedAt;
+    session.historyRecordId = null;
+    session.historyCommitted = false;
+    session.sessionStartedEventEmitted = false;
     session.parentSessionId = parentSessionId || null;
     session.bookkeepingWarnings = [];
     session.providerStartupAttemptId = providerStartupAttemptId || null;
@@ -3852,9 +4032,15 @@ export class SessionManager extends EventEmitter {
       agent_folder: cwd,
       runtime: session.provider,
       model: session.model,
+      reasoning_effort: session.reasoningEffort,
+      reasoning_effort_source: session.reasoningEffortSource,
+      provider_applied_config:
+        cloneJsonObject(session.providerAppliedConfig) || null,
       provider_resume_id: this.getEffectiveProviderResumeId(session),
       provider_thread_id: session.threadId || null,
       provider_transport: session.transport || null,
+      resume_identity_kind: session.resumeIdentityKind || null,
+      fixture_resume_generation: session.fixtureResumeGeneration,
       created_at: session.historyCreatedAt,
       last_active_at: lastActiveAt,
     });
@@ -3863,19 +4049,58 @@ export class SessionManager extends EventEmitter {
       JSON.stringify({
         runtime: session.provider,
         model: session.model,
+        reasoning_effort: session.reasoningEffort,
+        reasoning_effort_source: session.reasoningEffortSource,
+        provider_applied_config:
+          cloneJsonObject(session.providerAppliedConfig) || null,
         provider_resume_id: this.getEffectiveProviderResumeId(session),
         provider_thread_id: session.threadId || null,
         provider_transport: session.transport || null,
+        resume_identity_kind: session.resumeIdentityKind || null,
+        fixture_resume_generation: session.fixtureResumeGeneration,
       });
 
     session.historyMetadataSnapshot = null;
-    session.lastActiveAt = session.historyCreatedAt || new Date().toISOString();
+    session.lastActiveAt = session.historyCreatedAt || session.startRequestedAt;
     this.initializeDeliveryState(session);
+
+    const commitHistoryRecord = () => {
+      if (session.historyCommitted) return true;
+      session.historyCreatedAt ||= new Date().toISOString();
+      session.lastActiveAt ||= session.historyCreatedAt;
+      saveSessionRecord(buildHistoryRecord());
+      session.historyRecordId = session.id;
+      session.historyCommitted = true;
+      session.historyMetadataSnapshot = buildHistoryMetadataSnapshot();
+      return true;
+    };
+
+    const emitSessionStarted = () => {
+      if (session.sessionStartedEventEmitted) return;
+      session.sessionStartedEventEmitted = true;
+      this.emit(
+        "runtimeEvent",
+        agentId,
+        this.decorateEvent(session, {
+          type: "session.started",
+          provider: session.provider,
+        })
+      );
+    };
 
     // Relay events with agentId context
     session.on("event", (event) => {
       if (event.type === "session.exit") {
         session._lastProviderExitEvent = event;
+      }
+      this.handleOutboxRuntimeEvent(session, event);
+      this.syncSessionRuntimeState(session, event);
+      if (event.type === "session.ready" && !session.historyCommitted) {
+        try {
+          commitHistoryRecord();
+        } catch (err) {
+          recordBookkeepingWarning("history.ready_sync_failed", err);
+        }
       }
       const providerStartupLifecycleEvent = buildProviderStartupLifecycleEvent({
         session,
@@ -3884,8 +4109,6 @@ export class SessionManager extends EventEmitter {
       if (providerStartupLifecycleEvent) {
         logProviderStartupEvent(providerStartupLifecycleEvent);
       }
-      this.handleOutboxRuntimeEvent(session, event);
-      this.syncSessionRuntimeState(session, event);
       if (
         event.type === "message.user" ||
         event.type === "message.assistant" ||
@@ -3893,24 +4116,13 @@ export class SessionManager extends EventEmitter {
       ) {
         session.lastActiveAt = new Date().toISOString();
       }
-      if (
-        event.type === "session.ready" &&
-        session.id !== session.historyRecordId
-      ) {
-        try {
-          saveSessionRecord(buildHistoryRecord());
-          deleteSessionRecord(session.historyRecordId);
-          session.historyRecordId = session.id;
-        } catch (err) {
-          recordBookkeepingWarning("history.ready_sync_failed", err);
-        }
-      }
       const nextHistoryMetadata = buildHistoryMetadataSnapshot();
       if (
-        event.type === "session.ready" ||
-        event.type === "turn.completed" ||
-        event.type === "session.exit" ||
-        nextHistoryMetadata !== session.historyMetadataSnapshot
+        session.historyCommitted &&
+        (event.type === "session.ready" ||
+          event.type === "turn.completed" ||
+          event.type === "session.exit" ||
+          nextHistoryMetadata !== session.historyMetadataSnapshot)
       ) {
         try {
           updateSessionRecord(
@@ -3923,6 +4135,9 @@ export class SessionManager extends EventEmitter {
         }
       }
       this.emit("runtimeEvent", agentId, this.decorateEvent(session, event));
+      if (event.type === "session.ready" && session.historyCommitted) {
+        emitSessionStarted();
+      }
     });
     session.on("error", (err) => {
       if (this.shouldSuppressExitDerivedRuntimeError(session, err)) {
@@ -3972,10 +4187,12 @@ export class SessionManager extends EventEmitter {
       this.removeAgentSession(agentId, id);
       const providerExitEvent = session._lastProviderExitEvent || null;
       try {
-        updateSessionRecord(
-          session.historyRecordId || session.id,
-          buildHistoryRecord(new Date().toISOString())
-        );
+        if (session.historyCommitted) {
+          updateSessionRecord(
+            session.historyRecordId,
+            buildHistoryRecord(new Date().toISOString())
+          );
+        }
       } catch (err) {
         this.emit(
           "runtimeEvent",
@@ -4014,20 +4231,32 @@ export class SessionManager extends EventEmitter {
 
     this.sessions.set(id, session);
     this.addAgentSession(agentId, id);
-    try {
-      saveSessionRecord(buildHistoryRecord());
-      session.historyMetadataSnapshot = buildHistoryMetadataSnapshot();
-    } catch (err) {
-      recordBookkeepingWarning("history.start_write_failed", err);
+    if (!session.providerReadinessDeferred) {
+      try {
+        commitHistoryRecord();
+      } catch (err) {
+        recordBookkeepingWarning("history.start_write_failed", err);
+      }
+      emitSessionStarted();
+    } else {
+      void session.waitUntilReady().then(
+        (readyEvent) => {
+          if (session.historyCommitted) return;
+          if (readyEvent?.type === "session.ready") {
+            this.syncSessionRuntimeState(session, readyEvent);
+          }
+          try {
+            commitHistoryRecord();
+            emitSessionStarted();
+          } catch (err) {
+            recordBookkeepingWarning("history.readiness_reconcile_failed", err);
+          }
+        },
+        () => {
+          // The adapter emits the durable startup failure and process exit.
+        }
+      );
     }
-    this.emit(
-      "runtimeEvent",
-      agentId,
-      this.decorateEvent(session, {
-        type: "session.started",
-        provider: session.provider,
-      })
-    );
 
     return session;
   }
@@ -4355,7 +4584,7 @@ export class SessionManager extends EventEmitter {
       .filter(Boolean);
   }
 
-  interruptAgent(agentId) {
+  async interruptAgent(agentId) {
     const session = this.getAgentSession(agentId);
     if (!session) throw new Error(`No active session for agent ${agentId}`);
     return this.interruptSession(session.id);
@@ -4396,7 +4625,7 @@ export class SessionManager extends EventEmitter {
     };
   }
 
-  interruptSession(sessionId) {
+  async interruptSession(sessionId) {
     const session = this.requireSession(sessionId);
     const adapter = this.getAdapter(
       session.provider || session.adapterId || "claude"
@@ -4411,7 +4640,7 @@ export class SessionManager extends EventEmitter {
     if (session._deliveryState === "interrupting") {
       const result = this.buildSessionInterruptResult(session, {
         status: "already_interrupting",
-        accepted: true,
+        accepted: false,
         idempotent: true,
         provider_interrupt_attempted: false,
         reason: "interrupt_already_in_flight",
@@ -4422,18 +4651,31 @@ export class SessionManager extends EventEmitter {
     }
     session._deliveryState = "interrupting";
     this.emitDeliveryStateNotice(session);
+    let providerResult;
+    try {
+      providerResult = await adapter.interruptSession(session);
+    } catch (err) {
+      providerResult = {
+        status: "failed",
+        accepted: false,
+        provider_interrupt_attempted: true,
+        reason: "provider_interrupt_failed",
+      };
+    }
     const result = this.buildSessionInterruptResult(
       session,
-      adapter.interruptSession(session) || {
-        status: "accepted",
-        accepted: true,
+      providerResult || {
+        status: "failed",
+        accepted: false,
         provider_interrupt_attempted: true,
+        reason: "provider_interrupt_result_missing",
       }
     );
     session._interruptResult = result;
     if (result.accepted !== true) {
       session._deliveryState = "ready";
       this.emitDeliveryStateNotice(session);
+      this.drainOutbox(session);
     }
     return result;
   }
@@ -4536,9 +4778,18 @@ export class SessionManager extends EventEmitter {
     const agentId = session.agentId;
     const currentProvider = session.provider || session.adapterId || "claude";
     const nextProvider = overrides.provider || currentProvider;
+    const adapter = this.getAdapter(currentProvider);
+    const resumeIdentityKind = getAdapterResumeIdentityKind(adapter);
     const providerResumeId =
       nextProvider === currentProvider
-        ? this.getEffectiveProviderResumeId(session) || session.id
+        ? resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+          ? session.id
+          : this.getEffectiveProviderResumeId(session) || session.id
+        : undefined;
+    const fixtureResumeGeneration =
+      nextProvider === currentProvider &&
+      resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+        ? normalizeFixtureResumeGeneration(session.fixtureResumeGeneration) + 1
         : undefined;
     const nextSessionId = session.id;
     const workspacePolicy =
@@ -4547,9 +4798,6 @@ export class SessionManager extends EventEmitter {
       overrides.assetReadablePaths ?? session.assetReadablePaths ?? [];
 
     // Stop the session gracefully
-    const adapter = this.getAdapter(
-      session.provider || session.adapterId || "claude"
-    );
     if (
       typeof adapter.supportsResume === "function" &&
       adapter.supportsResume() !== true
@@ -4568,8 +4816,8 @@ export class SessionManager extends EventEmitter {
       session.once("exit", resolve);
     });
 
-    // Start new session with --resume (and optional overrides)
-    return this.start({
+    // Start the replacement runtime and retain that same process after readiness.
+    const restartedSession = this.start({
       agentId,
       cwd,
       provider: nextProvider,
@@ -4577,7 +4825,11 @@ export class SessionManager extends EventEmitter {
       sessionName: overrides.sessionName ?? session.sessionName,
       resumeSessionId: providerResumeId,
       resume: providerResumeId !== undefined,
-      model: overrides.model,
+      model:
+        overrides.model ??
+        (resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+          ? session.model
+          : undefined),
       reasoningEffort: overrides.reasoningEffort ?? session.reasoningEffort,
       reasoningEffortSource:
         overrides.reasoningEffortSource ?? session.reasoningEffortSource,
@@ -4594,6 +4846,7 @@ export class SessionManager extends EventEmitter {
       native: overrides.native ?? session.native,
       workspacePolicy,
       assetReadablePaths,
+      fixtureResumeGeneration,
       runtimeCapabilities:
         overrides.runtimeCapabilities ?? session.runtimeCapabilities,
       runtimeCapabilityEnv:
@@ -4604,6 +4857,10 @@ export class SessionManager extends EventEmitter {
         overrides.runtimeCapabilityRedactionValues ??
         session.runtimeCapabilityRedactionValues,
     });
+    if (typeof restartedSession.waitUntilReady === "function") {
+      await restartedSession.waitUntilReady();
+    }
+    return restartedSession;
   }
 
   snapshotHostRestartState() {
@@ -4614,6 +4871,10 @@ export class SessionManager extends EventEmitter {
       agent_folder: session.cwd,
       provider: session.provider || "claude",
       model: session.model ?? null,
+      fixture_resume_generation:
+        session.resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+          ? normalizeFixtureResumeGeneration(session.fixtureResumeGeneration)
+          : null,
       reasoning_effort: session.reasoningEffort ?? null,
       permission_mode: session.permissionMode ?? null,
       approval_policy: session.approvalPolicy ?? null,
@@ -4716,11 +4977,14 @@ export class SessionManager extends EventEmitter {
         });
         continue;
       }
+      const resumeIdentityKind = getAdapterResumeIdentityKind(adapter);
       const providerResumeId =
-        provider === "codex"
-          ? normalizeProviderMetadataId(record.provider_thread_id) ||
-            normalizeProviderMetadataId(record.provider_resume_id)
-          : normalizeProviderMetadataId(record.provider_resume_id);
+        resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+          ? resolveAdapterResumeIdentityFromHistory(adapter, record)
+          : provider === "codex"
+            ? normalizeProviderMetadataId(record.provider_thread_id) ||
+              normalizeProviderMetadataId(record.provider_resume_id)
+            : normalizeProviderMetadataId(record.provider_resume_id);
       if (!providerResumeId) {
         failed.push({
           session_id: id,
@@ -4771,6 +5035,12 @@ export class SessionManager extends EventEmitter {
           resumeSessionId: providerResumeId,
           resume: true,
           fork: false,
+          fixtureResumeGeneration:
+            resumeIdentityKind === HOST_SESSION_RESUME_IDENTITY_KIND
+              ? normalizeFixtureResumeGeneration(
+                  record.fixture_resume_generation
+                ) + 1
+              : undefined,
           model: record.model ?? undefined,
           reasoningEffort: record.reasoning_effort ?? undefined,
           reasoningEffortSource:

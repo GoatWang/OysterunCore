@@ -9,8 +9,13 @@ import {
 } from "fs";
 import { basename, dirname, join, normalize, resolve } from "path";
 import { fileURLToPath } from "url";
+import {
+  PROVIDER_METADATA_RESUME_IDENTITY_KIND,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 
 import {
+  resolveClaudeAcpEffortConfigValue,
   resolveClaudeCliAuthCommand,
   resolveManagedClaudeAcpRunner,
 } from "../claude-acp-model-discovery.mjs";
@@ -20,7 +25,10 @@ import { isWorkspaceAllowedPathPolicyDisabled } from "../workspace-policy.mjs";
 const HOST_SERVICE_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const JSONRPC_VERSION = "2.0";
 const ACP_PROTOCOL_VERSION = 1;
-const DEFAULT_BOOTSTRAP_TIMEOUT_MS = 15000;
+const DEFAULT_READINESS_TIMEOUT_MS = 60000;
+const DEFAULT_INITIALIZE_TIMEOUT_MS = 30000;
+const DEFAULT_SESSION_TIMEOUT_MS = 30000;
+const DEFAULT_MODEL_TIMEOUT_MS = 15000;
 const ACP_TERMINAL_TOOL_STATUSES = new Set([
   "complete",
   "completed",
@@ -161,6 +169,31 @@ function configOptionsFromResult(result) {
     result?.agent?.configOptions ||
     result?.agent?.config_options;
   return Array.isArray(nested) ? nested : [];
+}
+
+function configOptionIdentity(option) {
+  return firstString(
+    option?.configId,
+    option?.config_id,
+    option?.id,
+    option?.key,
+    option?.name,
+    option?.label,
+    option?.title
+  ).toLowerCase();
+}
+
+function mergeConfigOptions(...sources) {
+  const merged = new Map();
+  let anonymousIndex = 0;
+  for (const source of sources) {
+    for (const option of asArray(source)) {
+      const identity =
+        configOptionIdentity(option) || `anonymous-${anonymousIndex++}`;
+      merged.set(identity, option);
+    }
+  }
+  return [...merged.values()];
 }
 
 function findModelConfigOption(configOptions) {
@@ -636,7 +669,7 @@ function collectAllowedDirectories({ cwd, workspacePolicy, assetReadablePaths } 
   return [...directories];
 }
 
-function withTimeout(promise, timeoutMs, label) {
+function withTimeout(promise, timeoutMs, label, errorCode = "claude_acp_timeout") {
   if (!timeoutMs || timeoutMs <= 0) {
     return promise;
   }
@@ -644,10 +677,23 @@ function withTimeout(promise, timeoutMs, label) {
   return Promise.race([
     promise,
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      timer = setTimeout(() => {
+        const error = new Error(`${label} timed out after ${timeoutMs}ms`);
+        error.code = errorCode;
+        error.data = { timeout_ms: timeoutMs };
+        reject(error);
+      }, timeoutMs);
       timer.unref?.();
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+function readinessStageErrorCode(stage) {
+  return `claude_acp_${String(stage).replaceAll("/", "_")}_timeout`;
+}
+
+function roundedDurationMs(startedAt) {
+  return Math.max(0, Math.round(performance.now() - startedAt));
 }
 
 function describeError(error) {
@@ -1265,10 +1311,20 @@ export class ClaudeCodeSession extends EventEmitter {
     this.agentId = options.agentId || "";
     this.cwd = options.cwd || process.cwd();
     this.model = options.model || "";
+    this.reasoningEffort = options.reasoningEffort || "auto";
+    this.reasoningEffortSource = options.reasoningEffortSource || null;
     this.permissionMode = options.permissionMode || "default";
     this.sessionName = options.sessionName || "";
     this.resumeSessionId = options.resumeSessionId || "";
-    this.bootstrapTimeoutMs = options.bootstrapTimeoutMs ?? DEFAULT_BOOTSTRAP_TIMEOUT_MS;
+    this.readinessTimeoutMs =
+      options.readinessTimeoutMs ??
+      options.bootstrapTimeoutMs ??
+      DEFAULT_READINESS_TIMEOUT_MS;
+    this.initializeTimeoutMs =
+      options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
+    this.sessionTimeoutMs =
+      options.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
+    this.modelTimeoutMs = options.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
     this.spawnFn = options.spawnFn || spawn;
     this.resolveRunnerFn = options.resolveRunnerFn || resolveManagedClaudeAcpRunner;
     this.resolveClaudeCliAuthCommandFn = options.resolveClaudeCliAuthCommandFn || resolveClaudeCliAuthCommand;
@@ -1282,6 +1338,8 @@ export class ClaudeCodeSession extends EventEmitter {
     this.providerSessionId = "";
     this.providerResumeId = "";
     this.configOptions = [];
+    this.appliedModelConfig = null;
+    this.appliedReasoningEffortConfig = null;
     this.queue = [];
     this.pendingControls = new Map();
     this.seenUpdates = new Set();
@@ -1289,6 +1347,14 @@ export class ClaudeCodeSession extends EventEmitter {
     this.activePromptState = null;
     this._promptEverSent = false;
     this.lastRuntimeError = null;
+    this.readinessStageTimings = {};
+    this.readinessStartedAt = performance.now();
+    this.readinessSettled = false;
+    this.readinessPromise = new Promise((resolvePromise, rejectPromise) => {
+      this.resolveReadinessPromise = resolvePromise;
+      this.rejectReadinessPromise = rejectPromise;
+    });
+    this.readinessPromise.catch(() => {});
     this.ready = false;
     this.alive = false;
     this.stopping = false;
@@ -1314,6 +1380,7 @@ export class ClaudeCodeSession extends EventEmitter {
         });
     } catch (error) {
       this.emitRuntimeError(error, { phase: "resolve" });
+      this.rejectReadiness(error);
       return;
     }
     const env = {
@@ -1323,11 +1390,19 @@ export class ClaudeCodeSession extends EventEmitter {
       OPENAB_AGENT_COMMAND: claudeCliResolution.resolved_command,
       CLAUDE_CODE_EXECUTABLE: claudeCliResolution.resolved_command,
     };
-    const proc = this.spawnFn(runnerResolution.runner_path, [], {
-      cwd: this.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let proc;
+    try {
+      proc = this.spawnFn(runnerResolution.runner_path, [], {
+        cwd: this.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      error.code ||= "claude_acp_process_spawn_failed";
+      this.emitRuntimeError(error, { phase: "process_spawn" });
+      this.rejectReadiness(error);
+      return;
+    }
     this.proc = proc;
     this.runnerResolution = runnerResolution;
     this.claudeCliResolution = claudeCliResolution;
@@ -1343,70 +1418,182 @@ export class ClaudeCodeSession extends EventEmitter {
       this.emit("stderr", String(chunk ?? ""));
       this.emit("event", { type: "runtime.stderr", text: String(chunk ?? "") });
     });
-    proc.on?.("error", (error) => this.emitRuntimeError(error, { phase: "process" }));
-    proc.on?.("exit", (code, signal) => this.handleProcessExit(code, signal));
-    this.bootstrapPromise = withTimeout(this.bootstrap(), this.bootstrapTimeoutMs, "Claude ACP bootstrap").catch((error) => {
-      this.emitRuntimeError(error, { phase: "bootstrap" });
-      this.stop();
+    proc.on?.("error", (error) => {
+      error.code ||= "claude_acp_process_error";
+      this.emitRuntimeError(error, { phase: "process" });
+      this.rejectReadiness(error);
     });
+    proc.on?.("exit", (code, signal) => this.handleProcessExit(code, signal));
+    this.bootstrapPromise = withTimeout(
+      this.bootstrap(),
+      this.readinessTimeoutMs,
+      "Claude ACP readiness",
+      "claude_acp_readiness_timeout"
+    );
+    this.bootstrapPromise.then(
+      (result) => this.resolveReadiness(result),
+      (error) => {
+        this.emitRuntimeError(error, {
+          phase: error?.readiness_stage || "readiness",
+          readiness_stage_timings: this.readinessStageTimings,
+          readiness_total_ms: roundedDurationMs(this.readinessStartedAt),
+        });
+        this.rejectReadiness(error);
+        this.stop();
+      }
+    );
   }
 
   async bootstrap() {
-    const initializeResult = await this.rpc.request("initialize", {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientInfo: {
-        name: "Oysterun Host",
-        version: "routec-p106",
-      },
-      capabilities: {
-        fs: {
-          readTextFile: false,
-          writeTextFile: false,
-        },
-        terminal: false,
-      },
-    });
+    const initializeResult = await this.runReadinessStage(
+      "initialize",
+      () =>
+        this.rpc.request("initialize", {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientInfo: {
+            name: "Oysterun Host",
+            version: "routec-p106",
+          },
+          capabilities: {
+            fs: {
+              readTextFile: false,
+              writeTextFile: false,
+            },
+            terminal: false,
+          },
+        }),
+      this.initializeTimeoutMs
+    );
     this.agentCapabilities = initializeResult?.capabilities ?? {};
     this.rpc.notify("initialized", {});
     const baseParams = this.buildSessionParams();
-    const sessionResult = this.resumeSessionId
-      ? await this.rpc.request("session/load", {
-          ...baseParams,
-          sessionId: this.resumeSessionId,
-        })
-      : await this.rpc.request("session/new", baseParams);
+    const sessionMethod = this.resumeSessionId ? "session/load" : "session/new";
+    const sessionResult = await this.runReadinessStage(
+      sessionMethod,
+      () =>
+        this.resumeSessionId
+          ? this.rpc.request("session/load", {
+              ...baseParams,
+              sessionId: this.resumeSessionId,
+            })
+          : this.rpc.request("session/new", baseParams),
+      this.sessionTimeoutMs
+    );
     this.providerSessionId = sessionResult?.sessionId || this.resumeSessionId;
     this.providerResumeId = this.providerSessionId;
-    this.configOptions = [
-      ...configOptionsFromResult(initializeResult),
-      ...configOptionsFromResult(sessionResult),
-    ];
+    this.configOptions = mergeConfigOptions(
+      configOptionsFromResult(initializeResult),
+      configOptionsFromResult(sessionResult)
+    );
     if (!this.providerSessionId) {
-      throw new Error("Claude ACP session did not return a sessionId");
+      const error = new Error("Claude ACP session did not return a sessionId");
+      error.code = "claude_acp_session_id_missing";
+      error.readiness_stage = sessionMethod;
+      throw error;
     }
-    await this.applyConfiguredModel();
+    if (this.model) {
+      await this.runReadinessStage(
+        "model",
+        () => this.applyConfiguredModel(),
+        this.modelTimeoutMs
+      );
+    }
+    if (this.reasoningEffort) {
+      await this.runReadinessStage(
+        "reasoning_effort",
+        () => this.applyConfiguredReasoningEffort(),
+        this.modelTimeoutMs
+      );
+    }
+    const readinessTotalMs = roundedDurationMs(this.readinessStartedAt);
     this.ready = true;
-    this.emit("event", {
+    const readyEvent = {
       type: "session.ready",
       provider: this.provider,
       provider_session_id: this.providerSessionId,
       provider_resume_id: this.providerResumeId,
       model: this.model || extractCurrentModel(this.configOptions),
+      reasoning_effort: this.reasoningEffort || "auto",
       cwd: this.cwd,
       permissionMode: this.permissionMode,
       toolsCount: asArray(sessionResult?.commands).length,
+      provider_applied_config: {
+        model: this.appliedModelConfig,
+        reasoning_effort: this.appliedReasoningEffortConfig,
+      },
       runtime: {
         protocol: "acp",
         runner_source: this.runnerResolution?.runner_source,
         runner_path: this.runnerResolution?.runner_path,
         claude_auth_source: this.claudeCliResolution?.source,
+        readiness_stage_timings: { ...this.readinessStageTimings },
+        readiness_total_ms: readinessTotalMs,
+        retained_process: true,
+        applied_config: {
+          model: this.appliedModelConfig,
+          reasoning_effort: this.appliedReasoningEffortConfig,
+        },
       },
-    });
+    };
+    this.emit("event", readyEvent);
     const drain =
       typeof this.drainPromptQueue === "function"
         ? this.drainPromptQueue
         : ClaudeCodeSession.prototype.drainPromptQueue;
     drain.call(this);
+    return readyEvent;
+  }
+
+  async runReadinessStage(stage, action, timeoutMs) {
+    const startedAt = performance.now();
+    try {
+      const result = await withTimeout(
+        Promise.resolve().then(action),
+        timeoutMs,
+        `Claude ACP ${stage}`,
+        readinessStageErrorCode(stage)
+      );
+      this.readinessStageTimings[stage] = {
+        success: true,
+        duration_ms: roundedDurationMs(startedAt),
+      };
+      return result;
+    } catch (error) {
+      error.readiness_stage ||= stage;
+      this.readinessStageTimings[stage] = {
+        success: false,
+        duration_ms: roundedDurationMs(startedAt),
+        error_code: error.code || `claude_acp_${stage.replaceAll("/", "_")}_failed`,
+      };
+      throw error;
+    }
+  }
+
+  resolveReadiness(result) {
+    if (this.readinessSettled) return;
+    this.readinessSettled = true;
+    this.resolveReadinessPromise(result);
+  }
+
+  rejectReadiness(error) {
+    if (this.readinessSettled) return;
+    this.readinessSettled = true;
+    this.rejectReadinessPromise(error);
+  }
+
+  waitUntilReady() {
+    return this.readinessPromise;
+  }
+
+  getReadinessDiagnostic() {
+    return {
+      provider: this.provider,
+      ready: this.ready === true,
+      alive: this.alive === true,
+      total_ms: roundedDurationMs(this.readinessStartedAt),
+      stage_timings: { ...this.readinessStageTimings },
+      retained_process: true,
+    };
   }
 
   buildSessionParams() {
@@ -1431,6 +1618,12 @@ export class ClaudeCodeSession extends EventEmitter {
       this.model
     );
     if (modelConfig.reason === "model_config_unavailable") {
+      this.appliedModelConfig = {
+        requested_model: this.model,
+        applied: false,
+        acknowledged: false,
+        reason: modelConfig.reason,
+      };
       this.emit("event", {
         type: "session.notice",
         subtype: "model_config_unavailable",
@@ -1460,11 +1653,25 @@ export class ClaudeCodeSession extends EventEmitter {
       mapping: modelConfig.reason,
     });
     try {
-      await this.rpc.request("session/set_config_option", {
+      const result = await this.rpc.request("session/set_config_option", {
         sessionId: this.providerSessionId,
         configId: modelConfig.configOptionId,
         value: modelConfig.value,
       });
+      this.configOptions = mergeConfigOptions(
+        this.configOptions,
+        configOptionsFromResult(result)
+      );
+      this.appliedModelConfig = {
+        requested_model: this.model,
+        canonical_model: modelConfig.model,
+        applied_value: modelConfig.value,
+        config_id: modelConfig.configOptionId,
+        mapping: modelConfig.reason,
+        applied: true,
+        acknowledged: true,
+      };
+      return this.appliedModelConfig;
     } catch (error) {
       this.emitRuntimeError(error, {
         phase: "set_model",
@@ -1473,6 +1680,80 @@ export class ClaudeCodeSession extends EventEmitter {
         configOptionId: modelConfig.configOptionId,
         configOptionValue: modelConfig.value,
         mapping: modelConfig.reason,
+        rpc_method: error.rpc_method,
+        request_id: error.request_id,
+      });
+      throw error;
+    }
+  }
+
+  async applyConfiguredReasoningEffort() {
+    const effortConfig = resolveClaudeAcpEffortConfigValue(
+      this.configOptions,
+      this.reasoningEffort
+    );
+    if (effortConfig.skipRequest === true) {
+      this.appliedReasoningEffortConfig = {
+        requested_effort: "auto",
+        applied_effort: "auto",
+        config_id: effortConfig.configOptionId || null,
+        mapping: effortConfig.reason,
+        application_kind: "provider_default_not_overridden",
+        applied: true,
+        acknowledged: false,
+      };
+      return this.appliedReasoningEffortConfig;
+    }
+    if (!effortConfig.available) {
+      const error = new Error(
+        `Claude ACP reasoning effort "${this.reasoningEffort}" is not available${
+          effortConfig.configOptionId
+            ? ` in config option "${effortConfig.configOptionId}"`
+            : " because the provider exposed no effort config option"
+        }`
+      );
+      error.code =
+        effortConfig.reason === "reasoning_effort_config_unavailable"
+          ? "claude_acp_reasoning_effort_config_unavailable"
+          : "claude_acp_reasoning_effort_config_value_unavailable";
+      this.emitRuntimeError(error, {
+        phase: "set_reasoning_effort",
+        reasoningEffort: this.reasoningEffort,
+        configOptionId: effortConfig.configOptionId,
+        availableValues: effortConfig.values.map(
+          (entry) => entry.reasoningEffort
+        ),
+      });
+      throw error;
+    }
+    try {
+      const result = await this.rpc.request("session/set_config_option", {
+        sessionId: this.providerSessionId,
+        configId: effortConfig.configOptionId,
+        value: effortConfig.value,
+      });
+      this.configOptions = mergeConfigOptions(
+        this.configOptions,
+        configOptionsFromResult(result)
+      );
+      this.appliedReasoningEffortConfig = {
+        requested_effort: this.reasoningEffort,
+        applied_effort: effortConfig.reasoningEffort,
+        applied_value: effortConfig.value,
+        config_id: effortConfig.configOptionId,
+        mapping: effortConfig.reason,
+        application_kind: "acp_session_set_config_option",
+        applied: true,
+        acknowledged: true,
+      };
+      return this.appliedReasoningEffortConfig;
+    } catch (error) {
+      this.emitRuntimeError(error, {
+        phase: "set_reasoning_effort",
+        reasoningEffort: this.reasoningEffort,
+        configId: effortConfig.configOptionId,
+        configOptionValue: effortConfig.value,
+        mapping: effortConfig.reason,
         rpc_method: error.rpc_method,
         request_id: error.request_id,
       });
@@ -1921,6 +2202,13 @@ export class ClaudeCodeSession extends EventEmitter {
     this.alive = false;
     this.ready = false;
     this.rpc?.close?.();
+    if (!this.readinessSettled) {
+      const readinessError = new Error(exitDiagnostic.summary);
+      readinessError.code = "claude_acp_provider_early_exit";
+      readinessError.data = exitDiagnostic;
+      readinessError.readiness_stage = "process_exit";
+      this.rejectReadiness(readinessError);
+    }
     if (exitDiagnostic.early_exit) {
       const error = new Error(exitDiagnostic.summary);
       error.code = "claude_acp_provider_early_exit";
@@ -1988,6 +2276,14 @@ export class ClaudeCodeAdapter {
 
   supportsResume() {
     return true;
+  }
+
+  getResumeIdentityKind() {
+    return PROVIDER_METADATA_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return normalizeResumeIdentity(record?.provider_resume_id);
   }
 
   getConfiguredCommand() {

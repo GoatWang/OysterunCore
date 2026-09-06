@@ -158,6 +158,15 @@ function normalizePortableMetadata(value) {
   return deepCloneJson(portableMetadata, "portable scheduler metadata");
 }
 
+function removePortableIdentityFields(schedule) {
+  delete schedule.agent_id;
+  delete schedule.project_id;
+  delete schedule.agent_folder;
+  delete schedule.cwd;
+  schedule.metadata = normalizePortableMetadata(schedule.metadata || {});
+  return schedule;
+}
+
 function normalizePortableScheduleForFile(input, { now, agentFolder }) {
   if (!isObjectRecord(input)) {
     throw new Error("portable scheduler definition must be an object");
@@ -165,15 +174,7 @@ function normalizePortableScheduleForFile(input, { now, agentFolder }) {
   const canonicalFolder = realpathSync(
     normalizeRequiredString(agentFolder, "agentFolder")
   );
-  const expectedAgentId = deriveBrowserRootProjectId(basename(canonicalFolder));
-  const inputAgentId = normalizeRequiredString(input.agent_id, "agent_id");
-  if (inputAgentId !== expectedAgentId) {
-    const err = new Error(
-      `portable scheduler agent_id must match Browser Root project id ${expectedAgentId}`
-    );
-    err.code = "portable_scheduler_agent_id_mismatch";
-    throw err;
-  }
+  const projectId = deriveBrowserRootProjectId(basename(canonicalFolder));
   const portableSetupSnapshot = normalizePortableSetupSnapshot(
     input.setup_snapshot
   );
@@ -201,7 +202,7 @@ function normalizePortableScheduleForFile(input, { now, agentFolder }) {
     : {};
   return {
     id,
-    agent_id: expectedAgentId,
+    agent_id: projectId,
     created_by:
       normalizeOptionalString(input.created_by) || "oysterun-host",
     command_text: commandText,
@@ -233,8 +234,7 @@ function serializePortableScheduleForFile(definition) {
   delete serialized.portable_setup_snapshot;
   delete serialized.next_run_at;
   delete serialized.status;
-  serialized.metadata = normalizePortableMetadata(serialized.metadata || {});
-  return serialized;
+  return removePortableIdentityFields(serialized);
 }
 
 function buildInvalidPortableScheduleDefinition(
@@ -264,9 +264,7 @@ function buildInvalidPortableScheduleDefinition(
   const id =
     normalizeOptionalString(source.id) ||
     `invalid_portable_scheduler_${stableIdHash}`;
-  const agentId =
-    normalizeOptionalString(source.agent_id) ||
-    "invalid-portable-scheduler";
+  const agentId = deriveBrowserRootProjectId(basename(agentFolder));
   const scheduleRule = isObjectRecord(source.schedule_rule)
     ? deepCloneJson(source.schedule_rule, "invalid schedule_rule")
     : null;
@@ -456,6 +454,9 @@ export function normalizePortableSchedulerDefinitionsToHostTimezone(
   const schedulers = payload.schedulers.map((entry) => {
     if (!isObjectRecord(entry)) return entry;
     const schedule = deepCloneJson(entry, "portable scheduler definition");
+    const serializedBefore = JSON.stringify(schedule);
+    removePortableIdentityFields(schedule);
+    if (JSON.stringify(schedule) !== serializedBefore) changed = true;
     const fields = existingTimezoneFields(schedule);
     const mismatched = fields.filter(
       (field) => field.timezone !== normalizedHostTimezone

@@ -276,11 +276,14 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
   const routeCSessionSearch = getOysterunHostSessionRouteSearch();
   const routeCChatShell = Boolean(routeCSessionSearch);
   const [timelineVersion, setTimelineVersion] = useState(0);
+  const [lifecyclePollingWakeVersion, setLifecyclePollingWakeVersion] = useState(0);
   const [rawLifecycle, setRawLifecycle] = useState<OysterunMessageLifecycleRawStatus>({
     roomId: room.roomId,
   });
   const rawLifecycleRef = useRef<OysterunMessageLifecycleRawStatus>(rawLifecycle);
   const optimisticRef = useRef<OysterunRouteCOptimisticProviderRespondingEvent | undefined>();
+  const semanticPollingWakeKeyRef = useRef('');
+  const optimisticPollingWakeKeyRef = useRef('');
 
   useEffect(() => {
     rawLifecycleRef.current = rawLifecycle;
@@ -325,6 +328,34 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
     () => (routeCChatShell ? getOysterunRouteCTypingActivity(mx, room) : undefined),
     [mx, room, routeCChatShell, timelineVersion]
   );
+  const semanticActivityRef = useRef(semanticActivity);
+
+  useEffect(() => {
+    semanticActivityRef.current = semanticActivity;
+    if (!routeCChatShell || !routeCSessionId) return;
+    const semanticPollingWakeKey = semanticActivity
+      ? [
+          semanticActivity.sourceUserEventId || '',
+          semanticActivity.semanticActiveAfterUser === true ? 'active' : 'inactive',
+          semanticActivity.fallbackFinalResultForSource === true ? 'terminal' : 'open',
+        ].join('\u001f')
+      : '';
+    if (semanticPollingWakeKeyRef.current !== semanticPollingWakeKey) {
+      semanticPollingWakeKeyRef.current = semanticPollingWakeKey;
+      setLifecyclePollingWakeVersion((current) => current + 1);
+    }
+    setRawLifecycle((current) => {
+      const next = {
+        ...current,
+        roomId: room.roomId,
+        sessionId: routeCSessionId,
+        semanticActivity,
+      };
+      rawLifecycleRef.current = next;
+      rememberRawLifecycle(next);
+      return next;
+    });
+  }, [room.roomId, routeCChatShell, routeCSessionId, semanticActivity]);
 
   useEffect(() => {
     if (!routeCChatShell) return undefined;
@@ -333,19 +364,28 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
       if (detail.sessionId && routeCSessionId && detail.sessionId !== routeCSessionId) return;
       const nextOptimistic = detail.status === 'accepted' ? detail : undefined;
       optimisticRef.current = nextOptimistic;
+      const optimisticPollingWakeKey = nextOptimistic?.clientRequestId || '';
+      if (
+        optimisticPollingWakeKey &&
+        optimisticPollingWakeKeyRef.current !== optimisticPollingWakeKey
+      ) {
+        optimisticPollingWakeKeyRef.current = optimisticPollingWakeKey;
+        setLifecyclePollingWakeVersion((current) => current + 1);
+      }
       setRawLifecycle((current) => {
         const next = {
           ...current,
           roomId: room.roomId,
           sessionId: routeCSessionId,
           optimistic: nextOptimistic,
-          semanticActivity,
+          semanticActivity: semanticActivityRef.current,
         };
+        rawLifecycleRef.current = next;
         rememberRawLifecycle(next);
         return next;
       });
     });
-  }, [room.roomId, routeCChatShell, routeCSessionId, semanticActivity]);
+  }, [room.roomId, routeCChatShell, routeCSessionId]);
 
   useEffect(() => {
     if (!routeCChatShell || !routeCSessionId) {
@@ -361,7 +401,7 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
     let transientFailureCount = 0;
     let timerId: number | undefined;
     const scheduleNextRefresh = () => {
-      if (stopped) return;
+      if (stopped || document.visibilityState !== 'visible') return;
       if (selectPollingNeeded(rawLifecycleRef.current)) {
         timerId = window.setTimeout(
           refreshCanonicalLifecycle,
@@ -379,7 +419,7 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
         snapshot,
         providerLifecycle: snapshot?.provider_lifecycle,
         optimistic: optimisticRef.current,
-        semanticActivity,
+        semanticActivity: semanticActivityRef.current,
         transientFailureCount: nextTransientFailureCount,
       };
       rawLifecycleRef.current = next;
@@ -392,10 +432,16 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
       const requestGeneration = generation + 1;
       generation = requestGeneration;
       try {
-        const snapshot = await getOysterunHostSessionSnapshot({ sessionId: routeCSessionId });
+        const previousSnapshot = rawLifecycleRef.current.snapshot;
+        const response = await getOysterunHostSessionSnapshot({
+          sessionId: routeCSessionId,
+          knownRevision: previousSnapshot?.revision,
+        });
         inFlight = false;
         if (stopped || requestGeneration !== generation) return;
         transientFailureCount = 0;
+        const snapshot =
+          response.unchanged === true && previousSnapshot ? previousSnapshot : response;
         if (
           isOysterunProviderLifecycleActive(snapshot.provider_lifecycle) ||
           isOysterunProviderLifecycleTerminal(snapshot.provider_lifecycle)
@@ -416,14 +462,33 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
         scheduleNextRefresh();
       }
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          timerId = undefined;
+        }
+        return;
+      }
+      void refreshCanonicalLifecycle();
+    };
 
     applyRawLifecycle(rawLifecycleRef.current.snapshot, transientFailureCount);
-    refreshCanonicalLifecycle();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (document.visibilityState === 'visible') {
+      void refreshCanonicalLifecycle();
+    }
     return () => {
       stopped = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [room.roomId, routeCChatShell, routeCSessionId, semanticActivity]);
+  }, [
+    lifecyclePollingWakeVersion,
+    room.roomId,
+    routeCChatShell,
+    routeCSessionId,
+  ]);
 
   return selectOysterunRouteCRespondingState(rawLifecycle);
 }
@@ -484,7 +549,7 @@ export function useOysterunHost2CancelControlPolling({
     const hiddenPollCountsByEventId = new Map<string, number>();
 
     function scheduleNextRefresh() {
-      if (stopped) return;
+      if (stopped || document.visibilityState !== 'visible') return;
       const hasActiveCandidate = eventIds.some((eventId) => !settledEventIds.has(eventId));
       if (!hasActiveCandidate) return;
       timerId = window.setTimeout(refreshCancelControls, retryDelayMs);
@@ -602,12 +667,27 @@ export function useOysterunHost2CancelControlPolling({
       scheduleNextRefresh();
     }
 
-    refreshCancelControls();
+    function handleVisibilityChange() {
+      if (document.visibilityState !== 'visible') {
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          timerId = undefined;
+        }
+        return;
+      }
+      void refreshCancelControls();
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (document.visibilityState === 'visible') {
+      void refreshCancelControls();
+    }
     return () => {
       stopped = true;
       if (timerId !== undefined) {
         window.clearTimeout(timerId);
       }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [roomId, candidateEventIdsKey, relatedPollingAllowed]);
 }

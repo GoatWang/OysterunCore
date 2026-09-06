@@ -1,7 +1,21 @@
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import {
+  configureManagedHostTicketProvider,
+  managedBlobUpload,
+  managedHostFetch,
+} from '../../../connectivity/managed-host-browser.mjs';
 import type { Session } from '../app/state/sessions';
+import {
+  assertOysterunHostOwnerMessageNeighborsResponse,
+  type OysterunHostOwnerMessageNeighborsResponse,
+} from './OysterunHostOwnerNeighborContract';
 import { assertOysterunToolEventDetailResponseContract } from './OysterunToolDetailResponseContract';
+
+export type {
+  OysterunHostOwnerMessageNeighborEvent,
+  OysterunHostOwnerMessageNeighborsResponse,
+} from './OysterunHostOwnerNeighborContract';
 
 export type OysterunMatrixBootstrapResponse = {
   route: 'oysterun_matrix_bootstrap' | 'oysterun_host_scoped_cinny_session_bootstrap';
@@ -27,6 +41,12 @@ export type OysterunMatrixBootstrapResponse = {
   routec_viewport_geometry_diagnostics?: {
     enabled: boolean;
     schema_version: 'routec.viewport_geometry_diagnostic.v1';
+    product_behavior_mutated: false;
+  };
+  routec_internal_connectivity_status_bar?: {
+    enabled: boolean;
+    schema_version: 'routec.internal_connectivity_status.v1';
+    event_driven: true;
     product_behavior_mutated: false;
   };
   artifact_root: string;
@@ -101,6 +121,14 @@ export type OysterunHostSessionStatus = {
   alive: boolean;
   ready: boolean;
   notification_settings?: OysterunSessionNotificationSettings | null;
+  voice_input?: {
+    enabled: boolean;
+    available: boolean;
+    token_configured: boolean;
+    model: string;
+    max_duration_seconds: number;
+    max_upload_bytes: number;
+  } | null;
 };
 
 export type OysterunRouteCViewportGeometryDiagnosticSample = {
@@ -384,62 +412,6 @@ export type OysterunToolEventDetailRequest = {
   page?: number;
 };
 
-export type OysterunHostOwnerMessageNeighborEvent = {
-  event_id: string;
-  routec_stream_seq: number;
-  origin_server_ts: number | null;
-};
-
-export type OysterunHostOwnerMessageNeighborsResponse = {
-  status: 'ok';
-  session_id: string;
-  matrix_room_id: string;
-  anchor: {
-    anchor_position: 'event' | 'latest';
-    event_id: string | null;
-    routec_stream_seq: number | null;
-    host_owner_message: boolean;
-  } | null;
-  previous: OysterunHostOwnerMessageNeighborEvent | null;
-  next: OysterunHostOwnerMessageNeighborEvent | null;
-  boundaries: {
-    no_host_owner_messages: boolean;
-    at_first_host_owner_message: boolean;
-    at_latest_host_owner_message: boolean;
-    previous_window_exhausted?: boolean;
-    next_window_exhausted?: boolean;
-    previous_boundary_proven?: boolean;
-    next_boundary_proven?: boolean;
-  };
-  proof: {
-    schema_version:
-      | 'routec.p180_host_owner_message_neighbors.v1'
-      | 'routec.p324_host_owner_neighbor_bounded_scan.v1';
-    lookup_source: 'routec_host_owned_matrix_storage_room_event_index';
-    lookup_strategy?: 'bounded_short_circuit_scan';
-    order_by: 'routec_stream_seq';
-    actor_key: 'human';
-    actor_kind: 'human';
-    stable_actor_metadata_required: true;
-    display_name_used_for_ownership: false;
-    body_scan_used_for_ownership: false;
-    raw_event_payload_returned: false;
-    message_body_returned: false;
-    total_event_count?: number;
-    max_scan_events_per_direction?: number;
-    previous_scanned_event_count?: number;
-    next_scanned_event_count?: number;
-    previous_window_exhausted?: boolean;
-    next_window_exhausted?: boolean;
-  };
-  committed_transcript_truth?: 'matrix_room_timeline';
-  routec_host_owner_neighbor_endpoint?: true;
-  host_owner_lookup_actor_source?: 'routec_matrix_actor_key';
-  host_owner_lookup_body_scan_used?: false;
-  raw_event_payload_returned?: false;
-  message_body_returned?: false;
-};
-
 export type OysterunHostOwnerMessageNeighborsRequest = {
   roomId: string;
   anchorEventId?: string;
@@ -611,6 +583,7 @@ export type OysterunHostSessionOutboxEntry = {
 };
 
 export type OysterunHostSessionSnapshotResponse = {
+  schema_version?: 'routec.session_lifecycle_snapshot.v2' | string;
   agent_id: string;
   session_id: string;
   session_name?: string | null;
@@ -623,8 +596,11 @@ export type OysterunHostSessionSnapshotResponse = {
     queued_count?: number;
   };
   outbox?: OysterunHostSessionOutboxEntry[];
+  actionable_outbox?: OysterunHostSessionOutboxEntry[];
   pending_control_requests?: unknown[];
   provider_lifecycle?: OysterunRouteCProviderLifecycle;
+  revision?: string;
+  unchanged?: boolean;
 };
 
 export type OysterunRouteCOptimisticProviderRespondingEvent = {
@@ -648,7 +624,7 @@ export function notifyOysterunRouteCOptimisticProviderResponding(
   detail: Omit<OysterunRouteCOptimisticProviderRespondingEvent, 'sessionId' | 'createdAt'> & {
     sessionId?: string | null;
     createdAt?: number;
-  },
+  }
 ): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
@@ -660,13 +636,13 @@ export function notifyOysterunRouteCOptimisticProviderResponding(
           sessionId: detail.sessionId ?? getOysterunHostSessionId() ?? null,
           createdAt: detail.createdAt ?? Date.now(),
         },
-      },
-    ),
+      }
+    )
   );
 }
 
 export function subscribeOysterunRouteCOptimisticProviderResponding(
-  listener: (detail: OysterunRouteCOptimisticProviderRespondingEvent) => void,
+  listener: (detail: OysterunRouteCOptimisticProviderRespondingEvent) => void
 ): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const handler = (event: Event) => {
@@ -768,7 +744,7 @@ declare global {
       nativePromise?: (
         pluginName: string,
         methodName: string,
-        options: Record<string, unknown>,
+        options: Record<string, unknown>
       ) => Promise<unknown>;
       isNativePlatform?: () => boolean;
       getPlatform?: () => string;
@@ -815,14 +791,14 @@ function normalizeString(value: unknown): string {
   return typeof value === 'string' && value.trim() ? value.trim() : '';
 }
 
-function isOysterunLocalDebugOrigin(): boolean {
+export function isOysterunLocalDebugOrigin(): boolean {
   const host = window.location.hostname;
   return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
 export function isOysterunRouteCMatrixRecoveryDebugTriggerEnabled(): boolean {
   const debugValue = new URLSearchParams(window.location.search).get(
-    ROUTEC_MATRIX_RECOVERY_DEBUG_QUERY_PARAM,
+    ROUTEC_MATRIX_RECOVERY_DEBUG_QUERY_PARAM
   );
   return (
     isOysterunLocalDebugOrigin() &&
@@ -853,7 +829,7 @@ export type OysterunRouteCMatrixRecoveryDebugDetail = {
 };
 
 export function buildOysterunRouteCMatrixRecoveryDebugDetail(
-  reason: OysterunRouteCMatrixRecoveryDebugTriggerKind,
+  reason: OysterunRouteCMatrixRecoveryDebugTriggerKind
 ): OysterunRouteCMatrixRecoveryDebugDetail {
   return {
     reason,
@@ -875,7 +851,7 @@ export function buildOysterunRouteCMatrixRecoveryDebugDetail(
 }
 
 export function isOysterunRouteCMatrixRecoveryDebugDetail(
-  detail: unknown,
+  detail: unknown
 ): detail is OysterunRouteCMatrixRecoveryDebugDetail {
   const candidate = detail as Partial<OysterunRouteCMatrixRecoveryDebugDetail> | undefined;
   return (
@@ -894,7 +870,7 @@ export function isOysterunRouteCMatrixRecoveryDebugDetail(
 }
 
 export function recordOysterunRouteCMatrixRecoveryTriggerProof(
-  proof: Record<string, unknown>,
+  proof: Record<string, unknown>
 ): void {
   recordOysterunProof('matrixClientRecoveryTrigger', {
     schema_version: 'routec.matrix_recovery_debug_trigger.v1',
@@ -934,7 +910,7 @@ function consumeOysterunDashboardTokenFromHash(): string | undefined {
   window.history.replaceState(
     window.history.state,
     '',
-    `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ''}`,
+    `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ''}`
   );
   return token;
 }
@@ -963,7 +939,7 @@ function isOysterunCapacitorIOSRuntime(): boolean {
       typeof capacitor.isNativePlatform === 'function' &&
       capacitor.isNativePlatform() &&
       typeof capacitor.getPlatform === 'function' &&
-      capacitor.getPlatform() === 'ios',
+      capacitor.getPlatform() === 'ios'
   );
 }
 
@@ -1058,7 +1034,7 @@ export function getOysterunSemanticRowProofIdentityFields(): readonly string[] {
 
 function requiredSemanticRowProofIdentityValue(
   proof: Record<string, unknown>,
-  field: typeof OYSTERUN_SEMANTIC_ROW_PROOF_IDENTITY_FIELDS[number],
+  field: typeof OYSTERUN_SEMANTIC_ROW_PROOF_IDENTITY_FIELDS[number]
 ): string {
   const value = proof[field];
   if (field === 'countable_semantic_row') {
@@ -1070,7 +1046,7 @@ function requiredSemanticRowProofIdentityValue(
   if (typeof value === 'string' && value.trim()) {
     if (field === 'source_user_event_id_hash_kind' && value !== OYSTERUN_RAW_EVENT_ID_HASH_KIND) {
       throw new Error(
-        'Oysterun semantic renderer proof requires raw_event_id_sha256 source binding.',
+        'Oysterun semantic renderer proof requires raw_event_id_sha256 source binding.'
       );
     }
     if (field === 'proof_scope' && value !== 'semantic-detail-readout') {
@@ -1086,7 +1062,7 @@ function requiredSemanticRowProofIdentityValue(
 
 function optionalSemanticRowProofIdentityValue(
   proof: Record<string, unknown>,
-  field: typeof OYSTERUN_SEMANTIC_ROW_PROOF_OPTIONAL_IDENTITY_FIELDS[number],
+  field: typeof OYSTERUN_SEMANTIC_ROW_PROOF_OPTIONAL_IDENTITY_FIELDS[number]
 ): string {
   const value = proof[field];
   if (value === undefined || value === null || value === '') return '';
@@ -1104,7 +1080,7 @@ function optionalSemanticRowProofIdentityValue(
   if (typeof value === 'string') {
     if (field === 'target_user_event_id_hash_kind' && value !== OYSTERUN_RAW_EVENT_ID_HASH_KIND) {
       throw new Error(
-        'Oysterun semantic renderer proof requires raw_event_id_sha256 target binding when present.',
+        'Oysterun semantic renderer proof requires raw_event_id_sha256 target binding when present.'
       );
     }
     return value.trim();
@@ -1117,10 +1093,10 @@ function optionalSemanticRowProofIdentityValue(
 export function buildOysterunSemanticRowProofIdentityKey(proof: Record<string, unknown>): string {
   return [
     ...OYSTERUN_SEMANTIC_ROW_PROOF_IDENTITY_FIELDS.map((field) =>
-      requiredSemanticRowProofIdentityValue(proof, field),
+      requiredSemanticRowProofIdentityValue(proof, field)
     ),
     ...OYSTERUN_SEMANTIC_ROW_PROOF_OPTIONAL_IDENTITY_FIELDS.map((field) =>
-      optionalSemanticRowProofIdentityValue(proof, field),
+      optionalSemanticRowProofIdentityValue(proof, field)
     ),
   ].join(OYSTERUN_SEMANTIC_ROW_PROOF_KEY_SEPARATOR);
 }
@@ -1189,7 +1165,7 @@ function collectSemanticRowIdentityIssues(proof: Record<string, unknown>): {
 }
 
 export function classifyOysterunSemanticRowReadout(
-  proof: Record<string, unknown>,
+  proof: Record<string, unknown>
 ): OysterunSemanticReadoutProofClassification {
   const { missing_identity_fields, invalid_identity_fields } =
     collectSemanticRowIdentityIssues(proof);
@@ -1256,7 +1232,7 @@ function semanticDiagnosticIdentityValue(value: unknown): string {
 
 function buildOysterunSemanticDiagnosticIdentityKey(proof: Record<string, unknown>): string {
   return OYSTERUN_SEMANTIC_DIAGNOSTIC_IDENTITY_FIELDS.map((field) =>
-    semanticDiagnosticIdentityValue(proof[field]),
+    semanticDiagnosticIdentityValue(proof[field])
   ).join(OYSTERUN_SEMANTIC_ROW_PROOF_KEY_SEPARATOR);
 }
 
@@ -1274,7 +1250,7 @@ export function recordOysterunSemanticDiagnostic(proof: Record<string, unknown>)
   const identityKey = buildOysterunSemanticDiagnosticIdentityKey(diagnostic);
   const list = proofs.semanticDiagnostics ?? [];
   const existingIndex = list.findIndex(
-    (item) => buildOysterunSemanticDiagnosticIdentityKey(item) === identityKey,
+    (item) => buildOysterunSemanticDiagnosticIdentityKey(item) === identityKey
   );
   if (existingIndex >= 0) {
     const existing = list[existingIndex];
@@ -1309,14 +1285,14 @@ export function recordOysterunSemanticDiagnostic(proof: Record<string, unknown>)
 function buildOysterunCleanSessionAppPath(
   sessionId: string,
   page: 'chat' | 'profile' | 'loop' | 'explorer' | 'file-preview',
-  params?: URLSearchParams,
+  params?: URLSearchParams
 ): string {
   const normalizedSessionId = sessionId.trim();
   if (!normalizedSessionId) {
     throw new Error('Oysterun clean session route requires a Host session id.');
   }
   const cleanPath = `${OYSTERUN_CLEAN_SESSION_APP_PREFIX}/${encodeURIComponent(
-    normalizedSessionId,
+    normalizedSessionId
   )}/${page}`;
   const query = params?.toString();
   return `${cleanPath}${query ? `?${query}` : ''}`;
@@ -1333,7 +1309,7 @@ function buildOysterunCleanSessionChatFocusPath(sessionId: string, eventId: stri
 }
 
 function readCleanSessionRouteFromPathname(
-  pathname = window.location.pathname,
+  pathname = window.location.pathname
 ): HostSessionRoute | undefined {
   const parts = pathname.split('/').filter(Boolean);
   if (parts.length === 4 && parts[0] === 'app' && parts[1] === 'sessions' && parts[3] === 'chat') {
@@ -1402,7 +1378,7 @@ function getOysterunActiveTimelineFocusHostSessionId(): string | undefined {
 }
 
 function isOysterunActiveRoomTimelineFocusDetail(
-  value: unknown,
+  value: unknown
 ): value is OysterunRouteCActiveRoomTimelineFocusDetail {
   const detail = value as Partial<OysterunRouteCActiveRoomTimelineFocusDetail> | undefined;
   return (
@@ -1454,15 +1430,15 @@ export function requestOysterunActiveRoomTimelineFocus({
   window.dispatchEvent(
     new CustomEvent<OysterunRouteCActiveRoomTimelineFocusDetail>(
       OYSTERUN_ROUTE_C_ACTIVE_ROOM_TIMELINE_FOCUS_EVENT,
-      { detail },
-    ),
+      { detail }
+    )
   );
   return detail.handled === true;
 }
 
 export function subscribeOysterunActiveRoomTimelineFocus(
   roomId: string,
-  onFocus: (eventId: string, detail: OysterunRouteCActiveRoomTimelineFocusDetail) => void,
+  onFocus: (eventId: string, detail: OysterunRouteCActiveRoomTimelineFocusDetail) => void
 ): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const normalizedRoomId = roomId.trim();
@@ -1505,7 +1481,7 @@ export function getOysterunHostSessionRouteSearch(): string | undefined {
   const params = new URLSearchParams();
   params.set(
     route.source === 'query_host_session_id' ? 'host_session_id' : 'session_id',
-    route.sessionId,
+    route.sessionId
   );
   return `?${params.toString()}`;
 }
@@ -1573,7 +1549,7 @@ export type OysterunBrowserHandoffLaunch = {
 };
 
 export async function createOysterunHostBrowserHandoffLaunch(
-  target: string,
+  target: string
 ): Promise<OysterunBrowserHandoffLaunch> {
   const normalizedTarget = normalizeOysterunRouteCSiteBrowserTarget(target);
   if (!normalizedTarget) {
@@ -1603,7 +1579,7 @@ export async function createOysterunHostBrowserHandoffLaunch(
 }
 
 export function getOysterunHostSessionBrowserPathOrTargetFallback(
-  target: string,
+  target: string
 ): string | undefined {
   return getOysterunHostSessionBrowserPath(target) ?? getOysterunHostBrowserPath(target);
 }
@@ -1735,6 +1711,78 @@ export async function getOysterunRouteCHostSessionStatus(): Promise<OysterunHost
   });
 }
 
+export type OysterunVoiceInputTranscriptionResponse = {
+  status: 'voice_input_transcribed';
+  session_id: string;
+  capture_id: string;
+  audio_sha256: string;
+  transcript: string;
+  model: string;
+  prompt_version: string;
+  prompt_sha256: string;
+  provider_status: number;
+  provider_request_id: string | null;
+  duration_ms: number;
+};
+
+async function sha256OysterunBlob(blob: Blob): Promise<string> {
+  if (!window.crypto?.subtle) {
+    throw new Error('Secure-context Web Crypto is unavailable for Voice Input audio hashing.');
+  }
+  const digest = await window.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function transcribeOysterunVoiceInput({
+  audio,
+  captureId,
+  recordingId,
+  segmentIndex,
+  durationMs,
+  audioSha256,
+}: {
+  audio: Blob;
+  captureId: string;
+  recordingId: string;
+  segmentIndex: number;
+  durationMs: number;
+  audioSha256?: string;
+}): Promise<OysterunVoiceInputTranscriptionResponse> {
+  const sessionId = requiredOysterunHostSessionId();
+  let extension = 'webm';
+  if (audio.type.includes('mp4')) {
+    extension = 'm4a';
+  } else if (audio.type.includes('wav')) {
+    extension = 'wav';
+  }
+  const form = new FormData();
+  form.set('session_id', sessionId);
+  form.set('capture_id', captureId);
+  form.set('recording_id', recordingId);
+  form.set('segment_index', String(segmentIndex));
+  form.set('duration_ms', String(Math.max(1, Math.round(durationMs))));
+  form.set('recorded_mime', audio.type || 'application/octet-stream');
+  const normalizedAudioSha256 = audioSha256?.trim().toLowerCase();
+  if (normalizedAudioSha256 && !/^[a-f0-9]{64}$/.test(normalizedAudioSha256)) {
+    throw new Error('Voice Input native audio SHA-256 is invalid.');
+  }
+  form.set('audio_sha256', normalizedAudioSha256 || (await sha256OysterunBlob(audio)));
+  form.set('audio', audio, `voice-${captureId}.${extension}`);
+  const result = await hostMultipart<OysterunVoiceInputTranscriptionResponse>(
+    '/session/voice-input/transcribe',
+    form
+  );
+  if (result.session_id !== sessionId || result.capture_id !== captureId) {
+    throw new Error('Voice Input transcription response does not match the active transaction.');
+  }
+  if (typeof result.transcript !== 'string' || !result.transcript.trim()) {
+    throw new Error('Voice Input transcription response is empty.');
+  }
+  return result;
+}
+
 export function isOysterunRouteCCompactProvider(provider: unknown): boolean {
   return typeof provider === 'string' && provider.trim().toLocaleLowerCase() === 'codex';
 }
@@ -1756,7 +1804,7 @@ export async function listOysterunRouteCPromptShortcuts(): Promise<OysterunRoute
     `/agent/prompt-shortcuts?${params.toString()}`,
     {
       method: 'GET',
-    },
+    }
   );
   if (response.agent_id !== agentId) {
     throw new Error('Route C prompt shortcut discovery returned mismatched agent_id.');
@@ -1771,7 +1819,7 @@ export async function listOysterunRouteCPromptShortcuts(): Promise<OysterunRoute
 }
 
 export async function getOysterunRouteCProviderSkillStatus(
-  provider?: string | null,
+  provider?: string | null
 ): Promise<OysterunRouteCProviderSkillStatusResponse> {
   const route = requiredHostSessionRoute();
   const status = await getOysterunRouteCHostSessionStatus();
@@ -1789,7 +1837,7 @@ export async function getOysterunRouteCProviderSkillStatus(
     `/agent/provider-skill-status?${params.toString()}`,
     {
       method: 'GET',
-    },
+    }
   );
   if (response.agent_id !== agentId) {
     throw new Error('Route C provider skill status returned mismatched agent_id.');
@@ -1807,8 +1855,12 @@ export function isOysterunRouteCViewportGeometryDiagnosticsEnabled(): boolean {
   return cachedBootstrap?.routec_viewport_geometry_diagnostics?.enabled === true;
 }
 
+export function isOysterunRouteCInternalConnectivityStatusBarEnabled(): boolean {
+  return cachedBootstrap?.routec_internal_connectivity_status_bar?.enabled === true;
+}
+
 export async function recordOysterunRouteCViewportGeometryDiagnostic(
-  sample: OysterunRouteCViewportGeometryDiagnosticSample,
+  sample: OysterunRouteCViewportGeometryDiagnosticSample
 ): Promise<void> {
   if (!isOysterunRouteCViewportGeometryDiagnosticsEnabled()) return;
   const hostSessionId = cachedBootstrap?.binding.host_session_id;
@@ -1893,7 +1945,7 @@ function buildOysterunRouteCAgentSitePrefix(agentId: string): string {
 
 function normalizeOysterunRouteCWebsiteEntryPath(
   agentId: string,
-  website: OysterunAgentWebsiteMetadata,
+  website: OysterunAgentWebsiteMetadata
 ): string | undefined {
   const rawEntryPath = (website.canonical_entry_path || website.entry_path).trim();
   if (!rawEntryPath.startsWith('/sites/')) return undefined;
@@ -1979,7 +2031,7 @@ export async function getOysterunLargeToolOutput({
     `/session/large-tool-output?${params.toString()}`,
     {
       method: 'GET',
-    },
+    }
   );
 }
 
@@ -2005,85 +2057,6 @@ export async function getOysterunToolEventDetail({
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isOysterunHostOwnerMessageNeighborEvent(
-  value: unknown,
-): value is OysterunHostOwnerMessageNeighborEvent {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.event_id === 'string' &&
-    value.event_id.trim().length > 0 &&
-    Number.isSafeInteger(value.routec_stream_seq) &&
-    (typeof value.origin_server_ts === 'number' || value.origin_server_ts === null)
-  );
-}
-
-function assertOysterunHostOwnerMessageNeighborsResponse(
-  value: unknown,
-): OysterunHostOwnerMessageNeighborsResponse {
-  if (!isRecord(value)) {
-    throw new Error('Route C Host Owner neighbor response must be an object.');
-  }
-  const proof = value.proof;
-  const boundaries = value.boundaries;
-  const anchor = value.anchor;
-  const previous = value.previous;
-  const next = value.next;
-  const validAnchor =
-    anchor === null ||
-    (isRecord(anchor) &&
-      (anchor.anchor_position === 'event' || anchor.anchor_position === 'latest') &&
-      (typeof anchor.event_id === 'string' || anchor.event_id === null) &&
-      (Number.isSafeInteger(anchor.routec_stream_seq) || anchor.routec_stream_seq === null) &&
-      typeof anchor.host_owner_message === 'boolean');
-  const validProof =
-    isRecord(proof) &&
-    (proof.schema_version === 'routec.p180_host_owner_message_neighbors.v1' ||
-      proof.schema_version === 'routec.p324_host_owner_neighbor_bounded_scan.v1') &&
-    proof.lookup_source === 'routec_host_owned_matrix_storage_room_event_index' &&
-    proof.order_by === 'routec_stream_seq' &&
-    proof.actor_key === 'human' &&
-    proof.actor_kind === 'human' &&
-    proof.stable_actor_metadata_required === true &&
-    proof.display_name_used_for_ownership === false &&
-    proof.body_scan_used_for_ownership === false &&
-    proof.raw_event_payload_returned === false &&
-    proof.message_body_returned === false &&
-    (proof.schema_version !== 'routec.p324_host_owner_neighbor_bounded_scan.v1' ||
-      (proof.lookup_strategy === 'bounded_short_circuit_scan' &&
-        Number.isSafeInteger(proof.total_event_count) &&
-        Number.isSafeInteger(proof.max_scan_events_per_direction) &&
-        Number.isSafeInteger(proof.previous_scanned_event_count) &&
-        Number.isSafeInteger(proof.next_scanned_event_count) &&
-        typeof proof.previous_window_exhausted === 'boolean' &&
-        typeof proof.next_window_exhausted === 'boolean'));
-  if (
-    value.status !== 'ok' ||
-    typeof value.session_id !== 'string' ||
-    typeof value.matrix_room_id !== 'string' ||
-    !validAnchor ||
-    !(previous === null || isOysterunHostOwnerMessageNeighborEvent(previous)) ||
-    !(next === null || isOysterunHostOwnerMessageNeighborEvent(next)) ||
-    !isRecord(boundaries) ||
-    typeof boundaries.no_host_owner_messages !== 'boolean' ||
-    typeof boundaries.at_first_host_owner_message !== 'boolean' ||
-    typeof boundaries.at_latest_host_owner_message !== 'boolean' ||
-    (typeof boundaries.previous_window_exhausted !== 'undefined' &&
-      typeof boundaries.previous_window_exhausted !== 'boolean') ||
-    (typeof boundaries.next_window_exhausted !== 'undefined' &&
-      typeof boundaries.next_window_exhausted !== 'boolean') ||
-    !validProof ||
-    value.raw_event_payload_returned !== false ||
-    value.message_body_returned !== false
-  ) {
-    throw new Error('Route C Host Owner neighbor response failed validation.');
-  }
-  return value as OysterunHostOwnerMessageNeighborsResponse;
-}
-
 export async function getOysterunHostOwnerMessageNeighbors({
   roomId,
   anchorEventId,
@@ -2100,7 +2073,7 @@ export async function getOysterunHostOwnerMessageNeighbors({
   }
   if (!normalizedAnchorEventId && anchorPosition !== 'latest') {
     throw new Error(
-      'Route C Host Owner neighbor navigation requires an anchor event id or latest anchor.',
+      'Route C Host Owner neighbor navigation requires an anchor event id or latest anchor.'
     );
   }
 
@@ -2116,13 +2089,13 @@ export async function getOysterunHostOwnerMessageNeighbors({
     `/session/host-owner-message-neighbors?${params.toString()}`,
     {
       method: 'GET',
-    },
+    }
   );
   return assertOysterunHostOwnerMessageNeighborsResponse(payload);
 }
 
 async function hostJson<T>(path: string, init: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await managedHostFetch(path, {
     credentials: 'same-origin',
     ...init,
     headers: buildOysterunHostJsonHeaders(path, init.headers),
@@ -2130,7 +2103,32 @@ async function hostJson<T>(path: string, init: RequestInit): Promise<T> {
   const payload = await response.json();
   if (!response.ok) {
     const error = new Error(
-      `Route C Host request failed ${response.status}: ${payload.error ?? payload.errcode ?? path}`,
+      `Route C Host request failed ${response.status}: ${payload.error ?? payload.errcode ?? path}`
+    ) as Error & { status?: number; data?: unknown; path?: string };
+    error.status = response.status;
+    error.data = payload;
+    error.path = path;
+    throw error;
+  }
+  return payload as T;
+}
+
+async function hostMultipart<T>(path: string, form: FormData): Promise<T> {
+  const headers = new Headers({
+    'X-Oysterun-RouteC': 'foundation',
+  });
+  const token = getOysterunDashboardTokenForHostRequest(path);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await managedBlobUpload(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: form,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(
+      `Route C Host request failed ${response.status}: ${payload.error ?? payload.errcode ?? path}`
     ) as Error & { status?: number; data?: unknown; path?: string };
     error.status = response.status;
     error.data = payload;
@@ -2147,6 +2145,16 @@ export type OysterunPushRegisterBody = {
   permission_state?: 'authorized' | 'denied' | 'provisional';
 };
 
+export type OysterunPushRegistrationStatus = {
+  status: 'registered' | 'missing' | 'invalid' | 'permission_denied' | 'pairing_required';
+  reason?: string | null;
+  invalidated_at?: string | null;
+  registered_at?: string | null;
+  topic?: string | null;
+  environment?: string | null;
+  token_hash_prefix?: string | null;
+};
+
 type OysterunCloudNotificationBootstrapResponse = {
   status: 'notification_bootstrap_created';
   host_id: string;
@@ -2160,6 +2168,17 @@ type OysterunCloudNotificationBootstrapResponse = {
 type OysterunCloudInstallationIdentity = {
   installation_id: string;
   installation_credential: string;
+};
+
+type OysterunHostPushStatusResponse = {
+  config?: {
+    enabled?: boolean;
+    error?: string | null;
+    cloud_delivery?: boolean;
+    cloud_api_url?: string | null;
+    cloud_api_stage?: string | null;
+    host_id?: string | null;
+  } | null;
 };
 
 type OysterunCloudChallengeResponse = {
@@ -2192,6 +2211,17 @@ function getOysterunIOSAPNsEnvironmentForBundleId(bundleId: string): 'sandbox' |
   return bundleId === 'com.example.oysteruncore' ? 'production' : 'sandbox';
 }
 
+export async function resolveOysterunIOSPushRegistrationIdentity(): Promise<{
+  topic: string;
+  environment: 'sandbox' | 'production';
+}> {
+  const topic = await resolveOysterunCloudBundleId({ body: {} });
+  return {
+    topic,
+    environment: getOysterunIOSAPNsEnvironmentForBundleId(topic),
+  };
+}
+
 async function getOysterunNativeBundleId(): Promise<string | null> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'ios') {
     return null;
@@ -2215,7 +2245,7 @@ async function resolveOysterunCloudBundleId({
   if (nativeBundleId) return nativeBundleId;
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
     throw new Error(
-      'Oysterun iOS bundle id is unavailable; App Attest registration requires App.getInfo().id from the native @capacitor/app plugin.',
+      'Oysterun iOS bundle id is unavailable; App Attest registration requires App.getInfo().id from the native @capacitor/app plugin.'
     );
   }
   const explicitTopic = normalizeOysterunCloudBundleId(body.topic);
@@ -2232,20 +2262,20 @@ function normalizeOysterunCloudStage(cloudApiStage?: string | null): string {
 
 function getOysterunCloudInstallationIdentityKey(
   cloudApiUrl: string,
-  cloudApiStage?: string | null,
+  cloudApiStage?: string | null
 ): string {
   return `${OYSTERUN_CLOUD_INSTALLATION_IDENTITY_KEY_PREFIX}:${normalizeOysterunCloudStage(
-    cloudApiStage,
+    cloudApiStage
   )}:${cloudApiUrl}`;
 }
 
 function loadOysterunCloudInstallationIdentity(
   cloudApiUrl: string,
-  cloudApiStage?: string | null,
+  cloudApiStage?: string | null
 ): OysterunCloudInstallationIdentity | null {
   try {
     const raw = window.localStorage.getItem(
-      getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage),
+      getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage)
     );
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<OysterunCloudInstallationIdentity>;
@@ -2269,12 +2299,12 @@ function loadOysterunCloudInstallationIdentity(
 function saveOysterunCloudInstallationIdentity(
   cloudApiUrl: string,
   cloudApiStage: string | null | undefined,
-  identity: OysterunCloudInstallationIdentity,
+  identity: OysterunCloudInstallationIdentity
 ): void {
   try {
     window.localStorage.setItem(
       getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage),
-      JSON.stringify(identity),
+      JSON.stringify(identity)
     );
   } catch {
     /* local identity persistence is best-effort */
@@ -2282,7 +2312,7 @@ function saveOysterunCloudInstallationIdentity(
 }
 
 function parseOysterunCloudInstallationIdentity(
-  raw: string | null | undefined,
+  raw: string | null | undefined
 ): OysterunCloudInstallationIdentity | null {
   if (!raw) return null;
   try {
@@ -2328,7 +2358,7 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
         capacitor.nativePromise?.(
           'OysterunAppAttest',
           'attest',
-          options,
+          options
         ) as Promise<OysterunAppAttestProof>,
       loadIdentity: (options) =>
         capacitor.nativePromise?.('OysterunAppAttest', 'loadIdentity', options) as Promise<{
@@ -2340,7 +2370,7 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
         capacitor.nativePromise?.(
           'OysterunAppAttest',
           'clearIdentity',
-          options,
+          options
         ) as Promise<unknown>,
     };
   }
@@ -2349,7 +2379,7 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
 
 async function loadOysterunCloudInstallationIdentityFromNative(
   cloudApiUrl: string,
-  cloudApiStage?: string | null,
+  cloudApiStage?: string | null
 ): Promise<OysterunCloudInstallationIdentity | null> {
   const plugin = getOysterunAppAttestPlugin();
   if (!plugin) return null;
@@ -2361,7 +2391,7 @@ async function loadOysterunCloudInstallationIdentityFromNative(
 async function saveOysterunCloudInstallationIdentityToNative(
   cloudApiUrl: string,
   cloudApiStage: string | null | undefined,
-  identity: OysterunCloudInstallationIdentity,
+  identity: OysterunCloudInstallationIdentity
 ): Promise<boolean> {
   const plugin = getOysterunAppAttestPlugin();
   if (!plugin) return false;
@@ -2374,7 +2404,7 @@ async function cloudJson<T>(
   cloudApiUrl: string,
   cloudApiStage: string | null | undefined,
   path: string,
-  init: RequestInit,
+  init: RequestInit
 ): Promise<T> {
   const base = cloudApiUrl.replace(/\/+$/, '');
   const url = new URL(path, `${base}/`);
@@ -2392,9 +2422,7 @@ async function cloudJson<T>(
   const payload = await response.json();
   if (!response.ok) {
     const error = new Error(
-      `Oysterun Cloud request failed ${response.status}: ${
-        payload.detail ?? payload.error ?? path
-      }`,
+      `Oysterun Cloud request failed ${response.status}: ${payload.detail ?? payload.error ?? path}`
     ) as Error & { status?: number; data?: unknown; path?: string };
     error.status = response.status;
     error.data = payload;
@@ -2411,6 +2439,29 @@ async function createOysterunCloudNotificationBootstrap(): Promise<OysterunCloud
   });
 }
 
+type OysterunManagedWebRtcConfiguration = {
+  host_id: string;
+  cloud_api_url: string;
+  cloud_api_stage?: string | null;
+};
+
+async function readOysterunHostPushConfiguration(): Promise<OysterunManagedWebRtcConfiguration> {
+  const status = await hostJson<OysterunHostPushStatusResponse>('/devices/push/status', {
+    method: 'GET',
+  });
+  const { config } = status;
+  const hostId = String(config?.host_id || '').trim();
+  const cloudApiUrl = String(config?.cloud_api_url || '').trim();
+  if (config?.enabled !== true || config.cloud_delivery !== true || !hostId || !cloudApiUrl) {
+    throw new Error(config?.error || 'Cloud APNs registration is not available for this Host.');
+  }
+  return {
+    host_id: hostId,
+    cloud_api_url: cloudApiUrl,
+    cloud_api_stage: config.cloud_api_stage,
+  };
+}
+
 async function ensureOysterunCloudInstallationIdentity({
   cloudApiUrl,
   cloudApiStage,
@@ -2422,7 +2473,7 @@ async function ensureOysterunCloudInstallationIdentity({
 }): Promise<OysterunCloudInstallationIdentity> {
   const nativeIdentity = await loadOysterunCloudInstallationIdentityFromNative(
     cloudApiUrl,
-    cloudApiStage,
+    cloudApiStage
   );
   if (nativeIdentity) return nativeIdentity;
   if (!getOysterunAppAttestPlugin()) {
@@ -2436,7 +2487,7 @@ async function ensureOysterunCloudInstallationIdentity({
     {
       method: 'POST',
       body: JSON.stringify({}),
-    },
+    }
   );
   const appAttestPlugin = getOysterunAppAttestPlugin();
   if (!appAttestPlugin) {
@@ -2458,12 +2509,12 @@ async function ensureOysterunCloudInstallationIdentity({
         app_attest_key_id: appAttest.app_attest_key_id,
         attestation_object: appAttest.attestation_object,
       }),
-    },
+    }
   );
   const savedNative = await saveOysterunCloudInstallationIdentityToNative(
     cloudApiUrl,
     cloudApiStage,
-    identity,
+    identity
   );
   if (!savedNative) {
     saveOysterunCloudInstallationIdentity(cloudApiUrl, cloudApiStage, identity);
@@ -2471,51 +2522,170 @@ async function ensureOysterunCloudInstallationIdentity({
   return identity;
 }
 
-// Register (or remove on permission_state=denied) the device's APNs token.
-// P207 ownership: the app obtains a Host-issued Cloud bootstrap token, ensures
-// its own Cloud app installation credential, pairs to the Host, then registers
-// the APNs token directly with Cloud. Host device_token is not used for this.
-export async function registerOysterunPushToken(body: OysterunPushRegisterBody): Promise<unknown> {
+function assertOysterunManagedWebRtcConfiguration(
+  value: Record<string, unknown>
+): OysterunManagedWebRtcConfiguration {
+  const hostId = String(value.host_id || '').trim();
+  const cloudApiUrl = String(value.cloud_api_url || '').trim();
+  const cloudApiStage = typeof value.cloud_api_stage === 'string' ? value.cloud_api_stage : null;
+  if (!hostId || !cloudApiUrl) {
+    throw new Error('Managed WebRTC iOS configuration is missing Host Cloud identity.');
+  }
+  return {
+    host_id: hostId,
+    cloud_api_url: cloudApiUrl,
+    cloud_api_stage: cloudApiStage,
+  };
+}
+
+async function ensureOysterunCloudHostPairing({
+  configuration,
+  identity,
+}: {
+  configuration: OysterunManagedWebRtcConfiguration;
+  identity: OysterunCloudInstallationIdentity;
+}): Promise<void> {
+  const authorization = `Bearer ${identity.installation_credential}`;
+  const pairs = await cloudJson<Array<{ host_id?: string; status?: string }>>(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    '/api/host-installations',
+    {
+      method: 'GET',
+      headers: { Authorization: authorization },
+    }
+  );
+  if (pairs.some((pair) => pair.host_id === configuration.host_id && pair.status === 'paired')) {
+    return;
+  }
   const bootstrap = await createOysterunCloudNotificationBootstrap();
+  if (bootstrap.host_id !== configuration.host_id) {
+    throw new Error('Managed WebRTC Host pairing bootstrap targeted a different Host.');
+  }
+  await cloudJson(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    '/api/host-installations/pair',
+    {
+      method: 'POST',
+      headers: { Authorization: authorization },
+      body: JSON.stringify({
+        host_id: configuration.host_id,
+        notification_registration_token: bootstrap.notification_registration_token,
+      }),
+    }
+  );
+}
+
+async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = {}): Promise<{
+  configuration: OysterunManagedWebRtcConfiguration;
+  identity: OysterunCloudInstallationIdentity;
+  bundleId: string;
+}> {
+  const configuration = await readOysterunHostPushConfiguration();
   const bundleId = await resolveOysterunCloudBundleId({ body });
-  const apnsEnvironment = getOysterunIOSAPNsEnvironmentForBundleId(bundleId);
   const identity = await ensureOysterunCloudInstallationIdentity({
-    cloudApiUrl: bootstrap.cloud_api_url,
-    cloudApiStage: bootstrap.cloud_api_stage,
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
     bundleId,
   });
-  await cloudJson(
-    bootstrap.cloud_api_url,
-    bootstrap.cloud_api_stage,
-    '/api/host-installations/pair',
+  await ensureOysterunCloudHostPairing({ configuration, identity });
+  return { configuration, identity, bundleId };
+}
+
+async function issueOysterunIOSManagedWebRtcTicket({
+  configuration: rawConfiguration,
+  connectionAttemptId,
+  dtlsFingerprintSha256,
+}: {
+  configuration: Record<string, unknown>;
+  connectionAttemptId: string;
+  dtlsFingerprintSha256: string;
+}): Promise<{
+  credential: string;
+  client_authority_kind: 'app_installation';
+}> {
+  const configuration = assertOysterunManagedWebRtcConfiguration(rawConfiguration);
+  const bundleId = await resolveOysterunCloudBundleId({ body: {} });
+  const identity = await ensureOysterunCloudInstallationIdentity({
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
+    bundleId,
+  });
+  await ensureOysterunCloudHostPairing({ configuration, identity });
+  const ticket = await cloudJson<{ credential?: string }>(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    '/api/connectivity/client/webrtc-ticket',
     {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${identity.installation_credential}`,
       },
       body: JSON.stringify({
-        host_id: bootstrap.host_id,
-        notification_registration_token: bootstrap.notification_registration_token,
+        host_id: configuration.host_id,
+        connection_attempt_id: connectionAttemptId,
+        dtls_fingerprint_sha256: dtlsFingerprintSha256,
       }),
-    },
+    }
   );
-  return cloudJson(bootstrap.cloud_api_url, bootstrap.cloud_api_stage, '/api/push/register', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${identity.installation_credential}`,
-    },
-    body: JSON.stringify({
-      ...body,
-      host_id: bootstrap.host_id,
-      topic: body.topic || bundleId,
-      environment: apnsEnvironment,
-    }),
-  });
+  if (typeof ticket.credential !== 'string' || !ticket.credential) {
+    throw new Error('Connectivity Cloud returned an invalid iOS WebRTC ticket.');
+  }
+  return {
+    credential: ticket.credential,
+    client_authority_kind: 'app_installation',
+  };
+}
+
+if (isOysterunCapacitorIOSRuntime()) {
+  configureManagedHostTicketProvider(issueOysterunIOSManagedWebRtcTicket);
+}
+
+// Register (or remove on permission_state=denied) the device's APNs token.
+// P207 ownership: the app obtains a Host-issued Cloud bootstrap token, ensures
+// its own Cloud app installation credential, pairs to the Host, then registers
+// the APNs token directly with Cloud. Host device_token is not used for this.
+export async function registerOysterunPushToken(body: OysterunPushRegisterBody): Promise<unknown> {
+  const { configuration, identity, bundleId } = await resolveOysterunPushCloudContext(body);
+  const apnsEnvironment = getOysterunIOSAPNsEnvironmentForBundleId(bundleId);
+  return cloudJson(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    '/api/push/register',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${identity.installation_credential}`,
+      },
+      body: JSON.stringify({
+        ...body,
+        host_id: configuration.host_id,
+        topic: body.topic || bundleId,
+        environment: apnsEnvironment,
+      }),
+    }
+  );
+}
+
+export async function readOysterunPushRegistrationStatus(): Promise<OysterunPushRegistrationStatus> {
+  const { configuration, identity } = await resolveOysterunPushCloudContext();
+  return cloudJson<OysterunPushRegistrationStatus>(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    `/api/push/status?host_id=${encodeURIComponent(configuration.host_id)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${identity.installation_credential}`,
+      },
+    }
+  );
 }
 
 export function recordOysterunProof(
   bucket: keyof OysterunProofBucket,
-  proof: Record<string, unknown>,
+  proof: Record<string, unknown>
 ) {
   const proofs = proofBucket();
   if (bucket === 'sendReconciliation') {
@@ -2532,7 +2702,7 @@ export function recordOysterunProof(
     const identityKey = buildOysterunSemanticRowProofIdentityKey(proof);
     const list = proofs.semanticRows ?? [];
     const existingIndex = list.findIndex(
-      (item) => buildOysterunSemanticRowProofIdentityKey(item) === identityKey,
+      (item) => buildOysterunSemanticRowProofIdentityKey(item) === identityKey
     );
     if (existingIndex >= 0) {
       const existing = list[existingIndex];
@@ -2642,7 +2812,7 @@ export async function bootstrapOysterunMatrixSession(): Promise<OysterunMatrixBo
         session_id: sessionRoute.sessionId,
         session_route_source: sessionRoute.source,
       }),
-    },
+    }
   );
   if (cachedBootstrap.raw_synapse_token_exposed !== false) {
     throw new Error('Route C bootstrap violated raw Synapse token exposure contract.');
@@ -2717,7 +2887,7 @@ function sanitizeOysterunNavigationDiagnosticTarget(value: unknown): string | nu
 
 export function recordOysterunRouteCNavigationDiagnostic(
   stage: string,
-  detail: Record<string, unknown> = {},
+  detail: Record<string, unknown> = {}
 ): void {
   const navigationEntry = performance.getEntriesByType('navigation').at(-1) as
     | PerformanceNavigationTiming
@@ -2764,7 +2934,7 @@ export async function recordOysterunRouteCClientAuthLossDiagnostic({
   let fallbackTokenHash: string | null = null;
   try {
     fallbackTokenHash = await sha256HexForOysterunDiagnostic(
-      window.localStorage.getItem('cinny_access_token') ?? undefined,
+      window.localStorage.getItem('cinny_access_token') ?? undefined
     );
   } catch {
     fallbackTokenHash = null;
@@ -2868,7 +3038,7 @@ function isOysterunRecord(value: unknown): value is Record<string, unknown> {
 function requiredStringField(
   record: Record<string, unknown>,
   field: string,
-  context: string,
+  context: string
 ): string {
   const value = record[field];
   if (typeof value !== 'string' || !value.trim()) {
@@ -2880,7 +3050,7 @@ function requiredStringField(
 function optionalStringField(
   record: Record<string, unknown>,
   field: string,
-  context: string,
+  context: string
 ): string | null {
   const value = record[field];
   if (value === undefined || value === null) return null;
@@ -2893,7 +3063,7 @@ function optionalStringField(
 function optionalBooleanField(
   record: Record<string, unknown>,
   field: string,
-  context: string,
+  context: string
 ): boolean | null {
   const value = record[field];
   if (value === undefined || value === null) return null;
@@ -2906,7 +3076,7 @@ function optionalBooleanField(
 function optionalFiniteNumberField(
   record: Record<string, unknown>,
   field: string,
-  context: string,
+  context: string
 ): number | null {
   const value = record[field];
   if (value === undefined || value === null) return null;
@@ -2933,7 +3103,7 @@ function readOysterunCancelSemanticHookContent(hook: Record<string, unknown>): {
 
 function buildOysterunCancelSemanticWriteBody(
   hook: Record<string, unknown>,
-  proof: OysterunHost2IntakeProof,
+  proof: OysterunHost2IntakeProof
 ): Record<string, unknown> {
   const endpointPath = requiredStringField(hook, 'endpoint_path', 'cancel semantic source hook');
   if (endpointPath !== HOST_SEMANTIC_EVENTS_PATH) {
@@ -2947,7 +3117,7 @@ function buildOysterunCancelSemanticWriteBody(
   }
   if (hook.direct_matrix_harness_write_used !== false) {
     throw new Error(
-      'Route C cancel semantic source hook must not use direct Matrix harness writes.',
+      'Route C cancel semantic source hook must not use direct Matrix harness writes.'
     );
   }
 
@@ -2955,26 +3125,26 @@ function buildOysterunCancelSemanticWriteBody(
   const semanticType = requiredStringField(hook, 'semantic_type', 'cancel semantic source hook');
   if (!OYSTERUN_CANCEL_SEMANTIC_TYPES.has(semanticType)) {
     throw new Error(
-      `Route C cancel semantic source hook has unsupported semantic_type: ${semanticType}`,
+      `Route C cancel semantic source hook has unsupported semantic_type: ${semanticType}`
     );
   }
 
   const payloadSemanticType = requiredStringField(
     payload,
     'semantic_type',
-    'cancel semantic payload',
+    'cancel semantic payload'
   );
   const canonicalSemanticType = canonicalOysterunControlSemanticType(semanticType);
   if (canonicalOysterunControlSemanticType(payloadSemanticType) !== canonicalSemanticType) {
     throw new Error(
-      `Route C cancel semantic hook type mismatch: hook=${semanticType} payload=${payloadSemanticType}`,
+      `Route C cancel semantic hook type mismatch: hook=${semanticType} payload=${payloadSemanticType}`
     );
   }
 
   const targetUserEventId = requiredStringField(
     hook,
     'target_event_id',
-    'cancel semantic source hook',
+    'cancel semantic source hook'
   );
   if (hook.target_event_id_kind !== 'server') {
     throw new Error('Route C cancel semantic source hook target_event_id_kind must be server.');
@@ -2985,19 +3155,19 @@ function buildOysterunCancelSemanticWriteBody(
     proof.source_user_event_id;
   if (proofTargetEventId && targetUserEventId !== proofTargetEventId) {
     throw new Error(
-      `Route C cancel semantic hook target mismatch: hook=${targetUserEventId} proof=${proofTargetEventId}`,
+      `Route C cancel semantic hook target mismatch: hook=${targetUserEventId} proof=${proofTargetEventId}`
     );
   }
 
   const payloadTargetUserEventId = requiredStringField(
     payload,
     'target_user_event_id',
-    'cancel semantic payload',
+    'cancel semantic payload'
   );
   const payloadTargetEventId = requiredStringField(
     payload,
     'target_event_id',
-    'cancel semantic payload',
+    'cancel semantic payload'
   );
   if (
     payloadTargetUserEventId !== targetUserEventId ||
@@ -3021,16 +3191,16 @@ function buildOysterunCancelSemanticWriteBody(
   const controlRequestId = requiredStringField(
     hook,
     'control_request_id',
-    'cancel semantic source hook',
+    'cancel semantic source hook'
   );
   const payloadControlRequestId = requiredStringField(
     payload,
     'control_request_id',
-    'cancel semantic payload',
+    'cancel semantic payload'
   );
   if (payloadControlRequestId !== controlRequestId) {
     throw new Error(
-      'Route C cancel semantic payload control_request_id does not match source hook.',
+      'Route C cancel semantic payload control_request_id does not match source hook.'
     );
   }
 
@@ -3038,14 +3208,14 @@ function buildOysterunCancelSemanticWriteBody(
   const sourceUserEventId = requiredStringField(
     payload,
     'source_user_event_id',
-    'cancel semantic payload',
+    'cancel semantic payload'
   );
 
   return {
     session_id: hostSessionId,
     semantic_type: canonicalSemanticType,
     category: canonicalOysterunControlSemanticType(
-      optionalStringField(payload, 'semantic_category', 'cancel semantic payload') ?? semanticType,
+      optionalStringField(payload, 'semantic_category', 'cancel semantic payload') ?? semanticType
     ),
     body: requiredStringField(content, 'body', 'cancel semantic Matrix content'),
     semantic_id: semanticId,
@@ -3060,7 +3230,7 @@ function buildOysterunCancelSemanticWriteBody(
     provider_turn_id_kind: optionalStringField(
       payload,
       'provider_turn_id_kind',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     semantic_contract: requiredStringField(payload, 'semantic_contract', 'cancel semantic payload'),
     cancel_outcome: optionalStringField(payload, 'cancel_outcome', 'cancel semantic payload'),
@@ -3075,45 +3245,45 @@ function buildOysterunCancelSemanticWriteBody(
     durable: true,
     replay_policy: canonicalSemanticType === 'control.request' ? 'latest_state_only' : 'always',
     control_outcome: canonicalOysterunControlOutcome(
-      optionalStringField(payload, 'control_outcome', 'cancel semantic payload'),
+      optionalStringField(payload, 'control_outcome', 'cancel semantic payload')
     ),
     outcome: canonicalOysterunControlOutcome(
-      optionalStringField(payload, 'outcome', 'cancel semantic payload'),
+      optionalStringField(payload, 'outcome', 'cancel semantic payload')
     ),
     agent_turn_started: optionalBooleanField(
       payload,
       'agent_turn_started',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     host2_intake_state: optionalStringField(
       payload,
       'host2_intake_state',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     provider_receives_canceled_user_event: optionalBooleanField(
       payload,
       'provider_receives_canceled_user_event',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     provider_started_for_target_event: optionalBooleanField(
       payload,
       'provider_started_for_target_event',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     same_event_both_canceled_and_started: optionalBooleanField(
       payload,
       'same_event_both_canceled_and_started',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     duplicate_user_row_count: optionalFiniteNumberField(
       payload,
       'duplicate_user_row_count',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     outbox_delivery_state: optionalStringField(
       payload,
       'outbox_delivery_state',
-      'cancel semantic payload',
+      'cancel semantic payload'
     ),
     ambiguous_state: optionalStringField(payload, 'ambiguous_state', 'cancel semantic payload'),
     direct_matrix_harness_write_used: false,
@@ -3122,7 +3292,7 @@ function buildOysterunCancelSemanticWriteBody(
 
 async function commitOysterunCancelSemanticSourceHook(
   hook: Record<string, unknown>,
-  proof: OysterunHost2IntakeProof,
+  proof: OysterunHost2IntakeProof
 ): Promise<OysterunCancelSemanticCommitProof> {
   const body = buildOysterunCancelSemanticWriteBody(hook, proof);
   const response = await hostJson<OysterunCancelSemanticCommitResponse>(HOST_SEMANTIC_EVENTS_PATH, {
@@ -3150,19 +3320,19 @@ async function commitOysterunCancelSemanticSourceHook(
     target_user_event_id: requiredStringField(
       body,
       'target_user_event_id',
-      'cancel semantic write body',
+      'cancel semantic write body'
     ),
     control_request_id: requiredStringField(
       body,
       'control_request_id',
-      'cancel semantic write body',
+      'cancel semantic write body'
     ),
     committed_by: response.committed_by,
   };
 }
 
 export async function commitOysterunCancelSemanticSourceHooks(
-  proof: OysterunHost2IntakeProof,
+  proof: OysterunHost2IntakeProof
 ): Promise<OysterunCancelSemanticCommitProof[]> {
   const requestHook = proof.cancel_request_semantic_event_source_hook;
   if (!isOysterunRecord(requestHook)) {
@@ -3198,12 +3368,17 @@ export async function getOysterunHost2IntakeProof({
 
 export async function getOysterunHostSessionSnapshot({
   sessionId,
+  knownRevision,
 }: {
   sessionId?: string;
+  knownRevision?: string;
 } = {}): Promise<OysterunHostSessionSnapshotResponse> {
   const params = new URLSearchParams({
     session_id: sessionId ?? requiredOysterunHostSessionId(),
   });
+  if (knownRevision) {
+    params.set('known_revision', knownRevision);
+  }
   return hostJson<OysterunHostSessionSnapshotResponse>(`${HOST_SESSION_SNAPSHOT_PATH}?${params}`, {
     method: 'GET',
     headers: {
@@ -3279,7 +3454,7 @@ export type OysterunLoopCliResponse = {
     normalized_command_hash?: string;
     input_text_redacted?: true;
     storage_owner?: 'agent_folder_oysterun_loops_json' | string;
-    runtime_state_owner?: 'host_session_memory_only' | string;
+    runtime_state_owner?: 'host_config_session_loop_lifecycle_json' | string;
     host_owned_scheduler_db?: false;
     [key: string]: unknown;
   };
@@ -3413,7 +3588,7 @@ export async function runOysterunHostTerminalCommand({
           matrix_room_id: matrixRoomId,
           route: 'routec_single_bang_terminal_command',
         }),
-      },
+      }
     );
     if (response.status !== 'started') {
       throw new Error(`Route C terminal command returned unexpected status: ${response.status}`);
@@ -3434,12 +3609,12 @@ export async function runOysterunHostTerminalCommand({
       response.terminal_command_started_matrix_event_id.length === 0
     ) {
       throw new Error(
-        'Route C terminal command did not prove Matrix terminal.command.started durability.',
+        'Route C terminal command did not prove Matrix terminal.command.started durability.'
       );
     }
     if (response.terminal_command_result_matrix_event_required !== true) {
       throw new Error(
-        'Route C terminal command did not require terminal.command.result durability.',
+        'Route C terminal command did not require terminal.command.result durability.'
       );
     }
     if (
@@ -3462,7 +3637,7 @@ export async function runOysterunHostTerminalCommand({
     }
     if (response.host_db_transcript_product_truth !== false) {
       throw new Error(
-        'Route C terminal command response treated Host DB transcript as product truth.',
+        'Route C terminal command response treated Host DB transcript as product truth.'
       );
     }
     recordOysterunProof('terminalCommands', {
@@ -3539,7 +3714,7 @@ export async function createOysterunHostLoopSchedule({
     browser_scheduler_timer_used: false,
     host_owned_scheduler_db: false,
     storage_owner: 'agent_folder_oysterun_loops_json',
-    runtime_state_owner: 'host_session_memory_only',
+    runtime_state_owner: 'host_config_session_loop_lifecycle_json',
   });
   try {
     const response = await hostJson<OysterunLoopCliResponse>(HOST_SESSION_SEND_PATH, {
@@ -3585,7 +3760,8 @@ export async function createOysterunHostLoopSchedule({
       browser_scheduler_timer_used: false,
       host_owned_scheduler_db: false,
       storage_owner: response.schedule.storage_owner ?? 'agent_folder_oysterun_loops_json',
-      runtime_state_owner: response.schedule.runtime_state_owner ?? 'host_session_memory_only',
+      runtime_state_owner:
+        response.schedule.runtime_state_owner ?? 'host_config_session_loop_lifecycle_json',
     });
     return response;
   } catch (err) {
@@ -3603,7 +3779,7 @@ export async function createOysterunHostLoopSchedule({
       browser_scheduler_timer_used: false,
       host_owned_scheduler_db: false,
       storage_owner: 'agent_folder_oysterun_loops_json',
-      runtime_state_owner: 'host_session_memory_only',
+      runtime_state_owner: 'host_config_session_loop_lifecycle_json',
     });
     throw err;
   }
@@ -3750,7 +3926,7 @@ export async function respondOysterunProviderControl({
         control_family: controlFamily ?? null,
         control_origin: controlOrigin ?? null,
       }),
-    },
+    }
   );
   if (response.status !== 'routec_provider_control_response_accepted') {
     throw new Error(`Route C provider control response was not accepted: ${response.status}`);
@@ -3769,7 +3945,7 @@ export async function respondOysterunProviderControl({
   }
   if (response.browser_local_state_final_truth !== false) {
     throw new Error(
-      'Route C provider control response violated browser-local final truth contract.',
+      'Route C provider control response violated browser-local final truth contract.'
     );
   }
   if (response.direct_matrix_browser_write_used !== false) {
@@ -3785,7 +3961,7 @@ export function recordOysterunProviderControlProof(
     | 'click_requested'
     | 'host_response_accepted'
     | 'click_failed'
-    | 'matrix_outcome_visible',
+    | 'matrix_outcome_visible'
 ) {
   recordOysterunProof('providerControls', {
     stage,
@@ -3807,7 +3983,7 @@ export function recordOysterunProviderControlProof(
 
 export function recordOysterunCancelControlProof(
   proof: Record<string, unknown>,
-  stage: 'visible_before_click' | 'click_requested' | 'click_resolved' | 'click_failed',
+  stage: 'visible_before_click' | 'click_requested' | 'click_resolved' | 'click_failed'
 ) {
   recordOysterunProof('cancelControls', {
     stage,

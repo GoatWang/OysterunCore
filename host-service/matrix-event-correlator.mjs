@@ -13,6 +13,7 @@ import {
   ROUTEC_HOST2_INTAKE_STATES,
   transitionHost2IntakeState,
 } from "./routec-host2-intake-state.mjs";
+import { appendRouteCHost2IntakeDiagnostic } from "./routec-host2-intake-diagnostics.mjs";
 
 const sendCorrelations = new Map();
 
@@ -221,6 +222,8 @@ export function registerRouteCOutboxCorrelation({
     too_late_to_cancel_at: null,
     agent_turn_starting_at: null,
     agent_turn_started_at: null,
+    agent_turn_started_duplicate_count: 0,
+    last_agent_turn_started_duplicate_at: null,
     local_sending_before_matrix_confirmation_out_of_cancel_scope: true,
     single_check_matrix_committed_server_event_id: null,
     double_check_host2_receipt_seen: false,
@@ -470,6 +473,11 @@ export function buildRouteCHost2IntakeProof(record) {
       : [],
     host2_queue_position: record.host2_queue_position,
     agent_turn_started: record.agent_turn_started === true,
+    agent_turn_started_duplicate_count: Number.isSafeInteger(
+      record.agent_turn_started_duplicate_count
+    )
+      ? record.agent_turn_started_duplicate_count
+      : 0,
     cancelable: record.cancelable === true,
     cancel_outcome: record.cancel_outcome || null,
     duplicate_user_row_count: record.duplicate_user_row_count,
@@ -565,6 +573,8 @@ export function buildRouteCHost2IntakeProof(record) {
     too_late_to_cancel_at: record.too_late_to_cancel_at || null,
     agent_turn_starting_at: record.agent_turn_starting_at || null,
     agent_turn_started_at: record.agent_turn_started_at || null,
+    last_agent_turn_started_duplicate_at:
+      record.last_agent_turn_started_duplicate_at || null,
     foundation_pass_claimed: false,
     phase1_pass_claimed: false,
     closeout_readiness_claimed: false,
@@ -615,6 +625,113 @@ function applyCanonicalProviderTurnId(
   record.provider_turn_id = normalizedProviderTurnId;
   record.provider_turn_id_kind = normalizedKind;
   return normalizedProviderTurnId;
+}
+
+function normalizeRequiredProviderTurnIdentity(
+  record,
+  providerId,
+  providerTurnId,
+  providerTurnIdKind
+) {
+  const normalizedProviderId =
+    typeof providerId === "string" && providerId.trim()
+      ? providerId.trim()
+      : null;
+  const normalizedProviderTurnId =
+    typeof providerTurnId === "string" && providerTurnId.trim()
+      ? providerTurnId.trim()
+      : null;
+  const normalizedProviderTurnIdKind =
+    typeof providerTurnIdKind === "string" && providerTurnIdKind.trim()
+      ? providerTurnIdKind.trim()
+      : "provider_reported_turn_id";
+  if (!normalizedProviderTurnId) {
+    const error = new Error(
+      "Route C Host2 turn.started requires a provider-reported turn ID"
+    );
+    error.code = "routec_host2_provider_turn_id_missing";
+    throw error;
+  }
+  if (FORBIDDEN_PROVIDER_TURN_ID_KINDS.has(normalizedProviderTurnIdKind)) {
+    const error = new Error(
+      `Forbidden proof id kind used as provider_turn_id_kind: ${normalizedProviderTurnIdKind}`
+    );
+    error.code = "routec_host2_provider_turn_id_kind_forbidden";
+    throw error;
+  }
+  if (
+    record.provider_id &&
+    normalizedProviderId &&
+    record.provider_id !== normalizedProviderId
+  ) {
+    const error = new Error(
+      `Route C Host2 provider identity conflict: ${record.provider_id} != ${normalizedProviderId}`
+    );
+    error.code = "routec_host2_provider_identity_conflict";
+    throw error;
+  }
+  if (
+    record.provider_turn_id &&
+    record.provider_turn_id !== normalizedProviderTurnId
+  ) {
+    const error = new Error("Route C Host2 provider turn identity conflict");
+    error.code = "routec_host2_provider_turn_identity_conflict";
+    throw error;
+  }
+  if (
+    record.provider_turn_id_kind &&
+    record.provider_turn_id_kind !== normalizedProviderTurnIdKind
+  ) {
+    const error = new Error("Route C Host2 provider turn ID kind conflict");
+    error.code = "routec_host2_provider_turn_kind_conflict";
+    throw error;
+  }
+  return {
+    providerId: normalizedProviderId || record.provider_id || null,
+    providerTurnId: normalizedProviderTurnId,
+    providerTurnIdKind: normalizedProviderTurnIdKind,
+  };
+}
+
+function recordAgentTurnStartedDiagnostic(
+  record,
+  {
+    outcome,
+    priorState,
+    identity,
+    providerId = null,
+    providerTurnId = null,
+    providerTurnIdKind = null,
+    productProcessingContinues,
+    errorCode = null,
+  }
+) {
+  return appendRouteCHost2IntakeDiagnostic({
+    outcome,
+    priorState,
+    hostSessionId: record.host_session_id,
+    matrixRoomId: record.matrix_room_id,
+    serverEventId: record.server_event_id,
+    providerId: identity?.providerId || providerId || record.provider_id,
+    providerTurnId:
+      identity?.providerTurnId || providerTurnId || record.provider_turn_id,
+    providerTurnIdKind:
+      identity?.providerTurnIdKind ||
+      providerTurnIdKind ||
+      record.provider_turn_id_kind,
+    duplicateCount: record.agent_turn_started_duplicate_count || 0,
+    productProcessingContinues,
+    errorCode,
+  });
+}
+
+function assertHost2IntakeStatePair(record, expectedState) {
+  if (record.host2_intake_state === expectedState) return;
+  const error = new Error(
+    `Route C Host2 intake state mismatch: ${record.host2_state_machine_state} != ${record.host2_intake_state}`
+  );
+  error.code = "routec_host2_intake_state_mismatch";
+  throw error;
 }
 
 export function blockRouteCHost2IntakeProviderDelivery({
@@ -981,14 +1098,79 @@ export function markRouteCHost2IntakeAgentTurnStarted({
     serverEventId,
   });
   if (!record) return null;
-  if (record.host2_intake_state === HOST2_INTAKE_STATES.CANCELED) {
+  const priorState = record.host2_state_machine_state;
+  if (
+    priorState === ROUTEC_HOST2_INTAKE_STATES.CANCELED &&
+    record.host2_intake_state === HOST2_INTAKE_STATES.CANCELED
+  ) {
     assertRouteCHost2IntakeInvariant(record);
+    recordAgentTurnStartedDiagnostic(record, {
+      outcome: "canceled_preserved",
+      priorState,
+      providerId,
+      providerTurnId,
+      providerTurnIdKind,
+      productProcessingContinues: true,
+    });
     return buildRouteCHost2IntakeProof(record);
   }
-  if (
-    record.host2_state_machine_state !==
-    ROUTEC_HOST2_INTAKE_STATES.AGENT_TURN_STARTING
-  ) {
+  let identity;
+  try {
+    identity = normalizeRequiredProviderTurnIdentity(
+      record,
+      providerId,
+      providerTurnId,
+      providerTurnIdKind
+    );
+    if (
+      priorState === ROUTEC_HOST2_INTAKE_STATES.AGENT_TURN_STARTED ||
+      priorState === ROUTEC_HOST2_INTAKE_STATES.COMPLETED
+    ) {
+      assertHost2IntakeStatePair(record, priorState);
+      record.agent_turn_started_duplicate_count =
+        (record.agent_turn_started_duplicate_count || 0) + 1;
+      record.last_agent_turn_started_duplicate_at = new Date().toISOString();
+      record.updated_at = record.last_agent_turn_started_duplicate_at;
+      assertRouteCHost2IntakeInvariant(record);
+      recordAgentTurnStartedDiagnostic(record, {
+        outcome:
+          priorState === ROUTEC_HOST2_INTAKE_STATES.COMPLETED
+            ? "terminal_duplicate_idempotent"
+            : "duplicate_idempotent",
+        priorState,
+        identity,
+        productProcessingContinues: true,
+      });
+      return buildRouteCHost2IntakeProof(record);
+    }
+    if (
+      priorState !== ROUTEC_HOST2_INTAKE_STATES.HOST2_QUEUED &&
+      priorState !== ROUTEC_HOST2_INTAKE_STATES.AGENT_TURN_STARTING
+    ) {
+      const error = new Error(
+        `Route C Host2 turn.started is invalid from state: ${priorState || "missing"}`
+      );
+      error.code = "routec_host2_turn_started_invalid_state";
+      throw error;
+    }
+    assertHost2IntakeStatePair(record, priorState);
+  } catch (error) {
+    recordAgentTurnStartedDiagnostic(record, {
+      outcome:
+        error.code === "routec_host2_turn_started_invalid_state" ||
+        error.code === "routec_host2_intake_state_mismatch"
+          ? "invalid_state"
+          : "identity_conflict",
+      priorState,
+      providerId,
+      providerTurnId,
+      providerTurnIdKind,
+      productProcessingContinues: false,
+      errorCode: error.code || "routec_host2_turn_started_rejected",
+    });
+    throw error;
+  }
+  if (priorState === ROUTEC_HOST2_INTAKE_STATES.HOST2_QUEUED) {
     transitionHost2IntakeState(
       record,
       ROUTEC_HOST2_INTAKE_STATES.AGENT_TURN_STARTING,
@@ -1009,8 +1191,12 @@ export function markRouteCHost2IntakeAgentTurnStarted({
     "agent_turn_started_after_host2_intake_start_won_cancel_race";
   record.agent_turn_started = true;
   record.cancelable = false;
-  record.provider_id = providerId || record.provider_id || null;
-  applyCanonicalProviderTurnId(record, providerTurnId, providerTurnIdKind);
+  record.provider_id = identity.providerId;
+  applyCanonicalProviderTurnId(
+    record,
+    identity.providerTurnId,
+    identity.providerTurnIdKind
+  );
   record.provider_delivery_claimed = true;
   record.provider_delivery_claim_id =
     record.provider_delivery_claim_id || routeCProviderDeliveryClaimId(record);
@@ -1022,6 +1208,12 @@ export function markRouteCHost2IntakeAgentTurnStarted({
   assertRouteCHost2IntakeInvariant(record);
   writeRouteCHost2IntakeCancelabilityProof();
   writeRouteCProviderAssistantSemanticResponseProof();
+  recordAgentTurnStartedDiagnostic(record, {
+    outcome: "first_started",
+    priorState,
+    identity,
+    productProcessingContinues: true,
+  });
   return buildRouteCHost2IntakeProof(record);
 }
 

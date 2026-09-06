@@ -87,6 +87,7 @@ function initialStore() {
     updated_at: new Date().toISOString(),
     media_by_content_uri: {},
     media_id_to_content_uri: {},
+    media_by_idempotency_key: {},
   };
 }
 
@@ -108,6 +109,18 @@ function validateStore(store) {
   ) {
     throw new Error(
       "Route C Matrix media store missing media_by_content_uri object"
+    );
+  }
+  if (store.media_by_idempotency_key === undefined) {
+    store.media_by_idempotency_key = {};
+  }
+  if (
+    !store.media_by_idempotency_key ||
+    typeof store.media_by_idempotency_key !== "object" ||
+    Array.isArray(store.media_by_idempotency_key)
+  ) {
+    throw new Error(
+      "Route C Matrix media store missing media_by_idempotency_key object"
     );
   }
   if (
@@ -290,6 +303,7 @@ export function createRouteCMatrixMediaUpload({
   filename,
   contentType,
   binding,
+  idempotencyKey = null,
 }) {
   if (!Buffer.isBuffer(bodyBuffer)) {
     throw new Error("Route C Matrix media upload requires a Buffer body");
@@ -310,9 +324,55 @@ export function createRouteCMatrixMediaUpload({
     );
   }
 
+  const normalizedIdempotencyKey =
+    typeof idempotencyKey === "string" && idempotencyKey.trim()
+      ? idempotencyKey.trim()
+      : null;
+  if (
+    normalizedIdempotencyKey &&
+    !/^[A-Za-z0-9_.:-]{1,160}$/.test(normalizedIdempotencyKey)
+  ) {
+    throw new RouteCMatrixMediaClientError(
+      400,
+      "M_INVALID_PARAM",
+      "Route C Matrix media idempotency key is invalid"
+    );
+  }
+  const bodySha256 = sha256(bodyBuffer);
+  const store = readRouteCMatrixMediaStore();
+  if (normalizedIdempotencyKey) {
+    const existingContentUri =
+      store.media_by_idempotency_key[normalizedIdempotencyKey];
+    if (existingContentUri) {
+      const existing = store.media_by_content_uri[existingContentUri];
+      if (
+        !existing ||
+        existing.sha256 !== bodySha256 ||
+        existing.byte_size !== bodyBuffer.length ||
+        existing.host_session_id !== binding.host_session_id ||
+        existing.matrix_room_id !== binding.matrix_room_id
+      ) {
+        throw new RouteCMatrixMediaClientError(
+          409,
+          "M_CONFLICT",
+          "Route C Matrix media idempotency key conflicts with existing media"
+        );
+      }
+      return {
+        entry: existing,
+        response_body: {
+          ...responseEntry(existing),
+          routec_media_idempotent_reuse: true,
+        },
+      };
+    }
+  }
+
   const mediaRoot = getRouteCMatrixMediaRoot();
   const serverName = getRouteCMatrixMediaServerName();
-  const mediaId = randomUUID().replace(/-/g, "");
+  const mediaId = normalizedIdempotencyKey
+    ? sha256(Buffer.from(normalizedIdempotencyKey)).slice(0, 32)
+    : randomUUID().replace(/-/g, "");
   const safeFilename = sanitizeFilename(filename);
   const directoryName = mediaId.slice(0, 2);
   const savedPath = join(
@@ -332,13 +392,16 @@ export function createRouteCMatrixMediaUpload({
     filename: safeFilename,
     mimetype: normalizeContentType(contentType),
     byte_size: bodyBuffer.length,
-    sha256: sha256(bodyBuffer),
+    sha256: bodySha256,
     created_at: new Date().toISOString(),
     host_session_id: binding.host_session_id,
     host_agent_id: binding.host_agent_id || null,
     matrix_room_id: binding.matrix_room_id,
     matrix_user_id: binding.matrix_user_id || null,
     routec_host_owned_matrix_media_storage: true,
+    idempotency_key_hash: normalizedIdempotencyKey
+      ? sha256(Buffer.from(normalizedIdempotencyKey))
+      : null,
     ...buildMediaSideEffectProof(),
   };
 
@@ -347,14 +410,39 @@ export function createRouteCMatrixMediaUpload({
   writeFileSync(tempPath, bodyBuffer, { mode: 0o600 });
   renameSync(tempPath, savedPath);
 
-  const store = readRouteCMatrixMediaStore();
   store.media_by_content_uri[contentUri] = entry;
   store.media_id_to_content_uri[mediaIdKey(serverName, mediaId)] = contentUri;
+  if (normalizedIdempotencyKey) {
+    store.media_by_idempotency_key[normalizedIdempotencyKey] = contentUri;
+  }
   writeStore(store);
 
   return {
     entry,
     response_body: responseEntry(entry),
+  };
+}
+
+export function readRouteCMatrixMediaContentUri({ contentUri, binding }) {
+  const resolved = resolveRouteCMatrixMediaContentUri({ contentUri, binding });
+  const buffer = readFileSync(resolved.entry.saved_path);
+  if (sha256(buffer) !== resolved.entry.sha256) {
+    throw new RouteCMatrixMediaClientError(
+      409,
+      "M_CONFLICT",
+      "Route C Matrix media bytes do not match the stored integrity hash."
+    );
+  }
+  return {
+    entry: resolved.entry,
+    buffer,
+    contentType: resolved.entry.mimetype || "application/octet-stream",
+    filename: resolved.entry.filename || "download.bin",
+    proof: {
+      ...resolved.proof,
+      downloaded_byte_size: buffer.length,
+      integrity_hash_verified: true,
+    },
   };
 }
 

@@ -14,11 +14,13 @@ import {
 } from "fs/promises";
 import { join, resolve } from "path";
 import { homedir, hostname as osHostname } from "os";
+import { randomBytes, randomUUID } from "crypto";
 import {
   hashDashboardPassword,
   normalizeDashboardPasswordHash,
 } from "./dashboard-password.mjs";
 import { writeAtomicTextFile } from "./atomic-file.mjs";
+import { normalizeVoiceInputPreference } from "./voice-input-service.mjs";
 
 /**
  * Persistent local config for the Oysterun host service.
@@ -113,6 +115,36 @@ export const CLAUDE_MAIN_MODEL_OPTIONS = Object.freeze([
   "sonnet",
   "haiku",
 ]);
+const CLAUDE_STABLE_MODEL_ENTRIES = Object.freeze([
+  Object.freeze({
+    id: "claude-opus-4-20250514",
+    label: "Claude Opus 4",
+    alias: "opus",
+  }),
+  Object.freeze({
+    id: "claude-sonnet-4-20250514",
+    label: "Claude Sonnet 4",
+    alias: "sonnet",
+  }),
+  Object.freeze({
+    id: "claude-haiku-4-5-20251001",
+    label: "Claude Haiku 4.5",
+    alias: "haiku",
+  }),
+]);
+const CLAUDE_STABLE_MODEL_IDS = Object.freeze(
+  CLAUDE_STABLE_MODEL_ENTRIES.map((entry) => entry.id)
+);
+const CLAUDE_MODEL_ALIASES = Object.freeze(
+  CLAUDE_STABLE_MODEL_ENTRIES.reduce(
+    (aliases, entry) => ({
+      ...aliases,
+      [entry.alias]: entry.alias,
+      [entry.id]: entry.id,
+    }),
+    { default: CLAUDE_MAIN_MODEL_OPTIONS[0] }
+  )
+);
 const CLAUDE_REASONING_EFFORT_OPTIONS = Object.freeze([
   "auto",
   "low",
@@ -126,9 +158,7 @@ const CODEX_SAFE_REASONING_EFFORT_OPTIONS = Object.freeze([
   "high",
 ]);
 const CODEX_MAX_REASONING_EFFORT_OPTIONS = Object.freeze([
-  "low",
-  "medium",
-  "high",
+  ...CODEX_SAFE_REASONING_EFFORT_OPTIONS,
   "max",
 ]);
 const CLAUDE_PERMISSION_MODE_OPTIONS = Object.freeze([
@@ -183,13 +213,21 @@ function freezeModelCatalog(entries) {
 }
 
 const CLAUDE_MODEL_CATALOG = freezeModelCatalog(
-  CLAUDE_MAIN_MODEL_OPTIONS.map((id, index) => ({
-    id,
-    label: id,
-    reasoningEffortOptions: CLAUDE_REASONING_EFFORT_OPTIONS,
-    defaultReasoningEffort: "high",
-    isDefault: index === 0,
-  }))
+  [
+    ...CLAUDE_MAIN_MODEL_OPTIONS.map((id, index) => ({
+      id,
+      label: id,
+      reasoningEffortOptions: CLAUDE_REASONING_EFFORT_OPTIONS,
+      defaultReasoningEffort: "high",
+      isDefault: index === 0,
+    })),
+    ...CLAUDE_STABLE_MODEL_ENTRIES.map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      reasoningEffortOptions: CLAUDE_REASONING_EFFORT_OPTIONS,
+      defaultReasoningEffort: "high",
+    })),
+  ]
 );
 
 const CODEX_MODEL_CATALOG = freezeModelCatalog([
@@ -206,7 +244,7 @@ const CODEX_MODEL_CATALOG = freezeModelCatalog([
   },
   {
     id: "gpt-5.4-mini",
-    reasoningEffortOptions: CODEX_SAFE_REASONING_EFFORT_OPTIONS,
+    reasoningEffortOptions: CODEX_MAX_REASONING_EFFORT_OPTIONS,
     defaultReasoningEffort: "high",
   },
   {
@@ -480,16 +518,29 @@ const DEFAULT_ALLOWED_PATH_DEBUG_CONFIG = Object.freeze({
 const DEFAULT_PROVIDER_PERMISSION_DEBUG_CONFIG = Object.freeze({
   debug_mode_dropdown_enable: false,
 });
+const DEFAULT_PROVIDER_COMMAND_INTENT = Object.freeze({
+  claude: "auto",
+  codex: "auto",
+});
 const LEGACY_TELEGRAM_PRODUCT_FLAG_KEY = ["telegram", "feature", "enabled"].join(
   "_"
 );
+const RETIRED_MANAGED_TUNNEL_DIAGNOSTICS_UI_FLAG_KEY = [
+  "debug",
+  "managed",
+  "tunnel",
+  "diagnostics",
+  "ui",
+  "enabled",
+].join("_");
 
 const DEFAULT_CONFIG = Object.freeze({
   connection_mode: "direct",
   port: PRODUCTION_HOST_PORT,
   // Product Cloud endpoint is a tracked code default, not a user preference.
-  // config.json must not persist backend_url. Local Cloud development must use
-  // OYSTERUN_BACKEND_URL or an explicit setup --backend-url override.
+  // config.json must not persist backend_url. Development against a non-default
+  // backend must use OYSTERUN_BACKEND_URL or an explicit setup --backend-url
+  // override; this does not define a second product Cloud.
   backend_url: PRODUCT_CLOUD_BACKEND_URL,
   public_base_url: null,
   direct_host_url: null,
@@ -501,17 +552,24 @@ const DEFAULT_CONFIG = Object.freeze({
   cloud_public_key: null,
   device_token: null,
   tunnel_provider: "frp",
+  managed_tunnel_enabled: false,
+  managed_tunnel_status: "disabled",
+  managed_endpoint: null,
   ngrok_domain: null,
   dashboard_user: null,
   dashboard_password_hash: null,
   claude_command: null,
   codex_command: null,
+  provider_command_intent: DEFAULT_PROVIDER_COMMAND_INTENT,
   default_browse_path: null,
   show_hidden_files: true,
   notification_sound_web_enabled: true,
   notification_sound_app_enabled: true,
   daily_telemetry_enabled: false,
   daily_telemetry_consent_recorded_at: null,
+  voice_input: Object.freeze({
+    enabled: false,
+  }),
   debug_fixture_provider_enabled: false,
   debug_large_tool_spillover_provider_enabled: false,
   debug_p135_codex_replay_provider_enabled: false,
@@ -526,8 +584,12 @@ const DEFAULT_CONFIG = Object.freeze({
   debug_routec_auth_loss_diagnostics_enabled: false,
   debug_routec_runtime_proof_artifacts_enabled: false,
   debug_routec_chat_liveness_diagnostics_enabled: false,
+  debug_routec_host2_intake_diagnostics_enabled: false,
   debug_routec_viewport_geometry_diagnostics_enabled: false,
+  debug_routec_internal_connectivity_status_bar_enabled: false,
   debug_routec_tool_detail_source_ui_enabled: false,
+  debug_notification_diagnostics_ui_enabled: false,
+  debug_managed_tunnel_relay_only_enabled: false,
   debug_routec_facade_transcript_rotation_enabled: true,
   debug_routec_facade_transcript_max_bytes: 262144,
   debug_routec_facade_transcript_max_files: 3,
@@ -561,8 +623,12 @@ const DEBUG_CONFIG_KEYS = Object.freeze([
   "debug_routec_auth_loss_diagnostics_enabled",
   "debug_routec_runtime_proof_artifacts_enabled",
   "debug_routec_chat_liveness_diagnostics_enabled",
+  "debug_routec_host2_intake_diagnostics_enabled",
   "debug_routec_viewport_geometry_diagnostics_enabled",
+  "debug_routec_internal_connectivity_status_bar_enabled",
   "debug_routec_tool_detail_source_ui_enabled",
+  "debug_notification_diagnostics_ui_enabled",
+  "debug_managed_tunnel_relay_only_enabled",
   "debug_apns_runtime_observability_enabled",
   "debug_routec_facade_transcript_rotation_enabled",
   "debug_routec_facade_transcript_max_bytes",
@@ -613,6 +679,8 @@ const CLOUD_IDENTITY_KEYS = Object.freeze([
   "device_signing_public_key",
   "device_signing_kid",
   "cloud_public_key",
+  "registration_request_id",
+  "registration_request_credential",
 ]);
 const CLOUD_IDENTITY_KEY_SET = new Set(CLOUD_IDENTITY_KEYS);
 
@@ -667,11 +735,8 @@ export function normalizeClaudeModel(value) {
   const normalized = normalizeString(value);
   if (!normalized) return null;
   const lowered = normalized.toLowerCase();
-  if (lowered === "default") {
-    return CLAUDE_MAIN_MODEL_OPTIONS[0];
-  }
-  if (CLAUDE_MAIN_MODEL_OPTIONS.includes(lowered)) {
-    return lowered;
+  if (CLAUDE_MODEL_ALIASES[lowered]) {
+    return CLAUDE_MODEL_ALIASES[lowered];
   }
   const variantMatch = /^(opus|sonnet|haiku)\[[a-z0-9][a-z0-9._-]*\]$/.exec(
     lowered
@@ -679,8 +744,7 @@ export function normalizeClaudeModel(value) {
   if (variantMatch) {
     return variantMatch[1];
   }
-  const aliasMatch = /^claude-(opus|sonnet|haiku)(?:-|$)/.exec(lowered);
-  return aliasMatch ? aliasMatch[1] : null;
+  return CLAUDE_STABLE_MODEL_IDS.includes(lowered) ? lowered : null;
 }
 
 export function normalizeProviderModel(providerId, value) {
@@ -689,6 +753,18 @@ export function normalizeProviderModel(providerId, value) {
   }
   const normalized = normalizeString(value);
   return normalized ? normalized.toLowerCase() : null;
+}
+
+function normalizePersistedProviderModel(providerId, value) {
+  const normalized = normalizeProviderModel(providerId, value);
+  if (normalized || providerId !== "claude") return normalized;
+  const dynamicModel = normalizeString(value)?.toLowerCase() || null;
+  if (!dynamicModel) return null;
+  return /^[a-z0-9][a-z0-9._-]*(?:\[[a-z0-9][a-z0-9._-]*\])?$/.test(
+    dynamicModel
+  )
+    ? dynamicModel
+    : null;
 }
 
 export function getProviderModelCatalog(providerId) {
@@ -862,11 +938,70 @@ function normalizeProviderCommand(value, providerId) {
   return normalized;
 }
 
+function normalizeProviderCommandIntent(value, commands = {}) {
+  if (value !== undefined && value !== null && !isPlainObject(value)) {
+    throw new Error("provider_command_intent must be an object");
+  }
+  const source = isPlainObject(value) ? value : {};
+  const normalized = {};
+  for (const providerId of ["claude", "codex"]) {
+    const stored = source[providerId];
+    if (
+      stored !== undefined &&
+      stored !== "auto" &&
+      stored !== "manual" &&
+      stored !== "disabled"
+    ) {
+      throw new Error(
+        `provider_command_intent.${providerId} must be auto, manual, or disabled`
+      );
+    }
+    normalized[providerId] = stored ||
+      (commands[providerId] && commands[providerId] !== providerId
+        ? "manual"
+        : "auto");
+  }
+  return normalized;
+}
+
 function normalizeBooleanWithDefault(value, fallback = false) {
   if (value === undefined || value === null) {
     return fallback === true;
   }
   return normalizeBoolean(value);
+}
+
+function normalizeManagedTunnelEnabled(value) {
+  if (value === undefined || value === null) {
+    return DEFAULT_CONFIG.managed_tunnel_enabled;
+  }
+  if (typeof value !== "boolean") {
+    throw new Error("managed_tunnel_enabled must be boolean");
+  }
+  return value;
+}
+
+function normalizeManagedTunnelStatus(
+  value,
+  { enabled = false, endpoint = null } = {}
+) {
+  if (
+    value === "disabled" ||
+    value === "denied" ||
+    value === "pending" ||
+    value === "ready" ||
+    value === "deprovisioned"
+  ) {
+    return value;
+  }
+  if (value !== undefined && value !== null) {
+    throw new Error(
+      "managed_tunnel_status must be disabled, denied, pending, ready, or deprovisioned"
+    );
+  }
+  return enabled === true && normalizeStoredPublicBaseUrl(endpoint)
+    ? "ready"
+    : DEFAULT_CONFIG.managed_tunnel_status;
 }
 
 function normalizePositiveIntegerWithDefault(value, fallback) {
@@ -922,6 +1057,7 @@ function normalizeSessionDefaultWebAccess(value) {
 
 function normalizeSessionDefaultWebConfig(value) {
   const source = isPlainObject(value) ? value : {};
+
   return {
     enabled: source.enabled === true,
     access: normalizeSessionDefaultWebAccess(source.access),
@@ -1102,7 +1238,7 @@ function normalizeProviderSessionDefaults(providerId, value) {
   const defaults = DEFAULT_SESSION_DEFAULTS[providerId];
   const source = isPlainObject(value) ? value : {};
   const model =
-    normalizeProviderModel(providerId, source.model) || defaults.model;
+    normalizePersistedProviderModel(providerId, source.model) || defaults.model;
   const defaultReasoningEffort =
     getDefaultProviderReasoningEffort(providerId, model) ||
     defaults.reasoning_effort;
@@ -1261,11 +1397,24 @@ export function normalizeCloudBackendStage(value) {
 
 function normalizeCloudIdentity(source = {}) {
   const identity = isPlainObject(source) ? source : {};
+  const explicitDeviceId = normalizeString(identity.device_id);
+  const explicitHostId = normalizeString(identity.host_id);
+  if (explicitDeviceId && explicitHostId && explicitDeviceId !== explicitHostId) {
+    throw new Error("device_id/host_id aliases conflict");
+  }
+  const explicitDeviceToken = normalizeString(identity.device_token);
+  const explicitHostCredential = normalizeString(identity.host_credential);
+  if (
+    explicitDeviceToken &&
+    explicitHostCredential &&
+    explicitDeviceToken !== explicitHostCredential
+  ) {
+    throw new Error("device_token/host_credential aliases conflict");
+  }
   const deviceId =
-    normalizeString(identity.device_id) || normalizeString(identity.host_id);
+    explicitDeviceId || explicitHostId;
   const deviceToken =
-    normalizeString(identity.device_token) ||
-    normalizeString(identity.host_credential);
+    explicitDeviceToken || explicitHostCredential;
   const backendUrl = normalizeCloudBackendUrl(identity.backend_url);
   const normalized = {
     version: 1,
@@ -1289,6 +1438,8 @@ function normalizeCloudIdentity(source = {}) {
     "device_signing_public_key",
     "device_signing_kid",
     "cloud_public_key",
+    "registration_request_id",
+    "registration_request_credential",
   ]) {
     const value = normalizeString(identity[key]);
     if (value) normalized[key] = value;
@@ -1311,6 +1462,8 @@ function hasCloudIdentityValue(identity = {}) {
     "device_signing_public_key",
     "device_signing_kid",
     "cloud_public_key",
+    "registration_request_id",
+    "registration_request_credential",
   ].some((key) => normalizeString(identity[key]));
 }
 
@@ -1341,6 +1494,71 @@ export function writeCloudIdentity(updates = {}) {
   mkdirSync(getConfigDir(), { recursive: true });
   writeAtomicTextFile(getResolvedCloudIdentityPath(), serializeConfig(merged));
   return merged;
+}
+
+export function markCloudIdentityDeprovisioned({ expectedHostId } = {}) {
+  const current = readCloudIdentity();
+  const currentHostId =
+    normalizeString(current.host_id) || normalizeString(current.device_id);
+  const expected = normalizeString(expectedHostId);
+  if (!expected || !currentHostId || expected !== currentHostId) {
+    throw new Error(
+      "terminal Cloud identity update requires the exact current Host identity"
+    );
+  }
+  const currentCredential =
+    normalizeString(current.host_credential) ||
+    normalizeString(current.device_token);
+  if (!currentCredential) {
+    throw new Error(
+      "terminal Cloud identity update requires a complete current Host identity"
+    );
+  }
+  const terminal = normalizeCloudIdentity({
+    backend_url: current.backend_url,
+    device_id: currentHostId,
+    host_id: currentHostId,
+    registered_at: current.registered_at,
+    cloud_registration_state: "deprovisioned",
+  });
+  mkdirSync(getConfigDir(), { recursive: true });
+  writeAtomicTextFile(getResolvedCloudIdentityPath(), serializeConfig(terminal));
+  return terminal;
+}
+
+export function ensureCloudRegistrationRequest() {
+  const current = readCloudIdentity();
+  const activeHostId =
+    normalizeString(current.host_id) || normalizeString(current.device_id);
+  const activeHostCredential =
+    normalizeString(current.host_credential) ||
+    normalizeString(current.device_token);
+  if (activeHostId && activeHostCredential) {
+    return {
+      registration_request_id: activeHostId,
+      registration_request_credential: activeHostCredential,
+    };
+  }
+  const existingId = normalizeString(current.registration_request_id);
+  const existingCredential = normalizeString(
+    current.registration_request_credential
+  );
+  if (existingId && existingCredential) {
+    return {
+      registration_request_id: existingId,
+      registration_request_credential: existingCredential,
+    };
+  }
+  const generated = {
+    registration_request_id: randomUUID(),
+    registration_request_credential: randomBytes(32).toString("base64url"),
+    cloud_registration_state: "pending",
+  };
+  writeCloudIdentity(generated);
+  return {
+    registration_request_id: generated.registration_request_id,
+    registration_request_credential: generated.registration_request_credential,
+  };
 }
 
 export function clearCloudIdentity() {
@@ -1574,6 +1792,9 @@ function normalizeDebugConfigValue(key, value, fallback = DEFAULT_CONFIG[key]) {
   ) {
     return normalizePositiveIntegerWithDefault(value, fallback);
   }
+  if (key === "debug_routec_host2_intake_diagnostics_enabled") {
+    return normalizeDebugBooleanField(value, key, fallback);
+  }
   return normalizeBooleanWithDefault(value, fallback);
 }
 
@@ -1587,7 +1808,12 @@ export function normalizeDebugConfig(config, options = {}) {
   const includeDefaults = options.includeDefaults !== false;
   const normalized = includeDefaults ? getDebugConfigDefaults() : {};
   for (const key of Object.keys(config)) {
-    if (key === LEGACY_TELEGRAM_PRODUCT_FLAG_KEY) continue;
+    if (
+      key === LEGACY_TELEGRAM_PRODUCT_FLAG_KEY ||
+      key === RETIRED_MANAGED_TUNNEL_DIAGNOSTICS_UI_FLAG_KEY
+    ) {
+      continue;
+    }
     if (!DEBUG_CONFIG_KEY_SET.has(key)) {
       throw new Error(`Unsupported config.debug.json key: ${key}`);
     }
@@ -1635,6 +1861,7 @@ function splitDebugConfigUpdates(updates = {}) {
   const debugUpdates = {};
   const runtimeUpdates = {};
   for (const [key, value] of Object.entries(updates || {})) {
+    if (key === RETIRED_MANAGED_TUNNEL_DIAGNOSTICS_UI_FLAG_KEY) continue;
     if (DEBUG_CONFIG_KEY_SET.has(key)) {
       debugUpdates[key] = value;
     } else {
@@ -1727,6 +1954,9 @@ function normalizeConfig(config) {
   delete migratedCredentialConfig.allowed_path;
   delete migratedCredentialConfig.provider_permission;
   delete migratedCredentialConfig[LEGACY_TELEGRAM_PRODUCT_FLAG_KEY];
+  delete migratedCredentialConfig[
+    RETIRED_MANAGED_TUNNEL_DIAGNOSTICS_UI_FLAG_KEY
+  ];
   const cloudIdentity = readCloudIdentity();
   for (const key of CLOUD_IDENTITY_KEYS) {
     delete migratedCredentialConfig[key];
@@ -1758,6 +1988,26 @@ function normalizeConfig(config) {
     migratedCredentialConfig.public_base_url ||
       migratedCredentialConfig.direct_host_url
   );
+  const managedTunnelEnabled = normalizeManagedTunnelEnabled(
+    migratedCredentialConfig.managed_tunnel_enabled
+  );
+  const managedEndpoint = normalizeStoredPublicBaseUrl(
+    migratedCredentialConfig.managed_endpoint
+  );
+  const normalizedProviderCommands = {
+    claude: normalizeProviderCommand(
+      migratedCredentialConfig.claude_command,
+      "claude"
+    ),
+    codex: normalizeProviderCommand(
+      migratedCredentialConfig.codex_command,
+      "codex"
+    ),
+  };
+  const providerCommandIntent = normalizeProviderCommandIntent(
+    migratedCredentialConfig.provider_command_intent,
+    normalizedProviderCommands
+  );
 
   return {
     ...DEFAULT_CONFIG,
@@ -1774,14 +2024,15 @@ function normalizeConfig(config) {
     device_token: normalizedHostCredential,
     dashboard_user: normalizeString(migratedCredentialConfig.dashboard_user),
     dashboard_password_hash: dashboardPasswordHash,
-    claude_command: normalizeProviderCommand(
-      migratedCredentialConfig.claude_command,
-      "claude"
-    ),
-    codex_command: normalizeProviderCommand(
-      migratedCredentialConfig.codex_command,
-      "codex"
-    ),
+    claude_command:
+      providerCommandIntent.claude === "disabled"
+        ? null
+        : normalizedProviderCommands.claude,
+    codex_command:
+      providerCommandIntent.codex === "disabled"
+        ? null
+        : normalizedProviderCommands.codex,
+    provider_command_intent: providerCommandIntent,
     default_browse_path: normalizeDefaultBrowsePathConfigValue(
       migratedCredentialConfig.default_browse_path
     ),
@@ -1797,12 +2048,24 @@ function normalizeConfig(config) {
       migratedCredentialConfig.notification_sound_app_enabled,
       DEFAULT_CONFIG.notification_sound_app_enabled
     ),
+    managed_tunnel_enabled: managedTunnelEnabled,
+    managed_tunnel_status: normalizeManagedTunnelStatus(
+      migratedCredentialConfig.managed_tunnel_status,
+      {
+        enabled: managedTunnelEnabled,
+        endpoint: managedEndpoint,
+      }
+    ),
+    managed_endpoint: managedEndpoint,
     daily_telemetry_enabled: normalizeBooleanWithDefault(
       migratedCredentialConfig.daily_telemetry_enabled,
       DEFAULT_CONFIG.daily_telemetry_enabled
     ),
     daily_telemetry_consent_recorded_at: normalizeString(
       migratedCredentialConfig.daily_telemetry_consent_recorded_at
+    ),
+    voice_input: normalizeVoiceInputPreference(
+      migratedCredentialConfig.voice_input
     ),
     debug_fixture_provider_enabled: normalizeBooleanWithDefault(
       migratedCredentialConfig.debug_fixture_provider_enabled,
@@ -1846,14 +2109,32 @@ function normalizeConfig(config) {
       migratedCredentialConfig.debug_routec_chat_liveness_diagnostics_enabled,
       DEFAULT_CONFIG.debug_routec_chat_liveness_diagnostics_enabled
     ),
+    debug_routec_host2_intake_diagnostics_enabled:
+      normalizeBooleanWithDefault(
+        migratedCredentialConfig.debug_routec_host2_intake_diagnostics_enabled,
+        DEFAULT_CONFIG.debug_routec_host2_intake_diagnostics_enabled
+      ),
     debug_routec_viewport_geometry_diagnostics_enabled:
       normalizeBooleanWithDefault(
         migratedCredentialConfig.debug_routec_viewport_geometry_diagnostics_enabled,
         DEFAULT_CONFIG.debug_routec_viewport_geometry_diagnostics_enabled
       ),
+    debug_routec_internal_connectivity_status_bar_enabled:
+      normalizeBooleanWithDefault(
+        migratedCredentialConfig.debug_routec_internal_connectivity_status_bar_enabled,
+        DEFAULT_CONFIG.debug_routec_internal_connectivity_status_bar_enabled
+      ),
     debug_routec_tool_detail_source_ui_enabled: normalizeBooleanWithDefault(
       migratedCredentialConfig.debug_routec_tool_detail_source_ui_enabled,
       DEFAULT_CONFIG.debug_routec_tool_detail_source_ui_enabled
+    ),
+    debug_notification_diagnostics_ui_enabled: normalizeBooleanWithDefault(
+      migratedCredentialConfig.debug_notification_diagnostics_ui_enabled,
+      DEFAULT_CONFIG.debug_notification_diagnostics_ui_enabled
+    ),
+    debug_managed_tunnel_relay_only_enabled: normalizeBooleanWithDefault(
+      migratedCredentialConfig.debug_managed_tunnel_relay_only_enabled,
+      DEFAULT_CONFIG.debug_managed_tunnel_relay_only_enabled
     ),
     debug_routec_facade_transcript_rotation_enabled:
       normalizeBooleanWithDefault(

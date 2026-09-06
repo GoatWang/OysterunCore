@@ -3,6 +3,7 @@ import Database from "better-sqlite3";
 import { StringDecoder } from "string_decoder";
 import {
   existsSync,
+  chmodSync,
   mkdirSync,
   openSync,
   closeSync,
@@ -18,6 +19,11 @@ import { basename, dirname, join } from "path";
 export const MATRIX_SQLITE_SCHEMA_VERSION = 1;
 export const MATRIX_SQLITE_SCHEMA_NAME =
   "routec.host_owned_matrix_sqlite_storage.v1";
+export const MATRIX_STREAM_SEQ_UNIQUE_INDEX =
+  "matrix_events_stream_seq_idx";
+export const MATRIX_STREAM_SEQ_INDEX_VERSION = 1;
+const MATRIX_STREAM_SEQ_INDEX_VERSION_META_KEY =
+  "stream_seq_unique_index_version";
 export const MATRIX_SQLITE_TABLE_DEFINITIONS = Object.freeze([
   `CREATE TABLE IF NOT EXISTS matrix_schema_meta (
     key TEXT PRIMARY KEY,
@@ -214,6 +220,81 @@ function lockPath(sqlitePath) {
   return `${sqlitePath}.migration.lock`;
 }
 
+function streamSeqConflictReportPath(sqlitePath) {
+  return `${sqlitePath}.stream-seq-conflicts.json`;
+}
+
+function readStreamSeqConflictReportSummary(sqlitePath) {
+  const path = streamSeqConflictReportPath(sqlitePath);
+  if (!existsSync(path)) return null;
+  try {
+    const report = JSON.parse(readFileSync(path, "utf8"));
+    const groups = Array.isArray(report.groups) ? report.groups : [];
+    return {
+      status: "duplicate_stream_seq",
+      report_path: path,
+      duplicate_group_count: groups.length,
+      bounded_groups: groups.slice(0, 20).map((group) => ({
+        stream_seq: group.stream_seq,
+        event_count: group.event_count,
+        room_id_hashes: Array.isArray(group.events)
+          ? [...new Set(group.events.map((event) => sha256(event.room_id)))].sort()
+          : [],
+        event_id_hashes: Array.isArray(group.events)
+          ? group.events.map((event) => sha256(event.event_id)).sort()
+          : [],
+      })),
+      bounded_group_limit: 20,
+      content_included: false,
+    };
+  } catch (err) {
+    return {
+      status: "conflict_report_unreadable",
+      report_path: path,
+      error: err?.message || String(err),
+    };
+  }
+}
+
+function detectAndReportDuplicateStreamSeq(db) {
+  const duplicateGroups = db
+    .prepare(
+      `SELECT stream_seq, COUNT(*) AS event_count
+       FROM matrix_events
+       GROUP BY stream_seq
+       HAVING COUNT(*) > 1
+       ORDER BY stream_seq ASC`
+    )
+    .all();
+  if (duplicateGroups.length === 0) return null;
+  const eventRows = db.prepare(
+    `SELECT room_id, event_id
+     FROM matrix_events
+     WHERE stream_seq = ?
+     ORDER BY room_id ASC, event_id ASC`
+  );
+  const path = streamSeqConflictReportPath(db.name);
+  const report = {
+    schema_version: "routec.matrix_stream_seq_conflict_report.v1",
+    status: "duplicate_stream_seq",
+    created_at: new Date().toISOString(),
+    sqlite_path: db.name,
+    duplicate_group_count: duplicateGroups.length,
+    content_included: false,
+    groups: duplicateGroups.map((group) => ({
+      stream_seq: group.stream_seq,
+      event_count: group.event_count,
+      events: eventRows.all(group.stream_seq),
+    })),
+  };
+  writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  chmodSync(path, 0o600);
+  return readStreamSeqConflictReportSummary(db.name);
+}
+
 function stateStoreKey(eventType, stateKey = "") {
   return `${eventType}${STATE_KEY_SEPARATOR}${stateKey}`;
 }
@@ -342,16 +423,16 @@ function eventFromRow(row) {
 }
 
 function nextStreamSeqFromDb(db) {
-  const nextStreamSeqMeta = Number(
-    db.prepare("SELECT value FROM matrix_schema_meta WHERE key = ?").get("next_stream_seq")
-      ?.value
-  );
-  const nextFromRows =
-    db.prepare("SELECT COALESCE(MAX(stream_seq), 0) + 1 AS seq FROM matrix_events").get()
-      .seq || 1;
-  return Number.isSafeInteger(nextStreamSeqMeta) && nextStreamSeqMeta >= nextFromRows
-    ? nextStreamSeqMeta
-    : nextFromRows;
+  const raw = db
+    .prepare("SELECT value FROM matrix_schema_meta WHERE key = ?")
+    .get("next_stream_seq")?.value;
+  const nextStreamSeqMeta = Number(raw);
+  if (!Number.isSafeInteger(nextStreamSeqMeta) || nextStreamSeqMeta < 1) {
+    throw new Error(
+      `Route C Matrix SQLite next_stream_seq metadata is invalid: ${raw ?? "missing"}`
+    );
+  }
+  return nextStreamSeqMeta;
 }
 
 function setNextStreamSeq(db, nextSeq) {
@@ -418,10 +499,168 @@ export function initializeSchema(db) {
   const setMeta = db.prepare(
     `INSERT INTO matrix_schema_meta(key, value)
      VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+     ON CONFLICT(key) DO NOTHING`
   );
   setMeta.run("schema_name", MATRIX_SQLITE_SCHEMA_NAME);
   setMeta.run("schema_version", String(MATRIX_SQLITE_SCHEMA_VERSION));
+}
+
+function hasStreamSeqUniqueIndex(db) {
+  const row = db
+    .prepare(
+      `SELECT name, sql
+       FROM sqlite_master
+       WHERE type = 'index' AND name = ?`
+    )
+    .get(MATRIX_STREAM_SEQ_UNIQUE_INDEX);
+  return Boolean(
+    row?.name === MATRIX_STREAM_SEQ_UNIQUE_INDEX &&
+      typeof row.sql === "string" &&
+      /CREATE\s+UNIQUE\s+INDEX/i.test(row.sql)
+  );
+}
+
+function streamSeqIndexVersion(db) {
+  const raw = db
+    .prepare("SELECT value FROM matrix_schema_meta WHERE key = ?")
+    .get(MATRIX_STREAM_SEQ_INDEX_VERSION_META_KEY)?.value;
+  return Number(raw);
+}
+
+function latestStreamSeqForMaintenance(db) {
+  const row = db
+    .prepare(
+      `SELECT stream_seq
+       FROM matrix_events
+       ORDER BY stream_seq DESC
+       LIMIT 1`
+    )
+    .get();
+  if (row === undefined) return 0;
+  if (!Number.isSafeInteger(row.stream_seq) || row.stream_seq < 1) {
+    throw new Error(
+      `Route C Matrix SQLite latest stream_seq is invalid: ${row.stream_seq}`
+    );
+  }
+  return row.stream_seq;
+}
+
+function readStartupRepairSummary(db) {
+  const read = db.prepare(
+    "SELECT value FROM matrix_schema_meta WHERE key = ?"
+  );
+  const status = read.get("stream_seq_startup_repair_status")?.value || null;
+  if (!status) return null;
+  return {
+    repair_status: status,
+    repair_reason:
+      read.get("stream_seq_startup_repair_reason")?.value || null,
+    previous_next_stream_seq:
+      read.get("stream_seq_startup_repair_previous")?.value || null,
+    repaired_next_stream_seq: Number(
+      read.get("stream_seq_startup_repair_next")?.value
+    ),
+    repaired_at: read.get("stream_seq_startup_repair_at")?.value || null,
+  };
+}
+
+function setStartupValidationStatus(db, status) {
+  setSqliteMeta(db, "stream_seq_startup_validation_status", status);
+}
+
+function ensureStreamSeqAuthorityMigration(db) {
+  assertSchemaCompatible(db);
+  let repairSummary = null;
+  const migrate = db.transaction(() => {
+    const duplicateSummary = detectAndReportDuplicateStreamSeq(db);
+    if (duplicateSummary) {
+      const error = new Error(
+        `Route C Matrix SQLite duplicate stream_seq detected; report: ${duplicateSummary.report_path}`
+      );
+      error.code = "SQLITE_CONSTRAINT_STREAM_SEQ_DUPLICATE";
+      error.stream_seq_conflicts = duplicateSummary;
+      throw error;
+    }
+    db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS ${MATRIX_STREAM_SEQ_UNIQUE_INDEX}
+       ON matrix_events(stream_seq)`
+    );
+    if (!hasStreamSeqUniqueIndex(db)) {
+      throw new Error(
+        `Route C Matrix SQLite ${MATRIX_STREAM_SEQ_UNIQUE_INDEX} exists without UNIQUE enforcement`
+      );
+    }
+    setSqliteMeta(
+      db,
+      MATRIX_STREAM_SEQ_INDEX_VERSION_META_KEY,
+      MATRIX_STREAM_SEQ_INDEX_VERSION
+    );
+    const latestStreamSeq = latestStreamSeqForMaintenance(db);
+    const raw = db
+      .prepare("SELECT value FROM matrix_schema_meta WHERE key = ?")
+      .get("next_stream_seq")?.value;
+    const metadata = Number(raw);
+    const metadataMissing = raw === undefined;
+    const metadataInvalid =
+      !metadataMissing &&
+      (!Number.isSafeInteger(metadata) || metadata < 1);
+    const metadataTooLow =
+      !metadataMissing && !metadataInvalid && metadata <= latestStreamSeq;
+    if (metadataMissing || metadataInvalid || metadataTooLow) {
+      const reason = metadataMissing
+        ? "missing"
+        : metadataInvalid
+          ? "invalid"
+          : "too_low";
+      const repairedNext = latestStreamSeq + 1;
+      setNextStreamSeq(db, repairedNext);
+      const repairedAt = new Date().toISOString();
+      setSqliteMeta(db, "stream_seq_startup_repair_status", "applied");
+      setSqliteMeta(db, "stream_seq_startup_repair_reason", reason);
+      setSqliteMeta(
+        db,
+        "stream_seq_startup_repair_previous",
+        raw ?? "missing"
+      );
+      setSqliteMeta(db, "stream_seq_startup_repair_next", repairedNext);
+      setSqliteMeta(db, "stream_seq_startup_repair_at", repairedAt);
+      setStartupValidationStatus(db, "validated_after_repair");
+      repairSummary = {
+        repair_status: "applied",
+        repair_reason: reason,
+        previous_next_stream_seq: raw ?? null,
+        repaired_next_stream_seq: repairedNext,
+        repaired_at: repairedAt,
+      };
+      return;
+    }
+    setStartupValidationStatus(
+      db,
+      readStartupRepairSummary(db)?.repair_status === "applied"
+        ? "validated_after_repair"
+        : "validated"
+    );
+  });
+  migrate.immediate();
+  return {
+    unique_index_ready: true,
+    unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+    unique_index_version: MATRIX_STREAM_SEQ_INDEX_VERSION,
+    next_stream_seq: nextStreamSeqFromDb(db),
+    startup_repair: repairSummary || readStartupRepairSummary(db),
+  };
+}
+
+function assertStreamSeqAuthorityReady(db) {
+  if (!hasStreamSeqUniqueIndex(db)) {
+    throw new Error("Route C Matrix SQLite stream_seq UNIQUE migration is required");
+  }
+  if (streamSeqIndexVersion(db) !== MATRIX_STREAM_SEQ_INDEX_VERSION) {
+    throw new Error(
+      "Route C Matrix SQLite stream_seq UNIQUE migration marker is missing"
+    );
+  }
+  return nextStreamSeqFromDb(db);
 }
 
 export function assertSchemaCompatible(db) {
@@ -443,12 +682,31 @@ export function assertSchemaCompatible(db) {
   }
 }
 
-function openDatabase(sqlitePath) {
+function openDatabase(
+  sqlitePath,
+  {
+    migrateStreamSeqAuthority = false,
+    deferStreamSeqAuthority = false,
+  } = {}
+) {
   mkdirSync(dirname(sqlitePath), { recursive: true });
   const db = new Database(sqlitePath);
-  initializeSchema(db);
-  assertSchemaCompatible(db);
-  return db;
+  try {
+    initializeSchema(db);
+    assertSchemaCompatible(db);
+    if (deferStreamSeqAuthority) {
+      return db;
+    }
+    if (migrateStreamSeqAuthority) {
+      ensureStreamSeqAuthorityMigration(db);
+    } else {
+      assertStreamSeqAuthorityReady(db);
+    }
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }
 
 function acquireMigrationLock(sqlitePath, sourcePath) {
@@ -959,7 +1217,12 @@ function clearSqlite(db) {
     DELETE FROM matrix_events;
     DELETE FROM matrix_room_actors;
     DELETE FROM matrix_rooms;
-    DELETE FROM matrix_schema_meta WHERE key NOT IN ('schema_name', 'schema_version');
+    DELETE FROM matrix_schema_meta
+    WHERE key NOT IN (
+      'schema_name',
+      'schema_version',
+      'stream_seq_unique_index_version'
+    );
   `);
 }
 
@@ -1028,19 +1291,7 @@ function insertEvent(db, event, { isState = false, txnKey = null } = {}) {
     ) VALUES (
       @event_id, @room_id, @type, @sender, @stream_seq, @state_key, @is_state,
       @origin_server_ts, @semantic_type, @search_text, @content_json, @unsigned_json
-    )
-    ON CONFLICT(event_id) DO UPDATE SET
-      room_id=excluded.room_id,
-      type=excluded.type,
-      sender=excluded.sender,
-      stream_seq=excluded.stream_seq,
-      state_key=excluded.state_key,
-      is_state=excluded.is_state,
-      origin_server_ts=excluded.origin_server_ts,
-      semantic_type=excluded.semantic_type,
-      search_text=excluded.search_text,
-      content_json=excluded.content_json,
-      unsigned_json=excluded.unsigned_json`
+    )`
   ).run({
     event_id: event.event_id,
     room_id: event.room_id,
@@ -1077,8 +1328,7 @@ function insertEvent(db, event, { isState = false, txnKey = null } = {}) {
     const txn = splitTxnKey(txnKey);
     db.prepare(
       `INSERT INTO matrix_txn_map(room_id, event_type, txn_id, event_id)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(room_id, event_type, txn_id) DO UPDATE SET event_id = excluded.event_id`
+       VALUES (?, ?, ?, ?)`
     ).run(txn.room_id, txn.event_type, txn.txn_id, event.event_id);
   }
 }
@@ -1315,9 +1565,10 @@ function migrateJsonToSQLite({ jsonStoragePath, sqlitePath }) {
   const tempPath = `${sqlitePath}.tmp-${process.pid}-${Date.now()}`;
   let db = null;
   try {
-    db = openDatabase(tempPath);
+    db = openDatabase(tempPath, { deferStreamSeqAuthority: true });
     importLegacyJsonSnapshotIntoSQLiteStreaming(db, jsonStoragePath);
     const deltaRecordCount = applyDeltaJsonlToSQLiteStreaming(db, deltaPath);
+    ensureStreamSeqAuthorityMigration(db);
     const sourceAfter = fileSignature(jsonStoragePath);
     const deltaAfter = fileSignature(deltaPath);
     if (
@@ -1373,6 +1624,12 @@ function migrateJsonToSQLite({ jsonStoragePath, sqlitePath }) {
   } catch (err) {
     if (db) db.close();
     if (existsSync(tempPath)) unlinkSync(tempPath);
+    const tempConflictReport = streamSeqConflictReportPath(tempPath);
+    const finalConflictReport = streamSeqConflictReportPath(sqlitePath);
+    if (existsSync(tempConflictReport)) {
+      renameSync(tempConflictReport, finalConflictReport);
+      chmodSync(finalConflictReport, 0o600);
+    }
     const proof = writeProof(
       {
         schema_version: "routec.matrix_sqlite_migration_proof.v1",
@@ -1457,6 +1714,69 @@ function migrationLockStatus(sqlitePath) {
   };
 }
 
+function inspectStreamSeqAuthorityReadiness(sqlitePath) {
+  const db = new Database(sqlitePath, {
+    readonly: true,
+    fileMustExist: true,
+  });
+  try {
+    assertSchemaCompatible(db);
+    const uniqueIndexReady = hasStreamSeqUniqueIndex(db);
+    const uniqueIndexVersion = streamSeqIndexVersion(db);
+    if (
+      !uniqueIndexReady ||
+      uniqueIndexVersion !== MATRIX_STREAM_SEQ_INDEX_VERSION
+    ) {
+      return {
+        storage_ready: false,
+        migration_status: "stream_seq_unique_index_migration_required",
+        unique_index_ready: uniqueIndexReady,
+        unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+        unique_index_version: Number.isSafeInteger(uniqueIndexVersion)
+          ? uniqueIndexVersion
+          : null,
+        next_stream_seq: null,
+        startup_validation_status: "not_run",
+        startup_repair: readStartupRepairSummary(db),
+      };
+    }
+    const latestStreamSeq = latestStreamSeqForMaintenance(db);
+    const raw = db
+      .prepare("SELECT value FROM matrix_schema_meta WHERE key = ?")
+      .get("next_stream_seq")?.value;
+    const metadata = Number(raw);
+    const metadataValid =
+      Number.isSafeInteger(metadata) && metadata >= 1;
+    if (!metadataValid || metadata <= latestStreamSeq) {
+      return {
+        storage_ready: false,
+        migration_status: "stream_seq_metadata_repair_required",
+        unique_index_ready: true,
+        unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+        unique_index_version: MATRIX_STREAM_SEQ_INDEX_VERSION,
+        next_stream_seq: metadataValid ? metadata : null,
+        startup_validation_status: "repair_required",
+        startup_repair: readStartupRepairSummary(db),
+      };
+    }
+    return {
+      storage_ready: true,
+      migration_status: "validated_existing_sqlite",
+      unique_index_ready: true,
+      unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+      unique_index_version: MATRIX_STREAM_SEQ_INDEX_VERSION,
+      next_stream_seq: metadata,
+      startup_validation_status:
+        db
+          .prepare("SELECT value FROM matrix_schema_meta WHERE key = ?")
+          .get("stream_seq_startup_validation_status")?.value || "validated",
+      startup_repair: readStartupRepairSummary(db),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 function pendingMigrationReadiness({ jsonStoragePath, sqlitePath }) {
   const sourceJson = fileReadinessMetadata(jsonStoragePath);
   const sourceDelta = fileReadinessMetadata(`${jsonStoragePath}.delta.jsonl`);
@@ -1485,13 +1805,53 @@ function pendingMigrationReadiness({ jsonStoragePath, sqlitePath }) {
     migration_proof_summary: null,
     source_json: sourceJson,
     source_delta: sourceDelta,
-    room_count: 0,
-    timeline_event_count: 0,
-    state_event_count: 0,
-    actor_count: 0,
-    txn_mapping_count: 0,
-    latest_stream_seq: 0,
-    search_row_count: 0,
+    exact_counts_collected: false,
+    next_stream_seq: null,
+    unique_index_ready: false,
+    unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+    unique_index_version: null,
+    startup_validation_status: "not_run",
+    startup_repair: null,
+    stream_seq_conflicts: readStreamSeqConflictReportSummary(sqlitePath),
+  };
+}
+
+function pendingExistingSqliteReadiness({
+  jsonStoragePath,
+  sqlitePath,
+  readiness,
+}) {
+  const lock = migrationLockStatus(sqlitePath);
+  return {
+    storage_mode: "sqlite",
+    storage_ready: false,
+    readiness_metadata_only: false,
+    migration_proof_hashing_deferred: true,
+    migration_readiness_source: "indexed_stream_seq_authority_inspection",
+    sqlite_schema_version: MATRIX_SQLITE_SCHEMA_VERSION,
+    sqlite_schema_name: MATRIX_SQLITE_SCHEMA_NAME,
+    sqlite_storage_path: sqlitePath,
+    sqlite_storage_exists: true,
+    legacy_json_path: jsonStoragePath,
+    legacy_delta_path: `${jsonStoragePath}.delta.jsonl`,
+    legacy_json_preserved: existsSync(jsonStoragePath),
+    legacy_delta_preserved: existsSync(`${jsonStoragePath}.delta.jsonl`),
+    migration_status: lock.exists
+      ? lock.stale
+        ? "migration_interrupted_stale_lock_retry_required"
+        : "migration_in_progress_or_locked"
+      : readiness.migration_status,
+    migration_lock: lock,
+    migration_proof_path: migrationProofPath(sqlitePath),
+    migration_proof_summary: null,
+    exact_counts_collected: false,
+    next_stream_seq: readiness.next_stream_seq,
+    unique_index_ready: readiness.unique_index_ready,
+    unique_index_name: readiness.unique_index_name,
+    unique_index_version: readiness.unique_index_version,
+    startup_validation_status: readiness.startup_validation_status,
+    startup_repair: readiness.startup_repair,
+    stream_seq_conflicts: readStreamSeqConflictReportSummary(sqlitePath),
   };
 }
 
@@ -1501,7 +1861,7 @@ export function openRouteCMatrixSQLiteStore({ jsonStoragePath }) {
     migrateJsonToSQLite({ jsonStoragePath, sqlitePath });
   }
   if (!existsSync(sqlitePath)) {
-    const db = openDatabase(sqlitePath);
+    const db = openDatabase(sqlitePath, { migrateStreamSeqAuthority: true });
     const counts = storeCounts(db);
     writeProof(
       {
@@ -1558,13 +1918,6 @@ export function exportSQLiteStoreObject(db) {
     txn_to_event_id[[row.room_id, row.event_type, row.txn_id].join("\u001f")] =
       row.event_id;
   }
-  const nextStreamSeqMeta = Number(
-    db.prepare("SELECT value FROM matrix_schema_meta WHERE key = ?").get("next_stream_seq")
-      ?.value
-  );
-  const nextFromRows =
-    db.prepare("SELECT COALESCE(MAX(stream_seq), 0) + 1 AS seq FROM matrix_events").get()
-      .seq || 1;
   return {
     schema_version: LEGACY_JSON_SCHEMA_VERSION,
     created_at:
@@ -1573,10 +1926,7 @@ export function exportSQLiteStoreObject(db) {
     updated_at:
       db.prepare("SELECT value FROM matrix_schema_meta WHERE key = ?").get("updated_at")
         ?.value || new Date().toISOString(),
-    next_stream_seq:
-      Number.isSafeInteger(nextStreamSeqMeta) && nextStreamSeqMeta >= nextFromRows
-        ? nextStreamSeqMeta
-        : nextFromRows,
+    next_stream_seq: nextStreamSeqFromDb(db),
     rooms,
     events_by_id,
     txn_to_event_id,
@@ -1721,15 +2071,55 @@ export function readRouteCMatrixSQLiteStateEvent(
   return row ? eventFromRow(row) : null;
 }
 
+export function readRouteCMatrixSQLiteCurrentStateSince(
+  db,
+  { roomId, sinceSeq }
+) {
+  assertSchemaCompatible(db);
+  if (!roomId) {
+    throw new Error("Route C Matrix current state-since read requires room id");
+  }
+  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 1) {
+    throw new Error(
+      "Route C Matrix current state-since read requires a positive sequence"
+    );
+  }
+  return db
+    .prepare(
+      `SELECT e.*
+       FROM matrix_room_state s
+       JOIN matrix_events e ON e.event_id = s.event_id
+       WHERE s.room_id = ? AND e.stream_seq >= ?
+       ORDER BY e.stream_seq, e.type, e.state_key`
+    )
+    .all(roomId, sinceSeq)
+    .map(eventFromRow);
+}
+
 export function writeRouteCMatrixSQLiteEvent(
   db,
   { event, txnKey = null, isState = false, nextStreamSeq = null }
 ) {
   assertSchemaCompatible(db);
-  insertEvent(db, event, { isState, txnKey });
-  if (nextStreamSeq !== null) {
-    setNextStreamSeq(db, nextStreamSeq);
+  if (!db.inTransaction) {
+    throw new Error(
+      "Route C Matrix SQLite logical event write requires an active transaction"
+    );
   }
+  const allocatedStreamSeq = nextStreamSeqFromDb(db);
+  const eventStreamSeq = streamSeqForEvent(event);
+  if (eventStreamSeq !== allocatedStreamSeq) {
+    throw new Error(
+      `Route C Matrix SQLite event stream_seq ${eventStreamSeq} does not match metadata allocation ${allocatedStreamSeq}`
+    );
+  }
+  if (nextStreamSeq !== allocatedStreamSeq + 1) {
+    throw new Error(
+      `Route C Matrix SQLite next metadata ${nextStreamSeq} must advance allocation ${allocatedStreamSeq} by one`
+    );
+  }
+  insertEvent(db, event, { isState, txnKey });
+  setNextStreamSeq(db, nextStreamSeq);
   return event;
 }
 
@@ -1738,6 +2128,11 @@ export function readRouteCMatrixSQLiteTxnEventId(
   { roomId, eventType, txnId }
 ) {
   assertSchemaCompatible(db);
+  if (!db.inTransaction) {
+    throw new Error(
+      "Route C Matrix SQLite transaction mapping repair requires an active transaction"
+    );
+  }
   const row = db
     .prepare(
       `SELECT event_id FROM matrix_txn_map
@@ -1754,27 +2149,42 @@ export function insertRouteCMatrixSQLiteTxnMapping(
   assertSchemaCompatible(db);
   db.prepare(
     `INSERT INTO matrix_txn_map(room_id, event_type, txn_id, event_id)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(room_id, event_type, txn_id) DO UPDATE SET event_id = excluded.event_id`
+     VALUES (?, ?, ?, ?)`
   ).run(roomId, eventType, txnId, eventId);
 }
 
-export function readRouteCMatrixSQLiteTimelineStats(db, { roomId }) {
+export function readRouteCMatrixSQLiteEarliestTimelineSeq(db, { roomId }) {
   assertSchemaCompatible(db);
+  if (!roomId) {
+    throw new Error("Route C Matrix earliest timeline seq read requires room id");
+  }
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS count,
-              COALESCE(MIN(stream_seq), 0) AS earliest_stream_seq,
-              COALESCE(MAX(stream_seq), 0) AS latest_stream_seq
+      `SELECT stream_seq
        FROM matrix_events
-       WHERE room_id = ? AND is_state = 0`
+       WHERE room_id = ? AND is_state = 0
+       ORDER BY stream_seq ASC
+       LIMIT 1`
     )
     .get(roomId);
-  return {
-    count: row.count,
-    earliest_stream_seq: row.earliest_stream_seq,
-    latest_stream_seq: row.latest_stream_seq,
-  };
+  return Number.isSafeInteger(row?.stream_seq) ? row.stream_seq : 0;
+}
+
+export function routeCMatrixSQLiteTimelineExists(db, { roomId }) {
+  assertSchemaCompatible(db);
+  if (!roomId) {
+    throw new Error("Route C Matrix timeline existence read requires room id");
+  }
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1
+         FROM matrix_events
+         WHERE room_id = ? AND is_state = 0
+         LIMIT 1`
+      )
+      .get(roomId)
+  );
 }
 
 export function readRouteCMatrixSQLiteLatestTimelineSeq(db, { roomId }) {
@@ -1792,6 +2202,106 @@ export function readRouteCMatrixSQLiteLatestTimelineSeq(db, { roomId }) {
     )
     .get(roomId);
   return Number.isSafeInteger(row?.stream_seq) ? row.stream_seq : 0;
+}
+
+const ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_WINDOW_MAX_LIMIT = 20_001;
+
+const ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_PROJECTION = `event_id,
+              stream_seq,
+              origin_server_ts,
+              type,
+              json_extract(unsigned_json, '$.routec_matrix_actor_key')
+                AS routec_matrix_actor_key,
+              json_extract(unsigned_json, '$.routec_matrix_actor_kind')
+                AS routec_matrix_actor_kind`;
+
+function routeCMatrixSQLiteHostOwnerNeighborWindowStatement(db, direction) {
+  if (direction !== "previous" && direction !== "next") {
+    throw new Error(
+      `Route C Matrix Host Owner neighbor direction must be previous or next: ${direction}`
+    );
+  }
+  const comparison = direction === "previous" ? "<" : ">";
+  const order = direction === "previous" ? "DESC" : "ASC";
+  return db.prepare(
+    `SELECT ${ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_PROJECTION}
+     FROM matrix_events
+     WHERE room_id = @room_id AND is_state = 0 AND stream_seq ${comparison} @anchor_seq
+     ORDER BY stream_seq ${order}
+     LIMIT @limit`
+  );
+}
+
+export function readRouteCMatrixSQLiteHostOwnerNeighborAnchor(
+  db,
+  { roomId, eventId }
+) {
+  assertSchemaCompatible(db);
+  if (!roomId || !eventId) {
+    throw new Error(
+      "Route C Matrix Host Owner neighbor anchor read requires room id and event id"
+    );
+  }
+  return (
+    db
+      .prepare(
+        `SELECT ${ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_PROJECTION}
+         FROM matrix_events
+         WHERE room_id = ? AND event_id = ? AND is_state = 0`
+      )
+      .get(roomId, eventId) ?? null
+  );
+}
+
+export function readRouteCMatrixSQLiteHostOwnerNeighborWindow(
+  db,
+  { roomId, anchorSeq, direction, limit }
+) {
+  assertSchemaCompatible(db);
+  if (!roomId || !Number.isSafeInteger(anchorSeq)) {
+    throw new Error(
+      "Route C Matrix Host Owner neighbor window requires room id and safe anchor seq"
+    );
+  }
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_WINDOW_MAX_LIMIT
+  ) {
+    throw new Error(
+      `Route C Matrix Host Owner neighbor window limit must be between 1 and ${ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_WINDOW_MAX_LIMIT}: ${limit}`
+    );
+  }
+  return routeCMatrixSQLiteHostOwnerNeighborWindowStatement(db, direction).all({
+    room_id: roomId,
+    anchor_seq: anchorSeq,
+    limit,
+  });
+}
+
+export function explainRouteCMatrixSQLiteHostOwnerNeighborWindowForTest(
+  db,
+  { roomId, anchorSeq, direction, limit }
+) {
+  assertSchemaCompatible(db);
+  if (!roomId || !Number.isSafeInteger(anchorSeq)) {
+    throw new Error(
+      "Route C Matrix Host Owner neighbor query plan requires room id and safe anchor seq"
+    );
+  }
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_WINDOW_MAX_LIMIT
+  ) {
+    throw new Error(
+      `Route C Matrix Host Owner neighbor query plan limit must be between 1 and ${ROUTEC_MATRIX_SQLITE_HOST_OWNER_NEIGHBOR_WINDOW_MAX_LIMIT}: ${limit}`
+    );
+  }
+  const statement = routeCMatrixSQLiteHostOwnerNeighborWindowStatement(db, direction);
+  return db
+    .prepare(`EXPLAIN QUERY PLAN ${statement.source}`)
+    .all({ room_id: roomId, anchor_seq: anchorSeq, limit });
 }
 
 export function readRouteCMatrixSQLiteLatestPreviewRows(
@@ -1826,7 +2336,7 @@ export function readRouteCMatrixSQLiteLatestPreviewRows(
     .all(roomId, normalizedLimit);
 }
 
-export function readRouteCMatrixSQLiteTimelineEvents(
+function readRouteCMatrixSQLiteTimelineEventsWithMax(
   db,
   {
     roomId,
@@ -1838,10 +2348,20 @@ export function readRouteCMatrixSQLiteTimelineEvents(
     order = "asc",
     sender = null,
     type = null,
-  }
+  },
+  maxLimit
 ) {
   assertSchemaCompatible(db);
-  const normalizedLimit = Math.max(0, Math.min(Number(limit) || 0, 20_000));
+  const numericLimit = Number(limit);
+  if (
+    !Number.isSafeInteger(numericLimit) ||
+    numericLimit < 0 ||
+    numericLimit > maxLimit
+  ) {
+    throw new Error(
+      `Route C Matrix SQLite timeline limit must be between 0 and ${maxLimit}: ${limit}`
+    );
+  }
   const { where, params } = timelineWhereClause({
     roomId,
     beforeSeq,
@@ -1859,34 +2379,16 @@ export function readRouteCMatrixSQLiteTimelineEvents(
        ORDER BY stream_seq ${orderSql}
        LIMIT @limit`
     )
-    .all({ ...params, limit: normalizedLimit })
+    .all({ ...params, limit: numericLimit })
     .map(eventFromRow);
 }
 
-export function countRouteCMatrixSQLiteTimelineEvents(
-  db,
-  {
-    roomId,
-    beforeSeq = null,
-    atOrAfterSeq = null,
-    afterSeq = null,
-    atOrBeforeSeq = null,
-    sender = null,
-    type = null,
-  }
-) {
-  assertSchemaCompatible(db);
-  const { where, params } = timelineWhereClause({
-    roomId,
-    beforeSeq,
-    atOrAfterSeq,
-    afterSeq,
-    atOrBeforeSeq,
-    sender,
-    type,
-  });
-  return db.prepare(`SELECT COUNT(*) AS count FROM matrix_events WHERE ${where}`).get(params)
-    .count;
+export function readRouteCMatrixSQLiteTimelineEvents(db, options) {
+  return readRouteCMatrixSQLiteTimelineEventsWithMax(db, options, 101);
+}
+
+export function readRouteCMatrixSQLiteBulkTimelineEvents(db, options) {
+  return readRouteCMatrixSQLiteTimelineEventsWithMax(db, options, 20_000);
 }
 
 export function readRouteCMatrixSQLiteMessagesWindow(
@@ -1894,34 +2396,36 @@ export function readRouteCMatrixSQLiteMessagesWindow(
   { roomId, direction, startSeq, toSeq = null, limit }
 ) {
   assertSchemaCompatible(db);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error(
+      `Route C Matrix SQLite messages visible limit must be between 1 and 100: ${limit}`
+    );
+  }
+  const candidateLimit = limit + 1;
   if (direction === "b") {
-    const chunk = readRouteCMatrixSQLiteTimelineEvents(db, {
+    const candidates = readRouteCMatrixSQLiteTimelineEvents(db, {
       roomId,
       beforeSeq: startSeq,
       atOrAfterSeq: toSeq,
       order: "desc",
-      limit,
+      limit: candidateLimit,
     });
-    const candidateEventCount = countRouteCMatrixSQLiteTimelineEvents(db, {
-      roomId,
-      beforeSeq: startSeq,
-      atOrAfterSeq: toSeq,
-    });
-    return { chunk, candidateEventCount };
+    return {
+      chunk: candidates.slice(0, limit),
+      countLimited: candidates.length > limit,
+    };
   }
-  const chunk = readRouteCMatrixSQLiteTimelineEvents(db, {
+  const candidates = readRouteCMatrixSQLiteTimelineEvents(db, {
     roomId,
     atOrAfterSeq: startSeq,
     beforeSeq: toSeq,
     order: "asc",
-    limit,
+    limit: candidateLimit,
   });
-  const candidateEventCount = countRouteCMatrixSQLiteTimelineEvents(db, {
-    roomId,
-    atOrAfterSeq: startSeq,
-    beforeSeq: toSeq,
-  });
-  return { chunk, candidateEventCount };
+  return {
+    chunk: candidates.slice(0, limit),
+    countLimited: candidates.length > limit,
+  };
 }
 
 export function readRouteCMatrixSQLiteSyncTimeline(
@@ -1929,33 +2433,28 @@ export function readRouteCMatrixSQLiteSyncTimeline(
   { roomId, sinceSeq = null, limit }
 ) {
   assertSchemaCompatible(db);
-  const totalBoundRoomEventCount = readRouteCMatrixSQLiteTimelineStats(db, {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error(
+      `Route C Matrix SQLite sync visible limit must be between 1 and 100: ${limit}`
+    );
+  }
+  const candidates = readRouteCMatrixSQLiteTimelineEvents(db, {
     roomId,
-  }).count;
+    ...(sinceSeq !== null ? { atOrAfterSeq: sinceSeq } : {}),
+    order: "desc",
+    limit: limit + 1,
+  });
+  const limited = candidates.length > limit;
+  const events = candidates.slice(0, limit).reverse();
   if (sinceSeq !== null) {
-    const totalIncrementalEventCount = countRouteCMatrixSQLiteTimelineEvents(db, {
-      roomId,
-      atOrAfterSeq: sinceSeq,
-    });
     return {
-      totalBoundRoomEventCount,
-      totalIncrementalEventCount,
-      events: readRouteCMatrixSQLiteTimelineEvents(db, {
-        roomId,
-        atOrAfterSeq: sinceSeq,
-        order: "desc",
-        limit,
-      }).reverse(),
+      limited,
+      events,
     };
   }
   return {
-    totalBoundRoomEventCount,
-    totalIncrementalEventCount: null,
-    events: readRouteCMatrixSQLiteTimelineEvents(db, {
-      roomId,
-      order: "desc",
-      limit,
-    }).reverse(),
+    limited,
+    events,
   };
 }
 
@@ -1981,7 +2480,6 @@ export function readRouteCMatrixSQLiteContextWindow(
       order: "asc",
       limit: afterLimit,
     }),
-    totalBoundRoomEventCount: readRouteCMatrixSQLiteTimelineStats(db, { roomId }).count,
   };
 }
 
@@ -1990,12 +2488,16 @@ export function searchRouteCMatrixSQLiteEvents(
   { roomId, searchTermLower, nextBatchSeq = null, senderFilter = null, limit }
 ) {
   assertSchemaCompatible(db);
-  const normalizedLimit = Math.max(1, Math.min(Number(limit) || 1, 20_000));
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 101) {
+    throw new Error(
+      `Route C Matrix SQLite search candidate limit must be between 1 and 101: ${limit}`
+    );
+  }
   const clauses = ["s.room_id = @roomId", "e.is_state = 0", "s.search_text LIKE @pattern"];
   const params = {
     roomId,
     pattern: `%${String(searchTermLower).toLowerCase()}%`,
-    limit: normalizedLimit,
+    limit,
   };
   if (nextBatchSeq !== null) {
     clauses.push("s.stream_seq < @nextBatchSeq");
@@ -2021,15 +2523,7 @@ export function searchRouteCMatrixSQLiteEvents(
     )
     .all(params)
     .map(eventFromRow);
-  const count = db
-    .prepare(
-      `SELECT COUNT(*) AS count
-       FROM matrix_event_search s
-       JOIN matrix_events e ON e.event_id = s.event_id
-       WHERE ${where}`
-    )
-    .get(params).count;
-  return { events: rows, count };
+  return { events: rows };
 }
 
 export function replaceSQLiteStoreFromLegacyObject(db, store) {
@@ -2037,7 +2531,26 @@ export function replaceSQLiteStoreFromLegacyObject(db, store) {
 }
 
 export function runRouteCMatrixSQLiteTransaction(db, fn) {
-  return db.transaction(fn)();
+  return db.transaction(fn).immediate();
+}
+
+export function getRouteCMatrixSQLiteDeepHealth({ jsonStoragePath } = {}) {
+  const db = openRouteCMatrixSQLiteStore({ jsonStoragePath });
+  const integrityRows = db.pragma("integrity_check");
+  const foreignKeyRows = db.pragma("foreign_key_check");
+  return {
+    storage_mode: "sqlite",
+    sqlite_schema_version: MATRIX_SQLITE_SCHEMA_VERSION,
+    sqlite_schema_name: MATRIX_SQLITE_SCHEMA_NAME,
+    exact_counts_collected: true,
+    unique_index_ready: hasStreamSeqUniqueIndex(db),
+    unique_index_name: MATRIX_STREAM_SEQ_UNIQUE_INDEX,
+    unique_index_version: streamSeqIndexVersion(db),
+    next_stream_seq: nextStreamSeqFromDb(db),
+    integrity_check: integrityRows,
+    foreign_key_check: foreignKeyRows,
+    ...storeCounts(db),
+  };
 }
 
 export function getRouteCMatrixSQLiteStorageHealth({
@@ -2048,12 +2561,28 @@ export function getRouteCMatrixSQLiteStorageHealth({
   if (!existsSync(sqlitePath) && existsSync(jsonStoragePath) && !migrateIfNeeded) {
     return pendingMigrationReadiness({ jsonStoragePath, sqlitePath });
   }
+  if (existsSync(sqlitePath)) {
+    const readiness = inspectStreamSeqAuthorityReadiness(sqlitePath);
+    if (!readiness.storage_ready && !migrateIfNeeded) {
+      return pendingExistingSqliteReadiness({
+        jsonStoragePath,
+        sqlitePath,
+        readiness,
+      });
+    }
+    if (!readiness.storage_ready && migrateIfNeeded) {
+      const migrationDb = openDatabase(sqlitePath, {
+        migrateStreamSeqAuthority: true,
+      });
+      migrationDb.close();
+    }
+  }
   const db = openRouteCMatrixSQLiteStore({ jsonStoragePath });
-  const counts = storeCounts(db);
   const proofPath = migrationProofPath(sqlitePath);
   const migrationProof = existsSync(proofPath)
     ? JSON.parse(readFileSync(proofPath, "utf8"))
     : lastMigrationProof;
+  const readiness = inspectStreamSeqAuthorityReadiness(sqlitePath);
   return {
     storage_mode: "sqlite",
     storage_ready: true,
@@ -2065,17 +2594,25 @@ export function getRouteCMatrixSQLiteStorageHealth({
     legacy_delta_path: `${jsonStoragePath}.delta.jsonl`,
     legacy_json_preserved: existsSync(jsonStoragePath),
     legacy_delta_preserved: existsSync(`${jsonStoragePath}.delta.jsonl`),
-    migration_status: migrationProof?.status || "validated_existing_sqlite",
+    migration_status:
+      migrationProof?.status === "failed"
+        ? readiness.migration_status
+        : migrationProof?.status || readiness.migration_status,
     migration_proof_path: proofPath,
     migration_proof_summary: migrationProof
       ? {
           status: migrationProof.status,
           started_at: migrationProof.started_at,
           completed_at: migrationProof.completed_at,
-          migrated_counts: migrationProof.migrated_counts || null,
         }
       : null,
-    ...counts,
+    exact_counts_collected: false,
+    next_stream_seq: readiness.next_stream_seq,
+    unique_index_ready: readiness.unique_index_ready,
+    unique_index_name: readiness.unique_index_name,
+    unique_index_version: readiness.unique_index_version,
+    startup_validation_status: readiness.startup_validation_status,
+    startup_repair: readiness.startup_repair,
   };
 }
 
@@ -2088,7 +2625,7 @@ export function routeCMatrixSQLiteSchemaIntrospection({ jsonStoragePath }) {
     .all();
   const indexes = db
     .prepare(
-      "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_matrix_%' ORDER BY name"
+      "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name LIKE 'matrix_%' ORDER BY name"
     )
     .all();
   const columns = Object.fromEntries(

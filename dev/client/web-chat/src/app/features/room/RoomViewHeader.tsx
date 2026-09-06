@@ -60,8 +60,6 @@ import {
   getRoomNotificationModeIcon,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
-import { JumpToTime } from './jump-to-time';
-import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
@@ -137,8 +135,6 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
     const canInvite = permissions.action('invite', mx.getSafeUserId());
     const notificationPreferences = useRoomsNotificationPreferencesContext();
     const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
-    const { navigateRoom } = useRoomNavigate();
-
     const [invitePrompt, setInvitePrompt] = useState(false);
     const [restartingRouteCSession, setRestartingRouteCSession] = useState(false);
     const [restartError, setRestartError] = useState<string>();
@@ -521,33 +517,6 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               </MenuItem>
             </>
           )}
-          <UseStateProvider initial={false}>
-            {(promptJump, setPromptJump) => (
-              <>
-                <MenuItem
-                  onClick={() => setPromptJump(true)}
-                  size="300"
-                  after={<Icon size="100" src={Icons.RecentClock} />}
-                  radii="300"
-                  aria-pressed={promptJump}
-                >
-                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                    Jump to Time
-                  </Text>
-                </MenuItem>
-                {promptJump && (
-                  <JumpToTime
-                    onSubmit={(eventId) => {
-                      setPromptJump(false);
-                      navigateRoom(room.roomId, eventId);
-                      requestClose();
-                    }}
-                    onCancel={() => setPromptJump(false)}
-                  />
-                )}
-              </>
-            )}
-          </UseStateProvider>
         </Box>
         {routeCChatShell && (
           <>

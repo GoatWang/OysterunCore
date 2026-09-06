@@ -18,6 +18,7 @@ import {
 import {
   isDebugFixtureProviderEnabled,
   requireProvider,
+  resolveProviderModelCatalogSelection,
 } from "./provider-registry.mjs";
 
 const LOCAL_INTERFACE_KEYS = new Set([
@@ -233,8 +234,60 @@ export function validateLocalAgentConfig(localConfig, configPath) {
   }
 }
 
-function isModelCompatibleWithProvider(model, providerId) {
+function normalizeAvailableProviderModel(providerId, model) {
   const normalized = normalizeProviderModel(providerId, model);
+  if (normalized) return normalized;
+  const requested = normalizeString(model);
+  if (!requested) return null;
+  try {
+    return resolveProviderModelCatalogSelection(
+      providerId,
+      { model: requested },
+      { config: readConfig() }
+    ).model;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAvailableProviderReasoningEffort(
+  providerId,
+  value,
+  modelId = null
+) {
+  const normalized = normalizeProviderReasoningEffort(
+    providerId,
+    value,
+    modelId
+  );
+  if (!modelId) return normalized;
+  const availableModel = normalizeAvailableProviderModel(providerId, modelId);
+  if (!availableModel) return null;
+  try {
+    return resolveProviderModelCatalogSelection(
+      providerId,
+      { model: availableModel, reasoning_effort: value },
+      { config: readConfig() }
+    ).reasoningEffort;
+  } catch {
+    return normalizeProviderModel(providerId, modelId) ? normalized : null;
+  }
+}
+
+function getAvailableProviderDefaultReasoningEffort(providerId, modelId) {
+  try {
+    return resolveProviderModelCatalogSelection(
+      providerId,
+      { model: modelId },
+      { config: readConfig() }
+    ).reasoningEffort;
+  } catch {
+    return getDefaultProviderReasoningEffort(providerId, modelId);
+  }
+}
+
+function isModelCompatibleWithProvider(model, providerId) {
+  const normalized = normalizeAvailableProviderModel(providerId, model);
   if (!normalized) return false;
   if (providerId === "claude") {
     return true;
@@ -554,15 +607,17 @@ function buildHostDefaultConfig(hostDefaults, providerId) {
 
   if (Object.prototype.hasOwnProperty.call(providerDefaults, "model")) {
     interfaceDefaults.model =
-      normalizeProviderModel(providerId, providerDefaults.model) || undefined;
+      normalizeAvailableProviderModel(providerId, providerDefaults.model) ||
+      undefined;
   }
   if (
     Object.prototype.hasOwnProperty.call(providerDefaults, "reasoning_effort")
   ) {
     interfaceDefaults.reasoning_effort =
-      normalizeProviderReasoningEffort(
+      normalizeAvailableProviderReasoningEffort(
         providerId,
-        providerDefaults.reasoning_effort
+        providerDefaults.reasoning_effort,
+        interfaceDefaults.model
       ) || undefined;
   }
   if (
@@ -724,7 +779,8 @@ function buildExplicitHostDefaultConfig(hostConfig, providerId) {
 
   if (Object.prototype.hasOwnProperty.call(providerDefaults, "model")) {
     const normalizedModel =
-      normalizeProviderModel(providerId, providerDefaults.model) || undefined;
+      normalizeAvailableProviderModel(providerId, providerDefaults.model) ||
+      undefined;
     if (normalizedModel) {
       interfaceDefaults.model = normalizedModel;
     }
@@ -733,9 +789,10 @@ function buildExplicitHostDefaultConfig(hostConfig, providerId) {
     Object.prototype.hasOwnProperty.call(providerDefaults, "reasoning_effort")
   ) {
     const normalizedReasoningEffort =
-      normalizeProviderReasoningEffort(
+      normalizeAvailableProviderReasoningEffort(
         providerId,
-        providerDefaults.reasoning_effort
+        providerDefaults.reasoning_effort,
+        interfaceDefaults.model
       ) || undefined;
     if (normalizedReasoningEffort) {
       interfaceDefaults.reasoning_effort = normalizedReasoningEffort;
@@ -804,14 +861,17 @@ function buildExplicitHostDefaultConfig(hostConfig, providerId) {
 
 function resolveModel(config, overrides, providerId) {
   if (typeof overrides.model === "string" && overrides.model.trim()) {
-    const overrideModel = normalizeProviderModel(providerId, overrides.model);
+    const overrideModel = normalizeAvailableProviderModel(
+      providerId,
+      overrides.model
+    );
     if (!isModelCompatibleWithProvider(overrideModel, providerId)) {
       throw new Error(
         providerId === "codex"
           ? `Model "${overrideModel}" is not supported for Codex. Use a Codex-compatible model such as "${getDefaultProviderModel(
               "codex"
             )}".`
-          : `Model "${overrides.model.trim()}" is not supported for Claude. Use one of: opus, sonnet, haiku.`
+          : `Model "${overrides.model.trim()}" is not supported for Claude. Use a current Claude catalog identifier such as opus, sonnet, haiku, claude-opus-4-20250514, claude-sonnet-4-20250514, or claude-haiku-4-5-20251001.`
       );
     }
     return overrideModel;
@@ -826,7 +886,7 @@ function resolveModel(config, overrides, providerId) {
       typeof interfaceConfig.model === "string" &&
       interfaceConfig.model.trim()
     ) {
-      const configuredModel = normalizeProviderModel(
+      const configuredModel = normalizeAvailableProviderModel(
         providerId,
         interfaceConfig.model
       );
@@ -835,7 +895,10 @@ function resolveModel(config, overrides, providerId) {
       }
     }
     if (typeof config?.model === "string" && config.model.trim()) {
-      const configuredModel = normalizeProviderModel(providerId, config.model);
+      const configuredModel = normalizeAvailableProviderModel(
+        providerId,
+        config.model
+      );
       if (isModelCompatibleWithProvider(configuredModel, providerId)) {
         return configuredModel;
       }
@@ -851,7 +914,7 @@ function resolveConfiguredModel(config, providerId) {
     typeof interfaceConfig.model === "string" &&
     interfaceConfig.model.trim()
   ) {
-    const configuredModel = normalizeProviderModel(
+    const configuredModel = normalizeAvailableProviderModel(
       providerId,
       interfaceConfig.model
     );
@@ -860,7 +923,10 @@ function resolveConfiguredModel(config, providerId) {
     }
   }
   if (typeof config?.model === "string" && config.model.trim()) {
-    const configuredModel = normalizeProviderModel(providerId, config.model);
+    const configuredModel = normalizeAvailableProviderModel(
+      providerId,
+      config.model
+    );
     if (isModelCompatibleWithProvider(configuredModel, providerId)) {
       return configuredModel;
     }
@@ -1010,7 +1076,7 @@ function resolveReasoningEffort(
   native = {}
 ) {
   const interfaceConfig = config?.interface ?? {};
-  const explicitOverride = normalizeProviderReasoningEffort(
+  const explicitOverride = normalizeAvailableProviderReasoningEffort(
     providerId,
     overrides.reasoningEffort,
     modelId
@@ -1018,7 +1084,7 @@ function resolveReasoningEffort(
   if (explicitOverride) {
     return { value: explicitOverride, source: "override" };
   }
-  const sharedInterfaceValue = normalizeProviderReasoningEffort(
+  const sharedInterfaceValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     interfaceConfig.reasoning_effort,
     modelId
@@ -1026,7 +1092,7 @@ function resolveReasoningEffort(
   if (sharedInterfaceValue) {
     return { value: sharedInterfaceValue, source: "config" };
   }
-  const legacyTopLevelValue = normalizeProviderReasoningEffort(
+  const legacyTopLevelValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     config?.reasoning_effort,
     modelId
@@ -1034,7 +1100,7 @@ function resolveReasoningEffort(
   if (legacyTopLevelValue) {
     return { value: legacyTopLevelValue, source: "config" };
   }
-  const nativeConfigValue = normalizeProviderReasoningEffort(
+  const nativeConfigValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     native?.configOverrides?.model_reasoning_effort,
     modelId
@@ -1043,7 +1109,7 @@ function resolveReasoningEffort(
     return { value: nativeConfigValue, source: "native" };
   }
   return {
-    value: getDefaultProviderReasoningEffort(providerId, modelId),
+    value: getAvailableProviderDefaultReasoningEffort(providerId, modelId),
     source: "default",
   };
 }
@@ -1055,7 +1121,7 @@ function resolveConfiguredReasoningEffort(
   native = {}
 ) {
   const interfaceConfig = config?.interface ?? {};
-  const sharedInterfaceValue = normalizeProviderReasoningEffort(
+  const sharedInterfaceValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     interfaceConfig.reasoning_effort,
     modelId
@@ -1063,7 +1129,7 @@ function resolveConfiguredReasoningEffort(
   if (sharedInterfaceValue) {
     return sharedInterfaceValue;
   }
-  const legacyTopLevelValue = normalizeProviderReasoningEffort(
+  const legacyTopLevelValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     config?.reasoning_effort,
     modelId
@@ -1071,7 +1137,7 @@ function resolveConfiguredReasoningEffort(
   if (legacyTopLevelValue) {
     return legacyTopLevelValue;
   }
-  const nativeConfigValue = normalizeProviderReasoningEffort(
+  const nativeConfigValue = normalizeAvailableProviderReasoningEffort(
     providerId,
     native?.configOverrides?.model_reasoning_effort,
     modelId
@@ -1479,7 +1545,9 @@ export function resolveAgentSessionProfileConfig(
   const native = resolveProviderNative(config);
   const configuredModel = resolveConfiguredModel(config, providerId);
   const reasoningModelId =
-    configuredModel || normalizeProviderModel(providerId, modelContext) || null;
+    configuredModel ||
+    normalizeAvailableProviderModel(providerId, modelContext) ||
+    null;
   const providerPermissionDebugModeEnabled =
     isProviderPermissionDebugModeEnabled(rawHostConfig);
 

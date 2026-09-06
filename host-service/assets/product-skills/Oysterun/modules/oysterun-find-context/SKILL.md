@@ -20,6 +20,17 @@ target session. It wraps the P86 product CLI contract:
 oysterun chat messages-around --event-id <matrix_event_id> [--session-ref <display_name>]
 ```
 
+The event id must be a committed Matrix server event id (the `$...` identity
+returned by Oysterun chat/Matrix results), not a temporary local-echo id. P86
+resolves the authorized target session first and then performs one exact,
+room-bound Host-owned Matrix context lookup. It does not scan 50 transcript
+pages, search other rooms, or turn scan exhaustion into event-not-found.
+
+The default window is five messages before and five after. Each side accepts
+`0..25`; the target appears exactly once and the returned `messages` array is
+oldest-to-newest. A true exact not-found is distinct from unsupported identity,
+authorization, Host, or Matrix storage failures.
+
 The helper delegates to the same CLI surface:
 
 ```bash
@@ -68,8 +79,10 @@ dashboard CLI auth.
 - Do not use it for global Matrix indexing, broad history mining, or raw local
   session JSONL scans.
 - Do not call `/session/messages`, `/session/transcript/search`,
-  `/sessions/search`, Matrix facade routes, or Host APIs directly from this
-  skill. The helper must go through `oysterun chat messages-around`.
+  `/session/messages-around`, `/sessions/search`, Matrix facade routes, or Host
+  APIs directly from this skill. The helper must go through
+  `"$OYSTERUN_CLI_BIN" chat messages-around` (or the packaged helper, which
+  delegates to that injected CLI).
 - Do not print dashboard tokens, cookies, passwords, auth headers, raw profile
   files, raw local Codex session JSONL, or message content marked secret.
 - If the task requires local worker investigation across `~/.codex/sessions`,

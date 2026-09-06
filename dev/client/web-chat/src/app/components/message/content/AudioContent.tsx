@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/media-has-caption */
-import React, { ReactNode, useCallback, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem } from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
@@ -61,6 +61,13 @@ export function AudioContent({
         : await downloadMedia(mediaUrl);
       return URL.createObjectURL(fileContent);
     }, [mx, url, useAuthentication, mimeType, encInfo])
+  );
+
+  useEffect(
+    () => () => {
+      if (srcState.status === AsyncStatus.Success) URL.revokeObjectURL(srcState.data);
+    },
+    [srcState]
   );
 
   const audioRef = useRef<HTMLAudioElement | null>(null);

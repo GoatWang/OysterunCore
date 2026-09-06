@@ -1,5 +1,6 @@
 import { createClient, MatrixClient, IndexedDBStore } from 'matrix-js-sdk';
 import { Capacitor } from '@capacitor/core';
+import { managedHostFetch } from '../../../connectivity/managed-host-browser.mjs';
 
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
 import type { Session } from '../app/state/sessions';
@@ -121,6 +122,7 @@ export const initClient = async (
     store: indexedDBStore,
     deviceId: session.deviceId,
     timelineSupport: true,
+    fetchFn: managedHostFetch,
   });
 
   await indexedDBStore.startup();

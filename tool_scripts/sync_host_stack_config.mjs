@@ -5,7 +5,10 @@ import {
   readConfig,
   writeConfig,
 } from "../host-service/config.mjs";
-import { detectProviderCommands } from "../host-service/provider-command-detection.mjs";
+import {
+  buildProviderCommandConfigUpdates,
+  resolveProviderCommands,
+} from "../host-service/provider-command-detection.mjs";
 
 function parseHostPort(value) {
   const port = Number(value);
@@ -15,43 +18,19 @@ function parseHostPort(value) {
   return port;
 }
 
-function isMissingCommand(value) {
-  return typeof value !== "string" || !value.trim();
-}
-
 function isMissingPath(value) {
   return typeof value !== "string" || !value.trim();
 }
 
-function isBareProviderCommandName(value, key) {
-  if (typeof value !== "string") return false;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.includes("/")) return false;
-  if (key === "claude_command") return trimmed === "claude";
-  if (key === "codex_command") return trimmed === "codex";
-  return false;
-}
-
 const config = readConfig();
-const detectedCommands = detectProviderCommands();
+const providerResolutions = resolveProviderCommands(config);
 const updates = {
   port: parseHostPort(process.env.OYSTERUN_PORT),
+  ...buildProviderCommandConfigUpdates(config, providerResolutions),
 };
 
 if (isMissingPath(config.default_browse_path)) {
   updates.default_browse_path = ensureProductDefaultBrowsePath();
-}
-
-for (const key of ["claude_command", "codex_command"]) {
-  const detected = detectedCommands[key];
-  if (
-    (isMissingCommand(config[key]) ||
-      isBareProviderCommandName(config[key], key)) &&
-    typeof detected === "string" &&
-    detected.trim()
-  ) {
-    updates[key] = detected.trim();
-  }
 }
 
 writeConfig(updates);

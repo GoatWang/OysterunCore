@@ -234,6 +234,40 @@ function buildPreflightFailureResponse(diagnostic) {
   };
 }
 
+export function buildProviderRuntimeStartupFailureResponse({
+  provider,
+  error,
+  session = null,
+} = {}) {
+  const readinessDiagnostic =
+    session && typeof session.getReadinessDiagnostic === "function"
+      ? session.getReadinessDiagnostic()
+      : null;
+  const providerMessage = redactProviderStartupText(
+    error?.message || String(error || "Provider runtime did not become ready."),
+    800
+  );
+  return {
+    error: "Provider startup failed before the session was created.",
+    code: error?.code || "provider_runtime_startup_failed",
+    provider: provider || session?.provider || null,
+    phase: error?.readiness_stage || "provider_runtime_readiness",
+    provider_error_message: providerMessage,
+    provider_startup: {
+      ready: false,
+      history_written: session?.historyCommitted === true,
+      readiness: readinessDiagnostic,
+      log_path: PROVIDER_STARTUP_LOG_PATH,
+      log_query: PROVIDER_STARTUP_LOG_QUERY,
+      secret_fields_redacted: true,
+    },
+    log_path: PROVIDER_STARTUP_LOG_PATH,
+    log_query: PROVIDER_STARTUP_LOG_QUERY,
+    history_written: session?.historyCommitted === true,
+    ready: false,
+  };
+}
+
 function passResult(diagnostic, extra = {}) {
   return {
     ok: true,
@@ -262,32 +296,32 @@ function failResult(diagnostic, statusCode = 503) {
   };
 }
 
-function buildClaudeAcpStartupReadiness() {
+function buildClaudeAcpPackageReadiness() {
   try {
     const runner = resolveManagedClaudeAcpRunner();
     return {
-      claude_acp_readiness_checked: true,
-      claude_acp_startup_ready: true,
+      claude_acp_package_readiness_checked: true,
+      claude_acp_package_ready: true,
       claude_acp_runner_available: true,
       claude_acp_runner_source: runner.runner_source || null,
       claude_acp_runner_package: runner.package_name || null,
       claude_acp_runner_version: runner.package_version || null,
       claude_acp_runner_path_configured:
         typeof runner.runner_path === "string" && runner.runner_path.length > 0,
-      claude_acp_session_new_required: true,
+      claude_acp_runtime_readiness_deferred_to_retained_process: true,
     };
   } catch (err) {
     return {
-      claude_acp_readiness_checked: true,
-      claude_acp_startup_ready: false,
+      claude_acp_package_readiness_checked: true,
+      claude_acp_package_ready: false,
       claude_acp_runner_available: false,
-      claude_acp_readiness_error_code:
-        err?.code || "claude_acp_startup_readiness_failed",
-      claude_acp_readiness_error: redactProviderStartupText(
+      claude_acp_package_readiness_error_code:
+        err?.code || "claude_acp_package_readiness_failed",
+      claude_acp_package_readiness_error: redactProviderStartupText(
         err?.message || String(err),
         800
       ),
-      claude_acp_session_new_required: true,
+      claude_acp_runtime_readiness_deferred_to_retained_process: true,
     };
   }
 }
@@ -534,13 +568,13 @@ async function runClaudeCommandAuthPreflight({
     message: authStatusError ? authStatusError.message : authStatus?.message,
     env,
   });
-  const acpReadiness = buildClaudeAcpStartupReadiness();
-  if (acpReadiness.claude_acp_startup_ready !== true) {
+  const acpReadiness = buildClaudeAcpPackageReadiness();
+  if (acpReadiness.claude_acp_package_ready !== true) {
     return failResult({
       ...diagnostic,
-      phase: "claude_acp_startup_readiness",
-      error_code: acpReadiness.claude_acp_readiness_error_code,
-      message: acpReadiness.claude_acp_readiness_error,
+      phase: "claude_acp_package_readiness",
+      error_code: acpReadiness.claude_acp_package_readiness_error_code,
+      message: acpReadiness.claude_acp_package_readiness_error,
       ...acpReadiness,
     });
   }
@@ -716,5 +750,16 @@ export function buildProviderStartupLifecycleEvent({ session, event }) {
       historyWritten: Boolean(session.historyRecordId),
       ready: type === "session.ready" || Boolean(session.providerStartupReadyAt),
     }),
+    readiness_stage_timings:
+      event.runtime?.readiness_stage_timings ||
+      event.context?.readiness_stage_timings ||
+      null,
+    readiness_total_ms:
+      event.runtime?.readiness_total_ms ||
+      event.context?.readiness_total_ms ||
+      null,
+    retained_process:
+      event.runtime?.retained_process === true ||
+      session?.providerReadinessDeferred === true,
   };
 }

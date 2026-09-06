@@ -1,4 +1,10 @@
 import { EventEmitter } from "events";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  assertHostSessionFixtureStart,
+  buildFixtureProviderTurnId,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 
 const DEBUG_FIXTURE_PROVIDER_ID = "debug-fixture";
 const DEBUG_FIXTURE_MODELS = new Map([
@@ -693,7 +699,7 @@ export class DebugFixtureProviderAdapter {
     this.providerId = DEBUG_FIXTURE_PROVIDER_ID;
     this.capabilities = {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       permissionResponses: false,
       historyImport: false,
       interrupt: true,
@@ -705,12 +711,32 @@ export class DebugFixtureProviderAdapter {
     return null;
   }
 
-  startSession({ sessionId, cwd, agentId, model }) {
+  getResumeIdentityKind() {
+    return HOST_SESSION_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return normalizeResumeIdentity(record?.session_id);
+  }
+
+  startSession({
+    sessionId,
+    cwd,
+    agentId,
+    model,
+    resumeSessionId,
+    fixtureResumeGeneration,
+  }) {
     return new DebugFixtureProviderSession({
       id: sessionId,
       cwd,
       agentId,
       model,
+      fixtureResumeGeneration: assertHostSessionFixtureStart({
+        sessionId,
+        resumeSessionId,
+        fixtureResumeGeneration,
+      }),
     });
   }
 
@@ -739,7 +765,7 @@ export class DebugFixtureProviderAdapter {
   }
 
   supportsResume() {
-    return false;
+    return true;
   }
 
   supportsPermissionResponses() {
@@ -759,6 +785,7 @@ export class DebugFixtureProviderSession extends EventEmitter {
     this.delayMs = DEBUG_FIXTURE_MODELS.get(this.model) || 1_000;
     this.providerResumeId = null;
     this.providerThreadId = null;
+    this.fixtureResumeGeneration = options.fixtureResumeGeneration;
     this.alive = true;
     this._ready = false;
     this._turnSequence = 0;
@@ -995,7 +1022,11 @@ export class DebugFixtureProviderSession extends EventEmitter {
     if (this._pendingTurnId) {
       throw new Error(`Debug fixture session ${this.id} is already running`);
     }
-    const turnId = `debug-fixture-turn-${++this._turnSequence}`;
+    const turnId = buildFixtureProviderTurnId(
+      DEBUG_FIXTURE_PROVIDER_ID,
+      this.fixtureResumeGeneration,
+      ++this._turnSequence
+    );
     const events = this.buildEvents(payload, turnId);
     this._pendingTurnId = turnId;
 

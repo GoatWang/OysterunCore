@@ -115,6 +115,12 @@ import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { buildOysterunTimelineRootProofAttributes } from '../../../oysterun/OysterunProofFields';
+import {
+  beginOysterunHostOwnerFocusGuard,
+  getOysterunHostOwnerNeighborTargetEventId,
+  getOysterunHostOwnerPrimaryAnchor,
+  shouldPreserveOysterunHostOwnerFocusOnScroll,
+} from '../../../oysterun/OysterunHostOwnerFocusGuard';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
@@ -155,7 +161,10 @@ import {
 } from '../../../oysterun/OysterunMessageLifecycle';
 import { isOysterunCapacitorIOSRuntime } from '../../../oysterun/OysterunNotificationRuntime';
 import { normalizeOysterunInternalAppRouteTarget } from '../../../oysterun/OysterunInternalAppRoute';
-import { useOysterunIOSRemotePaginationTransaction } from '../../../oysterun/useOysterunIOSRemotePaginationTransaction';
+import {
+  isOysterunRouteCRemotePaginationTransactionEnabled,
+  useOysterunIOSRemotePaginationTransaction,
+} from '../../../oysterun/useOysterunIOSRemotePaginationTransaction';
 import type {
   OysterunSemanticControlOutcome,
   OysterunSemanticPayload,
@@ -739,21 +748,11 @@ function getRouteCHostOwnerNeighborAnchor({
   linkedTimelines: EventTimeline[];
   visibleEventIndexes: number[];
 }): RouteCHostOwnerNeighborAnchor {
-  if (focusEventId) {
-    return {
-      kind: 'event',
-      eventId: focusEventId,
-      source: 'focus_event_id',
-    };
-  }
-
-  if (viewportEventId) {
-    return {
-      kind: 'event',
-      eventId: viewportEventId,
-      source: 'viewport_center',
-    };
-  }
+  const primaryAnchor = getOysterunHostOwnerPrimaryAnchor({
+    focusedEventId: focusEventId,
+    viewportEventId,
+  });
+  if (primaryAnchor) return primaryAnchor;
 
   const visibleEvents = visibleEventIndexes
     .map((index) => getRouteCRawTimelineEventAtIndex(linkedTimelines, index))
@@ -1591,15 +1590,18 @@ export function RoomTimeline({
     if (!root) return false;
     return resetOysterunLocalPathLinks(root);
   }, []);
-  const routeCIOSRemotePaginationTransactionEnabled =
+  const routeCRemotePaginationTransactionEnabled =
+    isOysterunRouteCRemotePaginationTransactionEnabled(routeCChatShell);
+  const routeCIOSScrollBoundaryContainmentEnabled =
     routeCChatShell && isOysterunCapacitorIOSRuntime();
   const {
     beforeRemoteCommit: beforeRouteCIOSRemotePaginationCommit,
     paginateRemote: paginateRouteCIOSRemote,
-    handleTouchStart: handleRouteCIOSRemotePaginationTouchStart,
-    handleTouchEnd: handleRouteCIOSRemotePaginationTouchEnd,
+    handleWheel: handleRouteCRemotePaginationWheel,
+    handleTouchStart: handleRouteCRemotePaginationTouchStart,
+    handleTouchEnd: handleRouteCRemotePaginationTouchEnd,
   } = useOysterunIOSRemotePaginationTransaction({
-    enabled: routeCIOSRemotePaginationTransactionEnabled,
+    enabled: routeCRemotePaginationTransactionEnabled,
     scopeKey: room.roomId,
     range: timeline.range,
     count: eventsLength,
@@ -1614,7 +1616,7 @@ export function RoomTimeline({
   );
   const handlePaginatorEnd = useCallback(
     (backwards: boolean) => {
-      if (routeCIOSRemotePaginationTransactionEnabled) {
+      if (routeCRemotePaginationTransactionEnabled) {
         return paginateRouteCIOSRemote(backwards, handleTimelinePagination);
       }
       handleTimelinePagination(backwards);
@@ -1623,15 +1625,19 @@ export function RoomTimeline({
     [
       handleTimelinePagination,
       paginateRouteCIOSRemote,
-      routeCIOSRemotePaginationTransactionEnabled,
+      routeCRemotePaginationTransactionEnabled,
     ],
   );
 
   const beginRouteCHostOwnerUserFocus = useCallback((evtId: string) => {
-    const focusUntil = performance.now() + OYSTERUN_ROUTE_C_HOST_OWNER_FOCUS_SCROLL_GUARD_MS;
-    routeCHostOwnerFocusUntilRef.current = focusUntil;
-    setRouteCHostOwnerFocusedAnchorEventId(evtId);
-    setRouteCHostOwnerViewportAnchorEventId(undefined);
+    const nextFocus = beginOysterunHostOwnerFocusGuard({
+      eventId: evtId,
+      nowMs: performance.now(),
+      guardMs: OYSTERUN_ROUTE_C_HOST_OWNER_FOCUS_SCROLL_GUARD_MS,
+    });
+    routeCHostOwnerFocusUntilRef.current = nextFocus.focusUntilMs;
+    setRouteCHostOwnerFocusedAnchorEventId(nextFocus.focusedEventId);
+    setRouteCHostOwnerViewportAnchorEventId(nextFocus.viewportEventId);
   }, []);
   const refreshRouteCHostOwnerViewportAnchor = useCallback(() => {
     const viewportEventId = getRouteCViewportCenterEventId(
@@ -1662,7 +1668,12 @@ export function RoomTimeline({
       routeCViewportDiagnosticLastScrollAtRef.current = now;
       recordRouteCViewportGeometry('live_event_scroll');
     }
-    if (performance.now() <= routeCHostOwnerFocusUntilRef.current) return;
+    if (
+      shouldPreserveOysterunHostOwnerFocusOnScroll({
+        nowMs: now,
+        focusUntilMs: routeCHostOwnerFocusUntilRef.current,
+      })
+    ) return;
     setRouteCHostOwnerFocusedAnchorEventId(undefined);
     scheduleRouteCHostOwnerViewportAnchorRefresh();
   }, [
@@ -1685,7 +1696,7 @@ export function RoomTimeline({
         [],
       ),
       onEnd: handlePaginatorEnd,
-      remoteEndTransaction: routeCIOSRemotePaginationTransactionEnabled,
+      remoteEndTransaction: routeCRemotePaginationTransactionEnabled,
     });
   const visibleEventIndexes = getItems();
   const shouldShowRouteCEmptyComposerGuidance =
@@ -1709,9 +1720,13 @@ export function RoomTimeline({
       return;
     }
     if (routeCHostOwnerNeighborFocusEventIdFromUrl) {
-      setRouteCHostOwnerFocusedAnchorEventId(routeCHostOwnerNeighborFocusEventIdFromUrl);
+      beginRouteCHostOwnerUserFocus(routeCHostOwnerNeighborFocusEventIdFromUrl);
     }
-  }, [routeCChatShell, routeCHostOwnerNeighborFocusEventIdFromUrl]);
+  }, [
+    beginRouteCHostOwnerUserFocus,
+    routeCChatShell,
+    routeCHostOwnerNeighborFocusEventIdFromUrl,
+  ]);
   useLayoutEffect(() => {
     if (!routeCChatShell || routeCHostOwnerFocusedAnchorEventId) return undefined;
     scheduleRouteCHostOwnerViewportAnchorRefresh();
@@ -2023,11 +2038,10 @@ export function RoomTimeline({
 
   const handleRouteCHostOwnerNeighborNavigation = useCallback(
     (direction: 'previous' | 'next') => {
-      const target =
-        direction === 'previous'
-          ? routeCHostOwnerNeighborState.response?.previous
-          : routeCHostOwnerNeighborState.response?.next;
-      const targetEventId = target?.event_id;
+      const targetEventId = getOysterunHostOwnerNeighborTargetEventId({
+        response: routeCHostOwnerNeighborState.response,
+        direction,
+      });
       if (!targetEventId) return;
 
       beginRouteCHostOwnerUserFocus(targetEventId);
@@ -3356,16 +3370,20 @@ export function RoomTimeline({
       )}
       <Scroll
         ref={scrollRef}
+        className={
+          routeCIOSScrollBoundaryContainmentEnabled ? css.TimelineScrollBoundary : undefined
+        }
         visibility="Hover"
         direction="Vertical"
         data-testid="oysterun-routec-timeline-scroll"
         data-oysterun-clean-session-testid="oysterun-clean-session-timeline-scroll"
         data-oysterun-routec-bottom-proof-surface="scroll_container"
         data-oysterun-clean-session-bottom-proof-surface="scroll_container"
+        onWheel={handleRouteCRemotePaginationWheel}
         onScroll={handleTimelineScroll}
-        onTouchStart={handleRouteCIOSRemotePaginationTouchStart}
-        onTouchEnd={handleRouteCIOSRemotePaginationTouchEnd}
-        onTouchCancel={handleRouteCIOSRemotePaginationTouchEnd}
+        onTouchStart={handleRouteCRemotePaginationTouchStart}
+        onTouchEnd={handleRouteCRemotePaginationTouchEnd}
+        onTouchCancel={handleRouteCRemotePaginationTouchEnd}
         data-oysterun-routec-bottom-pinned={String(atBottom)}
         data-oysterun-clean-session-bottom-pinned={String(atBottom)}
         data-oysterun-routec-at-bottom={String(atBottom)}

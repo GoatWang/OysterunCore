@@ -29,6 +29,11 @@ const serviceCommands = new Map([
   ["service:start", "start"],
   ["service:stop", "stop"],
   ["service:restart", "restart"],
+  ["service:update", "update"],
+  ["service:complete-update", "complete-update"],
+  ["service:repair", "repair"],
+  ["service:restore", "restore"],
+  ["service:lifecycle-status", "lifecycle-status"],
   ["service:status", "status"],
   ["service:logs", "logs"],
   ["service:uninstall", "uninstall"],
@@ -55,7 +60,21 @@ function runSetup(args = []) {
 }
 
 function runService(command, args = []) {
-  run(releaseServiceScript, [command, ...args]);
+  const result = spawnSync(releaseServiceScript, [command, ...args], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      OYSTERUN_BOOTSTRAP_NODE_BIN: process.execPath,
+    },
+    stdio: "inherit",
+  });
+  if (result.error) {
+    console.error(
+      `oysterun: failed to run ${releaseServiceScript}: ${result.error.message}`
+    );
+    process.exit(1);
+  }
+  process.exit(result.status ?? 0);
 }
 
 function parseUninstallArgs(args = []) {
@@ -181,6 +200,11 @@ Usage:
   oysterun service:start
   oysterun service:stop
   oysterun service:restart [--restore-sessions]
+  oysterun service:update --channel latest|beta
+  oysterun service:complete-update
+  oysterun service:repair
+  oysterun service:restore
+  oysterun service:lifecycle-status
   oysterun service:status
   oysterun service:logs [--follow]
   oysterun service:uninstall [--stack production|staging|all]
@@ -191,6 +215,9 @@ Product modules:
 
 First run:
   If Host config is missing or incomplete, 'oysterun' enters setup.
+  Release setup uses Oysterun Managed Tunnel by default.
+  Use 'oysterun setup --local' for local-only Direct Host setup.
+  Use '--enable-cloud-direct' only for advanced Direct Cloud registration.
 
 Install contract:
   npm install -g oysterun installs files only. It does not run setup or start

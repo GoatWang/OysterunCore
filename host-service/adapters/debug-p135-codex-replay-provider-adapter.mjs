@@ -2,6 +2,12 @@ import { EventEmitter } from "events";
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import {
+  HOST_SESSION_RESUME_IDENTITY_KIND,
+  assertHostSessionFixtureStart,
+  buildFixtureProviderTurnId,
+  normalizeResumeIdentity,
+} from "../provider-resume-contract.mjs";
 
 export const DEBUG_P135_CODEX_REPLAY_PROVIDER_ID =
   "debug-p135-codex-replay";
@@ -199,7 +205,7 @@ export class DebugP135CodexReplayProviderAdapter {
   getCapabilities() {
     return {
       interactiveSession: true,
-      resume: false,
+      resume: true,
       permissionResponses: false,
       historyImport: false,
       interrupt: true,
@@ -211,13 +217,33 @@ export class DebugP135CodexReplayProviderAdapter {
     return null;
   }
 
-  startSession({ sessionId, cwd, agentId, model }) {
+  getResumeIdentityKind() {
+    return HOST_SESSION_RESUME_IDENTITY_KIND;
+  }
+
+  resolveResumeIdentityFromHistory(record) {
+    return normalizeResumeIdentity(record?.session_id);
+  }
+
+  startSession({
+    sessionId,
+    cwd,
+    agentId,
+    model,
+    resumeSessionId,
+    fixtureResumeGeneration,
+  }) {
     return new DebugP135CodexReplayProviderSession({
       id: sessionId,
       cwd,
       agentId,
       model,
       manifest: this.manifest,
+      fixtureResumeGeneration: assertHostSessionFixtureStart({
+        sessionId,
+        resumeSessionId,
+        fixtureResumeGeneration,
+      }),
     });
   }
 
@@ -246,7 +272,7 @@ export class DebugP135CodexReplayProviderAdapter {
   }
 
   supportsResume() {
-    return false;
+    return true;
   }
 
   supportsPermissionResponses() {
@@ -270,6 +296,7 @@ export class DebugP135CodexReplayProviderSession extends EventEmitter {
     this.model = this.fixture.id;
     this.providerResumeId = null;
     this.providerThreadId = null;
+    this.fixtureResumeGeneration = options.fixtureResumeGeneration;
     this.alive = true;
     this._ready = false;
     this._turnSequence = 0;
@@ -333,7 +360,11 @@ export class DebugP135CodexReplayProviderSession extends EventEmitter {
     if (this._pendingTurnId) {
       throw new Error(`P135 Codex Replay session ${this.id} is already running`);
     }
-    const turnId = `debug-p135-codex-replay-turn-${++this._turnSequence}`;
+    const turnId = buildFixtureProviderTurnId(
+      DEBUG_P135_CODEX_REPLAY_PROVIDER_ID,
+      this.fixtureResumeGeneration,
+      ++this._turnSequence
+    );
     this._pendingTurnId = turnId;
 
     this.queueTimer(() => {

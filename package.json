@@ -5,21 +5,50 @@
     "service:start": "tool_scripts/oysterun_release_service.sh start",
     "service:stop": "tool_scripts/oysterun_release_service.sh stop",
     "service:restart": "tool_scripts/oysterun_release_service.sh restart",
+    "service:update": "tool_scripts/oysterun_release_service.sh update",
+    "service:complete-update": "tool_scripts/oysterun_release_service.sh complete-update",
+    "service:repair": "tool_scripts/oysterun_release_service.sh repair",
+    "service:restore": "tool_scripts/oysterun_release_service.sh restore",
+    "service:lifecycle-status": "tool_scripts/oysterun_release_service.sh lifecycle-status",
     "service:status": "tool_scripts/oysterun_release_service.sh status",
     "service:logs": "tool_scripts/oysterun_release_service.sh logs",
     "service:uninstall": "tool_scripts/oysterun_release_service.sh uninstall",
     "package:npm": "node tool_scripts/package_oysterun_npm.mjs",
     "publish:beta:prepare": "node tool_scripts/prepare_oysterun_beta_publish.mjs",
     "test:npm-artifact": "node tool_scripts/test_oysterun_npm_artifact.mjs",
-    "test:p018": "node host-service/test-p018-npm-native-install.mjs && npm run test:npm-artifact"
+    "test:p018": "node host-service/test-p018-npm-native-install.mjs && npm run test:npm-artifact",
+    "test:p052": "node host-service/test-p052-dashboard-compression.mjs",
+    "test:p058": "node host-service/test-p058-claude-acp-readiness.mjs",
+    "test:p112": "node --test host-service/test-p112-unified-host-lifecycle.mjs",
+    "test:p117": "node --test host-service/test-p117-automatic-host-update-recovery.mjs",
+    "test:p118": "node host-service/test-p118-exact-matrix-event-context.mjs",
+    "test:team-coordination": "node --test tool_scripts/test_team_coordination_snapshot.mjs tool_scripts/test_bounded_evidence_manifest.mjs",
+    "site:build:blog": "node tool_scripts/build_static_site_blog.mjs",
+    "site:build:tutorials": "node tool_scripts/build_static_site_tutorials.mjs",
+    "site:build": "node tool_scripts/build_static_site.mjs",
+    "site:test": "npm run site:test:p132 && node tool_scripts/test_static_site_content.mjs",
+    "site:test:p132": "node tool_scripts/test_p132_static_site_contract.mjs",
+    "site:preview": "node tool_scripts/preview_static_site_content.mjs",
+    "site:content:init": "node tool_scripts/init_static_site_content.mjs",
+    "site:content:validate": "node tool_scripts/validate_static_site_content.mjs",
+    "site:content:preview": "node tool_scripts/preview_static_site_content.mjs",
+    "site:content:import": "node tool_scripts/import_static_site_content.mjs",
+    "site:content:remove": "node tool_scripts/remove_static_site_content.mjs",
+    "site:examples:review": "node tool_scripts/build_static_site_example_review.mjs",
+    "site:deploy": "tool_scripts/deploy_static_site.sh"
   },
   "dependencies": {
     "better-sqlite3": "12.8.0",
+    "node-datachannel": "0.32.3",
     "qrcode-terminal": "^0.12.0",
-    "ws": "^8.19.0"
+    "ws": "^8.21.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
+    "image-size": "2.0.2",
+    "parse5": "^7.2.1",
+    "postcss": "8.5.25",
+    "postcss-selector-parser": "7.1.4",
     "yaml": "^2.8.3"
   }
 }

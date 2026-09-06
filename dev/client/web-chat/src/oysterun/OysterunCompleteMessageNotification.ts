@@ -4,9 +4,8 @@ import {
   isOysterunIOSRemoteAPNsRegistered,
   OYSTERUN_IOS_SILENT_NOTIFICATION_SOUND,
 } from './OysterunNotificationRuntime';
-import {
-  getOysterunSemanticPayload,
-} from './OysterunSemanticRenderer';
+import { resolveBrowserNotificationCapability } from '../../../notifications/browser-notification-capability.mjs';
+import { getOysterunSemanticPayload } from './OysterunSemanticRenderer';
 import {
   normalizeOysterunCompleteMessageNotificationCandidateInput,
   normalizeOysterunCompleteMessageNotificationReleaseInput,
@@ -144,8 +143,11 @@ async function showBrowserNotification(
   icon: string,
   onClick: () => void
 ): Promise<boolean> {
-  if (!('Notification' in window)) return false;
-  if (window.Notification.permission !== 'granted') return false;
+  const capability = resolveBrowserNotificationCapability({
+    windowObject: window,
+    navigatorObject: navigator,
+  });
+  if (!capability.systemNotificationAvailable) return false;
 
   const options: NotificationOptions = {
     icon,
@@ -163,16 +165,23 @@ async function showBrowserNotification(
       await registration.showNotification(candidate.title, options);
       return true;
     } catch (err) {
+      // eslint-disable-next-line no-console
       console.warn('Oysterun web notification service worker showNotification failed', err);
     }
   }
 
-  const noti = new window.Notification(candidate.title, options);
-  noti.onclick = () => {
-    onClick();
-    noti.close();
-  };
-  return true;
+  try {
+    const noti = new window.Notification(candidate.title, options);
+    noti.onclick = () => {
+      onClick();
+      noti.close();
+    };
+    return true;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('Oysterun web Notification constructor failed', err);
+    return false;
+  }
 }
 
 function stableIOSLocalNotificationId(key: string): number {

@@ -51,6 +51,8 @@ HOST_TRANSCRIPTS_DB_PATH=""
 MATRIX_DB_PATH=""
 SYNAPSE_CONFIG_PATH=""
 ROUTEC_HOST_ENV_ALLOWLIST=(
+  OYSTERUN_UPDATE_REGISTRY_URL
+  OYSTERUN_UPDATE_REGISTRY_STATE_PATH
   OYSTERUN_ROUTEC_ARTIFACT_ROOT
   OYSTERUN_ROUTEC_REQUEST_TRAFFIC_LOG_PATH
   OYSTERUN_ENABLE_TEST_FIXTURE_UI
@@ -683,6 +685,15 @@ resolve_node_command_path() {
   resolve_command_path node
 }
 
+resolve_bootstrap_node_command_path() {
+  local bootstrap="${OYSTERUN_BOOTSTRAP_NODE_BIN:-}"
+  if [[ -n "${bootstrap}" && -x "${bootstrap}" && ! -d "${bootstrap}" ]]; then
+    printf '%s' "${bootstrap}"
+    return 0
+  fi
+  resolve_command_path node
+}
+
 require_node_runtime() {
   local context="${1:-Oysterun service}"
   local node_bin=""
@@ -719,46 +730,115 @@ require_node_runtime() {
   printf '%s' "${node_bin}"
 }
 
-append_unique_launch_dir() {
-  local candidate="$1"
-  if [[ -z "${candidate}" ]]; then
-    return
+node_npm_runtime_identity_path() {
+  if [[ -z "${CONFIG_DIR:-}" ]]; then
+    echo "[oysterun-service] error: stack config directory is required for Node/npm runtime identity" >&2
+    return 1
   fi
+  printf '%s/node-npm-runtime-identity.json' "${CONFIG_DIR}"
+}
 
-  local existing
-  for existing in "${LAUNCH_PATH_DIRS[@]:-}"; do
-    if [[ "${existing}" == "${candidate}" ]]; then
-      return
-    fi
-  done
+resolve_host_node_npm_runtime_identity() {
+  local mode="${1:-verify}"
+  local node_bin="${2:-}"
+  local print_field="${3:-npm_cli_path}"
+  if [[ -z "${node_bin}" ]]; then
+    node_bin="$(resolve_command_path node)"
+  fi
+  if [[ -z "${node_bin}" || ! -x "${node_bin}" || -d "${node_bin}" ]]; then
+    echo "[oysterun-service] error: a bootstrap Node executable is required to verify the persisted Host runtime identity" >&2
+    return 1
+  fi
+  local mode_arg="--verify"
+  local identity_args=()
+  case "${mode}" in
+    write) mode_arg="--write" ;;
+    ensure) mode_arg="--ensure" ;;
+    verify) mode_arg="--verify" ;;
+    verify-persisted) mode_arg="--verify-persisted" ;;
+    *)
+      echo "[oysterun-service] error: unsupported Node/npm runtime identity mode: ${mode}" >&2
+      return 1
+      ;;
+  esac
+  identity_args+=("${mode_arg}")
+  if [[ "${mode}" != "verify-persisted" ]]; then
+    identity_args+=(--node-bin "${node_bin}")
+  fi
+  identity_args+=(--config-dir "${CONFIG_DIR}" --print-field "${print_field}")
+  "${node_bin}" \
+    "${ROOT_DIR}/host-service/node-npm-runtime-identity.mjs" \
+    "${identity_args[@]}"
+}
 
-  LAUNCH_PATH_DIRS+=("${candidate}")
+load_host_node_npm_lifecycle_bundle() {
+  local mode="${1:-verify-persisted}"
+  local node_bin="${2:-}"
+  local bundle_output=""
+  local key=""
+  local value=""
+
+  if [[ -z "${node_bin}" ]]; then
+    node_bin="$(resolve_bootstrap_node_command_path)"
+  fi
+  if [[ -z "${node_bin}" || ! -x "${node_bin}" || -d "${node_bin}" ]]; then
+    echo "[oysterun-service] error: a bootstrap Node executable is required to load the persisted Host lifecycle bundle" >&2
+    return 1
+  fi
+  bundle_output="$(resolve_host_node_npm_runtime_identity "${mode}" "${node_bin}" lifecycle_bundle_env)"
+  NODE_NPM_BUNDLE_NODE_PATH=""
+  NODE_NPM_BUNDLE_NPM_CLI_PATH=""
+  NODE_NPM_BUNDLE_IDENTITY_DIGEST=""
+  NODE_NPM_BUNDLE_IDENTITY_PATH=""
+  NODE_NPM_BUNDLE_NODE_REALPATH=""
+  NODE_NPM_BUNDLE_NPM_CLI_REALPATH=""
+  NODE_NPM_BUNDLE_NODE_VERSION=""
+  NODE_NPM_BUNDLE_NODE_ABI=""
+  NODE_NPM_BUNDLE_NPM_VERSION=""
+  NODE_NPM_BUNDLE_PACKAGE_ROOT=""
+  NODE_NPM_BUNDLE_PACKAGE_PREFIX=""
+  NODE_NPM_BUNDLE_PACKAGE_MANIFEST_SHA256=""
+  while IFS='=' read -r key value; do
+    case "${key}" in
+      node_path) NODE_NPM_BUNDLE_NODE_PATH="${value}" ;;
+      npm_cli_path) NODE_NPM_BUNDLE_NPM_CLI_PATH="${value}" ;;
+      toolchain_identity_digest) NODE_NPM_BUNDLE_IDENTITY_DIGEST="${value}" ;;
+      identity_path) NODE_NPM_BUNDLE_IDENTITY_PATH="${value}" ;;
+      node_realpath) NODE_NPM_BUNDLE_NODE_REALPATH="${value}" ;;
+      npm_cli_realpath) NODE_NPM_BUNDLE_NPM_CLI_REALPATH="${value}" ;;
+      node_version) NODE_NPM_BUNDLE_NODE_VERSION="${value}" ;;
+      node_abi) NODE_NPM_BUNDLE_NODE_ABI="${value}" ;;
+      npm_version) NODE_NPM_BUNDLE_NPM_VERSION="${value}" ;;
+      package_root) NODE_NPM_BUNDLE_PACKAGE_ROOT="${value}" ;;
+      package_prefix) NODE_NPM_BUNDLE_PACKAGE_PREFIX="${value}" ;;
+      package_manifest_sha256) NODE_NPM_BUNDLE_PACKAGE_MANIFEST_SHA256="${value}" ;;
+    esac
+  done <<< "${bundle_output}"
+  if [[ -z "${NODE_NPM_BUNDLE_NODE_PATH}" ||
+        -z "${NODE_NPM_BUNDLE_NPM_CLI_PATH}" ||
+        -z "${NODE_NPM_BUNDLE_IDENTITY_DIGEST}" ||
+        -z "${NODE_NPM_BUNDLE_IDENTITY_PATH}" ]]; then
+    echo "[oysterun-service] error: persisted Host lifecycle bundle is incomplete" >&2
+    return 1
+  fi
+  return 0
 }
 
 build_launch_path() {
-  LAUNCH_PATH_DIRS=()
-
-  local command_name=""
-  local resolved_command=""
-  for command_name in claude codex node; do
-    if [[ "${command_name}" == "node" ]]; then
-      resolved_command="$(resolve_node_command_path 2>/dev/null || true)"
-    else
-      resolved_command="$(resolve_command_path "${command_name}")"
-    fi
-    if [[ -n "${resolved_command}" ]]; then
-      append_unique_launch_dir "$(dirname "${resolved_command}")"
-    fi
-  done
-
-  append_unique_launch_dir /usr/bin
-  append_unique_launch_dir /bin
-  append_unique_launch_dir /usr/sbin
-  append_unique_launch_dir /sbin
-
-  local launch_path=""
-  launch_path="$(IFS=:; printf '%s' "${LAUNCH_PATH_DIRS[*]}")"
-  printf '%s' "${launch_path}"
+  local node_bin="${1:-}"
+  local config_path="${2:-${CONFIG_PATH:-}}"
+  if [[ -z "${node_bin}" ]]; then
+    node_bin="$(require_node_runtime "Host launch PATH")"
+  fi
+  if [[ -z "${config_path}" ]]; then
+    echo "[oysterun-service] error: Host config path is required to build launch PATH" >&2
+    return 1
+  fi
+  "${node_bin}" \
+    "${ROOT_DIR}/host-service/provider-command-detection.mjs" \
+    --print-launch-path \
+    --config-path "${config_path}" \
+    --node-bin "${node_bin}"
 }
 
 pid_is_running() {
@@ -780,23 +860,140 @@ origin_host_pid_from_file() {
   fi
 }
 
+macos_lsof_path() {
+  local candidate=""
+  for candidate in /usr/sbin/lsof /usr/bin/lsof; do
+    if [[ -x "${candidate}" && ! -d "${candidate}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+linux_ss_path() {
+  resolve_command_path ss
+}
+
+linux_fuser_path() {
+  resolve_command_path fuser
+}
+
+validate_listener_pid_lines() {
+  local raw="${1:-}"
+  local value=""
+  if [[ -z "${raw}" ]]; then
+    return 0
+  fi
+  while IFS= read -r value; do
+    if [[ -z "${value}" || ! "${value}" =~ ^[0-9]+$ || "${value}" == "0" ]]; then
+      return 1
+    fi
+  done <<< "${raw}"
+}
+
 listener_pids_for_port() {
   local port="$1"
-  if command -v lsof >/dev/null 2>&1; then
-    lsof -tiTCP:"${port}" -sTCP:LISTEN 2>/dev/null | sort -u || true
-    return 0
+  local detector=""
+  local raw=""
+  local normalized=""
+  local line=""
+  local remaining=""
+  local pid_value=""
+  local ss_pid_output=""
+  local status=0
+
+  if ! validate_port_value "${port}"; then
+    echo "[oysterun-service] error: invalid port for listener ownership: ${port}" >&2
+    return 2
   fi
-  if command -v fuser >/dev/null 2>&1; then
-    fuser -n tcp "${port}" 2>/dev/null | tr ' ' '\n' | sed '/^$/d' | sort -u || true
-    return 0
+
+  if is_macos; then
+    if ! detector="$(macos_lsof_path)" || [[ -z "${detector}" ]]; then
+      echo "[oysterun-service] error: macOS listener ownership requires an absolute system lsof" >&2
+      return 2
+    fi
+    set +e
+    raw="$("${detector}" -nP -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null)"
+    status=$?
+    set -e
+    if [[ "${status}" -eq 1 && -z "${raw}" ]]; then
+      return 0
+    fi
+    if [[ "${status}" -ne 0 ]]; then
+      echo "[oysterun-service] error: macOS lsof could not determine listener ownership for port ${port}" >&2
+      return 2
+    fi
+    normalized="$(printf '%s\n' "${raw}" | sed '/^$/d' | sort -nu)"
+  elif is_linux; then
+    detector="$(linux_ss_path)"
+    if [[ -n "${detector}" ]]; then
+      set +e
+      raw="$("${detector}" -H -ltnp "sport = :${port}" 2>/dev/null)"
+      status=$?
+      set -e
+      if [[ "${status}" -ne 0 ]]; then
+        echo "[oysterun-service] error: Linux ss could not determine listener ownership for port ${port}" >&2
+        return 2
+      fi
+      if [[ -n "${raw}" ]]; then
+        while IFS= read -r line; do
+          [[ -n "${line}" ]] || continue
+          if [[ ! "${line}" =~ ^LISTEN[[:space:]] ]]; then
+            echo "[oysterun-service] error: Linux ss returned an unrecognized listener row for port ${port}" >&2
+            return 2
+          fi
+          remaining="${line}"
+          local line_pid_count=0
+          while [[ "${remaining}" == *"pid="* ]]; do
+            remaining="${remaining#*pid=}"
+            pid_value="${remaining%%[,)]*}"
+            if [[ ! "${pid_value}" =~ ^[0-9]+$ ]] || [[ "${pid_value}" == "0" ]]; then
+              echo "[oysterun-service] error: Linux ss reported a non-numeric listener owner for port ${port}" >&2
+              return 2
+            fi
+            ss_pid_output="${ss_pid_output}${pid_value}"$'\n'
+            line_pid_count=$((line_pid_count + 1))
+            remaining="${remaining#"${pid_value}"}"
+          done
+          if [[ "${line_pid_count}" -eq 0 ]]; then
+            echo "[oysterun-service] error: Linux ss reported a listener without a numeric process owner for port ${port}" >&2
+            return 2
+          fi
+        done <<< "${raw}"
+        normalized="$(printf '%s' "${ss_pid_output}" | sed '/^$/d' | sort -nu)"
+      fi
+    else
+      detector="$(linux_fuser_path)"
+      if [[ -z "${detector}" ]]; then
+        echo "[oysterun-service] error: no supported Linux listener ownership detector is available for port ${port}" >&2
+        return 2
+      fi
+      set +e
+      raw="$("${detector}" -n tcp "${port}" 2>/dev/null)"
+      status=$?
+      set -e
+      if [[ "${status}" -eq 1 && -z "${raw}" ]]; then
+        return 0
+      fi
+      if [[ "${status}" -ne 0 ]]; then
+        echo "[oysterun-service] error: Linux fuser could not determine listener ownership for port ${port}" >&2
+        return 2
+      fi
+      normalized="$(printf '%s\n' "${raw}" | tr '[:space:]' '\n' | sed '/^$/d' | sort -nu)"
+    fi
+  else
+    echo "[oysterun-service] error: unsupported operating system for listener ownership on port ${port}" >&2
+    return 2
   fi
-  if command -v ss >/dev/null 2>&1; then
-    ss -ltnp "sport = :${port}" 2>/dev/null \
-      | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' \
-      | sort -u || true
-    return 0
+
+  if ! validate_listener_pid_lines "${normalized}"; then
+    echo "[oysterun-service] error: listener ownership for port ${port} was not numeric-only" >&2
+    return 2
   fi
-  return 0
+  if [[ -n "${normalized}" ]]; then
+    printf '%s\n' "${normalized}"
+  fi
 }
 
 ensure_port_available() {
@@ -808,12 +1005,46 @@ ensure_port_available() {
     exit 1
   fi
 
-  listeners="$(listener_pids_for_port "${port}")"
+  if ! listeners="$(listener_pids_for_port "${port}")"; then
+    echo "[oysterun-service] error: unable to determine listener ownership for port ${port}; refusing to continue" >&2
+    exit 1
+  fi
   if [[ -n "${listeners}" ]]; then
     listeners="$(printf '%s\n' "${listeners}" | paste -sd ',' -)"
     echo "[oysterun-service] error: Port ${port} is already in use by PID ${listeners}" >&2
     exit 1
   fi
+}
+
+ensure_port_listener_matches_expected_process() {
+  local port="$1"
+  local expected_pid="${2:-}"
+  local listeners=""
+  local listener=""
+
+  if [[ -n "${expected_pid}" && ! "${expected_pid}" =~ ^[0-9]+$ ]]; then
+    echo "[oysterun-service] error: expected Host PID must be numeric for port ${port}" >&2
+    return 1
+  fi
+  if ! listeners="$(listener_pids_for_port "${port}")"; then
+    echo "[oysterun-service] error: unable to determine listener ownership for stack ${STACK_NAME} port ${port}; current Host remains unchanged" >&2
+    return 1
+  fi
+  if [[ -z "${listeners}" ]]; then
+    return 0
+  fi
+  if [[ -z "${expected_pid}" ]]; then
+    listeners="$(printf '%s\n' "${listeners}" | paste -sd ',' -)"
+    echo "[oysterun-service] error: stack ${STACK_NAME} port ${port} is owned by numeric PID ${listeners}, but no exact current Host PID is available" >&2
+    return 1
+  fi
+  while IFS= read -r listener; do
+    if [[ "${listener}" != "${expected_pid}" ]]; then
+      listeners="$(printf '%s\n' "${listeners}" | paste -sd ',' -)"
+      echo "[oysterun-service] error: stack ${STACK_NAME} port ${port} is owned by numeric PID ${listeners}; expected current Host PID ${expected_pid}" >&2
+      return 1
+    fi
+  done <<< "${listeners}"
 }
 
 launchctl_label_exists() {
@@ -1022,7 +1253,8 @@ ensure_dashboard_static_app() {
 }
 
 ensure_routec_web_chat_static_app() {
-  local npm_bin
+  local node_bin="${1:-}"
+  local npm_cli="${2:-}"
 
   if [[ -f "${ROUTEC_WEB_CHAT_PREBUILT_MARKER}" ]]; then
     if [[ ! -f "${ROUTEC_WEB_CHAT_DIST_INDEX}" ]]; then
@@ -1047,22 +1279,330 @@ ensure_routec_web_chat_static_app() {
     return 1
   fi
 
-  npm_bin="$(resolve_command_path npm)"
-  if [[ -z "${npm_bin}" ]]; then
-    echo "[oysterun-service] error: npm is required to build Route C web-chat but was not found in PATH" >&2
+  if [[ -z "${node_bin}" || -z "${npm_cli}" || ! -x "${node_bin}" || ! -f "${npm_cli}" ]]; then
+    echo "[oysterun-service] error: persisted absolute Node/npm identity is required to build Route C web-chat" >&2
     return 1
   fi
 
   echo "[oysterun-service] Building Route C web-chat static app for stack ${STACK_NAME}..."
   (
     cd "${ROUTEC_WEB_CHAT_DIR}"
-    "${npm_bin}" run build
+    "${node_bin}" "${npm_cli}" run build
   )
 
   if [[ ! -f "${ROUTEC_WEB_CHAT_DIST_INDEX}" ]]; then
     echo "[oysterun-service] error: Route C web-chat build did not produce ${ROUTEC_WEB_CHAT_DIST_INDEX}" >&2
     return 1
   fi
+}
+
+assert_host_config_port_matches_stack() {
+  local node_bin="$1"
+  "${node_bin}" -e '
+    const fs = require("fs");
+    const path = process.env.OYSTERUN_PREFLIGHT_CONFIG_PATH;
+    const expected = Number(process.env.OYSTERUN_PREFLIGHT_HOST_PORT);
+    const value = JSON.parse(fs.readFileSync(path, "utf8"));
+    if (!Number.isInteger(expected) || expected <= 0 || Number(value.port) !== expected) {
+      throw new Error("Host config port does not match the bounded stack port");
+    }
+  ' >/dev/null
+}
+
+assert_macos_launch_agent_definition() {
+  local plist_path="$1"
+  local node_bin="$2"
+  local npm_cli="$3"
+  local identity_path="$4"
+  local lifecycle_path="$5"
+  local plist_json=""
+
+  if [[ ! -x /usr/bin/plutil ]]; then
+    echo "[oysterun-service] error: macOS lifecycle preflight requires /usr/bin/plutil" >&2
+    return 1
+  fi
+  if ! plist_json="$(/usr/bin/plutil -convert json -o - "${plist_path}" 2>/dev/null)"; then
+    echo "[oysterun-service] error: installed LaunchAgent plist is not structurally readable for stack ${STACK_NAME}" >&2
+    return 1
+  fi
+  OYSTERUN_PREFLIGHT_PLIST_JSON="${plist_json}" \
+    OYSTERUN_PREFLIGHT_PLIST_LABEL="${HOST_LABEL}" \
+    OYSTERUN_PREFLIGHT_PLIST_ROOT="${ROOT_DIR}" \
+    OYSTERUN_PREFLIGHT_PLIST_STACK="${STACK_NAME}" \
+    OYSTERUN_PREFLIGHT_PLIST_STACK_KIND="${STACK_KIND}" \
+    OYSTERUN_PREFLIGHT_PLIST_HOST_PORT="${HOST_PORT}" \
+    OYSTERUN_PREFLIGHT_PLIST_STACKS_DIR="$([[ "${STACK_NAME}" == "production" ]] || printf '%s' "${STACKS_DIR}")" \
+    OYSTERUN_PREFLIGHT_PLIST_NODE="${node_bin}" \
+    OYSTERUN_PREFLIGHT_PLIST_NPM="${npm_cli}" \
+    OYSTERUN_PREFLIGHT_PLIST_IDENTITY="${identity_path}" \
+    OYSTERUN_PREFLIGHT_PLIST_PATH="${lifecycle_path}" \
+    OYSTERUN_PREFLIGHT_PLIST_REGISTRY="${OYSTERUN_UPDATE_REGISTRY_URL:-}" \
+    OYSTERUN_PREFLIGHT_PLIST_REGISTRY_STATE="${OYSTERUN_UPDATE_REGISTRY_STATE_PATH:-}" \
+    OYSTERUN_PREFLIGHT_PLIST_LOG="${HOST_LOG}" \
+    "${node_bin}" -e '
+      const plist = JSON.parse(process.env.OYSTERUN_PREFLIGHT_PLIST_JSON);
+      const expectedArguments = [
+        `${process.env.OYSTERUN_PREFLIGHT_PLIST_ROOT}/tool_scripts/run_oysterun_host.sh`,
+        "--stack",
+        process.env.OYSTERUN_PREFLIGHT_PLIST_STACK,
+      ];
+      if (process.env.OYSTERUN_PREFLIGHT_PLIST_STACK_KIND === "custom") {
+        expectedArguments.push("--port", process.env.OYSTERUN_PREFLIGHT_PLIST_HOST_PORT);
+      }
+      const env = plist.EnvironmentVariables;
+      const exactKeys = (value, expected) =>
+        value && typeof value === "object" && !Array.isArray(value) &&
+        Object.keys(value).sort().join("\n") === [...expected].sort().join("\n");
+      const exactTopLevelKeys = exactKeys(plist, [
+        "Label",
+        "ProgramArguments",
+        "WorkingDirectory",
+        "EnvironmentVariables",
+        "RunAtLoad",
+        "KeepAlive",
+        "ThrottleInterval",
+        "StandardOutPath",
+        "StandardErrorPath",
+      ]);
+      const expectedEnvironmentKeys = [
+        "OYSTERUN_NODE_BIN",
+        "OYSTERUN_NPM_CLI",
+        "OYSTERUN_NODE_NPM_IDENTITY_PATH",
+        "PATH",
+      ];
+      if (process.env.OYSTERUN_PREFLIGHT_PLIST_STACKS_DIR) {
+        expectedEnvironmentKeys.push("OYSTERUN_STACKS_DIR");
+      }
+      if (process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY) {
+        expectedEnvironmentKeys.push("OYSTERUN_UPDATE_REGISTRY_URL");
+      }
+      if (process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY_STATE) {
+        expectedEnvironmentKeys.push("OYSTERUN_UPDATE_REGISTRY_STATE_PATH");
+      }
+      const exactEnvironmentKeys = exactKeys(env, expectedEnvironmentKeys);
+      const exactArguments = Array.isArray(plist.ProgramArguments) &&
+        plist.ProgramArguments.length === expectedArguments.length &&
+        plist.ProgramArguments.every((value, index) => value === expectedArguments[index]);
+      if (
+        !exactTopLevelKeys ||
+        plist.Label !== process.env.OYSTERUN_PREFLIGHT_PLIST_LABEL ||
+        plist.WorkingDirectory !== process.env.OYSTERUN_PREFLIGHT_PLIST_ROOT ||
+        !exactArguments ||
+        !exactEnvironmentKeys ||
+        env.OYSTERUN_NODE_BIN !== process.env.OYSTERUN_PREFLIGHT_PLIST_NODE ||
+        env.OYSTERUN_NPM_CLI !== process.env.OYSTERUN_PREFLIGHT_PLIST_NPM ||
+        env.OYSTERUN_NODE_NPM_IDENTITY_PATH !== process.env.OYSTERUN_PREFLIGHT_PLIST_IDENTITY ||
+        (process.env.OYSTERUN_PREFLIGHT_PLIST_STACKS_DIR
+          ? env.OYSTERUN_STACKS_DIR !== process.env.OYSTERUN_PREFLIGHT_PLIST_STACKS_DIR
+          : Object.hasOwn(env, "OYSTERUN_STACKS_DIR")) ||
+        (process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY
+          ? env.OYSTERUN_UPDATE_REGISTRY_URL !== process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY
+          : Object.hasOwn(env, "OYSTERUN_UPDATE_REGISTRY_URL")) ||
+        (process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY_STATE
+          ? env.OYSTERUN_UPDATE_REGISTRY_STATE_PATH !== process.env.OYSTERUN_PREFLIGHT_PLIST_REGISTRY_STATE
+          : Object.hasOwn(env, "OYSTERUN_UPDATE_REGISTRY_STATE_PATH")) ||
+        env.PATH !== process.env.OYSTERUN_PREFLIGHT_PLIST_PATH ||
+        plist.RunAtLoad !== true ||
+        plist.KeepAlive !== true ||
+        plist.ThrottleInterval !== 10 ||
+        plist.StandardOutPath !== process.env.OYSTERUN_PREFLIGHT_PLIST_LOG ||
+        plist.StandardErrorPath !== process.env.OYSTERUN_PREFLIGHT_PLIST_LOG
+      ) {
+        throw new Error("installed LaunchAgent definition does not exactly match the bounded stack runtime");
+      }
+    '
+}
+
+preflight_macos_launch_agent_definition() {
+  local node_bin="$1"
+  local npm_cli="$2"
+  local identity_path="$3"
+  local lifecycle_path="$4"
+  local plist_path=""
+  plist_path="$(launch_agent_plist_path_for_label "${HOST_LABEL}")"
+
+  if launchctl_label_exists "${HOST_LABEL}" && [[ ! -r "${plist_path}" ]]; then
+    echo "[oysterun-service] error: loaded LaunchAgent label ${HOST_LABEL} has no readable exact service definition; current Host remains unchanged" >&2
+    return 1
+  fi
+  if [[ ! -e "${plist_path}" ]]; then
+    return 0
+  fi
+  if [[ ! -r "${plist_path}" || ! -f "${plist_path}" ]]; then
+    echo "[oysterun-service] error: installed LaunchAgent is unreadable for stack ${STACK_NAME}" >&2
+    return 1
+  fi
+  assert_macos_launch_agent_definition \
+    "${plist_path}" \
+    "${node_bin}" \
+    "${npm_cli}" \
+    "${identity_path}" \
+    "${lifecycle_path}"
+}
+
+resolve_preflight_current_host_cwd() {
+  local expected_retained_cwd="${1:-}"
+  local active_root=""
+  local global_prefix=""
+  local retained_cwd=""
+  local retained_package_root=""
+  local operation_root=""
+
+  if [[ -z "${expected_retained_cwd}" ]]; then
+    printf '%s\n' "${HOST_DIR}"
+    return 0
+  fi
+  if [[ "${expected_retained_cwd}" != /* || ! -d "${expected_retained_cwd}" ]]; then
+    echo "[oysterun-service] error: retained current Host cwd must be an existing absolute directory" >&2
+    return 1
+  fi
+  active_root="$(cd "${ROOT_DIR}" && pwd -P)"
+  global_prefix="$(cd "${active_root}/../../.." && pwd -P)"
+  retained_cwd="$(cd "${expected_retained_cwd}" && pwd -P)"
+  retained_package_root="$(dirname "${retained_cwd}")"
+  operation_root="$(dirname "${retained_package_root}")"
+  if [[ "${retained_cwd}" != "${expected_retained_cwd}" ||
+        "$(basename "${retained_cwd}")" != "host-service" ||
+        ( "$(basename "${retained_package_root}")" != "previous-oysterun" &&
+          "$(basename "${retained_package_root}")" != "failed-oysterun" ) ||
+        "$(dirname "${operation_root}")" != "${global_prefix}" ||
+        "$(basename "${operation_root}")" != .oysterun-update-* ]]; then
+    echo "[oysterun-service] error: retained current Host cwd is outside the exact active-prefix update attempt boundary" >&2
+    return 1
+  fi
+  printf '%s\n' "${retained_cwd}"
+}
+
+preflight_host_restart_readiness() {
+  local expected_pid="${1:-}"
+  local allow_operation_id="${2:-}"
+  local expected_retained_current_host_cwd="${3:-}"
+  local expected_current_host_cwd=""
+  local bootstrap_node=""
+  local node_bin=""
+  local npm_cli=""
+  local identity_digest=""
+  local identity_path=""
+  local lifecycle_path=""
+  local conflict_args=()
+
+  require_host_port_configured
+  if [[ -z "${STACK_NAME}" || -z "${CONFIG_DIR}" || -z "${CONFIG_PATH}" || -z "${HOST_LABEL}" || -z "${ROOT_DIR}" ]]; then
+    echo "[oysterun-service] error: lifecycle preflight could not resolve the exact stack, config, service label, and package root" >&2
+    return 1
+  fi
+  if [[ ! -d "${ROOT_DIR}" || ! -r "${CONFIG_PATH}" ]]; then
+    echo "[oysterun-service] error: lifecycle preflight requires a readable package root and Host config" >&2
+    return 1
+  fi
+  if [[ -n "${expected_retained_current_host_cwd}" && -z "${expected_pid}" ]]; then
+    echo "[oysterun-service] error: retained current Host cwd requires an exact current Host PID" >&2
+    return 1
+  fi
+  expected_current_host_cwd="$(resolve_preflight_current_host_cwd "${expected_retained_current_host_cwd}")"
+
+  bootstrap_node="$(resolve_bootstrap_node_command_path)"
+  if [[ -z "${bootstrap_node}" ]]; then
+    echo "[oysterun-service] error: lifecycle preflight needs an entry Node only to load the persisted service identity" >&2
+    return 1
+  fi
+  load_host_node_npm_lifecycle_bundle verify-persisted "${bootstrap_node}"
+  node_bin="${NODE_NPM_BUNDLE_NODE_PATH}"
+  npm_cli="${NODE_NPM_BUNDLE_NPM_CLI_PATH}"
+  identity_digest="${NODE_NPM_BUNDLE_IDENTITY_DIGEST}"
+  identity_path="${NODE_NPM_BUNDLE_IDENTITY_PATH}"
+  if [[ -z "${node_bin}" || -z "${npm_cli}" || -z "${identity_digest}" ]]; then
+    echo "[oysterun-service] error: persisted Node/npm runtime identity is incomplete" >&2
+    return 1
+  fi
+
+  lifecycle_path="$(build_launch_path "${node_bin}" "${CONFIG_PATH}")"
+  if [[ ":${lifecycle_path}:" != *":/usr/sbin:"* || ":${lifecycle_path}:" != *":/sbin:"* ]]; then
+    echo "[oysterun-service] error: canonical lifecycle PATH is missing required system tool directories" >&2
+    return 1
+  fi
+  export PATH="${lifecycle_path}"
+  export OYSTERUN_NODE_BIN="${node_bin}"
+  export OYSTERUN_NPM_CLI="${npm_cli}"
+  export OYSTERUN_NODE_NPM_IDENTITY_DIGEST="${identity_digest}"
+
+  if [[ -n "${allow_operation_id}" ]]; then
+    conflict_args+=(--allow-operation-id "${allow_operation_id}")
+  fi
+  if [[ "${#conflict_args[@]}" -gt 0 ]]; then
+    "${node_bin}" "${ROOT_DIR}/host-service/cli/assert-lifecycle-operation-available.mjs" \
+      --config-dir "${CONFIG_DIR}" \
+      "${conflict_args[@]}"
+  else
+    "${node_bin}" "${ROOT_DIR}/host-service/cli/assert-lifecycle-operation-available.mjs" \
+      --config-dir "${CONFIG_DIR}"
+  fi
+
+  OYSTERUN_PREFLIGHT_CONFIG_PATH="${CONFIG_PATH}" \
+    OYSTERUN_PREFLIGHT_HOST_PORT="${HOST_PORT}" \
+    assert_host_config_port_matches_stack "${node_bin}"
+
+  for required_path in \
+    "${ROOT_DIR}/tool_scripts/oysterun_release_service.sh" \
+    "${ROOT_DIR}/tool_scripts/restart_oysterun.sh" \
+    "${ROOT_DIR}/tool_scripts/start_oysterun.sh" \
+    "${ROOT_DIR}/tool_scripts/stop_oysterun.sh" \
+    "${ROOT_DIR}/tool_scripts/run_oysterun_host.sh"
+  do
+    if [[ ! -x "${required_path}" ]]; then
+      echo "[oysterun-service] error: replacement Host command is not executable: ${required_path}" >&2
+      return 1
+    fi
+  done
+  for required_path in \
+    "${ROOT_DIR}/host-service/server.mjs" \
+    "${ROOT_DIR}/host-service/package.json"
+  do
+    if [[ ! -r "${required_path}" ]]; then
+      echo "[oysterun-service] error: replacement Host prerequisite is unreadable: ${required_path}" >&2
+      return 1
+    fi
+  done
+
+  if [[ ! -f "${DASHBOARD_WEB_PREBUILT_MARKER}" && ! -r "${ROOT_DIR}/dev/client/web/build-index.mjs" ]]; then
+    echo "[oysterun-service] error: replacement Host dashboard build entry is unreadable: ${ROOT_DIR}/dev/client/web/build-index.mjs" >&2
+    return 1
+  fi
+
+  if is_macos; then
+    preflight_macos_launch_agent_definition \
+      "${node_bin}" \
+      "${npm_cli}" \
+      "${identity_path}" \
+      "${lifecycle_path}"
+  fi
+
+  if [[ ! -r "${DASHBOARD_WEB_INDEX}" ]]; then
+    echo "[oysterun-service] error: replacement Host dashboard asset is unreadable: ${DASHBOARD_WEB_INDEX}" >&2
+    return 1
+  fi
+  if [[ ! -r "${ROUTEC_WEB_CHAT_DIST_INDEX}" ]]; then
+    echo "[oysterun-service] error: replacement Host Route C asset is unreadable: ${ROUTEC_WEB_CHAT_DIST_INDEX}" >&2
+    return 1
+  fi
+  if [[ ! -f "${ROUTEC_WEB_CHAT_PREBUILT_MARKER}" ]]; then
+    if [[ ! -r "${ROUTEC_WEB_CHAT_DIR}/package.json" || ! -r "${ROUTEC_WEB_CHAT_DIR}/package-lock.json" || ! -x "${ROUTEC_WEB_CHAT_DIR}/node_modules/.bin/vite" ]]; then
+      echo "[oysterun-service] error: replacement Host Route C build prerequisites are incomplete" >&2
+      return 1
+    fi
+  fi
+
+  if [[ -n "${expected_pid}" ]]; then
+    if [[ ! "${expected_pid}" =~ ^[0-9]+$ ]] || ! pid_is_running "${expected_pid}"; then
+      echo "[oysterun-service] error: exact current Host PID is unavailable for stack ${STACK_NAME}" >&2
+      return 1
+    fi
+    verify_process_cwd "${expected_pid}" "${expected_current_host_cwd}" "current Host service"
+  fi
+  ensure_port_listener_matches_expected_process "${HOST_PORT}" "${expected_pid}"
+
+  printf '[oysterun-service] lifecycle preflight passed stack=%s port=%s host_pid=%s node=%s npm=%s detector=numeric-only\n' \
+    "${STACK_NAME}" "${HOST_PORT}" "${expected_pid:--}" "${node_bin}" "${npm_cli}"
 }
 
 clear_stale_pid_file() {

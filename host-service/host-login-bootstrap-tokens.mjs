@@ -25,6 +25,51 @@ function formatIsoTime(ms) {
   return new Date(ms).toISOString();
 }
 
+export function selectHostLoginQrTarget({
+  connectionMode,
+  directHostUrl,
+  managedEndpoint,
+  managedTunnelStatus,
+} = {}) {
+  if (connectionMode === "cloud") {
+    if (managedTunnelStatus !== "ready") {
+      throw new Error(
+        "Oysterun Managed Endpoint is not ready. Wait for Managed Connectivity to become Ready, then generate a new login QR."
+      );
+    }
+    const normalizedManagedEndpoint = normalizeString(managedEndpoint);
+    if (!normalizedManagedEndpoint) {
+      throw new Error(
+        "Oysterun Managed Endpoint is unavailable. Refresh Host Preferences after Managed Connectivity becomes Ready."
+      );
+    }
+    let parsedManagedEndpoint;
+    try {
+      parsedManagedEndpoint = new URL(normalizedManagedEndpoint);
+    } catch {
+      throw new Error("Oysterun Managed Endpoint must be a valid HTTPS URL.");
+    }
+    if (parsedManagedEndpoint.protocol !== "https:") {
+      throw new Error("Oysterun Managed Endpoint must use HTTPS.");
+    }
+    return {
+      endpoint_kind: "managed",
+      host_url: normalizedManagedEndpoint,
+    };
+  }
+
+  const normalizedDirectHostUrl = normalizeString(directHostUrl);
+  if (!normalizedDirectHostUrl) {
+    throw new Error(
+      "direct_host_url is required to create a Direct Host login QR."
+    );
+  }
+  return {
+    endpoint_kind: "direct",
+    host_url: normalizedDirectHostUrl,
+  };
+}
+
 export function buildDirectHostLoginQrPayload({
   hostId,
   directHostUrl,

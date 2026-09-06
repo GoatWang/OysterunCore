@@ -21,6 +21,7 @@ import {
   type OysterunCompleteMessageNotificationCandidate,
   type OysterunCompleteMessageNotificationRelease,
 } from '../../../oysterun/OysterunCompleteMessageNotification';
+import { recordBrowserNotificationSoundStatus } from '../../../../../notifications/browser-notification-capability.mjs';
 import {
   bindOysterunIOSRemotePushNotificationActions,
   ensureOysterunIOSPushRegistered,
@@ -79,6 +80,19 @@ function FaviconUpdater() {
   return null;
 }
 
+function OysterunIOSPushLifecycle() {
+  const capacitorIOSRuntime = isOysterunCapacitorIOSRuntime();
+
+  useEffect(() => {
+    if (!capacitorIOSRuntime) return;
+    void bindOysterunIOSLocalNotificationActions();
+    void bindOysterunIOSRemotePushNotificationActions();
+    void ensureOysterunIOSPushRegistered();
+  }, [capacitorIOSRuntime]);
+
+  return null;
+}
+
 function OysterunCompleteMessageNotifications() {
   const mx = useMatrixClient();
   const navigate = useNavigate();
@@ -108,7 +122,14 @@ function OysterunCompleteMessageNotifications() {
 
   const playWebsiteNotificationSound = useCallback(() => {
     const audioElement = audioRef.current;
-    audioElement?.play();
+    audioElement
+      ?.play()
+      .then(() => recordBrowserNotificationSoundStatus('played'))
+      .catch((err) => {
+        recordBrowserNotificationSoundStatus('blocked_by_browser');
+        // eslint-disable-next-line no-console
+        console.warn('Oysterun web notification sound was blocked', err);
+      });
   }, []);
 
   const notifyReleasedCandidate = useCallback(
@@ -128,6 +149,9 @@ function OysterunCompleteMessageNotifications() {
                 navigate(eventPath);
               }
             },
+          }).catch((err) => {
+            // eslint-disable-next-line no-console
+            console.warn('Oysterun complete-message notification failed', err);
           });
         }
       }
@@ -140,12 +164,6 @@ function OysterunCompleteMessageNotifications() {
   );
 
   useEffect(() => {
-    if (capacitorIOSRuntime) {
-      void bindOysterunIOSLocalNotificationActions();
-      void bindOysterunIOSRemotePushNotificationActions();
-      void ensureOysterunIOSPushRegistered();
-    }
-
     const handleTimelineEvent = (
       mEvent: MatrixEvent,
       room: Room | undefined,
@@ -220,6 +238,7 @@ export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
       <SystemEmojiFeature />
       <PageZoomFeature />
       <FaviconUpdater />
+      <OysterunIOSPushLifecycle />
       <OysterunCompleteMessageNotifications />
       {children}
     </>

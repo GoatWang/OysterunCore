@@ -1,5 +1,13 @@
 import { createHash } from "crypto";
+import { realpathSync } from "fs";
 import { TelegramBotApiAdapter } from "./telegram-adapter.mjs";
+import {
+  TELEGRAM_IMAGE_FALLBACK,
+  TelegramMediaContractError,
+  sanitizeTelegramMediaFilename,
+  telegramMediaSha256,
+  validateTelegramImageBytes,
+} from "./telegram-media.mjs";
 import {
   COMPLETE_MESSAGE_PROVIDER_COMPLETION_COMPLETED_STATE,
   COMPLETE_MESSAGE_PROVIDER_COMPLETION_PENDING_STATE,
@@ -13,8 +21,17 @@ const DEFAULT_OUTBOUND_TURN_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_TRANSCRIPT_LIMIT = 50;
 const TELEGRAM_POLL_CONFLICT_REASON =
   "telegram_poll_conflict_other_consumer";
+const TELEGRAM_AGENT_FOLDER_OWNER_REASON =
+  "agent_folder_owned_by_another_session";
+const TELEGRAM_BOT_IDENTITY_OWNER_REASON =
+  "bot_identity_owned_by_another_session";
+const TELEGRAM_OWNERSHIP_CLAIM_LOST_REASON =
+  "telegram_ownership_claim_lost_during_startup";
 const MAX_TELEGRAM_OUTBOUND_LENGTH = 3500;
 const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;
+const MAX_TELEGRAM_IMAGE_CAPTION_LENGTH = 1024;
+const MAX_TELEGRAM_ALBUM_ITEMS = 10;
+const DEFAULT_ALBUM_AGGREGATION_WINDOW_MS = 1500;
 const TELEGRAM_CODE_BLOCK_REG = /```(?:[^\n]*)\n?([\s\S]*?)```/g;
 const TELEGRAM_INLINE_CODE_REG = /`([^`\n]+)`/g;
 const TELEGRAM_MARKDOWN_LINK_REG = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
@@ -37,6 +54,23 @@ function isTelegramPollConflictError(err) {
 
 function stableHash(value) {
   return createHash("sha256").update(String(value || "")).digest("hex");
+}
+
+function telegramOwnershipError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+function redactedTelegramDiagnostic(value, maxLength = 500) {
+  return normalizeString(value)
+    .replace(
+      /https:\/\/api\.telegram\.org\/(?:file\/)?bot[^/\s]+\//gi,
+      "[redacted-telegram-url]/"
+    )
+    .replace(/\b\d{6,12}:[A-Za-z0-9_-]{20,}\b/g, "[redacted-telegram-token]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .slice(0, maxLength);
 }
 
 function normalizeUsername(value) {
@@ -73,6 +107,10 @@ function normalizeTelegramChatId(chat) {
   return String(chat.id);
 }
 
+function isTelegramOriginChatType(value) {
+  return value === "private" || value === "group" || value === "supergroup";
+}
+
 function normalizeTelegramFrom(message) {
   const from = message?.from || {};
   return {
@@ -82,12 +120,66 @@ function normalizeTelegramFrom(message) {
   };
 }
 
+function normalizeTelegramFileCandidate(candidate, index, kind) {
+  const fileId = normalizeString(candidate?.file_id);
+  const fileUniqueId = normalizeString(candidate?.file_unique_id);
+  if (!fileId || !fileUniqueId) return null;
+  const fileSize = Number(candidate?.file_size);
+  const width = Number(candidate?.width);
+  const height = Number(candidate?.height);
+  return {
+    kind,
+    fileId,
+    fileUniqueId,
+    fileSize: Number.isSafeInteger(fileSize) && fileSize >= 0 ? fileSize : null,
+    width: Number.isSafeInteger(width) && width > 0 ? width : null,
+    height: Number.isSafeInteger(height) && height > 0 ? height : null,
+    filename: normalizeString(candidate?.file_name),
+    declaredMimetype: normalizeString(candidate?.mime_type),
+    sourceIndex: index,
+  };
+}
+
+function compareTelegramMediaQuality(left, right) {
+  const sizeDelta = (right.fileSize ?? -1) - (left.fileSize ?? -1);
+  if (sizeDelta !== 0) return sizeDelta;
+  const pixelDelta =
+    (right.width ?? 0) * (right.height ?? 0) -
+    (left.width ?? 0) * (left.height ?? 0);
+  if (pixelDelta !== 0) return pixelDelta;
+  return right.sourceIndex - left.sourceIndex;
+}
+
+function normalizeTelegramMedia(message) {
+  const photos = Array.isArray(message?.photo)
+    ? message.photo
+        .map((candidate, index) =>
+          normalizeTelegramFileCandidate(candidate, index, "photo")
+        )
+        .filter(Boolean)
+    : [];
+  if (photos.length > 0) {
+    const selected = [...photos].sort(compareTelegramMediaQuality)[0];
+    return {
+      kind: "photo",
+      selected,
+      candidates: photos,
+      candidateCount: photos.length,
+    };
+  }
+  const document = normalizeTelegramFileCandidate(message?.document, 0, "document");
+  return document
+    ? { kind: "document", selected: document, candidates: [document], candidateCount: 1 }
+    : null;
+}
+
 function normalizeTelegramMessage(update) {
   const message = resolveTelegramMessage(update);
   const text = normalizeString(message?.text || message?.caption);
+  const media = normalizeTelegramMedia(message);
   const chat = message?.chat || {};
   const updateId = numericUpdateId(update);
-  if (!message || updateId === null || !text) return null;
+  if (!message || updateId === null || (!text && !media)) return null;
   return {
     updateId,
     messageId:
@@ -104,6 +196,9 @@ function normalizeTelegramMessage(update) {
         : null,
     from: normalizeTelegramFrom(message),
     text,
+    caption: normalizeString(message?.caption),
+    media,
+    mediaGroupId: normalizeString(message?.media_group_id),
     replyTo: message.reply_to_message || null,
   };
 }
@@ -464,6 +559,18 @@ function transcriptMessageProviderTurnId(message) {
   );
 }
 
+function transcriptMessageTerminalExecId(message) {
+  return normalizeString(
+    message?.terminal_exec_id ||
+      message?.exec_id ||
+      message?.routec_matrix_delivery?.terminal_exec_id
+  );
+}
+
+function isTerminalResultTranscriptMessage(message) {
+  return normalizeString(message?.semantic_type) === "terminal.command.result";
+}
+
 function isProviderCompletionTranscriptMessage(message) {
   const semanticType = normalizeString(message?.semantic_type);
   const messageType = normalizeString(message?.message_type);
@@ -528,6 +635,138 @@ function outboundTurnRuntimeStatus(turn) {
     token_redacted: true,
     allowed_users_redacted: true,
     chat_id_redacted: true,
+  };
+}
+
+function serializeOutboundTurn(turn) {
+  if (!turn) return null;
+  const assistant = turn.latestAssistantMessage
+    ? {
+        matrixEventId: turn.latestAssistantMessage.matrixEventId || null,
+        seq: turn.latestAssistantMessage.seq ?? null,
+        sourceUserEventId:
+          turn.latestAssistantMessage.sourceUserEventId || null,
+        providerTurnId: turn.latestAssistantMessage.providerTurnId || null,
+        completionState: turn.latestAssistantMessage.completionState || null,
+        text: null,
+        media: [],
+        message: null,
+      }
+    : null;
+  const completion = turn.completion
+    ? {
+        successful: turn.completion.successful === true,
+        state: turn.completion.state || null,
+        status: turn.completion.status || null,
+        matrixEventId: turn.completion.matrixEventId || null,
+        seq: turn.completion.seq ?? null,
+        message: null,
+      }
+    : null;
+  return {
+    source_user_event_id: turn.sourceUserEventId,
+    client_request_id: turn.clientRequestId,
+    user_event_seq: turn.userEventSeq,
+    provider_turn_id: turn.providerTurnId,
+    latest_assistant_message: assistant,
+    delivered_assistant_message_keys: [
+      ...(turn.deliveredAssistantMessageKeys || []),
+    ],
+    delivered_assistant_message_count: turn.deliveredAssistantMessageCount || 0,
+    completion,
+    started_at_ms: turn.startedAtMs,
+    origin_route: serializeTelegramOriginRoute(turn.originRoute),
+  };
+}
+
+function serializeTelegramOriginRoute(route) {
+  if (!route) return null;
+  return {
+    schema: "oysterun.telegram_origin_route.v1",
+    session_id: route.sessionId,
+    agent_folder_identity_hash: route.agentFolderIdentityHash,
+    bot_identity_hash: route.botIdentityHash,
+    chat_id: route.chatId,
+    chat_type: route.chatType,
+    update_id: route.updateId,
+    message_id: route.messageId,
+    source_user_event_id: route.sourceUserEventId,
+    client_request_id: route.clientRequestId,
+    token_redacted: true,
+    allowed_users_redacted: true,
+  };
+}
+
+function hydrateTelegramOriginRoute(value, identity) {
+  if (!value || typeof value !== "object") return null;
+  const chatId = normalizeString(value.chat_id);
+  const chatType = normalizeString(value.chat_type);
+  const sourceUserEventId = normalizeString(value.source_user_event_id);
+  const clientRequestId = normalizeString(value.client_request_id);
+  if (
+    value.schema !== "oysterun.telegram_origin_route.v1" ||
+    normalizeString(value.session_id) !== identity.sessionId ||
+    normalizeString(value.agent_folder_identity_hash) !==
+      identity.agentFolderIdentityHash ||
+    normalizeString(value.bot_identity_hash) !== identity.botIdentityHash ||
+    !chatId ||
+    !isTelegramOriginChatType(chatType) ||
+    !sourceUserEventId ||
+    !clientRequestId
+  ) {
+    return null;
+  }
+  return Object.freeze({
+    sessionId: identity.sessionId,
+    agentFolderIdentityHash: identity.agentFolderIdentityHash,
+    botIdentityHash: identity.botIdentityHash,
+    chatId,
+    chatType,
+    updateId: Number.isSafeInteger(Number(value.update_id))
+      ? Number(value.update_id)
+      : null,
+    messageId: normalizeString(value.message_id) || null,
+    sourceUserEventId,
+    clientRequestId,
+  });
+}
+
+function hydrateOutboundTurn(value, identity) {
+  if (!value || typeof value !== "object") return null;
+  const sourceUserEventId = normalizeString(value.source_user_event_id);
+  const clientRequestId = normalizeString(value.client_request_id);
+  const originRoute = hydrateTelegramOriginRoute(value.origin_route, identity);
+  if (!sourceUserEventId || !clientRequestId || !originRoute) return null;
+  if (
+    originRoute.sourceUserEventId !== sourceUserEventId ||
+    originRoute.clientRequestId !== clientRequestId
+  ) {
+    return null;
+  }
+  return {
+    sourceUserEventId,
+    clientRequestId,
+    userEventSeq: Number.isSafeInteger(Number(value.user_event_seq))
+      ? Number(value.user_event_seq)
+      : null,
+    providerTurnId: normalizeString(value.provider_turn_id) || null,
+    latestAssistantMessage: value.latest_assistant_message || null,
+    deliveredAssistantMessageKeys: new Set(
+      Array.isArray(value.delivered_assistant_message_keys)
+        ? value.delivered_assistant_message_keys.map(String)
+        : []
+    ),
+    deliveredAssistantMessageCount:
+      Number(value.delivered_assistant_message_count) || 0,
+    completion: value.completion || null,
+    startedAtMs: Number(value.started_at_ms) || Date.now(),
+    originRoute,
+    toolOverview: { messageId: null, entries: new Map() },
+    typingIndicator: {
+      active: false,
+      timer: null,
+      fatalError: null,
+    },
   };
 }
 
@@ -641,12 +880,100 @@ function sanitizeRuntimeConfig(config = {}) {
   };
 }
 
+function inboundMediaIdentity(sessionId, message) {
+  const selected = message?.media?.selected;
+  if (!selected?.fileUniqueId) {
+    throw new TelegramMediaContractError(
+      "metadata_invalid",
+      "Telegram media requires file_unique_id"
+    );
+  }
+  return `inbound:${stableHash(
+    JSON.stringify({
+      session_id: sessionId,
+      update_id: message.updateId,
+      chat_id: message.chatId,
+      message_id: message.messageId,
+      file_unique_id: selected.fileUniqueId,
+      media_group_id: message.mediaGroupId || null,
+    })
+  )}`;
+}
+
+function albumIdentity(sessionId, message) {
+  if (!message?.mediaGroupId) return null;
+  return `album:${stableHash(
+    JSON.stringify({
+      session_id: sessionId,
+      chat_id: message.chatId,
+      media_group_id: message.mediaGroupId,
+    })
+  )}`;
+}
+
+function outboundMediaIdentity(sessionId, message) {
+  const eventId = matrixMessageEventId(message);
+  if (!eventId) {
+    throw new TelegramMediaContractError(
+      "metadata_invalid",
+      "Telegram outbound image requires canonical Matrix event id"
+    );
+  }
+  return `outbound:${stableHash(`${sessionId}:${eventId}`)}`;
+}
+
+function mediaFailureCode(error, stage = "") {
+  if (error instanceof TelegramMediaContractError) return error.code;
+  const message = normalizeString(error?.message || error).toLowerCase();
+  if (message.includes("media_too_large")) return "media_too_large";
+  if (stage === "get_file") {
+    return message.includes("file_path") || message.includes("metadata")
+      ? "metadata_invalid"
+      : "download_failed_transient";
+  }
+  if (stage === "download") return "download_failed_transient";
+  if (stage === "image_validation") return "image_validation_failed";
+  if (stage === "matrix_media_store" || message.includes("matrix media")) {
+    return "matrix_media_persist_failed";
+  }
+  if (stage === "matrix_event_append") return "matrix_event_append_failed";
+  if (stage === "provider_dispatch") return "provider_dispatch_failed";
+  if (stage === "telegram_send") {
+    return /\b(429|500|502|503|504)\b|timeout|temporar|network|fetch/.test(message)
+      ? "telegram_send_failed_transient"
+      : "telegram_send_failed_terminal";
+  }
+  if (message.includes("download")) return "download_failed_transient";
+  return "download_failed_terminal";
+}
+
+function boundedMediaFailureText(code) {
+  if (code === "media_too_large") {
+    return "This image exceeds the allowed Oysterun media size.";
+  }
+  if (code === "unsupported_media" || code === "image_validation_failed") {
+    return "This Telegram attachment is not a supported static image.";
+  }
+  return "Oysterun could not safely import this image. Please try again.";
+}
+
+function imageMediaEntries(message) {
+  return (Array.isArray(message?.media) ? message.media : []).filter(
+    (entry) =>
+      entry?.is_image === true ||
+      normalizeString(entry?.mimetype || entry?.mime_type).startsWith("image/")
+  );
+}
+
 export class TelegramBridgeManager {
   constructor({
     adapter = new TelegramBotApiAdapter(),
     getSession = () => null,
     getBinding = () => null,
     commitMatrixUserMessage,
+    commitMatrixMediaMessage = null,
+    storeMatrixMedia = null,
+    resolveMatrixMedia = null,
     deliverMatrixUserEvent,
     interruptSession = async () => null,
     runTerminalCommand = async () => null,
@@ -654,6 +981,9 @@ export class TelegramBridgeManager {
     selectAdapter = null,
     readTranscriptMessagesAfter = async () => ({ messages: [], sync: {} }),
     readLatestCommittedSeq = async () => ({ latest_committed_seq: 0 }),
+    transactionStore = null,
+    getMediaMaxBytes = () => 25 * 1024 * 1024,
+    albumAggregationWindowMs = DEFAULT_ALBUM_AGGREGATION_WINDOW_MS,
     logger = console,
     autoStartPolling = true,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -672,6 +1002,9 @@ export class TelegramBridgeManager {
     this.getSession = getSession;
     this.getBinding = getBinding;
     this.commitMatrixUserMessage = commitMatrixUserMessage;
+    this.commitMatrixMediaMessage = commitMatrixMediaMessage;
+    this.storeMatrixMedia = storeMatrixMedia;
+    this.resolveMatrixMedia = resolveMatrixMedia;
     this.deliverMatrixUserEvent = deliverMatrixUserEvent;
     this.interruptSession = interruptSession;
     this.runTerminalCommand = runTerminalCommand;
@@ -680,6 +1013,12 @@ export class TelegramBridgeManager {
       typeof selectAdapter === "function" ? selectAdapter : null;
     this.readTranscriptMessagesAfter = readTranscriptMessagesAfter;
     this.readLatestCommittedSeq = readLatestCommittedSeq;
+    this.transactionStore = transactionStore;
+    this.getMediaMaxBytes = getMediaMaxBytes;
+    this.albumAggregationWindowMs = Math.max(
+      Number(albumAggregationWindowMs) || 0,
+      0
+    );
     this.logger = logger || {};
     this.autoStartPolling = autoStartPolling === true;
     this.pollIntervalMs = Math.max(Number(pollIntervalMs) || DEFAULT_POLL_INTERVAL_MS, 250);
@@ -698,6 +1037,142 @@ export class TelegramBridgeManager {
     this.listeners = new Map();
     this.disabledSessions = new Map();
     this.conflictRecoveryTimers = new Map();
+    this.ownershipClaims = new Map();
+    this.agentFolderOwners = new Map();
+    this.botIdentityOwners = new Map();
+  }
+
+  buildOwnershipIdentity(session, config) {
+    const folder = normalizeString(session?.cwd);
+    if (!folder) {
+      throw telegramOwnershipError(
+        "telegram_agent_folder_missing",
+        "Telegram listener requires a session agent folder"
+      );
+    }
+    let canonicalAgentFolder;
+    try {
+      canonicalAgentFolder = realpathSync(folder);
+    } catch {
+      throw telegramOwnershipError(
+        "telegram_agent_folder_unreadable",
+        "Telegram listener session agent folder is missing or unreadable"
+      );
+    }
+    const botIdentityFingerprint = stableHash(config.botToken);
+    return {
+      canonicalAgentFolder,
+      agentFolderIdentityHash: stableHash(canonicalAgentFolder).slice(0, 16),
+      botIdentityFingerprint,
+      botIdentityHash: botIdentityFingerprint.slice(0, 16),
+    };
+  }
+
+  ownershipConflict(sessionId, ownership) {
+    const folderClaim = this.agentFolderOwners.get(
+      ownership.canonicalAgentFolder
+    );
+    if (folderClaim && folderClaim.sessionId !== sessionId) {
+      return {
+        reason: TELEGRAM_AGENT_FOLDER_OWNER_REASON,
+        ownerKind: "agent_folder",
+        ownerSessionId: folderClaim.sessionId,
+      };
+    }
+    const botClaim = this.botIdentityOwners.get(
+      ownership.botIdentityFingerprint
+    );
+    if (botClaim && botClaim.sessionId !== sessionId) {
+      return {
+        reason: TELEGRAM_BOT_IDENTITY_OWNER_REASON,
+        ownerKind: "bot_identity",
+        ownerSessionId: botClaim.sessionId,
+      };
+    }
+    return null;
+  }
+
+  reserveOwnershipClaim({
+    sessionId,
+    ownership,
+    effectiveKey,
+    reason,
+    adapterKind,
+  }) {
+    const claim = {
+      sessionId,
+      canonicalAgentFolder: ownership.canonicalAgentFolder,
+      agentFolderIdentityHash: ownership.agentFolderIdentityHash,
+      botIdentityFingerprint: ownership.botIdentityFingerprint,
+      botIdentityHash: ownership.botIdentityHash,
+      effectiveKey,
+      reason,
+      adapterKind,
+      status: "pending",
+      cancelled: false,
+    };
+    this.ownershipClaims.set(sessionId, claim);
+    this.agentFolderOwners.set(claim.canonicalAgentFolder, claim);
+    this.botIdentityOwners.set(claim.botIdentityFingerprint, claim);
+    return claim;
+  }
+
+  releaseOwnershipClaim(sessionId, expectedClaim = null) {
+    const claim = this.ownershipClaims.get(sessionId);
+    if (!claim || (expectedClaim && claim !== expectedClaim)) return false;
+    claim.cancelled = true;
+    if (this.agentFolderOwners.get(claim.canonicalAgentFolder) === claim) {
+      this.agentFolderOwners.delete(claim.canonicalAgentFolder);
+    }
+    if (this.botIdentityOwners.get(claim.botIdentityFingerprint) === claim) {
+      this.botIdentityOwners.delete(claim.botIdentityFingerprint);
+    }
+    this.ownershipClaims.delete(sessionId);
+    return true;
+  }
+
+  assertOwnershipClaimCurrent(claim) {
+    if (
+      !claim ||
+      claim.cancelled === true ||
+      this.ownershipClaims.get(claim.sessionId) !== claim ||
+      this.agentFolderOwners.get(claim.canonicalAgentFolder) !== claim ||
+      this.botIdentityOwners.get(claim.botIdentityFingerprint) !== claim
+    ) {
+      throw telegramOwnershipError(
+        TELEGRAM_OWNERSHIP_CLAIM_LOST_REASON,
+        "Telegram listener ownership claim was lost during startup"
+      );
+    }
+  }
+
+  snapshotHostRestartState() {
+    const owners = [...this.ownershipClaims.values()]
+      .filter((claim) => claim.cancelled !== true)
+      .map((claim) => ({
+        session_id: claim.sessionId,
+        ownership_status: claim.status === "active" ? "active" : "pending",
+        ownership_kind: "agent_folder_and_bot_identity",
+        adapter_kind:
+          claim.adapterKind === "mock" ? "mock" : "real",
+        agent_folder_identity_hash: claim.agentFolderIdentityHash,
+        bot_identity_hash: claim.botIdentityHash,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      }));
+    return {
+      schema: "oysterun.telegram_listener_ownership_restart.v1",
+      owners,
+      active_owner_session_ids: owners
+        .filter((entry) => entry.ownership_status === "active")
+        .map((entry) => entry.session_id),
+      pending_owner_session_ids: owners
+        .filter((entry) => entry.ownership_status === "pending")
+        .map((entry) => entry.session_id),
+      prompt_replay: false,
+      terminal_command_replay: false,
+      raw_credentials_serialized: false,
+    };
   }
 
   resolveAdapterForSession(session, config) {
@@ -708,6 +1183,43 @@ export class TelegramBridgeManager {
       throw new Error("Telegram bridge adapter is not available");
     }
     return adapter;
+  }
+
+  persistSessionState(state) {
+    if (!this.transactionStore || !state?.sessionId || !state.persistenceIdentity) {
+      return null;
+    }
+    return this.transactionStore.putSession(state.sessionId, {
+      schema: "oysterun.telegram_bridge_media_session.v2",
+      session_id: state.sessionId,
+      ...state.persistenceIdentity,
+      update_offset: state.updateOffset,
+      latest_transcript_seq: state.latestTranscriptSeq,
+      no_echo_event_ids: [...state.noEchoEventIds].slice(-100),
+      known_chats: [...state.knownChats.values()].map((chat) => ({
+        chat_id: chat.chatId,
+        chat_type: chat.chatType,
+        last_update_id: chat.lastUpdateId,
+      })),
+      outbound_turns: [...state.outboundTurns.values()].map(serializeOutboundTurn),
+      terminal_origin_routes: [...state.terminalOriginRoutes.entries()].map(
+        ([terminalExecId, originRoute]) => ({
+          terminal_exec_id: terminalExecId,
+          origin_route: serializeTelegramOriginRoute(originRoute),
+        })
+      ),
+      pending_terminal_commands: [...state.pendingTerminalCommands.entries()].map(
+        ([token, pending]) => ({
+          token,
+          command: pending.command,
+          message_id: pending.messageId,
+          origin_route: serializeTelegramOriginRoute(pending.originRoute),
+        })
+      ),
+      updated_at: new Date().toISOString(),
+      token_redacted: true,
+      allowed_users_redacted: true,
+    });
   }
 
   runtimeStatus(sessionId) {
@@ -724,7 +1236,22 @@ export class TelegramBridgeManager {
           disabled: true,
           disabled_reason: disabled.reason,
           owner_session_id: disabled.ownerSessionId,
+          owner_kind: disabled.ownerKind || null,
           listener_count: this.listeners.size,
+          token_redacted: true,
+          allowed_users_redacted: true,
+        };
+      }
+      const pendingClaim = this.ownershipClaims.get(sessionId);
+      if (pendingClaim && pendingClaim.cancelled !== true) {
+        return {
+          status: "telegram_listener_starting",
+          listening: false,
+          pending: true,
+          session_id: sessionId,
+          listener_count: this.listeners.size,
+          agent_folder_identity_hash: pendingClaim.agentFolderIdentityHash,
+          bot_identity_hash: pendingClaim.botIdentityHash,
           token_redacted: true,
           allowed_users_redacted: true,
         };
@@ -745,17 +1272,16 @@ export class TelegramBridgeManager {
         session_id: state.sessionId,
         agent_id: state.agentId,
         adapter_kind: state.adapterKind,
+        agent_folder_identity_hash: state.agentFolderIdentityHash,
+        bot_identity_hash: state.botIdentityHash,
         bot_username_configured: Boolean(state.botIdentity?.username),
-        bound_chat: Boolean(state.chatBinding),
-        bound_chat_type: state.chatBinding?.chatType || null,
-        bound_chat_hash: state.chatBinding?.chatId
-          ? stableHash(state.chatBinding.chatId).slice(0, 16)
-          : null,
+        ...this.multiChatRuntimeStatus(state),
         allowed_users_allow_all: state.allowedUsers.includes("."),
         allowed_users_count: state.allowedUsers.length,
         send_tool_messages: state.sendToolMessages === true,
         latest_transcript_seq: state.latestTranscriptSeq,
-        outbound_turn_active: state.outboundTurnActive === true,
+        outbound_turn_active: state.outboundTurns.size > 0,
+        outbound_turn_count: state.outboundTurns.size,
         outbound_turn: outboundTurnRuntimeStatus(state.currentOutboundTurn),
         last_outbound_delivery: state.lastOutboundDelivery || null,
         last_outbound_finalization: state.lastOutboundFinalization || null,
@@ -771,17 +1297,16 @@ export class TelegramBridgeManager {
       session_id: state.sessionId,
       agent_id: state.agentId,
       adapter_kind: state.adapterKind,
+      agent_folder_identity_hash: state.agentFolderIdentityHash,
+      bot_identity_hash: state.botIdentityHash,
       bot_username_configured: Boolean(state.botIdentity?.username),
-      bound_chat: Boolean(state.chatBinding),
-      bound_chat_type: state.chatBinding?.chatType || null,
-      bound_chat_hash: state.chatBinding?.chatId
-        ? stableHash(state.chatBinding.chatId).slice(0, 16)
-        : null,
+      ...this.multiChatRuntimeStatus(state),
       allowed_users_allow_all: state.allowedUsers.includes("."),
       allowed_users_count: state.allowedUsers.length,
       send_tool_messages: state.sendToolMessages === true,
       latest_transcript_seq: state.latestTranscriptSeq,
-      outbound_turn_active: state.outboundTurnActive === true,
+      outbound_turn_active: state.outboundTurns.size > 0,
+      outbound_turn_count: state.outboundTurns.size,
       outbound_turn: outboundTurnRuntimeStatus(state.currentOutboundTurn),
       last_outbound_delivery: state.lastOutboundDelivery || null,
       last_outbound_finalization: state.lastOutboundFinalization || null,
@@ -789,6 +1314,127 @@ export class TelegramBridgeManager {
       token_redacted: true,
       allowed_users_redacted: true,
     };
+  }
+
+  multiChatRuntimeStatus(state) {
+    const chatTypes = [...new Set(
+      [...state.knownChats.values()].map((chat) => chat.chatType)
+    )].sort();
+    return {
+      multi_chat_capable: true,
+      known_chat_count: state.knownChats.size,
+      known_chat_types: chatTypes,
+      pending_origin_route_count: state.outboundTurns.size,
+      bound_chat: state.knownChats.size > 0,
+      bound_chat_type:
+        chatTypes.length === 0
+          ? null
+          : chatTypes.length === 1
+          ? chatTypes[0]
+          : "multiple",
+      bound_chat_hash: null,
+      chat_id_redacted: true,
+    };
+  }
+
+  rememberKnownChat(state, source) {
+    const chatId = normalizeString(source?.chatId);
+    const chatType = normalizeString(source?.chatType);
+    if (!chatId || !isTelegramOriginChatType(chatType)) {
+      throw new Error("Telegram origin requires chat identity and type");
+    }
+    const known = Object.freeze({
+      chatId,
+      chatType,
+      lastUpdateId: Number.isSafeInteger(Number(source?.updateId))
+        ? Number(source.updateId)
+        : null,
+    });
+    state.knownChats.set(chatId, known);
+    return known;
+  }
+
+  createOriginRoute(
+    state,
+    source,
+    { sourceUserEventId, clientRequestId }
+  ) {
+    const chat = this.rememberKnownChat(state, source);
+    const eventId = normalizeString(sourceUserEventId);
+    const requestId = normalizeString(clientRequestId);
+    if (!eventId || !requestId) {
+      throw new Error(
+        "Telegram origin route requires Matrix source event and request identities"
+      );
+    }
+    return Object.freeze({
+      sessionId: state.sessionId,
+      agentFolderIdentityHash: state.agentFolderIdentityHash,
+      botIdentityHash: state.botIdentityHash,
+      chatId: chat.chatId,
+      chatType: chat.chatType,
+      updateId: Number.isSafeInteger(Number(source?.updateId))
+        ? Number(source.updateId)
+        : null,
+      messageId: normalizeString(source?.messageId) || null,
+      sourceUserEventId: eventId,
+      clientRequestId: requestId,
+    });
+  }
+
+  assertOriginEventAvailable(state, originRoute) {
+    const existing = state.outboundTurns.get(originRoute.sourceUserEventId);
+    if (
+      existing &&
+      (existing.originRoute.chatId !== originRoute.chatId ||
+        existing.originRoute.botIdentityHash !== originRoute.botIdentityHash)
+    ) {
+      throw new Error(
+        "Telegram Matrix source event is already owned by another origin route"
+      );
+    }
+  }
+
+  syncOutboundCompatibilityState(state) {
+    const turns = [...state.outboundTurns.values()];
+    state.outboundTurnActive = turns.length > 0;
+    state.currentOutboundTurn = turns.at(-1) || null;
+    state.toolOverview = state.currentOutboundTurn?.toolOverview || {
+      messageId: null,
+      entries: new Map(),
+    };
+    const activeTyping = turns.findLast(
+      (turn) => turn.typingIndicator?.active === true
+    );
+    state.typingIndicator = activeTyping?.typingIndicator ||
+      state.currentOutboundTurn?.typingIndicator || {
+        active: false,
+        timer: null,
+        fatalError: null,
+      };
+  }
+
+  outboundTurnForMessage(state, message) {
+    const sourceUserEventId = transcriptMessageSourceUserEventId(message);
+    if (sourceUserEventId && state.outboundTurns.has(sourceUserEventId)) {
+      return state.outboundTurns.get(sourceUserEventId);
+    }
+    const targetUserEventId = transcriptMessageTargetUserEventId(message);
+    if (targetUserEventId && state.outboundTurns.has(targetUserEventId)) {
+      return state.outboundTurns.get(targetUserEventId);
+    }
+    const eventId = matrixMessageEventId(message);
+    if (eventId && state.outboundTurns.has(eventId)) {
+      return state.outboundTurns.get(eventId);
+    }
+    const providerTurnId = transcriptMessageProviderTurnId(message);
+    if (providerTurnId) {
+      const matched = [...state.outboundTurns.values()].filter(
+        (turn) => turn.providerTurnId === providerTurnId
+      );
+      if (matched.length === 1) return matched[0];
+    }
+    return null;
   }
 
   async ensureSession(session, reason = "session_refresh") {
@@ -806,35 +1452,17 @@ export class TelegramBridgeManager {
         listening: false,
       };
     }
-    const owner = this.activeListenerForDifferentSession(session.id);
-    if (owner) {
-      const disabled = {
-        reason: "telegram_listener_owned_by_another_session",
-        ownerSessionId: owner.sessionId,
-      };
-      this.disabledSessions.set(session.id, disabled);
-      return {
-        status: "telegram_listener_disabled",
-        reason: disabled.reason,
-        listening: false,
-        disabled: true,
-        session_id: session.id,
-        owner_session_id: owner.sessionId,
-        listener_count: this.listeners.size,
-        token_redacted: true,
-        allowed_users_redacted: true,
-      };
-    }
-    this.disabledSessions.delete(session.id);
     this.clearConflictRecoveryTimer(session.id);
     const adapter = this.resolveAdapterForSession(session, config);
     const adapterKind = adapter?.kind || "unknown";
+    const ownership = this.buildOwnershipIdentity(session, config);
 
     const effectiveKey = stableHash(
       JSON.stringify({
         sessionId: session.id,
         bindingRoom: binding.matrix_room_id,
-        tokenHash: stableHash(config.botToken),
+        agentFolderIdentityHash: ownership.agentFolderIdentityHash,
+        botIdentityHash: ownership.botIdentityHash,
         allowedUsers: config.allowedUsers,
         sendToolMessages: config.sendToolMessages,
         adapterKind,
@@ -851,12 +1479,177 @@ export class TelegramBridgeManager {
         session_id: session.id,
       };
     }
+    const pendingClaim = this.ownershipClaims.get(session.id);
+    if (
+      pendingClaim?.cancelled !== true &&
+      pendingClaim?.effectiveKey === effectiveKey
+    ) {
+      return {
+        status: "telegram_listener_start_pending",
+        listening: false,
+        pending: true,
+        session_id: session.id,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+    }
     this.stopSession(session.id, "telegram_effective_config_changed");
-
-    const botIdentity = await adapter.getBotIdentity({
-      botToken: config.botToken,
+    const conflict = this.ownershipConflict(session.id, ownership);
+    if (conflict) {
+      const disabled = {
+        reason: conflict.reason,
+        ownerKind: conflict.ownerKind,
+        ownerSessionId: conflict.ownerSessionId,
+      };
+      this.disabledSessions.set(session.id, disabled);
+      return {
+        status: "telegram_listener_disabled",
+        reason: disabled.reason,
+        listening: false,
+        disabled: true,
+        owner_kind: disabled.ownerKind,
+        session_id: session.id,
+        owner_session_id: disabled.ownerSessionId,
+        listener_count: this.listeners.size,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+    }
+    this.disabledSessions.delete(session.id);
+    const claim = this.reserveOwnershipClaim({
+      sessionId: session.id,
+      ownership,
+      effectiveKey,
+      reason,
+      adapterKind,
     });
-    const latestSeqResult = await this.readLatestCommittedSeq({ binding });
+    let botIdentity;
+    let latestSeqResult;
+    try {
+      botIdentity = await adapter.getBotIdentity({
+        botToken: config.botToken,
+      });
+      this.assertOwnershipClaimCurrent(claim);
+      latestSeqResult = await this.readLatestCommittedSeq({ binding });
+      this.assertOwnershipClaimCurrent(claim);
+    } catch (err) {
+      this.releaseOwnershipClaim(session.id, claim);
+      throw err;
+    }
+    const persistenceIdentity = {
+      matrix_room_id_hash: stableHash(binding.matrix_room_id).slice(0, 16),
+      bot_identity_hash: stableHash(config.botToken).slice(0, 16),
+    };
+    const storedSession = this.transactionStore?.getSession(session.id) || null;
+    const restoredSession =
+      storedSession?.matrix_room_id_hash === persistenceIdentity.matrix_room_id_hash &&
+      storedSession?.bot_identity_hash === persistenceIdentity.bot_identity_hash
+        ? storedSession
+        : null;
+    const routeIdentity = {
+      sessionId: session.id,
+      agentFolderIdentityHash: ownership.agentFolderIdentityHash,
+      botIdentityHash: ownership.botIdentityHash,
+    };
+    const knownChats = new Map();
+    for (const chat of Array.isArray(restoredSession?.known_chats)
+      ? restoredSession.known_chats
+      : []) {
+      const chatId = normalizeString(chat?.chat_id);
+      const chatType = normalizeString(chat?.chat_type);
+      if (!chatId || !isTelegramOriginChatType(chatType)) continue;
+      knownChats.set(chatId, {
+        chatId,
+        chatType,
+        lastUpdateId: Number.isSafeInteger(Number(chat.last_update_id))
+          ? Number(chat.last_update_id)
+          : null,
+      });
+    }
+    const legacyChatId = normalizeString(restoredSession?.chat_binding?.chat_id);
+    const legacyChatType =
+      normalizeString(restoredSession?.chat_binding?.chat_type) || "private";
+    const legacyChat =
+      legacyChatId && isTelegramOriginChatType(legacyChatType)
+      ? {
+          chatId: legacyChatId,
+          chatType: legacyChatType,
+          lastUpdateId: Number.isSafeInteger(
+            Number(restoredSession?.chat_binding?.bound_at_update_id)
+          )
+            ? Number(restoredSession.chat_binding.bound_at_update_id)
+            : null,
+        }
+      : null;
+    if (legacyChat && !knownChats.has(legacyChat.chatId)) {
+      knownChats.set(legacyChat.chatId, legacyChat);
+    }
+    const serializedTurns = Array.isArray(restoredSession?.outbound_turns)
+      ? restoredSession.outbound_turns
+      : [];
+    if (serializedTurns.length === 0 && restoredSession?.outbound_turn) {
+      const legacyTurn = restoredSession.outbound_turn;
+      if (legacyChat) {
+        serializedTurns.push({
+          ...legacyTurn,
+          origin_route: {
+            schema: "oysterun.telegram_origin_route.v1",
+            session_id: routeIdentity.sessionId,
+            agent_folder_identity_hash: routeIdentity.agentFolderIdentityHash,
+            bot_identity_hash: routeIdentity.botIdentityHash,
+            chat_id: legacyChat.chatId,
+            chat_type: legacyChat.chatType,
+            update_id: legacyChat.lastUpdateId,
+            message_id: null,
+            source_user_event_id: legacyTurn.source_user_event_id,
+            client_request_id: legacyTurn.client_request_id,
+          },
+        });
+      }
+    }
+    const restoredTurns = new Map();
+    for (const serializedTurn of serializedTurns) {
+      const turn = hydrateOutboundTurn(serializedTurn, routeIdentity);
+      if (turn && !restoredTurns.has(turn.sourceUserEventId)) {
+        restoredTurns.set(turn.sourceUserEventId, turn);
+      }
+    }
+    const pendingTerminalCommands = new Map();
+    for (const pending of Array.isArray(restoredSession?.pending_terminal_commands)
+      ? restoredSession.pending_terminal_commands
+      : []) {
+      const token = normalizeString(pending?.token);
+      const command = normalizeString(pending?.command);
+      const originRoute = hydrateTelegramOriginRoute(
+        pending?.origin_route,
+        routeIdentity
+      );
+      if (token && command && originRoute) {
+        pendingTerminalCommands.set(token, {
+          command,
+          messageId: Number.isSafeInteger(Number(pending.message_id))
+            ? Number(pending.message_id)
+            : null,
+          originRoute,
+        });
+      }
+    }
+    const terminalOriginRoutes = new Map();
+    for (const serializedRoute of Array.isArray(
+      restoredSession?.terminal_origin_routes
+    )
+      ? restoredSession.terminal_origin_routes
+      : []) {
+      const terminalExecId = normalizeString(serializedRoute?.terminal_exec_id);
+      const originRoute = hydrateTelegramOriginRoute(
+        serializedRoute?.origin_route,
+        routeIdentity
+      );
+      if (terminalExecId && originRoute) {
+        terminalOriginRoutes.set(terminalExecId, originRoute);
+      }
+    }
+    const restoredTurn = [...restoredTurns.values()].at(-1) || null;
     const state = {
       session,
       sessionId: session.id,
@@ -866,29 +1659,42 @@ export class TelegramBridgeManager {
       effectiveKey,
       adapter,
       adapterKind,
+      agentFolderIdentityHash: ownership.agentFolderIdentityHash,
+      botIdentityHash: ownership.botIdentityHash,
       botToken: config.botToken,
       allowedUsers: [...config.allowedUsers],
       sendToolMessages: config.sendToolMessages === true,
       botIdentity,
-      updateOffset: null,
+      persistenceIdentity,
+      updateOffset: Number.isSafeInteger(Number(restoredSession?.update_offset))
+        ? Number(restoredSession.update_offset)
+        : null,
       latestTranscriptSeq:
-        Number(latestSeqResult?.latest_committed_seq) > 0
+        Number.isSafeInteger(Number(restoredSession?.latest_transcript_seq))
+          ? Number(restoredSession.latest_transcript_seq)
+          : Number(latestSeqResult?.latest_committed_seq) > 0
           ? Number(latestSeqResult.latest_committed_seq)
           : 0,
-      noEchoEventIds: new Set(),
-      chatBinding: null,
-      outboundTurnActive: false,
-      currentOutboundTurn: null,
+      noEchoEventIds: new Set(
+        Array.isArray(restoredSession?.no_echo_event_ids)
+          ? restoredSession.no_echo_event_ids.map(String)
+          : []
+      ),
+      knownChats,
+      outboundTurns: restoredTurns,
+      outboundTurnActive: restoredTurns.size > 0,
+      currentOutboundTurn: restoredTurn,
       toolOverview: {
         messageId: null,
         entries: new Map(),
       },
-      typingIndicator: {
+      typingIndicator: restoredTurn?.typingIndicator || {
         active: false,
         timer: null,
         fatalError: null,
       },
-      pendingTerminalCommands: new Map(),
+      pendingTerminalCommands,
+      terminalOriginRoutes,
       timer: null,
       stopped: false,
       processing: false,
@@ -897,13 +1703,19 @@ export class TelegramBridgeManager {
       lastOutboundDelivery: null,
       lastOutboundFinalization: null,
       lastOutboundScan: null,
+      albumTimers: new Map(),
     };
     try {
-      await this.primeUpdateOffset(state);
+      if (!Number.isSafeInteger(state.updateOffset) || state.updateOffset < 1) {
+        await this.primeUpdateOffset(state);
+      }
+      this.assertOwnershipClaimCurrent(claim);
     } catch (err) {
+      this.releaseOwnershipClaim(session.id, claim);
       if (isTelegramPollConflictError(err)) {
         const disabled = {
           reason: TELEGRAM_POLL_CONFLICT_REASON,
+          ownerKind: "external_consumer",
           ownerSessionId: null,
         };
         this.disabledSessions.set(session.id, disabled);
@@ -926,6 +1738,8 @@ export class TelegramBridgeManager {
       throw err;
     }
     this.listeners.set(session.id, state);
+    claim.status = "active";
+    this.persistSessionState(state);
     if (this.autoStartPolling && state.adapterKind !== "mock") {
       this.schedulePoll(state, 0);
     }
@@ -955,15 +1769,6 @@ export class TelegramBridgeManager {
       return { eligible: false, reason: "missing_routec_matrix_binding" };
     }
     return { eligible: true, reason: "eligible" };
-  }
-
-  activeListenerForDifferentSession(sessionId) {
-    for (const state of this.listeners.values()) {
-      if (state.sessionId !== sessionId && !state.stopped) {
-        return state;
-      }
-    }
-    return null;
   }
 
   schedulePoll(state, delayMs = this.pollIntervalMs) {
@@ -1010,7 +1815,7 @@ export class TelegramBridgeManager {
   }
 
   markPollFailure(state, reason, err) {
-    const message = normalizeString(err?.message || err);
+    const message = redactedTelegramDiagnostic(err?.message || err);
     const previousReason = state.pollFailure?.reason || "";
     state.pollFailure = {
       reason,
@@ -1039,15 +1844,23 @@ export class TelegramBridgeManager {
     const state = this.listeners.get(sessionId);
     this.disabledSessions.delete(sessionId);
     this.clearConflictRecoveryTimer(sessionId);
+    this.releaseOwnershipClaim(sessionId);
     if (!state) {
       return { status: "telegram_listener_not_active", session_id: sessionId };
     }
     state.stopped = true;
+    this.persistSessionState(state);
     if (state.timer) {
       this.clearTimeoutFn(state.timer);
       state.timer = null;
     }
-    this.stopTypingIndicator(state, "telegram_listener_stop");
+    for (const timer of state.albumTimers?.values?.() || []) {
+      this.clearTimeoutFn(timer);
+    }
+    state.albumTimers?.clear?.();
+    for (const turn of state.outboundTurns.values()) {
+      this.stopTypingIndicator(state, turn, "telegram_listener_stop");
+    }
     this.listeners.delete(sessionId);
     for (const [disabledSessionId, disabled] of this.disabledSessions) {
       if (disabled.ownerSessionId === sessionId) {
@@ -1127,8 +1940,10 @@ export class TelegramBridgeManager {
         if (updateId < state.updateOffset) continue;
         await this.handleUpdate(state, update);
         state.updateOffset = updateId + 1;
+        this.persistSessionState(state);
         processed += 1;
       }
+      await this.flushPendingMediaAlbums(sessionId);
       await this.flushOutboundTranscript(sessionId);
       return {
         status: "telegram_poll_complete",
@@ -1170,17 +1985,15 @@ export class TelegramBridgeManager {
         reason: allowedGate.reason,
       };
     }
-    if (!state.chatBinding) {
-      state.chatBinding = {
-        chatId: message.chatId,
-        chatType: message.chatType,
-        boundAtUpdateId: message.updateId,
-      };
-    } else if (state.chatBinding.chatId !== message.chatId) {
-      return {
-        status: "telegram_update_ignored",
-        reason: "telegram_chat_not_bound_to_session",
-      };
+    this.rememberKnownChat(state, message);
+    this.persistSessionState(state);
+    if (message.media) {
+      if (message.mediaGroupId) {
+        return this.collectInboundMediaAlbum(state, message);
+      }
+      return this.commitAndDeliverMedia(state, [message], {
+        caption: stripTelegramBotAddressing(message.caption, state.botIdentity),
+      });
     }
     const routedText = stripTelegramBotAddressing(message.text, state.botIdentity);
     const command = classifyTelegramInput(routedText);
@@ -1195,6 +2008,12 @@ export class TelegramBridgeManager {
         session: state.session,
         sessionId: state.sessionId,
         source: "telegram",
+        telegramOrigin: {
+          chatId: message.chatId,
+          chatType: message.chatType,
+          updateId: message.updateId,
+          messageId: message.messageId,
+        },
       });
       if (!command.text) {
         return {
@@ -1215,6 +2034,12 @@ export class TelegramBridgeManager {
         sessionId: state.sessionId,
         text: command.text,
         source: "telegram",
+        telegramOrigin: {
+          chatId: message.chatId,
+          chatType: message.chatType,
+          updateId: message.updateId,
+          messageId: message.messageId,
+        },
       });
     }
     return this.commitAndDeliver(state, message, command.text, {
@@ -1225,18 +2050,6 @@ export class TelegramBridgeManager {
   async handleCallbackUpdate(state, callback) {
     if (callback.from.isBot) {
       return { status: "telegram_update_ignored", reason: "bot_echo" };
-    }
-    if (!state.chatBinding) {
-      return {
-        status: "telegram_callback_ignored",
-        reason: "telegram_chat_not_bound",
-      };
-    }
-    if (state.chatBinding.chatId !== callback.chatId) {
-      return {
-        status: "telegram_callback_ignored",
-        reason: "telegram_chat_not_bound_to_session",
-      };
     }
     const allowedGate = passesAllowedUsersGate(callback, state.allowedUsers);
     if (!allowedGate.passed) {
@@ -1259,9 +2072,22 @@ export class TelegramBridgeManager {
         reason: "terminal_confirmation_not_found",
       };
     }
-    state.pendingTerminalCommands.delete(token);
+    if (pending.originRoute.chatId !== callback.chatId) {
+      return {
+        status: "telegram_callback_ignored",
+        reason: "telegram_callback_origin_mismatch",
+      };
+    }
     if (action === "telegram_terminal_cancel") {
+      await state.adapter.answerCallbackQuery({
+        botToken: state.botToken,
+        callbackQueryId: callback.callbackId,
+        text: "Cancelled.",
+      });
+      state.pendingTerminalCommands.delete(token);
+      this.persistSessionState(state);
       await this.editTelegramText(state, {
+        originRoute: pending.originRoute,
         messageId: pending.messageId || callback.messageId,
         text: "🚫 Terminal command cancelled.",
         kind: "terminal_confirmation",
@@ -1271,13 +2097,43 @@ export class TelegramBridgeManager {
         command_kind: "terminal_command",
       };
     }
+    await state.adapter.answerCallbackQuery({
+      botToken: state.botToken,
+      callbackQueryId: callback.callbackId,
+      text: "Running…",
+    });
     const result = await this.runTerminalCommand({
       session: state.session,
       sessionId: state.sessionId,
       command: pending.command,
       source: "telegram",
+      telegramOrigin: pending.originRoute,
     });
+    const terminalExecId = normalizeString(
+      result?.terminal_exec_id || result?.exec_id
+    );
+    if (!terminalExecId) {
+      throw new Error(
+        "Telegram terminal command start requires an exact terminal_exec_id"
+      );
+    }
+    const existingOriginRoute = state.terminalOriginRoutes.get(terminalExecId);
+    if (
+      existingOriginRoute &&
+      (existingOriginRoute.sessionId !== pending.originRoute.sessionId ||
+        existingOriginRoute.chatId !== pending.originRoute.chatId ||
+        existingOriginRoute.sourceUserEventId !==
+          pending.originRoute.sourceUserEventId)
+    ) {
+      throw new Error(
+        "Telegram terminal execution is already owned by another origin route"
+      );
+    }
+    state.terminalOriginRoutes.set(terminalExecId, pending.originRoute);
+    state.pendingTerminalCommands.delete(token);
+    this.persistSessionState(state);
     await this.editTelegramText(state, {
+      originRoute: pending.originRoute,
       messageId: pending.messageId || callback.messageId,
       text: `✅ Terminal command started:\n\`${pending.command}\``,
       kind: "terminal_confirmation",
@@ -1316,7 +2172,13 @@ export class TelegramBridgeManager {
         ],
       ],
     };
+    const controlIdentity = `telegram-control-${token}`;
+    const originRoute = this.createOriginRoute(state, message, {
+      sourceUserEventId: controlIdentity,
+      clientRequestId: controlIdentity,
+    });
     const sent = await this.sendTelegramText(state, {
+      originRoute,
       text: `▶️ Run terminal command?\n\`${normalizedCommand}\``,
       kind: "terminal_confirmation",
       replyMarkup,
@@ -1324,12 +2186,549 @@ export class TelegramBridgeManager {
     state.pendingTerminalCommands.set(token, {
       command: normalizedCommand,
       messageId: sent[0]?.message_id || null,
+      originRoute,
     });
+    this.persistSessionState(state);
     return {
       status: "telegram_terminal_command_confirmation_sent",
       command_kind: "terminal_command",
       confirmation_token_redacted: true,
     };
+  }
+
+  requireMediaAuthority() {
+    if (!this.transactionStore) {
+      throw new Error("Telegram media requires a durable transaction store");
+    }
+    if (
+      typeof this.storeMatrixMedia !== "function" ||
+      typeof this.commitMatrixMediaMessage !== "function"
+    ) {
+      throw new Error("Telegram media requires Host Matrix media authority");
+    }
+  }
+
+  async collectInboundMediaAlbum(state, message) {
+    this.requireMediaAuthority();
+    const identity = albumIdentity(state.sessionId, message);
+    if (!identity) {
+      throw new TelegramMediaContractError(
+        "metadata_invalid",
+        "Telegram album requires media_group_id"
+      );
+    }
+    const now = Date.now();
+    if (normalizeString(message.caption).length > MAX_TELEGRAM_IMAGE_CAPTION_LENGTH) {
+      return this.rejectInboundMedia(state, identity, "metadata_invalid", {
+        albumIdentity: identity,
+        originSource: message,
+      });
+    }
+    const existing = this.transactionStore.getAlbum(identity);
+    if (existing?.state === "terminal") {
+      return { status: "duplicate_terminal", transaction_id: identity };
+    }
+    const itemIdentity = inboundMediaIdentity(state.sessionId, message);
+    const items = Array.isArray(existing?.items) ? [...existing.items] : [];
+    if (!items.some((item) => item.identity === itemIdentity)) {
+      if (items.length >= MAX_TELEGRAM_ALBUM_ITEMS) {
+        return this.rejectInboundMedia(state, identity, "unsupported_media", {
+          albumIdentity: identity,
+          originSource: message,
+        });
+      }
+      items.push({
+        identity: itemIdentity,
+        updateId: message.updateId,
+        messageId: message.messageId,
+        chatId: message.chatId,
+        chatType: message.chatType,
+        caption: message.caption,
+        mediaGroupId: message.mediaGroupId,
+        media: message.media,
+      });
+    }
+    items.sort((left, right) => {
+      const messageDelta = Number(left.messageId) - Number(right.messageId);
+      return Number.isFinite(messageDelta) && messageDelta !== 0
+        ? messageDelta
+        : Number(left.updateId) - Number(right.updateId);
+    });
+    const album = this.transactionStore.putAlbum(identity, {
+      schema: "oysterun.telegram_media_album.v1",
+      state: "collecting",
+      session_id: state.sessionId,
+      matrix_room_id_hash: stableHash(state.binding.matrix_room_id).slice(0, 16),
+      chat_id: message.chatId,
+      chat_id_hash: stableHash(message.chatId).slice(0, 16),
+      media_group_id_hash: stableHash(message.mediaGroupId).slice(0, 16),
+      item_count: items.length,
+      items,
+      caption:
+        items.map((item) => normalizeString(item.caption)).find(Boolean) || "",
+      due_at_ms: now + this.albumAggregationWindowMs,
+      updated_at: new Date().toISOString(),
+      token_redacted: true,
+    });
+    if (this.albumAggregationWindowMs > 0 && !state.albumTimers.has(identity)) {
+      const timer = this.setTimeoutFn(() => {
+        state.albumTimers.delete(identity);
+        void this.flushPendingMediaAlbums(state.sessionId).catch((error) =>
+          this.logWarn("Telegram media album flush failed", error)
+        );
+      }, this.albumAggregationWindowMs);
+      if (typeof timer?.unref === "function") timer.unref();
+      state.albumTimers.set(identity, timer);
+    }
+    return {
+      status: "telegram_media_album_collected",
+      transaction_id: identity,
+      item_count: album.item_count,
+      token_redacted: true,
+      allowed_users_redacted: true,
+    };
+  }
+
+  async flushPendingMediaAlbums(sessionId, { force = false } = {}) {
+    const state = this.listeners.get(sessionId);
+    if (!state || state.stopped || !this.transactionStore) {
+      return { status: "telegram_media_album_flush_not_ready", flushed: 0 };
+    }
+    const albums = this.transactionStore
+      .listAlbumsForSession(sessionId)
+      .filter(
+        (album) =>
+          album.state === "collecting" &&
+          (force === true || Number(album.due_at_ms) <= Date.now())
+      );
+    let flushed = 0;
+    const results = [];
+    for (const album of albums) {
+      const timer = state.albumTimers.get(album.identity);
+      if (timer) this.clearTimeoutFn(timer);
+      state.albumTimers.delete(album.identity);
+      const result = await this.commitAndDeliverMedia(state, album.items, {
+        caption: album.caption,
+        transactionIdentity: album.identity,
+      });
+      this.transactionStore.putAlbum(album.identity, {
+        ...album,
+        state: "terminal",
+        terminal_status: result.status,
+        terminal_reason: result.reason || null,
+        completed_at: new Date().toISOString(),
+      });
+      flushed += 1;
+      results.push(result);
+    }
+    return {
+      status: "telegram_media_album_flush_complete",
+      flushed,
+      results,
+    };
+  }
+
+  async rejectInboundMedia(
+    state,
+    transactionIdentity,
+    reason,
+    {
+      transaction = null,
+      albumIdentity: rejectedAlbumIdentity = null,
+      originSource = null,
+    } = {}
+  ) {
+    const current = transaction || this.transactionStore?.getInbound(transactionIdentity) || {};
+    const next = {
+      ...current,
+      schema: "oysterun.telegram_media_inbound_transaction.v1",
+      state: "terminal_rejected",
+      outcome: reason,
+      notice_state: current.notice_state || "sending",
+      completed_at: new Date().toISOString(),
+      token_redacted: true,
+      allowed_users_redacted: true,
+    };
+    if (this.transactionStore) this.transactionStore.putInbound(transactionIdentity, next);
+    if (next.notice_state === "sending" && state && originSource) {
+      const controlIdentity = `telegram-media-${stableHash(
+        transactionIdentity
+      ).slice(0, 32)}`;
+      const originRoute = this.createOriginRoute(state, originSource, {
+        sourceUserEventId: controlIdentity,
+        clientRequestId: controlIdentity,
+      });
+      try {
+        await this.sendTelegramText(state, {
+          originRoute,
+          text: boundedMediaFailureText(reason),
+          kind: "media_rejection",
+        });
+        next.notice_state = "sent";
+      } catch {
+        next.notice_state = "ambiguous";
+      }
+      if (this.transactionStore) this.transactionStore.putInbound(transactionIdentity, next);
+    }
+    if (rejectedAlbumIdentity && this.transactionStore) {
+      const album = this.transactionStore.getAlbum(rejectedAlbumIdentity);
+      if (album) {
+        this.transactionStore.putAlbum(rejectedAlbumIdentity, {
+          ...album,
+          state: "terminal",
+          terminal_status: "telegram_media_rejected",
+          terminal_reason: reason,
+          completed_at: new Date().toISOString(),
+        });
+      }
+    }
+    return {
+      status: "telegram_media_rejected",
+      reason,
+      transaction_id: transactionIdentity,
+      token_redacted: true,
+      allowed_users_redacted: true,
+    };
+  }
+
+  async commitAndDeliverMedia(
+    state,
+    messages,
+    { caption = "", transactionIdentity = null } = {}
+  ) {
+    this.requireMediaAuthority();
+    if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAX_TELEGRAM_ALBUM_ITEMS) {
+      throw new TelegramMediaContractError(
+        "metadata_invalid",
+        "Telegram media transaction requires 1-10 ordered items"
+      );
+    }
+    const maxBytes = Number(this.getMediaMaxBytes());
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+      throw new Error("Telegram media authority returned invalid size limit");
+    }
+    const boundedMessages = messages.map((message) => {
+      const candidates = Array.isArray(message?.media?.candidates)
+        ? message.media.candidates
+        : [message?.media?.selected].filter(Boolean);
+      const selected = [...candidates]
+        .filter(
+          (candidate) =>
+            !Number.isSafeInteger(candidate.fileSize) ||
+            candidate.fileSize <= maxBytes
+        )
+        .sort(compareTelegramMediaQuality)[0];
+      return selected
+        ? { ...message, media: { ...message.media, selected } }
+        : null;
+    });
+    const identity =
+      transactionIdentity || inboundMediaIdentity(state.sessionId, boundedMessages[0] || messages[0]);
+    const existing = this.transactionStore.getInbound(identity);
+    if (existing?.state === "provider_delivered") {
+      return { status: "duplicate_terminal", transaction_id: identity };
+    }
+    if (existing?.state === "terminal_rejected") {
+      return {
+        status: "duplicate_terminal",
+        reason: existing.outcome || "duplicate_terminal",
+        transaction_id: identity,
+      };
+    }
+    if (existing?.state === "ambiguous_partial_commit") {
+      return {
+        status: "telegram_media_rejected",
+        reason: "ambiguous_partial_commit",
+        transaction_id: identity,
+      };
+    }
+    if (boundedMessages.some((message) => message === null)) {
+      return this.rejectInboundMedia(state, identity, "media_too_large", {
+        transaction: existing,
+        originSource: messages[0],
+      });
+    }
+    const boundedCaption = normalizeString(caption) || TELEGRAM_IMAGE_FALLBACK;
+    if (boundedCaption.length > MAX_TELEGRAM_IMAGE_CAPTION_LENGTH) {
+      return this.rejectInboundMedia(state, identity, "metadata_invalid", {
+        transaction: existing,
+        originSource: messages[0],
+      });
+    }
+    const ordered = [...boundedMessages].sort((left, right) => {
+      const messageDelta = Number(left.messageId) - Number(right.messageId);
+      return Number.isFinite(messageDelta) && messageDelta !== 0
+        ? messageDelta
+        : Number(left.updateId) - Number(right.updateId);
+    });
+    for (const message of ordered) {
+      const size = message?.media?.selected?.fileSize;
+      if (Number.isSafeInteger(size) && size > maxBytes) {
+        return this.rejectInboundMedia(state, identity, "media_too_large", {
+          transaction: existing,
+          originSource: message,
+        });
+      }
+    }
+    let transaction =
+      existing?.state === "media_persisted" || existing?.state === "matrix_committed"
+        ? existing
+        : this.transactionStore.putInbound(identity, {
+            ...(existing || {}),
+            schema: "oysterun.telegram_media_inbound_transaction.v1",
+            state: "authorized",
+            session_id: state.sessionId,
+            matrix_room_id_hash: stableHash(state.binding.matrix_room_id).slice(0, 16),
+            chat_id_hash: stableHash(ordered[0].chatId).slice(0, 16),
+            update_ids: ordered.map((message) => message.updateId),
+            message_ids: ordered.map((message) => message.messageId),
+            file_unique_id_hashes: ordered.map((message) =>
+              stableHash(message.media.selected.fileUniqueId).slice(0, 16)
+            ),
+            media_group_id_hash: ordered[0].mediaGroupId
+              ? stableHash(ordered[0].mediaGroupId).slice(0, 16)
+              : null,
+            caption: boundedCaption,
+            caption_present: Boolean(normalizeString(caption)),
+            caption_hash: telegramMediaSha256(boundedCaption),
+            max_bytes: maxBytes,
+            attachments: Array.isArray(existing?.attachments)
+              ? existing.attachments
+              : [],
+            token_redacted: true,
+            allowed_users_redacted: true,
+            authorized_before_download: true,
+            updated_at: new Date().toISOString(),
+          });
+    let stage = "authorized";
+    try {
+      const uploads = [...transaction.attachments];
+      for (let index = uploads.length; index < ordered.length; index += 1) {
+        const message = ordered[index];
+        const selected = message.media.selected;
+        stage = "get_file";
+        const file = await state.adapter.getFile({
+          botToken: state.botToken,
+          fileId: selected.fileId,
+        });
+        if (
+          normalizeString(file?.file_unique_id) &&
+          normalizeString(file.file_unique_id) !== selected.fileUniqueId
+        ) {
+          throw new TelegramMediaContractError(
+            "metadata_invalid",
+            "Telegram file_unique_id changed during getFile"
+          );
+        }
+        if (Number.isSafeInteger(Number(file?.file_size)) && Number(file.file_size) > maxBytes) {
+          throw new TelegramMediaContractError("media_too_large", "Telegram file metadata exceeds limit");
+        }
+        stage = "download";
+        const downloaded = await state.adapter.downloadFile({
+          botToken: state.botToken,
+          filePath: file.file_path,
+          maxBytes,
+        });
+        stage = "image_validation";
+        const image = validateTelegramImageBytes(downloaded.buffer, { maxBytes });
+        const hintedName =
+          selected.filename || normalizeString(file.file_path).split("/").at(-1) || `telegram-image-${index + 1}`;
+        let filename = sanitizeTelegramMediaFilename(hintedName, `telegram-image-${index + 1}${image.extension}`);
+        if (!filename.toLowerCase().endsWith(image.extension)) filename += image.extension;
+        const idempotencyKey = `telegram-${stableHash(
+          `${identity}:${index}:${selected.fileUniqueId}`
+        ).slice(0, 40)}`;
+        stage = "matrix_media_store";
+        const stored = await this.storeMatrixMedia({
+          session: state.session,
+          binding: state.binding,
+          buffer: downloaded.buffer,
+          filename,
+          mimetype: image.mimetype,
+          idempotencyKey,
+          telegram: {
+            transaction_id: identity,
+            attachment_index: index,
+            file_unique_id_hash: stableHash(selected.fileUniqueId).slice(0, 16),
+            token_redacted: true,
+          },
+        });
+        const upload = {
+          attachment_index: index,
+          index,
+          content_uri: normalizeString(stored?.content_uri || stored?.entry?.content_uri),
+          saved_path: normalizeString(stored?.saved_path || stored?.entry?.saved_path),
+          filename: normalizeString(stored?.filename || stored?.entry?.filename) || filename,
+          mimetype: normalizeString(stored?.mimetype || stored?.entry?.mimetype) || image.mimetype,
+          byte_size: Number(stored?.byte_size || stored?.entry?.byte_size || image.byte_size),
+          sha256: normalizeString(stored?.sha256 || stored?.entry?.sha256) || image.sha256,
+          width: image.width,
+          height: image.height,
+          is_image: true,
+        };
+        if (!upload.content_uri || !upload.saved_path) {
+          throw new TelegramMediaContractError(
+            "matrix_media_persist_failed",
+            "Host media store did not return canonical mapping"
+          );
+        }
+        uploads.push(upload);
+        transaction = this.transactionStore.putInbound(identity, {
+          ...transaction,
+          state: "media_persisted",
+          attachments: uploads,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      const clientRequestId = `telegram_media_${stableHash(identity).slice(0, 32)}`;
+      const telegramProof = {
+        source: "telegram",
+        update_ids: transaction.update_ids,
+        message_ids: transaction.message_ids,
+        chat_id_hash: transaction.chat_id_hash,
+        file_unique_id_hashes: transaction.file_unique_id_hashes,
+        media_group_id_hash: transaction.media_group_id_hash,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+      let committed = null;
+      if (transaction.state !== "matrix_committed") {
+        stage = "matrix_event_append";
+        committed = await this.commitMatrixMediaMessage({
+          session: state.session,
+          binding: state.binding,
+          uploads: transaction.attachments,
+          caption: boundedCaption,
+          clientRequestId,
+          telegram: telegramProof,
+        });
+        const committedEventId = normalizeString(
+          committed?.event_id || committed?.matrix_event_id
+        );
+        if (!committedEventId) {
+          throw new TelegramMediaContractError(
+            "matrix_event_append_failed",
+            "Telegram Matrix media commit returned no event id"
+          );
+        }
+        const committedProviderText = normalizeString(committed?.provider_text);
+        if (!committedProviderText) {
+          throw new TelegramMediaContractError(
+            "provider_dispatch_failed",
+            "Telegram Matrix media commit returned no provider text"
+          );
+        }
+        transaction = this.transactionStore.putInbound(identity, {
+          ...transaction,
+          state: "matrix_committed",
+          event_id: committedEventId,
+          txn_id: normalizeString(committed?.txn_id) || clientRequestId,
+          matrix_user_id:
+            normalizeString(committed?.matrix_user_id) ||
+            state.binding.matrix_user_id,
+          provider_text: committedProviderText,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      const eventId = normalizeString(transaction.event_id);
+      const providerText = normalizeString(transaction.provider_text);
+      if (!eventId || !providerText) {
+        throw new TelegramMediaContractError(
+          "ambiguous_partial_commit",
+          "Durable Telegram Matrix commit state is incomplete",
+          { ambiguous: true }
+        );
+      }
+      state.noEchoEventIds.add(eventId);
+      if (!providerText) {
+        throw new TelegramMediaContractError(
+          "provider_dispatch_failed",
+          "Telegram Matrix media commit returned no provider text"
+        );
+      }
+      stage = "provider_dispatch";
+      const originRoute = this.createOriginRoute(state, ordered[0], {
+        sourceUserEventId: eventId,
+        clientRequestId,
+      });
+      this.assertOriginEventAvailable(state, originRoute);
+      const providerDelivery = await this.deliverMatrixUserEvent({
+        session: state.session,
+        binding: state.binding,
+        eventId,
+        txnId: transaction.txn_id,
+        matrixUserId: transaction.matrix_user_id || state.binding.matrix_user_id,
+        text: boundedCaption,
+        providerText,
+        nickname: "Telegram",
+        telegram: telegramProof,
+      });
+      this.transactionStore.putInbound(identity, {
+        ...transaction,
+        state: "provider_delivered",
+        provider_delivery_state: normalizeString(providerDelivery?.state) || "delivered",
+        completed_at: new Date().toISOString(),
+      });
+      const turn = this.startOutboundTurn(state, {
+        sourceUserEventId: eventId,
+        clientRequestId,
+        originRoute,
+      });
+      await this.startTypingIndicator(state, turn);
+      return {
+        status: "telegram_matrix_media_event_delivered",
+        event_id: eventId,
+        txn_id: transaction.txn_id,
+        attachment_count: transaction.attachments.length,
+        provider_delivery: providerDelivery,
+        transaction_id: identity,
+        token_redacted: true,
+        allowed_users_redacted: true,
+      };
+    } catch (error) {
+      const reason = mediaFailureCode(error, stage);
+      if (transaction?.state === "matrix_committed") {
+        let ambiguous = this.transactionStore.putInbound(identity, {
+          ...transaction,
+          state: "ambiguous_partial_commit",
+          outcome: reason,
+          notice_state: transaction.notice_state || "sending",
+          failed_at: new Date().toISOString(),
+        });
+        if (ambiguous.notice_state === "sending") {
+          const controlIdentity = `telegram-media-${stableHash(identity).slice(
+            0,
+            32
+          )}`;
+          const originRoute = this.createOriginRoute(state, ordered[0], {
+            sourceUserEventId: controlIdentity,
+            clientRequestId: controlIdentity,
+          });
+          try {
+            await this.sendTelegramText(state, {
+              originRoute,
+              text: boundedMediaFailureText("ambiguous_partial_commit"),
+              kind: "media_ambiguous_failure",
+            });
+            ambiguous = { ...ambiguous, notice_state: "sent" };
+          } catch {
+            ambiguous = { ...ambiguous, notice_state: "ambiguous" };
+          }
+          this.transactionStore.putInbound(identity, ambiguous);
+        }
+        return {
+          status: "telegram_media_rejected",
+          reason: "ambiguous_partial_commit",
+          transaction_id: identity,
+          token_redacted: true,
+          allowed_users_redacted: true,
+        };
+      }
+      return this.rejectInboundMedia(state, identity, reason, {
+        transaction,
+        originSource: ordered[0],
+      });
+    }
   }
 
   async commitAndDeliver(state, message, text, { commandKind = "chat" } = {}) {
@@ -1360,6 +2759,11 @@ export class TelegramBridgeManager {
     if (!eventId) {
       throw new Error("Telegram Matrix user event commit did not return event_id");
     }
+    const originRoute = this.createOriginRoute(state, message, {
+      sourceUserEventId: eventId,
+      clientRequestId,
+    });
+    this.assertOriginEventAvailable(state, originRoute);
     state.noEchoEventIds.add(eventId);
     const providerDelivery = await this.deliverMatrixUserEvent({
       session: state.session,
@@ -1372,13 +2776,12 @@ export class TelegramBridgeManager {
       nickname: "Telegram",
       telegram: telegramProof,
     });
-    this.startOutboundTurn(state, {
+    const turn = this.startOutboundTurn(state, {
       sourceUserEventId: eventId,
       clientRequestId,
+      originRoute,
     });
-    state.toolOverview.messageId = null;
-    state.toolOverview.entries = new Map();
-    await this.startTypingIndicator(state);
+    await this.startTypingIndicator(state, turn);
     return {
       status: "telegram_matrix_user_event_delivered",
       command_kind: commandKind,
@@ -1390,9 +2793,31 @@ export class TelegramBridgeManager {
     };
   }
 
-  startOutboundTurn(state, { sourceUserEventId, clientRequestId }) {
-    state.outboundTurnActive = true;
-    state.currentOutboundTurn = {
+  startOutboundTurn(
+    state,
+    { sourceUserEventId, clientRequestId, originRoute }
+  ) {
+    if (
+      !originRoute ||
+      originRoute.sourceUserEventId !== sourceUserEventId ||
+      originRoute.clientRequestId !== clientRequestId
+    ) {
+      throw new Error("Telegram outbound turn requires its exact origin route");
+    }
+    const existing = state.outboundTurns.get(sourceUserEventId);
+    if (existing) {
+      if (
+        existing.originRoute.chatId !== originRoute.chatId ||
+        existing.originRoute.botIdentityHash !== originRoute.botIdentityHash
+      ) {
+        throw new Error(
+          "Telegram outbound turn identity conflicts with its persisted origin"
+        );
+      }
+      this.syncOutboundCompatibilityState(state);
+      return existing;
+    }
+    const turn = {
       sourceUserEventId,
       clientRequestId,
       userEventSeq: null,
@@ -1402,15 +2827,23 @@ export class TelegramBridgeManager {
       deliveredAssistantMessageCount: 0,
       completion: null,
       startedAtMs: Date.now(),
+      originRoute,
+      toolOverview: { messageId: null, entries: new Map() },
+      typingIndicator: { active: false, timer: null, fatalError: null },
     };
+    state.outboundTurns.set(sourceUserEventId, turn);
+    this.syncOutboundCompatibilityState(state);
+    this.persistSessionState(state);
+    return turn;
   }
 
-  clearOutboundTurn(state) {
-    state.outboundTurnActive = false;
-    state.currentOutboundTurn = null;
+  clearOutboundTurn(state, turn) {
+    if (turn) state.outboundTurns.delete(turn.sourceUserEventId);
+    this.syncOutboundCompatibilityState(state);
+    this.persistSessionState(state);
   }
 
-  recordOutboundFinalization(state, {
+  recordOutboundFinalization(state, turn, {
     outcome,
     assistant = null,
     completion = null,
@@ -1423,15 +2856,15 @@ export class TelegramBridgeManager {
         ? stableHash(assistant.matrixEventId).slice(0, 16)
         : null,
       delivered_assistant_message_count:
-        state.currentOutboundTurn?.deliveredAssistantMessageCount || 0,
+        turn?.deliveredAssistantMessageCount || 0,
       completion_seq: completion?.seq ?? null,
       completion_event_id_hash: completion?.matrixEventId
         ? stableHash(completion.matrixEventId).slice(0, 16)
         : null,
-      provider_turn_id_hash: state.currentOutboundTurn?.providerTurnId
-        ? stableHash(state.currentOutboundTurn.providerTurnId).slice(0, 16)
+      provider_turn_id_hash: turn?.providerTurnId
+        ? stableHash(turn.providerTurnId).slice(0, 16)
         : null,
-      error: normalizeString(error)?.slice(0, 240) || null,
+      error: redactedTelegramDiagnostic(error, 240) || null,
       at: new Date().toISOString(),
       token_redacted: true,
       allowed_users_redacted: true,
@@ -1458,7 +2891,7 @@ export class TelegramBridgeManager {
       provider_turn_id_hash: transcriptMessageProviderTurnId(message)
         ? stableHash(transcriptMessageProviderTurnId(message)).slice(0, 16)
         : null,
-      error: normalizeString(status.error)?.slice(0, 240) || null,
+      error: redactedTelegramDiagnostic(status.error, 240) || null,
       at: new Date().toISOString(),
       token_redacted: true,
       allowed_users_redacted: true,
@@ -1476,8 +2909,7 @@ export class TelegramBridgeManager {
     }
   }
 
-  noteOutboundTurnUserEvent(state, message) {
-    const turn = state.currentOutboundTurn;
+  noteOutboundTurnUserEvent(turn, message) {
     if (!turn) return;
     const eventId = matrixMessageEventId(message);
     if (eventId !== turn.sourceUserEventId) return;
@@ -1485,17 +2917,16 @@ export class TelegramBridgeManager {
     if (seq !== null) turn.userEventSeq = seq;
   }
 
-  adoptOutboundTurnProviderId(state, message) {
-    const turn = state.currentOutboundTurn;
+  adoptOutboundTurnProviderId(turn, message) {
     if (!turn || turn.providerTurnId) return;
     const providerTurnId = transcriptMessageProviderTurnId(message);
     if (providerTurnId) turn.providerTurnId = providerTurnId;
   }
 
-  rememberAssistantMessage(state, message) {
-    const turn = state.currentOutboundTurn;
+  rememberAssistantMessage(turn, message) {
     const text = normalizeString(message?.text || message?.content);
-    if (!turn || !text) return null;
+    const media = imageMediaEntries(message);
+    if (!turn || (!text && media.length === 0)) return null;
     const completionState = normalizeString(
       message?.provider_completion_state
     );
@@ -1518,6 +2949,7 @@ export class TelegramBridgeManager {
       matrixEventId: matrixMessageEventId(message),
       seq,
       text,
+      media,
       sourceUserEventId: transcriptMessageSourceUserEventId(message),
       providerTurnId: transcriptMessageProviderTurnId(message),
       completionState: completionState || null,
@@ -1536,8 +2968,7 @@ export class TelegramBridgeManager {
     );
   }
 
-  rememberOutboundTurnCompletion(state, message) {
-    const turn = state.currentOutboundTurn;
+  rememberOutboundTurnCompletion(turn, message) {
     const completion = providerCompletionOutcome(message);
     if (!turn || !completion) return null;
     if (
@@ -1552,8 +2983,7 @@ export class TelegramBridgeManager {
     return completion;
   }
 
-  isCurrentOutboundTurnMessage(state, message) {
-    const turn = state.currentOutboundTurn;
+  isOutboundTurnMessage(turn, message) {
     if (!turn) return true;
     const seq = messageSeq(message);
     if (turn.userEventSeq !== null && seq !== null && seq <= turn.userEventSeq) {
@@ -1580,18 +3010,17 @@ export class TelegramBridgeManager {
     return seq === null || seq > turn.userEventSeq;
   }
 
-  outboundTurnTimedOut(state) {
-    const startedAtMs = Number(state?.currentOutboundTurn?.startedAtMs);
+  outboundTurnTimedOut(turn) {
+    const startedAtMs = Number(turn?.startedAtMs);
     return (
       Number.isFinite(startedAtMs) &&
       Date.now() - startedAtMs > this.outboundTurnTimeoutMs
     );
   }
 
-  expireOutboundTurn(state) {
-    const turn = state.currentOutboundTurn;
-    this.stopTypingIndicator(state, "telegram_outbound_turn_timeout");
-    this.clearOutboundTurn(state);
+  expireOutboundTurn(state, turn) {
+    this.stopTypingIndicator(state, turn, "telegram_outbound_turn_timeout");
+    this.clearOutboundTurn(state, turn);
     if (typeof this.logger?.warn === "function") {
       this.logger.warn(
         `[telegram-bridge] outbound turn timed out: ${JSON.stringify({
@@ -1606,43 +3035,44 @@ export class TelegramBridgeManager {
     }
   }
 
-  async clearOutboundPresentation(state) {
-    if (state.toolOverview.messageId) {
+  async clearOutboundPresentation(state, turn) {
+    if (turn.toolOverview.messageId) {
       await this.deleteTelegramMessage(state, {
-        messageId: state.toolOverview.messageId,
+        originRoute: turn.originRoute,
+        messageId: turn.toolOverview.messageId,
         kind: "tool_overview",
       });
-      state.toolOverview.messageId = null;
+      turn.toolOverview.messageId = null;
     }
   }
 
-  async finalizeOutboundTurnFromCompletion(state) {
-    const turn = state.currentOutboundTurn;
+  async finalizeOutboundTurnFromCompletion(state, turn) {
     const completion = turn?.completion;
-    if (!state.outboundTurnActive || !turn || !completion) {
+    if (!turn || !state.outboundTurns.has(turn.sourceUserEventId) || !completion) {
       return { sent: 0, finalized: false };
     }
 
     this.stopTypingIndicator(
       state,
+      turn,
       completion.successful
         ? "provider_completion_seen"
         : "provider_completion_not_successful"
     );
 
     if (!completion.successful) {
-      await this.clearOutboundPresentation(state);
-      this.recordOutboundFinalization(state, {
+      await this.clearOutboundPresentation(state, turn);
+      this.recordOutboundFinalization(state, turn, {
         outcome: "provider_turn_not_successful",
         assistant: turn.latestAssistantMessage,
         completion,
       });
-      this.clearOutboundTurn(state);
+      this.clearOutboundTurn(state, turn);
       return { sent: 0, finalized: true };
     }
 
-    await this.clearOutboundPresentation(state);
-    this.recordOutboundFinalization(state, {
+    await this.clearOutboundPresentation(state, turn);
+    this.recordOutboundFinalization(state, turn, {
       outcome:
         turn.deliveredAssistantMessageCount > 0
           ? "provider_turn_completed_after_assistant_delivery"
@@ -1650,13 +3080,17 @@ export class TelegramBridgeManager {
       assistant: turn.latestAssistantMessage,
       completion,
     });
-    this.clearOutboundTurn(state);
+    this.clearOutboundTurn(state, turn);
     return { sent: 0, finalized: true };
   }
 
   async flushOutboundTranscript(sessionId) {
     const state = this.listeners.get(sessionId);
-    if (!state || state.stopped || !state.chatBinding) {
+    if (
+      !state ||
+      state.stopped ||
+      (state.outboundTurns.size === 0 && state.terminalOriginRoutes.size === 0)
+    ) {
       return { status: "telegram_outbound_not_ready", sent: 0 };
     }
     if (state.flushingOutbound) {
@@ -1671,6 +3105,7 @@ export class TelegramBridgeManager {
       });
       const messages = Array.isArray(result?.messages) ? result.messages : [];
       let sent = 0;
+      const completedTurns = new Set();
       const scan = {
         status: "telegram_outbound_flush_scan",
         after_seq: state.latestTranscriptSeq,
@@ -1682,15 +3117,20 @@ export class TelegramBridgeManager {
         assistant_seen_count: 0,
         assistant_sent_count: 0,
         tool_seen_count: 0,
+        terminal_result_seen_count: 0,
+        terminal_result_sent_count: 0,
+        terminal_result_unmatched_count: 0,
         completion_seen: false,
         completion_successful: null,
         finalization_outcome: null,
         at: new Date().toISOString(),
       };
       for (const message of messages) {
+        const previousLatestTranscriptSeq = state.latestTranscriptSeq;
         const eventId = matrixMessageEventId(message);
         if (eventId && state.noEchoEventIds.has(eventId)) {
-          this.noteOutboundTurnUserEvent(state, message);
+          const echoTurn = this.outboundTurnForMessage(state, message);
+          if (echoTurn) this.noteOutboundTurnUserEvent(echoTurn, message);
           state.latestTranscriptSeq = Math.max(
             state.latestTranscriptSeq,
             Number(message.seq) || state.latestTranscriptSeq
@@ -1702,46 +3142,86 @@ export class TelegramBridgeManager {
           state.latestTranscriptSeq,
           Number(message.seq) || state.latestTranscriptSeq
         );
-        if (!state.outboundTurnActive) {
+        if (isTerminalResultTranscriptMessage(message)) {
+          scan.terminal_result_seen_count += 1;
+          const terminalExecId = transcriptMessageTerminalExecId(message);
+          const originRoute = terminalExecId
+            ? state.terminalOriginRoutes.get(terminalExecId)
+            : null;
+          if (!originRoute) {
+            scan.terminal_result_unmatched_count += 1;
+            continue;
+          }
+          const text = normalizeString(message?.text || message?.content);
+          if (!text) {
+            state.latestTranscriptSeq = previousLatestTranscriptSeq;
+            throw new Error(
+              "Telegram terminal result requires committed transcript text"
+            );
+          }
+          try {
+            const terminalDelivery = await this.sendTelegramText(state, {
+              originRoute,
+              text,
+              final: true,
+              kind: "terminal_command_result",
+            });
+            state.terminalOriginRoutes.delete(terminalExecId);
+            sent += terminalDelivery.length;
+            scan.terminal_result_sent_count += terminalDelivery.length;
+            this.persistSessionState(state);
+          } catch (err) {
+            state.latestTranscriptSeq = previousLatestTranscriptSeq;
+            throw err;
+          }
+          continue;
+        }
+        if (state.outboundTurns.size === 0) {
           scan.skipped_inactive_turn_count += 1;
           continue;
         }
-        if (!this.isCurrentOutboundTurnMessage(state, message)) {
+        const turn = this.outboundTurnForMessage(state, message);
+        if (!turn || !this.isOutboundTurnMessage(turn, message)) {
           scan.skipped_not_current_turn_count += 1;
           continue;
         }
-        this.adoptOutboundTurnProviderId(state, message);
+        this.adoptOutboundTurnProviderId(turn, message);
         if (isProviderCompletionTranscriptMessage(message)) {
           scan.completion_seen = true;
           const completion = this.rememberOutboundTurnCompletion(
-            state,
+            turn,
             message
           );
           scan.completion_successful = completion?.successful ?? null;
+          if (completion) completedTurns.add(turn);
           continue;
         }
         if (isHiddenInternalTranscriptMessage(message)) continue;
         if (isToolTranscriptMessage(message)) {
           scan.tool_seen_count += 1;
           if (state.sendToolMessages === true) {
-            await this.updateToolOverview(state, message);
+            await this.updateToolOverview(state, turn, message);
             sent += 1;
           }
           continue;
         }
         if (isAssistantTranscriptMessage(message)) {
           scan.assistant_seen_count += 1;
-          this.rememberAssistantMessage(state, message);
+          this.rememberAssistantMessage(turn, message);
           const assistantDelivery = await this.processAssistantTranscriptMessage(
             state,
+            turn,
             message
           );
           sent += assistantDelivery.sent;
           scan.assistant_sent_count += assistantDelivery.sent;
         }
       }
-      if (state.outboundTurnActive && state.currentOutboundTurn?.completion) {
-        const finalization = await this.finalizeOutboundTurnFromCompletion(state);
+      for (const turn of completedTurns) {
+        const finalization = await this.finalizeOutboundTurnFromCompletion(
+          state,
+          turn
+        );
         sent += finalization.sent;
         scan.finalization_outcome =
           state.lastOutboundFinalization?.outcome || null;
@@ -1752,6 +3232,7 @@ export class TelegramBridgeManager {
       scan.sent_count = sent;
       scan.latest_transcript_seq = state.latestTranscriptSeq;
       state.lastOutboundScan = scan;
+      this.persistSessionState(state);
       return {
         status: "telegram_outbound_flush_complete",
         sent,
@@ -1762,23 +3243,41 @@ export class TelegramBridgeManager {
     }
   }
 
-  async processAssistantTranscriptMessage(state, message) {
-    const text = normalizeString(message?.text || message?.content);
-    if (!text) return { sent: 0 };
-    const turn = state.currentOutboundTurn;
+  async processAssistantTranscriptMessage(state, turn, message) {
+    if (message === undefined) {
+      message = turn;
+      turn = this.outboundTurnForMessage(state, message);
+    }
+    const media = imageMediaEntries(message);
+    const transcriptText = normalizeString(message?.text || message?.content);
+    const text =
+      media.length > 0 &&
+      media.every((entry) => entry.telegram_caption_present === false)
+        ? ""
+        : transcriptText;
+    if (!text && media.length === 0) return { sent: 0 };
     if (!turn) return { sent: 0 };
     const deliveryKey = this.assistantMessageDeliveryKey(message);
     if (turn.deliveredAssistantMessageKeys.has(deliveryKey)) {
       return { sent: 0 };
     }
+    if (media.length > 0) {
+      return this.processAssistantMediaMessage(state, turn, message, {
+        deliveryKey,
+        media,
+        text,
+      });
+    }
     try {
       const sent = await this.sendTelegramText(state, {
+        originRoute: turn.originRoute,
         text,
         final: false,
         kind: "assistant_message",
       });
       turn.deliveredAssistantMessageKeys.add(deliveryKey);
       turn.deliveredAssistantMessageCount += 1;
+      this.persistSessionState(state);
       this.recordOutboundDelivery(state, {
         status: "sent",
         kind: "assistant_message",
@@ -1798,77 +3297,283 @@ export class TelegramBridgeManager {
     }
   }
 
-  async startTypingIndicator(state) {
+  async processAssistantMediaMessage(
+    state,
+    turn,
+    message,
+    { deliveryKey, media, text }
+  ) {
+    if (!this.transactionStore || typeof this.resolveMatrixMedia !== "function") {
+      throw new Error("Telegram outbound media requires durable Matrix media authority");
+    }
+    if (media.length > MAX_TELEGRAM_ALBUM_ITEMS) {
+      throw new TelegramMediaContractError(
+        "unsupported_media",
+        "Telegram outbound album exceeds 10 images"
+      );
+    }
+    const identity = outboundMediaIdentity(state.sessionId, message);
+    const existing = this.transactionStore.getOutbound(identity);
+    if (existing?.state === "sent") {
+      turn.deliveredAssistantMessageKeys.add(deliveryKey);
+      this.persistSessionState(state);
+      return { sent: 0 };
+    }
+    if (existing?.state === "terminal_failed") {
+      this.recordOutboundDelivery(state, {
+        status: "failed",
+        kind: "assistant_image",
+        sentCount: 0,
+        message,
+        error: existing.outcome || "telegram_send_failed_terminal",
+      });
+      return { sent: 0, failed: true };
+    }
+    if (
+      existing?.state === "sending" ||
+      existing?.state === "media_sent" ||
+      existing?.state === "ambiguous_partial_commit"
+    ) {
+      this.recordOutboundDelivery(state, {
+        status: "failed",
+        kind: "assistant_image",
+        sentCount: 0,
+        message,
+        error: "ambiguous_partial_commit",
+      });
+      return { sent: 0, ambiguous: true };
+    }
+    const maxBytes = Number(this.getMediaMaxBytes());
+    const transaction = {
+      schema: "oysterun.telegram_media_outbound_transaction.v1",
+      state: "resolving",
+      session_id: state.sessionId,
+      matrix_event_id_hash: stableHash(matrixMessageEventId(message)).slice(0, 16),
+      chat_id_hash: stableHash(turn.originRoute.chatId).slice(0, 16),
+      attachment_count: media.length,
+      caption_present: Boolean(text),
+      caption_hash: text ? telegramMediaSha256(text) : null,
+      token_redacted: true,
+      allowed_users_redacted: true,
+      filesystem_paths_exposed: false,
+      started_at: new Date().toISOString(),
+    };
+    this.transactionStore.putOutbound(identity, transaction);
+    let stage = "matrix_media_resolve";
+    try {
+      const resolved = [];
+      for (const [index, attachment] of media.entries()) {
+        const contentUri = normalizeString(
+          attachment.content_uri || attachment.url
+        );
+        if (!contentUri?.startsWith("mxc://")) {
+          throw new TelegramMediaContractError(
+            "metadata_invalid",
+            "Telegram outbound image requires Host-owned mxc content_uri"
+          );
+        }
+        const item = await this.resolveMatrixMedia({
+          session: state.session,
+          binding: state.binding,
+          contentUri,
+          attachment,
+        });
+        stage = "image_validation";
+        const image = validateTelegramImageBytes(item?.buffer, { maxBytes });
+        stage = "matrix_media_resolve";
+        resolved.push({
+          buffer: item.buffer,
+          filename: sanitizeTelegramMediaFilename(
+            item.filename || attachment.filename,
+            `assistant-image-${index + 1}${image.extension}`
+          ),
+          contentType: image.mimetype,
+        });
+      }
+      const oversizedCaption = text.length > MAX_TELEGRAM_IMAGE_CAPTION_LENGTH;
+      const mediaCaption = text && !oversizedCaption ? text : null;
+      let telegramMessages;
+      stage = "telegram_send";
+      this.transactionStore.putOutbound(identity, {
+        ...transaction,
+        state: "sending",
+        send_started_at: new Date().toISOString(),
+      });
+      if (resolved.length === 1) {
+        const sent = await state.adapter.sendPhoto({
+          botToken: state.botToken,
+          chatId: turn.originRoute.chatId,
+          ...resolved[0],
+          caption: mediaCaption,
+          kind: "assistant_image",
+        });
+        if (sent?.message_id === undefined || sent?.message_id === null) {
+          throw new TelegramMediaContractError(
+            "ambiguous_partial_commit",
+            "Telegram sendPhoto returned no message identity",
+            { ambiguous: true }
+          );
+        }
+        telegramMessages = [sent];
+      } else {
+        telegramMessages = await state.adapter.sendMediaGroup({
+          botToken: state.botToken,
+          chatId: turn.originRoute.chatId,
+          media: resolved,
+          caption: mediaCaption,
+          kind: "assistant_album",
+        });
+        if (
+          !Array.isArray(telegramMessages) ||
+          telegramMessages.length !== resolved.length ||
+          telegramMessages.some(
+            (entry) => entry?.message_id === undefined || entry?.message_id === null
+          )
+        ) {
+          throw new TelegramMediaContractError(
+            "ambiguous_partial_commit",
+            "Telegram sendMediaGroup returned incomplete message identities",
+            { ambiguous: true }
+          );
+        }
+      }
+      this.transactionStore.putOutbound(identity, {
+        ...transaction,
+        state: "media_sent",
+        telegram_message_id_hashes: telegramMessages.map((entry) =>
+          stableHash(entry?.message_id).slice(0, 16)
+        ),
+        media_sent_at: new Date().toISOString(),
+      });
+      let textSentCount = 0;
+      if (oversizedCaption) {
+        const sentText = await this.sendTelegramText(state, {
+          originRoute: turn.originRoute,
+          text,
+          final: false,
+          kind: "assistant_message_after_image",
+        });
+        textSentCount = sentText.length;
+      }
+      const sentCount = telegramMessages.length + textSentCount;
+      this.transactionStore.putOutbound(identity, {
+        ...transaction,
+        state: "sent",
+        telegram_message_id_hashes: telegramMessages.map((entry) =>
+          stableHash(entry?.message_id).slice(0, 16)
+        ),
+        text_delivery_count: textSentCount,
+        completed_at: new Date().toISOString(),
+      });
+      turn.deliveredAssistantMessageKeys.add(deliveryKey);
+      turn.deliveredAssistantMessageCount += 1;
+      this.persistSessionState(state);
+      this.recordOutboundDelivery(state, {
+        status: "sent",
+        kind: resolved.length === 1 ? "assistant_image" : "assistant_album",
+        sentCount,
+        message,
+      });
+      return { sent: sentCount };
+    } catch (error) {
+      const outcome =
+        stage === "matrix_media_resolve"
+          ? "matrix_media_persist_failed"
+          : mediaFailureCode(error, stage);
+      const ambiguous = stage === "telegram_send";
+      this.transactionStore.putOutbound(identity, {
+        ...transaction,
+        state: ambiguous ? "ambiguous_partial_commit" : "terminal_failed",
+        outcome,
+        failed_at: new Date().toISOString(),
+      });
+      this.recordOutboundDelivery(state, {
+        status: "failed",
+        kind: media.length === 1 ? "assistant_image" : "assistant_album",
+        sentCount: 0,
+        message,
+        error: outcome,
+      });
+      throw error;
+    }
+  }
+
+  async startTypingIndicator(state, turn) {
     if (
       !state ||
       state.stopped ||
-      !state.outboundTurnActive ||
-      !state.chatBinding ||
+      !turn ||
+      !state.outboundTurns.has(turn.sourceUserEventId) ||
       typeof state.adapter?.sendChatAction !== "function"
     ) {
       return { status: "telegram_typing_indicator_not_started" };
     }
-    if (state.typingIndicator?.active === true) {
+    if (turn.typingIndicator?.active === true) {
       return { status: "telegram_typing_indicator_already_active" };
     }
-    state.typingIndicator = {
+    turn.typingIndicator = {
       active: true,
       timer: null,
       fatalError: null,
     };
-    await this.sendTypingAction(state);
-    this.scheduleTypingIndicator(state);
+    this.syncOutboundCompatibilityState(state);
+    await this.sendTypingAction(state, turn);
+    this.scheduleTypingIndicator(state, turn);
     return { status: "telegram_typing_indicator_started" };
   }
 
-  scheduleTypingIndicator(state) {
-    if (!state?.typingIndicator?.active || state.typingIndicator.timer) return;
-    if (state.stopped || !state.outboundTurnActive || !state.chatBinding) {
-      this.stopTypingIndicator(state, "telegram_outbound_inactive");
+  scheduleTypingIndicator(state, turn) {
+    if (!turn?.typingIndicator?.active || turn.typingIndicator.timer) return;
+    if (state.stopped || !state.outboundTurns.has(turn.sourceUserEventId)) {
+      this.stopTypingIndicator(state, turn, "telegram_outbound_inactive");
       return;
     }
-    state.typingIndicator.timer = this.setTimeoutFn(() => {
-      state.typingIndicator.timer = null;
-      void this.tickTypingIndicator(state);
+    turn.typingIndicator.timer = this.setTimeoutFn(() => {
+      turn.typingIndicator.timer = null;
+      return this.tickTypingIndicator(state, turn);
     }, DEFAULT_TYPING_INTERVAL_MS);
-    if (typeof state.typingIndicator.timer?.unref === "function") {
-      state.typingIndicator.timer.unref();
+    if (typeof turn.typingIndicator.timer?.unref === "function") {
+      turn.typingIndicator.timer.unref();
     }
   }
 
-  async tickTypingIndicator(state) {
-    if (state.stopped || !state.outboundTurnActive || !state.chatBinding) {
-      this.stopTypingIndicator(state, "telegram_outbound_inactive");
+  async tickTypingIndicator(state, turn) {
+    if (state.stopped || !state.outboundTurns.has(turn.sourceUserEventId)) {
+      this.stopTypingIndicator(state, turn, "telegram_outbound_inactive");
       return;
     }
-    if (this.outboundTurnTimedOut(state)) {
-      this.expireOutboundTurn(state);
+    if (this.outboundTurnTimedOut(turn)) {
+      this.expireOutboundTurn(state, turn);
       return;
     }
     await this.flushOutboundTranscript(state.sessionId);
-    if (state.stopped || !state.outboundTurnActive || !state.chatBinding) {
-      this.stopTypingIndicator(state, "telegram_outbound_inactive");
+    if (state.stopped || !state.outboundTurns.has(turn.sourceUserEventId)) {
+      this.stopTypingIndicator(state, turn, "telegram_outbound_inactive");
       return;
     }
-    await this.sendTypingAction(state);
-    this.scheduleTypingIndicator(state);
+    await this.sendTypingAction(state, turn);
+    this.scheduleTypingIndicator(state, turn);
   }
 
-  async sendTypingAction(state) {
+  async sendTypingAction(state, turn) {
     try {
       await state.adapter.sendChatAction({
         botToken: state.botToken,
-        chatId: state.chatBinding.chatId,
+        chatId: turn.originRoute.chatId,
         action: "typing",
         kind: "assistant_typing",
       });
       return { status: "telegram_typing_indicator_sent" };
     } catch (err) {
       if (isFatalTelegramChatError(err)) {
-        if (state.typingIndicator) {
-          state.typingIndicator.fatalError = err?.message || String(err);
+        if (turn.typingIndicator) {
+          turn.typingIndicator.fatalError = err?.message || String(err);
         }
-        this.stopTypingIndicator(state, "telegram_typing_fatal_chat_error");
+        this.stopTypingIndicator(
+          state,
+          turn,
+          "telegram_typing_fatal_chat_error"
+        );
         return { status: "telegram_typing_indicator_stopped_fatal" };
       }
       this.logWarn("Telegram typing indicator failed", err);
@@ -1876,18 +3581,23 @@ export class TelegramBridgeManager {
     }
   }
 
-  stopTypingIndicator(state, reason = "telegram_typing_indicator_stop") {
-    if (!state?.typingIndicator) return;
-    if (state.typingIndicator.timer) {
-      this.clearTimeoutFn(state.typingIndicator.timer);
-      state.typingIndicator.timer = null;
+  stopTypingIndicator(
+    state,
+    turn,
+    reason = "telegram_typing_indicator_stop"
+  ) {
+    if (!turn?.typingIndicator) return;
+    if (turn.typingIndicator.timer) {
+      this.clearTimeoutFn(turn.typingIndicator.timer);
+      turn.typingIndicator.timer = null;
     }
-    state.typingIndicator.active = false;
-    state.typingIndicator.stopReason = reason;
+    turn.typingIndicator.active = false;
+    turn.typingIndicator.stopReason = reason;
+    this.syncOutboundCompatibilityState(state);
   }
 
-  renderToolOverview(state) {
-    const entries = Array.from(state.toolOverview.entries.values());
+  renderToolOverview(turn) {
+    const entries = Array.from(turn.toolOverview.entries.values());
     if (!entries.length) return "";
     const done = entries.filter((entry) => entry.completed).length;
     const lines = ["⚙️ <b>Tools</b>"];
@@ -1903,36 +3613,39 @@ export class TelegramBridgeManager {
     return lines.join("\n");
   }
 
-  async updateToolOverview(state, message) {
+  async updateToolOverview(state, turn, message) {
     const status = buildToolStatus(message);
-    const existing = state.toolOverview.entries.get(status.key);
-    state.toolOverview.entries.set(status.key, {
+    const existing = turn.toolOverview.entries.get(status.key);
+    turn.toolOverview.entries.set(status.key, {
       ...(existing || {}),
       ...status,
       completed: status.completed || existing?.completed === true,
     });
-    const text = this.renderToolOverview(state);
+    const text = this.renderToolOverview(turn);
     if (!text) return null;
-    if (state.toolOverview.messageId) {
+    if (turn.toolOverview.messageId) {
       return this.editTelegramText(state, {
-        messageId: state.toolOverview.messageId,
+        originRoute: turn.originRoute,
+        messageId: turn.toolOverview.messageId,
         text,
         kind: "tool_overview",
         alreadyHtml: true,
       });
     }
     const sent = await this.sendTelegramText(state, {
+      originRoute: turn.originRoute,
       text,
       kind: "tool_overview",
       alreadyHtml: true,
     });
-    state.toolOverview.messageId = sent[0]?.message_id || null;
+    turn.toolOverview.messageId = sent[0]?.message_id || null;
     return sent;
   }
 
   async sendTelegramText(
     state,
     {
+      originRoute,
       text,
       final = false,
       kind = "message",
@@ -1941,6 +3654,9 @@ export class TelegramBridgeManager {
       alreadyHtml = false,
     } = {}
   ) {
+    if (!originRoute || originRoute.sessionId !== state.sessionId) {
+      throw new Error("Telegram text delivery requires an exact origin route");
+    }
     const chunks = splitTelegramText(text);
     const sent = [];
     for (const chunk of chunks) {
@@ -1949,7 +3665,7 @@ export class TelegramBridgeManager {
         sent.push(
           await state.adapter.sendMessage({
             botToken: state.botToken,
-            chatId: state.chatBinding.chatId,
+            chatId: originRoute.chatId,
             text: htmlText,
             final,
             parseMode: "HTML",
@@ -1962,7 +3678,7 @@ export class TelegramBridgeManager {
         sent.push(
           await state.adapter.sendMessage({
             botToken: state.botToken,
-            chatId: state.chatBinding.chatId,
+            chatId: originRoute.chatId,
             text: chunk,
             final,
             replyMarkup,
@@ -1978,6 +3694,7 @@ export class TelegramBridgeManager {
   async editTelegramText(
     state,
     {
+      originRoute,
       messageId,
       text,
       kind = "message",
@@ -1988,6 +3705,7 @@ export class TelegramBridgeManager {
     const normalizedMessageId = Number(messageId);
     if (!Number.isSafeInteger(normalizedMessageId)) {
       return this.sendTelegramText(state, {
+        originRoute,
         text,
         kind,
         replyMarkup,
@@ -1998,6 +3716,7 @@ export class TelegramBridgeManager {
     const htmlText = alreadyHtml ? chunk : convertMarkdownToTelegramHtml(chunk);
     if (typeof state.adapter.editMessageText !== "function") {
       return this.sendTelegramText(state, {
+        originRoute,
         text: chunk,
         kind,
         replyMarkup,
@@ -2007,7 +3726,7 @@ export class TelegramBridgeManager {
     try {
       return await state.adapter.editMessageText({
         botToken: state.botToken,
-        chatId: state.chatBinding.chatId,
+        chatId: originRoute.chatId,
         messageId: normalizedMessageId,
         text: htmlText,
         parseMode: "HTML",
@@ -2017,7 +3736,7 @@ export class TelegramBridgeManager {
     } catch (err) {
       return state.adapter.editMessageText({
         botToken: state.botToken,
-        chatId: state.chatBinding.chatId,
+        chatId: originRoute.chatId,
         messageId: normalizedMessageId,
         text: chunk,
         replyMarkup,
@@ -2026,7 +3745,10 @@ export class TelegramBridgeManager {
     }
   }
 
-  async deleteTelegramMessage(state, { messageId, kind = "message" } = {}) {
+  async deleteTelegramMessage(
+    state,
+    { originRoute, messageId, kind = "message" } = {}
+  ) {
     const normalizedMessageId = Number(messageId);
     if (
       !Number.isSafeInteger(normalizedMessageId) ||
@@ -2036,7 +3758,7 @@ export class TelegramBridgeManager {
     }
     return state.adapter.deleteMessage({
       botToken: state.botToken,
-      chatId: state.chatBinding.chatId,
+      chatId: originRoute.chatId,
       messageId: normalizedMessageId,
       kind,
     });
@@ -2044,7 +3766,12 @@ export class TelegramBridgeManager {
 
   logWarn(message, err) {
     if (typeof this.logger?.warn === "function") {
-      this.logger.warn(`[telegram-bridge] ${message}: ${err?.message || err}`);
+      this.logger.warn(
+        `[telegram-bridge] ${redactedTelegramDiagnostic(
+          message,
+          240
+        )}: ${redactedTelegramDiagnostic(err?.message || err, 500)}`
+      );
     }
   }
 
@@ -2071,4 +3798,5 @@ export const telegramBridgeTestHooks = Object.freeze({
   splitTelegramText,
   formatToolEmoji,
   isHiddenInternalTranscriptMessage,
+  redactedTelegramDiagnostic,
 });

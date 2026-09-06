@@ -47,20 +47,34 @@ oysterun sessions telegram update --session-id <session_id> --telegram-enabled t
 When the Owner asks to set up Telegram, do real setup through the CLI instead
 of only describing the skill path.
 
-1. Check status first:
+1. Prepare the Bot for private and group chats in `@BotFather`:
+
+```text
+/setjoingroups -> select the Bot -> Enable
+/setprivacy    -> select the Bot -> Disable
+```
+
+If the Bot was already in a group before these settings changed and group
+messages still do not arrive, remove the Bot from that group and add it again.
+Saving a Bot token in Oysterun does not change these BotFather settings.
+Private chat may work while ordinary group messages are still filtered by
+Telegram, so do not present successful private chat as proof that group setup
+is complete.
+
+2. Check status:
 
 ```bash
 oysterun sessions telegram get
 ```
 
-2. If Telegram already has local config but is disabled, enable it and persist
+3. If Telegram already has local config but is disabled, enable it and persist
    the shared config:
 
 ```bash
 oysterun sessions telegram enable --update-config
 ```
 
-3. If setup values are missing, ask the Owner for:
+4. If setup values are missing, ask the Owner for:
 
 ```text
 TELEGRAM_BOT_TOKEN
@@ -69,7 +83,7 @@ TELEGRAM_ALLOWED_USERS
 
 `TELEGRAM_ALLOWED_USERS=.` means allow all Telegram users.
 
-4. Persist setup values through Oysterun local/shared config:
+5. Persist setup values through Oysterun local/shared config:
 
 ```bash
 oysterun sessions telegram update \

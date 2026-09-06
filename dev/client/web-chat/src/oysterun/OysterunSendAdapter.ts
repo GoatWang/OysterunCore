@@ -7,6 +7,13 @@ import {
 } from './OysterunHostClient';
 
 export const OYSTERUN_HOST_CORRELATION_NAMESPACE = 'org.oysterun.host_correlation.v1';
+export const OYSTERUN_VOICE_INPUT_CORRELATION_NAMESPACE = 'org.oysterun.voice_input_recording.v1';
+
+export type OysterunVoiceInputCorrelation = {
+  schema_version: 1;
+  recording_id: string;
+  capture_ids: string[];
+};
 
 export function createOysterunRouteCMatrixClientRequestId(): string {
   return `routec_client_${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`;
@@ -32,6 +39,17 @@ export function buildOysterunCorrelatedContent(
       route: 'oysterun_matrix_send_message',
       committed_transcript_truth: 'matrix_room_timeline',
     },
+  };
+}
+
+export function withOysterunVoiceInputCorrelation(
+  content: IContent,
+  correlation: OysterunVoiceInputCorrelation | undefined
+): IContent {
+  if (!correlation) return content;
+  return {
+    ...content,
+    [OYSTERUN_VOICE_INPUT_CORRELATION_NAMESPACE]: correlation,
   };
 }
 

@@ -20,12 +20,13 @@
 		A05D00012F5D000100000001 /* oysterun_silent.caf in Resources */ = {isa = PBXBuildFile; fileRef = A05D00012F5D000100000002 /* oysterun_silent.caf */; };
 		A05D01012F5D010100000001 /* CapacitorApp in Frameworks */ = {isa = PBXBuildFile; productRef = A05D01012F5D010100000002 /* CapacitorApp */; };
 		A05D02012F5D020100000001 /* CapacitorBrowser in Frameworks */ = {isa = PBXBuildFile; productRef = A05D02012F5D020100000002 /* CapacitorBrowser */; };
+		A05D03012F5D030100000001 /* OysterunVoiceRecorderPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A05D03012F5D030100000002 /* OysterunVoiceRecorderPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
-		504EC3041FED79650016851F /* OysterunCoreBeta.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OysterunCoreBeta.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		504EC3041FED79650016851F /* Oysterun.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Oysterun.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -39,6 +40,7 @@
 		958DCC732DB07C7200EA8C5F /* release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = release.xcconfig; path = ../release.xcconfig; sourceTree = SOURCE_ROOT; };
 		958DCC742DB07C7200EA8C5F /* beta.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = beta.xcconfig; path = ../beta.xcconfig; sourceTree = SOURCE_ROOT; };
 		A05D00012F5D000100000002 /* oysterun_silent.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = oysterun_silent.caf; sourceTree = "<group>"; };
+		A05D03012F5D030100000002 /* OysterunVoiceRecorderPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OysterunVoiceRecorderPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,7 +71,7 @@
 		504EC3051FED79650016851F /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				504EC3041FED79650016851F /* OysterunCoreBeta.app */,
+				504EC3041FED79650016851F /* Oysterun.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -81,6 +83,7 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC3AB1FED79650016851F /* MainViewController.swift */,
 				504EC3A91FED79650016851F /* OysterunAppAttestPlugin.swift */,
+				A05D03012F5D030100000002 /* OysterunVoiceRecorderPlugin.swift */,
 				504EC3191FED79650016851F /* App.entitlements */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -100,6 +103,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 504EC3161FED79650016851F /* Build configuration list for PBXNativeTarget "App" */;
 			buildPhases = (
+				A05D04012F5D040100000001 /* Verify Capacitor Bundle Parity */,
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
@@ -115,7 +119,7 @@
 				A05D02012F5D020100000002 /* CapacitorBrowser */,
 			);
 			productName = App;
-			productReference = 504EC3041FED79650016851F /* OysterunCoreBeta.app */;
+			productReference = 504EC3041FED79650016851F /* Oysterun.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -174,6 +178,29 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		A05D04012F5D040100000001 /* Verify Capacitor Bundle Parity */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify Capacitor Bundle Parity";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nREPO_ROOT=\"$(cd \"${SRCROOT}/../../../../..\" && pwd)\"\nsource \"${REPO_ROOT}/tool_scripts/oysterun_service_common.sh\"\nNODE_BIN=\"$(require_node_runtime \"Capacitor bundle parity Xcode build phase\")\"\n\"${NODE_BIN}\" \"${REPO_ROOT}/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		504EC3001FED79650016851F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -182,6 +209,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				504EC3AC1FED79650016851F /* MainViewController.swift in Sources */,
 				504EC3AA1FED79650016851F /* OysterunAppAttestPlugin.swift in Sources */,
+				A05D03012F5D030100000001 /* OysterunVoiceRecorderPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -323,7 +351,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "$(OYSTERUN_DEVELOPMENT_TEAM)";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -331,7 +359,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.6;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				OYSTERUN_APP_DISPLAY_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OYSTERUN_CAPACITOR_APP_ID)";
@@ -349,7 +377,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "$(OYSTERUN_DEVELOPMENT_TEAM)";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -357,7 +385,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.6;
 				OYSTERUN_APP_DISPLAY_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OYSTERUN_CAPACITOR_APP_ID)";
 				PRODUCT_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
@@ -483,7 +511,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "$(OYSTERUN_DEVELOPMENT_TEAM)";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -491,7 +519,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.6;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				OYSTERUN_APP_DISPLAY_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OYSTERUN_CAPACITOR_APP_ID)";
@@ -509,7 +537,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "$(OYSTERUN_DEVELOPMENT_TEAM)";
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -517,7 +545,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.6;
 				OYSTERUN_APP_DISPLAY_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OYSTERUN_CAPACITOR_APP_ID)";
 				PRODUCT_NAME = "$(OYSTERUN_CAPACITOR_APP_NAME)";
