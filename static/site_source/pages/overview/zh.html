@@ -13,6 +13,7 @@
         <li class="article-toc-level-2"><a href="#architecture" data-article-toc-link data-article-toc-target="architecture">架構</a></li>
         <li class="article-toc-level-2"><a href="#install" data-article-toc-link data-article-toc-target="install">安裝</a></li>
         <li class="article-toc-level-2"><a href="#features" data-article-toc-link data-article-toc-target="features">功能</a></li>
+        <li class="article-toc-level-2"><a href="#open-source" data-article-toc-link data-article-toc-target="open-source">開源範圍與參與貢獻</a></li>
       </ol>
     </nav>
   </details>
@@ -21,5 +22,6 @@
     <section id="architecture"><h2>架構</h2><p>Client 連上 Host 後，Chat、Explorer 與檔案存取、網站及 Session 控制走 Client 到 Host 的直接路徑。</p><p>Oysterun Cloud 另以範圍受限的方式支援 Host 註冊與通知傳送。是否使用這些支援路徑取決於已設定的功能；它們與直接產品流量並非同一條路徑。</p></section>
     <section id="install"><h2>安裝 Oysterun Host</h2><p>前置需求：Ubuntu 22.04+ 使用 Bash；macOS 使用 Bash 或 zsh。下載需要 <code>curl</code>。Ubuntu 的 direct root 可執行 <code>apt-get update &amp;&amp; apt-get install -y curl</code>；一般管理員可執行 <code>sudo apt-get update &amp;&amp; apt-get install -y curl</code>。macOS 正常內建 <code>/usr/bin/curl</code>；若缺少，請停止並透過 macOS Software Update 或 <a href="https://support.apple.com/macos">Apple 支援</a>恢復。只有這些有限前置操作或 installer 明確要求時才使用管理員權限。</p><p>installer 會下載並驗證 checksum 的 Oysterun-managed Node.js 22 runtime，不要求 Homebrew，也不會為 Node.js 修改 Ubuntu 套件來源。</p><div data-p228-overview-install></div></section>
     <section id="features"><h2>功能</h2><p>目前產品介面包含 Sessions、Chat（含對話中切換模型與預設關閉、需自備 OpenAI API 金鑰開啟的語音輸入）、Explorer、File Preview、Terminal、網站、Scheduler、Loops、Mail、通知、Telegram、搜尋、Usage（方案額度、Token 統計、連線流量與電腦狀態）與 Host lifecycle 控制。特定提供者或 Host 設定只會提供其支援的介面。</p><h3>目前成熟度與路線圖</h3><p>Oysterun 目前以 Beta 軟體形式提供。文件記錄當下已驗證的行為，不會把尚未推出的工作或路線圖日期當作交付承諾。</p></section>
+    <section id="open-source"><h2>開源範圍與參與貢獻</h2><p>公開的 <a href="https://github.com/GoatWang/OysterunCore" target="_blank" rel="noopener">GoatWang/OysterunCore</a> 專案收錄面向使用者的產品本體，包含 Host CLI 與服務、Web 介面、iOS／Android App 原始碼、產品 Skill 與 <code>oysterun.com</code> 文件原始碼（衍生自 Cinny 的 Web UI 採 AGPL-3.0，其餘 Oysterun 核心程式碼採 MIT）。Oysterun Cloud（<code>api.oysterun.com</code>）與 Oysterun Managed Tunnel 則為閉源維運服務。</p><p>最有幫助的貢獻方式<strong>不是寫程式</strong>，而是到 <a href="https://github.com/GoatWang/OysterunCore/issues" target="_blank" rel="noopener">GitHub Issues</a> 開立 Issue，附上截圖或簡短螢幕錄影與詳細說明（實際結果與預期差異、作業系統／瀏覽器／裝置與重現步驟）。針對 <code>beta</code> 的小範圍修正或文件 PR 歡迎提交；較大改動請先開 Issue 討論。</p></section>
   </div>
 </div>
