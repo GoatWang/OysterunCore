@@ -13,9 +13,12 @@ Oysterun product:
 - `static/site_source/` — source files for `oysterun.com` documentation & guides (built to `static/site/` in CI & deploy)
 - `tool_scripts/` — Host lifecycle/update scripts, Capacitor sync helpers, static-site build/test tools, npm packaging, and boundary guards
 
-> **Note on Operated Services:** Oysterun Cloud (`api.oysterun.com`) and
-> Oysterun Managed Tunnel are closed-source operated services and are not part
-> of this repository. See [`LICENSE.md`](./LICENSE.md).
+> **Open-Source Scope:** [`GoatWang/OysterunCore`](https://github.com/GoatWang/OysterunCore)
+> contains the open-source user-facing Oysterun product (Host CLI/service, Web
+> UI, iOS/Android Capacitor App source, product Skills, and `oysterun.com`
+> documentation source). Oysterun Cloud (`api.oysterun.com`) and Oysterun
+> Managed Tunnel are closed-source operated services and are not part of this
+> repository. See [`LICENSE.md`](./LICENSE.md).
 
 ## Install
 
@@ -98,10 +101,23 @@ npm run site:build
 npm run site:test
 ```
 
-## Branches & Pull Requests
+## How to Contribute
 
-- **`beta`** (default branch): Active development and integration branch. Open
-  all feature, bug-fix, skill, and website pull requests against **`beta`**.
+The most helpful way to contribute to Oysterun is **not code** — it is clear,
+actionable feedback in [GitHub Issues](https://github.com/GoatWang/OysterunCore/issues):
+
+- **Screenshots or short screen recordings** showing the exact UI state or problem
+- **Detailed feature descriptions or bug reports** (what you are trying to do,
+  what happened vs. what you expected, reproduction steps, and your OS / browser
+  / device)
+
+### Branches & Pull Requests
+
+- **`beta`** (default branch): Active development and integration branch. Small,
+  focused bug-fix or documentation pull requests targeting **`beta`** are
+  welcome. For larger changes or new features, please open a
+  [GitHub Issue](https://github.com/GoatWang/OysterunCore/issues) to discuss the
+  use case and design before writing code.
 - **`main`**: Stable release line matching the latest published `oysterun@latest`
   release on npm.
 
