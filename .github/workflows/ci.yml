@@ -14,9 +14,16 @@ jobs:
   boundary-build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      OYSTERUN_CONFIG_DIR: ${{ runner.temp }}/oysterun-ci-config
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: ${{ runner.temp }}/oysterun-ci-matrix/homeserver.sqlite
+      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: ${{ runner.temp }}/oysterun-ci-matrix/media
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Prepare isolated CI state directories
+        run: mkdir -p "$OYSTERUN_CONFIG_DIR" "${{ runner.temp }}/oysterun-ci-matrix"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -59,12 +66,7 @@ jobs:
         run: npm run site:test
 
       - name: Run core public automated tests
-        env:
-          OYSTERUN_CONFIG_DIR: ${{ runner.temp }}/oysterun-ci-config
-          OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: ${{ runner.temp }}/oysterun-ci-matrix/homeserver.sqlite
-          OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: ${{ runner.temp }}/oysterun-ci-matrix/media
         run: |
-          mkdir -p "$OYSTERUN_CONFIG_DIR" "${{ runner.temp }}/oysterun-ci-matrix"
           node tool_scripts/test-p231-package-docs.mjs
           node tool_scripts/test-p445-npm-native-exclusion.mjs
           node tool_scripts/test_manifest_ignored_paths.mjs
