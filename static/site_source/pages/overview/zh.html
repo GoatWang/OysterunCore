@@ -1,0 +1,25 @@
+<div data-getting-started-nav-how></div>
+<section class="p132-hero"><p class="eyebrow">開始使用</p><h1 id="article-title">Oysterun 怎麼運作</h1><p class="lead">依序了解 Client 到 Host 的直接路徑、Cloud 的受限角色、安裝銜接，以及目前已驗證的產品介面。</p></section>
+<div class="article-reading-layout">
+  <details class="article-toc-panel" data-article-toc-panel open>
+    <summary class="article-toc-summary">
+      <span class="article-toc-summary-label">本頁內容</span>
+      <span class="article-toc-current" data-article-toc-current>運作方式</span>
+    </summary>
+    <nav class="article-toc" aria-label="本頁內容" data-article-toc>
+      <strong>本頁內容</strong>
+      <ol>
+        <li class="article-toc-level-2"><a href="#how-it-works" data-article-toc-link data-article-toc-target="how-it-works" aria-current="location">運作方式</a></li>
+        <li class="article-toc-level-2"><a href="#architecture" data-article-toc-link data-article-toc-target="architecture">架構</a></li>
+        <li class="article-toc-level-2"><a href="#install" data-article-toc-link data-article-toc-target="install">安裝</a></li>
+        <li class="article-toc-level-2"><a href="#features" data-article-toc-link data-article-toc-target="features">功能</a></li>
+      </ol>
+    </nav>
+  </details>
+  <div class="article-body-column" data-oysterun-article-body>
+    <section id="how-it-works"><h2>運作方式</h2><p>Oysterun Host 與同一作業系統使用者所使用、受支援的 Codex、Claude Code、Grok、Antigravity 或 OpenCode 提供者在同一環境執行。手機 Client 與一般網站瀏覽器只是連到同一個 Host identity 的兩種方式；兩者開啟相同的 Session 狀態，不會建立不同的 Host。</p></section>
+    <section id="architecture"><h2>架構</h2><p>Client 連上 Host 後，Chat、Explorer 與檔案存取、網站及 Session 控制走 Client 到 Host 的直接路徑。</p><p>Oysterun Cloud 另以範圍受限的方式支援 Host 註冊與通知傳送。是否使用這些支援路徑取決於已設定的功能；它們與直接產品流量並非同一條路徑。</p></section>
+    <section id="install"><h2>安裝 Oysterun Host</h2><p>前置需求：Ubuntu 22.04+ 使用 Bash；macOS 使用 Bash 或 zsh。下載需要 <code>curl</code>。Ubuntu 的 direct root 可執行 <code>apt-get update &amp;&amp; apt-get install -y curl</code>；一般管理員可執行 <code>sudo apt-get update &amp;&amp; apt-get install -y curl</code>。macOS 正常內建 <code>/usr/bin/curl</code>；若缺少，請停止並透過 macOS Software Update 或 <a href="https://support.apple.com/macos">Apple 支援</a>恢復。只有這些有限前置操作或 installer 明確要求時才使用管理員權限。</p><p>installer 會下載並驗證 checksum 的 Oysterun-managed Node.js 22 runtime，不要求 Homebrew，也不會為 Node.js 修改 Ubuntu 套件來源。</p><div data-p228-overview-install></div></section>
+    <section id="features"><h2>功能</h2><p>目前產品介面包含 Sessions、Chat（含對話中切換模型與預設關閉、需自備 OpenAI API 金鑰開啟的語音輸入）、Explorer、File Preview、Terminal、網站、Scheduler、Loops、Mail、通知、Telegram、搜尋、Usage（方案額度、Token 統計、連線流量與電腦狀態）與 Host lifecycle 控制。特定提供者或 Host 設定只會提供其支援的介面。</p><h3>目前成熟度與路線圖</h3><p>Oysterun 目前以 Beta 軟體形式提供。文件記錄當下已驗證的行為，不會把尚未推出的工作或路線圖日期當作交付承諾。</p></section>
+  </div>
+</div>

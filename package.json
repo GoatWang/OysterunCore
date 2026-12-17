@@ -1,0 +1,82 @@
+{
+  "scripts": {
+    "setup": "node host-service/setup.mjs --release-setup",
+    "service:install": "tool_scripts/oysterun_release_service.sh install",
+    "service:start": "tool_scripts/oysterun_release_service.sh start",
+    "service:stop": "tool_scripts/oysterun_release_service.sh stop",
+    "service:restart": "tool_scripts/oysterun_release_service.sh restart",
+    "service:update": "tool_scripts/oysterun_release_service.sh update",
+    "service:complete-update": "tool_scripts/oysterun_release_service.sh complete-update",
+    "service:repair": "tool_scripts/oysterun_release_service.sh repair",
+    "service:restore": "tool_scripts/oysterun_release_service.sh restore",
+    "service:lifecycle-status": "tool_scripts/oysterun_release_service.sh lifecycle-status",
+    "service:status": "tool_scripts/oysterun_release_service.sh status",
+    "service:logs": "tool_scripts/oysterun_release_service.sh logs",
+    "service:uninstall": "tool_scripts/oysterun_release_service.sh uninstall",
+    "package:npm": "node tool_scripts/package_oysterun_npm.mjs",
+    "publish:beta:prepare": "node tool_scripts/prepare_oysterun_beta_publish.mjs",
+    "test:npm-artifact": "node tool_scripts/test_oysterun_npm_artifact.mjs",
+    "test:manifest": "node tool_scripts/check_test_manifest.mjs",
+    "test:p018": "node host-service/test-p018-npm-native-install.mjs && npm run test:npm-artifact",
+    "test:p052": "node host-service/test-p052-dashboard-compression.mjs",
+    "test:p058": "node host-service/test-p058-claude-acp-readiness.mjs",
+    "test:p112": "node --test host-service/test-p112-unified-host-lifecycle.mjs",
+    "test:p117": "node --test host-service/test-p117-automatic-host-update-recovery.mjs",
+    "test:p118": "node host-service/test-p118-exact-matrix-event-context.mjs",
+    "test:p226": "node --test host-service/test-p226-lifecycle-diagnostics.mjs host-service/test-p226-service-definition-migration.mjs",
+    "test:p444": "node --test host-service/test-p444-update-memory.mjs",
+    "test:p220": "node host-service/test-p220-session-tags.mjs && node host-service/test-p220-session-tags-lifecycle.mjs && node host-service/test-p220-gap.mjs && node host-service/test-p220-review-regressions.mjs && node dev/client/session-data/test-p401v2-tag-picker.mjs",
+    "test:p243": "node host-service/test-p243-session-actions.mjs",
+    "test:p244": "node --test host-service/test-p244-session-reference-composer.mjs",
+    "test:p245": "node --test host-service/test-p245-shared-session-typing.mjs",
+    "site:build:blog": "node tool_scripts/build_static_site_blog.mjs",
+    "site:build:tutorials": "node tool_scripts/build_static_site_tutorials.mjs",
+    "site:build": "node tool_scripts/build_static_site.mjs",
+    "site:test": "npm run site:test:p132 && node tool_scripts/test_p100_markdown_site.mjs && node tool_scripts/test_p228_public_onboarding.mjs && node tool_scripts/test_p230_linux_installer.mjs && node --test tool_scripts/test_p262_reinstall_delivery.mjs tool_scripts/test_p262_bash_arrays.mjs && node tool_scripts/test_static_site_content.mjs",
+    "site:test:p132": "node tool_scripts/test_p132_static_site_contract.mjs",
+    "site:preview": "node tool_scripts/preview_static_site_content.mjs",
+    "site:content:init": "node tool_scripts/init_static_site_content.mjs",
+    "site:content:validate": "node tool_scripts/validate_static_site_content.mjs",
+    "site:content:preview": "node tool_scripts/preview_static_site_content.mjs",
+    "site:content:import": "node tool_scripts/import_static_site_content.mjs",
+    "site:content:remove": "node tool_scripts/remove_static_site_content.mjs",
+    "site:examples:review": "node tool_scripts/build_static_site_example_review.mjs",
+    "test:p233": "node --test host-service/test-p233-*.mjs",
+    "test:p238": "node --test host-service/test-p238-callback-completion-integration.mjs",
+    "test:p252": "node --test host-service/test-p252-matrix-timeline-completion-listener.mjs",
+    "test:p445-npm-native-exclusion": "node tool_scripts/test-p445-npm-native-exclusion.mjs",
+    "test:beta8-live-refresh": "node --test host-service/test-beta8-live-completed-message-refresh.mjs",
+    "check:boundary": "node tool_scripts/check_oysteruncore_boundary.mjs",
+    "check:skills": "node tool_scripts/check_product_skill_mirrors.mjs",
+    "test:boundary": "node --test tool_scripts/test_oysteruncore_boundary.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.8.0",
+    "node-datachannel": "0.32.3",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.21.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.2",
+    "image-size": "2.0.2",
+    "markdown-it": "^14.1.0",
+    "parse5": "^7.2.1",
+    "postcss": "8.5.25",
+    "postcss-selector-parser": "7.1.4",
+    "yaml": "^2.8.3"
+  },
+  "oysterun_storage_layout_version": 2,
+  "oysterun_sqlite_schema_versions": {
+    "routec_matrix_schema": 1,
+    "routec_matrix_stream_seq_index": 1,
+    "routec_matrix_completed_turn_navigation_index": 1,
+    "routec_matrix_callbacks": 4,
+    "routec_tool_events": 2
+  },
+  "oysterun_sqlite_journal_modes": {
+    "routec_matrix": [
+      "delete",
+      "wal"
+    ]
+  }
+}

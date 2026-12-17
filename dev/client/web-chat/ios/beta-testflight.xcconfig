@@ -1,0 +1,5 @@
+// P661: OysterunBeta archive for TestFlight (Release Beta). Xcode Run
+// (Debug Beta) keeps development APNs and App Attest from beta.xcconfig.
+#include "beta.xcconfig"
+OYSTERUN_APS_ENVIRONMENT = production
+OYSTERUN_APP_ATTEST_ENVIRONMENT = production

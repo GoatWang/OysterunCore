@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "follow-live-chat-output",
+  "content_type": "tutorial",
+  "content_id": "tutorial-follow-live-chat-output",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 13,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何追蹤即時聊天輸出而不遺失閱讀位置",
+      "description": "在 Session 底部追蹤最新輸出、向上閱讀較早內容，並使用 Jump to Latest 明確回到最新結果。",
+      "cover_alt": "聊天時間軸停留在較早內容，同時以向下箭頭標示返回最新輸出的示意圖"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to follow live chat output without losing your place",
+      "description": "Follow the newest output at the bottom of a Session, read older content without being pulled away, and return explicitly with Jump to Latest.",
+      "cover_alt": "A chat timeline holding an older reading position with a down arrow showing the way back to the newest output"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

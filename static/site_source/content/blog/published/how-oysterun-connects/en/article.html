@@ -1,0 +1,170 @@
+<div data-oysterun-article-body>
+  <p>Oysterun lets your phone or laptop reach your home Mac or Linux Host without a static IP, router port forwarding, or installing a VPN. Here is how the three-path transport actually works under the hood, how we built the seamless live switch between relay and direct P2P, and why it behaves differently from ngrok and Tailscale.</p>
+
+  <div class="tunnel-callout">
+    <strong>Looking for how monthly relay quota is counted?</strong>
+    Read the concise <a href="https://oysterun.com/guides/managed-relay-usage/en/index.html">Managed Relay Usage Guide →</a> for the plain-language billing table (Bootstrap + TURN egress vs free STUN Direct).
+  </div>
+
+  <h2 id="three-building-blocks">1. The Three Building Blocks — Technically</h2>
+
+  <div class="tunnel-card">
+    <h3 id="bootstrap">1) Bootstrap — Managed Reverse Tunnel (HAProxy + frps / frpc)</h3>
+    <p>When your Host starts, its embedded tunnel client (<code>frpc</code>) opens an outbound TLS-verified connection to Oysterun's Managed Relay (<code>frps</code> behind HAProxy). Because the connection is initiated outbound from your computer, it works behind home NAT and carrier firewalls with zero port forwarding.</p>
+    <ul>
+      <li><strong>Why Bootstrap must come first:</strong> A browser or mobile WebView cannot run STUN or TURN before it has loaded HTML and JavaScript. Bootstrap serves the initial web application on your stable HTTPS origin (<code>https://&lt;name&gt;.tunnel.oysterun.com</code>) and bootstraps authentication and WebRTC signaling.</li>
+      <li><strong>Per-Host revocable credentials:</strong> Cloud issues short-lived connector credentials per Host (rotated every 50 minutes before the 60-minute expiry). Rotation updates Host memory and config in place without tearing down the live tunnel, avoiding periodic reconnect blips.</li>
+      <li><strong>Encryption boundary:</strong> HTTPS/TLS terminates at the Managed Relay edge (so HAProxy can route by subdomain), and the traffic is forwarded over the authenticated Host tunnel.</li>
+    </ul>
+  </div>
+
+  <div class="tunnel-card">
+    <h3 id="stun-direct">2) STUN Direct — ICE NAT Hole Punching + WebRTC DTLS/SCTP DataChannel <span class="tunnel-badge-ok">0 Relay Bytes · E2E Encrypted</span></h3>
+    <p>STUN (<em>Session Traversal Utilities for NAT</em>) is a tiny discovery handshake, not a data relay. Both your device (phone/browser) and your Host ask a lightweight STUN server: <em>"What public IP and UDP port did my NAT router assign to this socket?"</em></p>
+    <ul>
+      <li><strong>ICE candidate gathering:</strong> The browser and Host exchange candidate addresses (local LAN IPs, IPv6, and STUN server-reflexive <code>srflx</code> addresses) through authenticated signaling.</li>
+      <li><strong>Simultaneous hole punching:</strong> Both sides send UDP connectivity checks to each other's public IP:port at the same time. Each router sees an outbound packet and opens a temporary return mapping, allowing the peer's packet through.</li>
+      <li><strong>DTLS + SCTP DataChannel:</strong> Once a direct pair wins ICE checks, WebRTC establishes a <strong>DTLS-encrypted</strong> SCTP <code>RTCDataChannel</code> directly between your device and your Host. Traffic never touches Oysterun's Relay server — meaning <strong>lower latency, 0 bytes counted toward monthly relay quota, and true end-to-end encryption</strong> between your device and your Host.</li>
+    </ul>
+  </div>
+
+  <div class="tunnel-card">
+    <h3 id="turn-fallback">3) TURN — Encrypted Relay Fallback <span class="tunnel-badge-warn">Counts Toward Relay Quota · Still DTLS E2E</span></h3>
+    <p>Some strict corporate firewalls, hotel Wi-Fi networks, or Symmetric / Carrier-Grade NATs block direct UDP hole punching. In those networks, ICE automatically falls back to TURN (<em>Traversal Using Relays around NAT</em>) over UDP or TLS/443.</p>
+    <ul>
+      <li><strong>Key difference from Bootstrap:</strong> Even though TURN packets pass through Oysterun's Relay server (and therefore count toward monthly relay egress), the WebRTC payload inside TURN is <strong>still DTLS end-to-end encrypted</strong> between your browser/App and your Host. The TURN server only relays opaque ciphertext.</li>
+    </ul>
+  </div>
+
+  <h2 id="the-switch">2. How We Built "The Switch": Seamless Relay → Direct Promotion</h2>
+  <p>The hardest part of building a browser-and-app-friendly tunnel is making the physical transport change underneath the user without changing the URL, breaking cookies/localStorage, or dropping an in-flight chat session.</p>
+
+  <div class="tunnel-diagram-box">
+    <svg viewBox="0 0 820 250" width="100%" role="img" aria-label="Seamless switch sequence diagram from Bootstrap to WebRTC DataChannel">
+      <rect x="8" y="10" width="175" height="44" rx="10" fill="#ffffff" stroke="#95532c" stroke-width="1.6"/>
+      <text x="95" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">Browser / App</text>
+      <text x="95" y="45" text-anchor="middle" font-size="11" fill="#6e665c">Origin stays constant</text>
+      <rect x="320" y="10" width="180" height="44" rx="10" fill="#f2e2d8" stroke="#95532c" stroke-width="1.6"/>
+      <text x="410" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">Oysterun Relay</text>
+      <text x="410" y="45" text-anchor="middle" font-size="11" fill="#6e665c">HAProxy · frps · STUN · TURN</text>
+      <rect x="635" y="10" width="175" height="44" rx="10" fill="#ffffff" stroke="#95532c" stroke-width="1.6"/>
+      <text x="722" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">Your Host (Mac/Linux)</text>
+      <text x="722" y="45" text-anchor="middle" font-size="11" fill="#6e665c">frpc + Node WebRTC</text>
+      <line x1="95" y1="54" x2="95" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="410" y1="54" x2="410" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="722" y1="54" x2="722" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="95" y1="82" x2="722" y2="82" stroke="#95532c" stroke-width="2"/>
+      <rect x="215" y="66" width="390" height="22" rx="6" fill="#fff"/>
+      <text x="410" y="81" text-anchor="middle" font-size="12" font-weight="600" fill="#7d4c17">1. Bootstrap HTTPS (load App Shell + auth + signaling ticket)</text>
+      <line x1="95" y1="122" x2="410" y2="122" stroke="#6e665c" stroke-width="1.6" stroke-dasharray="5 3"/>
+      <line x1="722" y1="122" x2="410" y2="122" stroke="#6e665c" stroke-width="1.6" stroke-dasharray="5 3"/>
+      <rect x="245" y="106" width="330" height="22" rx="6" fill="#fff"/>
+      <text x="410" y="121" text-anchor="middle" font-size="12" fill="#24211d">2. Background ICE: gather LAN / STUN / TURN candidates</text>
+      <line x1="95" y1="168" x2="722" y2="168" stroke="#1f6340" stroke-width="3"/>
+      <rect x="195" y="150" width="430" height="26" rx="8" fill="#e7f3ec" stroke="#1f6340" stroke-width="1"/>
+      <text x="410" y="167" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f6340">3. Switch! Promote eligible fetch/sync to Direct DTLS DataChannel (0 Relay bytes)</text>
+      <line x1="95" y1="214" x2="722" y2="214" stroke="#95532c" stroke-width="1.8" stroke-dasharray="6 4"/>
+      <rect x="210" y="198" width="400" height="24" rx="6" fill="#f7ecd8"/>
+      <text x="410" y="214" text-anchor="middle" font-size="12" fill="#7d4c17">4. Network change / strict NAT → instant fallback to TURN or Bootstrap</text>
+    </svg>
+  </div>
+
+  <div class="tunnel-step-grid">
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">Principle 1 · Availability First</span>
+      <p>The full product works immediately over Bootstrap. Hole-punching failure never blocks login or chat — WebRTC promotion happens silently in the background.</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">Principle 2 · Origin Preservation</span>
+      <p>The browser's URL stays on <code>https://&lt;name&gt;.tunnel.oysterun.com</code>. Instead of redirecting to a raw IP, Oysterun's client transport intercepts eligible API/sync requests and multiplexes typed frames over the verified <code>RTCDataChannel</code>.</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">Principle 3 · Persistent App Shell</span>
+      <p>Because a browser-owned <code>RTCPeerConnection</code> is destroyed on full document reloads, Oysterun unifies Dashboard, Chat, Explorer, Mail, and Scheduler inside one Persistent App Shell so navigating between screens keeps the same direct DataChannel alive.</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">Principle 4 · Clean Background Recovery</span>
+      <p>When a phone goes to the background or switches from Wi-Fi to 5G, stale peers are cleanly torn down; on foreground return, Bootstrap handles immediate catch-up while a fresh ICE attempt re-promotes to STUN Direct in seconds.</p>
+    </div>
+  </div>
+
+  <div class="tunnel-metric-row">
+    <div class="tunnel-metric">
+      <strong>0 Bytes</strong>
+      <span>Measured Cloud Bootstrap &amp; TURN delta during active STUN Direct chat turns.</span>
+    </div>
+    <div class="tunnel-metric">
+      <strong>~373 KB</strong>
+      <span>Typical Bootstrap transfer on a single full document reload — why the Persistent App Shell matters.</span>
+    </div>
+    <div class="tunnel-metric">
+      <strong>10 GB + 10 GB</strong>
+      <span>Separate monthly UTC relay quotas for Oysterun App traffic and shared Website traffic.</span>
+    </div>
+  </div>
+
+  <h2 id="comparison">3. Oysterun Managed Tunnel vs. ngrok vs. Tailscale</h2>
+  <p>Developers often ask: <em>"Why didn't you just use ngrok or Tailscale?"</em> Each solves remote reachability at a different layer of the stack, with very different trade-offs for everyday phone and browser users.</p>
+
+  <div class="tunnel-table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Dimension</th>
+          <th>Oysterun Managed Tunnel (Bootstrap + WebRTC STUN/TURN)</th>
+          <th>ngrok (Cloud Reverse Proxy Tunnel)</th>
+          <th>Tailscale (OS-Level WireGuard VPN + DERP)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Where it lives</strong></td>
+          <td>Application layer (Browser / Capacitor WebView + Host Node process)</td>
+          <td>Cloud edge reverse proxy + Host agent</td>
+          <td>Operating-system VPN interface &amp; kernel routing table</td>
+        </tr>
+        <tr>
+          <td><strong>Client setup friction</strong></td>
+          <td><strong>Zero install</strong> — open a URL in any browser or sign in to the Oysterun App</td>
+          <td>Zero install on client; Host owner must create &amp; manage an ngrok account/token</td>
+          <td><strong>Both Host and every phone/laptop</strong> must install Tailscale, sign in, and enable OS VPN</td>
+        </tr>
+        <tr>
+          <td><strong>Direct P2P upgrade</strong></td>
+          <td><strong>Yes</strong> — promotes to STUN Direct WebRTC DataChannel automatically</td>
+          <td><strong>No</strong> — 100% of traffic relays through ngrok's cloud servers</td>
+          <td><strong>Yes</strong> — WireGuard UDP hole punching (DERP relay fallback)</td>
+        </tr>
+        <tr>
+          <td><strong>Encryption boundary</strong></td>
+          <td>Bootstrap: TLS at Relay edge. STUN Direct &amp; TURN: <strong>DTLS E2E</strong> directly to Host</td>
+          <td>TLS terminates at ngrok edge (edge can inspect plaintext HTTP)</td>
+          <td><strong>WireGuard E2E</strong> directly between peers (even through DERP)</td>
+        </tr>
+        <tr>
+          <td><strong>Survives full page reload</strong></td>
+          <td>Preserved via Persistent App Shell; hard browser refresh re-bootstraps</td>
+          <td>Yes (stateless HTTP proxy)</td>
+          <td><strong>Yes</strong> (OS-owned route survives any browser reload or app switch)</td>
+        </tr>
+        <tr>
+          <td><strong>Public / shared websites</strong></td>
+          <td>Built-in isolated site origin (<code>--sites.tunnel.oysterun.com</code>) with optional password</td>
+          <td>Supported, but all bytes count against ngrok bandwidth/plan limits</td>
+          <td>Requires Tailscale Funnel (beta, fixed unadjustable bandwidth cap, CLI setup)</td>
+        </tr>
+        <tr>
+          <td><strong>Why not embed Tailscale inside the Oysterun App?</strong></td>
+          <td>Native WebRTC needs no VPN entitlement and works identically on iOS, Android, and desktop browsers</td>
+          <td>N/A</td>
+          <td>Requires paid/managed tailnet licensing, iOS <code>NetworkExtension</code> VPN conflicts, or experimental <code>TailscaleKit</code> whose local proxy port is invalidated on iOS suspend</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="tunnel-callout">
+    <strong>Power-user tip — You can still use Tailscale with Oysterun!</strong>
+    Because Oysterun supports <strong>Direct Host URLs</strong> alongside Managed Tunnel, if you already run Tailscale on both your computer and your phone, you can point the Oysterun App straight at your Host's Tailscale address. All traffic — including Chat and shared websites — then stays 100% inside your own WireGuard tailnet with zero Oysterun relay usage.
+  </div>
+</div>

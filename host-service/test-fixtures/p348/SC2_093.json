@@ -1,0 +1,1813 @@
+{
+ "source": "recorded claude-agent-acp 0.93.0 probe SC2_093 (20261017_background_completion_experiment)",
+ "bridge_version": "0.93.0",
+ "records": [
+  {
+   "t": 0.82,
+   "out": "session/prompt",
+   "id": 3,
+   "text": "Work only in the current directory. Scheduling probe. (a) Use the CronCreate tool to schedule a one-shot (non-recurring) task about 1 minute from now whose prompt is: Reply with exactly CRON-FIRED. (b) Use the ScheduleWakeup tool with delaySeconds 120, reason 'probe', and prompt: Reply with exactly WAKE-FIRED. Report exactly what each tool returned, or that it is not offered to you. End your reply with END-Q1."
+  },
+  {
+   "t": 0.82,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 0.88,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 3.4,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17539,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 3.84,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01SRjRd6fqUKK5KXVbDhb77r",
+    "sessionUpdate": "tool_call",
+    "name": "ToolSearch",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ToolSearch",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 5.2,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01SRjRd6fqUKK5KXVbDhb77r",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:CronCreate"
+    }
+   }
+  },
+  {
+   "t": 5.2,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01SRjRd6fqUKK5KXVbDhb77r",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:CronCreate",
+     "max_results": 1
+    }
+   }
+  },
+  {
+   "t": 5.21,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "matches": [
+        "CronCreate"
+       ],
+       "query": "select:CronCreate",
+       "total_deferred_tools": 24
+      },
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01SRjRd6fqUKK5KXVbDhb77r",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 5.21,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01QqjhokP4FLHsSe1jsJtYJh",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   }
+  },
+  {
+   "t": 5.21,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01QqjhokP4FLHsSe1jsJtYJh",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "date \"+%Y-%m-%d %H:%M:%S %Z\""
+    },
+    "title": "date \"+%Y-%m-%d %H:%M:%S %Z\""
+   }
+  },
+  {
+   "t": 5.21,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01QqjhokP4FLHsSe1jsJtYJh",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "date \"+%Y-%m-%d %H:%M:%S %Z\"",
+     "description": "Show current local date and time"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Show current local date and time"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 5.22,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17747,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 5.22,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01SRjRd6fqUKK5KXVbDhb77r",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": [
+     {
+      "type": "tool_reference",
+      "tool_name": "CronCreate"
+     }
+    ],
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Tool: CronCreate"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 5.29,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "2026-10-17 12:35:58 CST",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01QqjhokP4FLHsSe1jsJtYJh",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 5.29,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01QqjhokP4FLHsSe1jsJtYJh",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "2026-10-17 12:35:58 CST",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\n2026-10-17 12:35:58 CST\n```"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 8.47,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21385,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 9.85,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call",
+    "name": "CronCreate",
+    "rawInput": {},
+    "status": "pending",
+    "title": "CronCreate",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 9.86,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "cron": "37 12 17 10 *"
+    }
+   }
+  },
+  {
+   "t": 10.42,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "cron": "37 12 17 10 *",
+     "prompt": "Reply with exactly CRON-FIRED"
+    }
+   }
+  },
+  {
+   "t": 10.42,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "cron": "37 12 17 10 *",
+     "prompt": "Reply with exactly CRON-FIRED",
+     "recurring": false
+    }
+   }
+  },
+  {
+   "t": 10.42,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01RApVGPW1p8qUedTqzErXDH",
+    "sessionUpdate": "tool_call",
+    "name": "ScheduleWakeup",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ScheduleWakeup",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 10.43,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01RApVGPW1p8qUedTqzErXDH",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120
+    }
+   }
+  },
+  {
+   "t": 10.44,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "id": "2161521a",
+       "humanSchedule": "37 12 17 10 *",
+       "recurring": false,
+       "durable": false
+      },
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 10.45,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "CronCreate"
+     }
+    },
+    "toolCallId": "toolu_015dzL4aS4N3bpUcWCF2pBdQ",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Scheduled one-shot task 2161521a (37 12 17 10 *). Session-only (not written to disk, dies when Claude exits). It will fire once then auto-delete.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Scheduled one-shot task 2161521a (37 12 17 10 *). Session-only (not written to disk, dies when Claude exits). It will fire once then auto-delete."
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 10.51,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01RApVGPW1p8qUedTqzErXDH",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120,
+     "reason": "probe"
+    }
+   }
+  },
+  {
+   "t": 10.79,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01RApVGPW1p8qUedTqzErXDH",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120,
+     "reason": "probe",
+     "prompt": "Reply with exactly WAKE-FIRED"
+    }
+   }
+  },
+  {
+   "t": 10.81,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01RApVGPW1p8qUedTqzErXDH",
+    "sessionUpdate": "tool_call_update",
+    "status": "failed",
+    "rawOutput": "`noop` is required when `stop` is not true.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```\n`noop` is required when `stop` is not true.\n```"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 10.81,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21680,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 12.5,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21844,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 13.76,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call",
+    "name": "ScheduleWakeup",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ScheduleWakeup",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 13.76,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120
+    }
+   }
+  },
+  {
+   "t": 13.78,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120,
+     "reason": "probe"
+    }
+   }
+  },
+  {
+   "t": 14.03,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120,
+     "reason": "probe",
+     "prompt": "Reply with exactly WAKE-FIRED"
+    }
+   }
+  },
+  {
+   "t": 14.16,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "delaySeconds": 120,
+     "reason": "probe",
+     "prompt": "Reply with exactly WAKE-FIRED",
+     "noop": false
+    }
+   }
+  },
+  {
+   "t": 14.16,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "scheduledFor": 1792211940000,
+       "clampedDelaySeconds": 120,
+       "wasClamped": false
+      },
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 14.17,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22059,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 14.17,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22059,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0.02,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 14.17,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ScheduleWakeup"
+     }
+    },
+    "toolCallId": "toolu_01FMmCpkkBT6gfar1DAEPirv",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Next wakeup scheduled for 12:39:00 (in 173s). If you owe the user a status update this tick, write it now as ordinary response text; then end the turn \u2014 the harness re-invokes you when the wakeup fires or a task-notification arrives.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Next wakeup scheduled for 12:39:00 (in 173s). If you owe the user a status update this tick, write it now as ordinary response text; then end the turn \u2014 the harness re-invokes you when the wakeup fires or a task-notification arrives."
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22615,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "Both tools were offered and"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " both scheduled successfully"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ". "
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ScheduleWakeup"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " needed a"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " second try"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ".\n\n**(a) Cron"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "Create:"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "** I first lo"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "aded it through ToolS"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "earch. The local"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " time was 2"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "026-10-17 12:"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "35:58 CST, so"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " I used"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " cron `37 12 17"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " 10 *` with `rec"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "urring: false` and"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " the prompt \"Reply"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " with exactly CRON-"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "FIRED\". It returned"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ":\n>"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " Scheduled one-shot"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " task 2161521a (37"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " 12 17 10 *"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "). Session-only (not written"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " to disk, dies when"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " Claude exits). It will f"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ire once then auto-delete"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ".\n\n**(b) Sc"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "heduleWakeup:"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "**"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "\n-"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " **"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "First call** used"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " only the parameters you gave"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " (`delaySeconds"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ": 120`, `"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "reason: 'probe'"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "`, prompt \"Re"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ply with exactly WAK"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "E-FIRED\")."
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " It fail"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ed with:"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "\n  > `noop` is"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " required when `stop` is not"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " true.\n- **Second call"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "** was the same with"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " `noop: false` added."
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " It returned:\n  >"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " Next wakeup schedu"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "led for 12:39:00"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " (in 173s). If"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " you owe the user a status update"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " this tick, write it now as"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " ordinary response text; then"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " end the turn \u2014 the harness"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " re-invokes you when the"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " wakeup fires or a"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " task-notification arrives."
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "\n\n  "
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "It"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " says 173s r"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ather than the 120s I as"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ked for, so the sc"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "heduler appears to have sh"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ifted the time"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " to 12:39:00."
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.14,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "\n\nEND-Q1"
+    },
+    "messageId": "msg_011Cg7Bt2QXwYro7MFPoEFw2"
+   }
+  },
+  {
+   "t": 20.16,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22615,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.14614770000000002,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 20.16,
+   "in": "prompt_response",
+   "id": 3,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 8,
+     "outputTokens": 1182,
+     "cachedReadTokens": 69353,
+     "cachedWriteTokens": 13558,
+     "totalTokens": 84101
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 84101,
+       "inputTokens": 8,
+       "cachedInputTokens": 69353,
+       "cachedWriteTokens": 13558,
+       "outputTokens": 1182,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-haiku-5-5",
+        "token_count": {
+         "totalTokens": 1347,
+         "inputTokens": 1331,
+         "cachedInputTokens": 0,
+         "cachedWriteTokens": 0,
+         "outputTokens": 16,
+         "reasoningOutputTokens": 0
+        }
+       },
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 84101,
+         "inputTokens": 8,
+         "cachedInputTokens": 69353,
+         "cachedWriteTokens": 13558,
+         "outputTokens": 1182,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  },
+  {
+   "t": 20.16,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Scheduling probe",
+    "updatedAt": "2026-10-17T04:36:13.057Z"
+   }
+  },
+  {
+   "t": 69.56,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22642,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 69.56,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "CRON-FIRED"
+    },
+    "messageId": "msg_011Cg7BwxuoxTFpqAnVatWrB"
+   }
+  },
+  {
+   "t": 69.57,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22644,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 69.58,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22644,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.1633477,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 189.63,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22671,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 190.62,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "WAKE-F"
+    },
+    "messageId": "msg_011Cg7C6qHArCH1sY532TycY"
+   }
+  },
+  {
+   "t": 190.62,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "IRED"
+    },
+    "messageId": "msg_011Cg7C6qHArCH1sY532TycY"
+   }
+  },
+  {
+   "t": 190.62,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22743,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 190.63,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22743,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.17800210000000002,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 195.64,
+   "out": "session/prompt",
+   "id": 4,
+   "text": "What is 2+3? Reply with only the number, then the token END-Q2."
+  },
+  {
+   "t": 197.6,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22802,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 197.6,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "5 END-Q2"
+    },
+    "messageId": "msg_011Cg7C7QWgVkMhhhTkzKbTs"
+   }
+  },
+  {
+   "t": 197.61,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22803,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 197.63,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22803,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.22382249999999998,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 197.63,
+   "in": "prompt_response",
+   "id": 4,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 2,
+     "outputTokens": 9,
+     "cachedReadTokens": 22741,
+     "cachedWriteTokens": 51,
+     "totalTokens": 22803
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 22803,
+       "inputTokens": 2,
+       "cachedInputTokens": 22741,
+       "cachedWriteTokens": 51,
+       "outputTokens": 9,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 74966,
+         "inputTokens": 5999,
+         "cachedInputTokens": 68142,
+         "cachedWriteTokens": 692,
+         "outputTokens": 133,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  }
+ ]
+}

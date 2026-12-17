@@ -1,0 +1,76 @@
+name: OysterunCore CI
+
+on:
+  pull_request:
+    branches: [beta, main]
+  push:
+    branches: [beta, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boundary-build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            host-service/package-lock.json
+            dev/client/web-chat/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm --prefix host-service ci
+          npm --prefix dev/client/web-chat ci
+
+      - name: Run public-repo boundary guard & tests
+        run: |
+          npm run check:boundary
+          npm run test:boundary
+
+      - name: Validate single-source product skills & test manifest
+        run: |
+          npm run check:skills
+          npm run test:manifest
+          node tool_scripts/test_product_skill_schema.mjs
+          node tool_scripts/test_release_workflow_gates.mjs
+
+      - name: Build web-chat client
+        run: npm --prefix dev/client/web-chat run build
+
+      - name: Build static website
+        run: npm run site:build
+
+      - name: Install Playwright Chromium for static-site browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run static-site test suite
+        run: npm run site:test
+
+      - name: Run core public automated tests
+        env:
+          OYSTERUN_CONFIG_DIR: ${{ runner.temp }}/oysterun-ci-config
+          OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: ${{ runner.temp }}/oysterun-ci-matrix/homeserver.sqlite
+          OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: ${{ runner.temp }}/oysterun-ci-matrix/media
+        run: |
+          mkdir -p "$OYSTERUN_CONFIG_DIR" "${{ runner.temp }}/oysterun-ci-matrix"
+          node tool_scripts/test-p231-package-docs.mjs
+          node tool_scripts/test-p445-npm-native-exclusion.mjs
+          node tool_scripts/test_manifest_ignored_paths.mjs
+          node tool_scripts/test_prepare_gate_order.mjs
+          node tool_scripts/test_release_source_state.mjs
+          node host-service/test-p87-product-skills.mjs
+          node dev/client/connectivity/test-completed-message-neighbor-click.mjs
+          node dev/client/connectivity/test-p508-session-switch-deadline.mjs
+          node dev/client/notifications/test-browser-notification-capability.mjs

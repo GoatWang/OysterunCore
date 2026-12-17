@@ -1,0 +1,280 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { writeAtomicJsonFile } from "./atomic-file.mjs";
+import { providerUpdateCatalog } from "./provider-update-channel.mjs";
+
+export function providerWeek(now) {
+  const start = new Date(now);
+  start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+  start.setHours(8, 0, 0, 0);
+  const date = [start.getFullYear(), String(start.getMonth() + 1).padStart(2, "0"), String(start.getDate()).padStart(2, "0")].join("-");
+  return { date, due: start.getTime() <= now.getTime() };
+}
+
+const undecided = row => ["available", "busy"].includes(row.status);
+// P807 Q3: dismissing the banner marks pending rows as "skipped" for this week's notice,
+// while Host Preferences keeps the manual Update button available for skipped rows too.
+const updatable = row => ["available", "busy", "skipped"].includes(row.status);
+function reject(status, message) { throw Object.assign(new Error(message), { status }); }
+
+// A PID can be reused after a reboot, and a killed npm may still be a zombie.
+function liveInstallerStart(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const result = execFileSync("/bin/ps", ["-p", String(pid), "-o", "stat=", "-o", "lstart="],
+      { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const match = /^(\S+)\s+(.+)$/.exec(result);
+    return match && !match[1].startsWith("Z") ? match[2] : null;
+  } catch (error) {
+    if (error.status === 1) return null;
+    throw error;
+  }
+}
+
+// One owner in the Host process. Each decision is durably claimed before yielding to another request.
+export class WeeklyProviderUpdates {
+  constructor({ directory, channel, withIdleSessions, sendReport, now = () => new Date(), ids = Object.keys(providerUpdateCatalog) }) {
+    this.directory = directory;
+    this.sendReport = sendReport;
+    this.channel = channel;
+    // P807 Q2: cross-session/scheduler idle blocking is optional and no longer wired by Host server;
+    // when omitted, updates run immediately guarded only by the per-provider re-entrancy lock.
+    this.withIdleSessions = withIdleSessions || (async operation => { await operation(); return true; });
+    this.now = now;
+    this.ids = ids;
+    this.file = join(directory, "reports.json");
+    this.reports = null;
+    this.tail = Promise.resolve();
+    this.updatingProviders = new Set();
+  }
+
+  save() { writeAtomicJsonFile(this.file, this.reports); }
+
+  deliverReport(report) {
+    if (!this.sendReport || !report.complete || report.mail !== "pending" ||
+        report.rows.some(row => undecided(row) || row.status === "updating")) return;
+    try {
+      this.sendReport(report);
+    } catch (error) {
+      // The next tick retries. A Mail already committed uses the same weekly idempotency key.
+      console.warn("Weekly provider Mail:", error.message);
+      return;
+    }
+    report.mail = "sent";
+    this.save();
+  }
+
+  recordInstaller(row, pid) {
+    row.installer = { pid, start: liveInstallerStart(pid) };
+    this.save();
+  }
+
+  async restore(row, scratch) {
+    const previous = join(scratch, "previous.tgz");
+    try {
+      // After a restart, check the saved package again before handing it to npm.
+      let verified = false;
+      try {
+        verified = "sha512-" + createHash("sha512").update(readFileSync(previous)).digest("base64") === row.previous.integrity;
+      } catch {}
+      if (!verified) {
+        rmSync(previous, { force: true });
+        await this.channel.download(row.previous, previous);
+      }
+      await this.channel.install(row, previous, true, pid => this.recordInstaller(row, pid));
+      return await this.channel.readInstalled(row) === row.installed ? "restored" : "restore_failed";
+    } catch { return "restore_failed"; }
+  }
+
+  async recover() {
+    for (const report of this.reports) {
+      for (const row of report.rows.filter(row => row.status === "updating")) {
+        // npm can outlive its Host. Wait for its result before reconciling.
+        if (row.installer?.start && liveInstallerStart(row.installer.pid) === row.installer.start) return false;
+        const accepted = await this.withIdleSessions(async () => {
+          let actual;
+          try { actual = await this.channel.readInstalled(row); } catch {}
+          if (actual === row.latest) row.status = "updated";
+          else if (actual === row.installed) row.status = "incomplete";
+          else {
+            const scratch = /^packages-[a-zA-Z0-9]{6}$/.test(row.packages || "")
+              ? join(this.directory, row.packages) : mkdtempSync(join(this.directory, "packages-"));
+            row.status = await this.restore(row, scratch);
+          }
+          if (row.status !== "restore_failed") this.channel.clearStaging?.(row);
+          delete row.installer;
+          delete row.packages;
+          delete row.staging;
+          delete row.stagingKey;
+          this.save();
+        });
+        if (!accepted) return false;
+      }
+    }
+    // This private directory contains only this updater's downloads. Also reap
+    // older journals' unlabelled directories and a crash just after save().
+    try {
+      for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^packages-[a-zA-Z0-9]{6}$/.test(entry.name))
+          rmSync(join(this.directory, entry.name), { recursive: true, force: true });
+      }
+    } catch (err) { if (err.code !== "ENOENT") throw err; }
+    return true;
+  }
+
+  tick() {
+    if (this.check) return this.check;
+    this.check = this.checkWeek().finally(() => { this.check = null; });
+    return this.check;
+  }
+
+  async checkWeek() {
+    if (!this.recovered) {
+      try { this.reports = JSON.parse(readFileSync(this.file, "utf8")); }
+      catch (error) { if (error.code !== "ENOENT") throw error; this.reports = []; }
+      if (!await this.recover()) return;
+      this.recovered = true;
+    }
+    const week = providerWeek(this.now());
+    // Adopt the active pre-Mail report, including Sunday's report before Monday 08:00.
+    // Historical reports from before this feature stay in the Host journal.
+    const active = this.current();
+    if (active && !active.mail) {
+      active.mail = "pending";
+      this.save();
+    }
+    for (const report of this.reports) {
+      if (report.mail === "pending") this.deliverReport(report);
+    }
+    if (!week.due) return;
+    let report = this.reports.find(r => r.week === week.date);
+    if (!report) {
+      report = { week: week.date, batch: randomUUID(), complete: false, mail: "pending", rows: [] };
+      this.reports.push(report);
+      this.save();
+    }
+    if (report.complete) return;
+    for (const id of this.ids) {
+      if (report.rows.some(row => row.id === id)) continue;
+      let row;
+      try { row = await this.channel.inspect(id); }
+      catch { row = { id, name: providerUpdateCatalog[id]?.name || id, status: "check_failed", reason: "Provider check failed" }; }
+      report.rows.push(row);
+      this.save();
+    }
+    report.complete = true;
+    report.mail = "pending";
+    this.save();
+    this.deliverReport(report);
+  }
+
+  start() {
+    const tick = () => this.tick().catch(error => console.warn("Weekly provider check:", error.message));
+    tick();
+    this.timer = setInterval(tick, 60000);
+    this.timer.unref();
+  }
+
+  stop() { clearInterval(this.timer); }
+
+  current() {
+    const week = providerWeek(this.now());
+    const report = this.recovered ? this.reports.at(-1) : null;
+    if (!week.due) {
+      const lastDue = new Date(this.now());
+      lastDue.setDate(lastDue.getDate() - 1);
+      week.date = providerWeek(lastDue).date;
+    }
+    return report?.complete && report.week === week.date ? report : null;
+  }
+
+  view() {
+    const report = this.current();
+    if (!report) return null;
+    return { week: report.week, batch: report.batch, rows: report.rows.map(({ id, name, installed, latest, status, reason }) =>
+      ({ id, name, installed, latest, status, reason })) };
+  }
+
+  decide(input) {
+    if (!input || typeof input !== "object" || !["close", "update", "skip"].includes(input.action))
+      reject(400, "Invalid provider update decision");
+    const close = input.action === "close";
+    const keys = close ? ["batch", "action"] : ["batch", "action", "id"];
+    if (Object.keys(input).length !== keys.length || !keys.every(key => Object.hasOwn(input, key)))
+      reject(400, "Unexpected provider update parameters");
+    const report = this.current();
+    if (!report || report.batch !== input.batch) reject(409, "This provider update batch has expired");
+    const rows = close ? report.rows : report.rows.filter(row => row.id === input.id);
+    if (!rows.length) reject(400, "Unknown provider update row");
+    const eligible = input.action === "update" ? updatable : undecided;
+    for (const row of rows.filter(eligible)) {
+      const providerKey = `${report.batch}:${row.id}`;
+      if (input.action === "update" && this.updatingProviders.has(providerKey)) continue;
+      row.status = input.action === "update" ? "updating" : "skipped";
+      if (row.status === "updating") {
+        this.updatingProviders.add(providerKey);
+        this.save();
+        this.tail = this.tail.then(() => this.update(report, row)).catch(error => {
+          row.status = "incomplete";
+          this.save();
+          console.warn("Weekly provider update interrupted:", error.message);
+          this.deliverReport(report);
+        });
+      }
+    }
+    this.save();
+    this.deliverReport(report);
+    return this.view();
+  }
+
+  async update(report, row) {
+    let scratch;
+    try {
+      const fresh = await this.channel.inspect(row.id);
+      if (this.current() !== report || fresh.status !== "available" || fresh.installed !== row.installed ||
+          fresh.latest !== row.latest || !["binding", "previous", "target"].every(key => isDeepStrictEqual(fresh[key], row[key]))) {
+        row.status = "changed";
+        return;
+      }
+      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      scratch = mkdtempSync(join(this.directory, "packages-"));
+      const previous = join(scratch, "previous.tgz");
+      const target = join(scratch, "target.tgz");
+      await this.channel.download(row.previous, previous);
+      await this.channel.download(row.target, target);
+      const accepted = await this.withIdleSessions(async () => {
+        if (this.current() !== report || await this.channel.readInstalled(row) !== row.installed) {
+          row.status = "changed";
+          return;
+        }
+        try {
+          row.packages = basename(scratch);
+          row.staging = this.channel.unusedStaging?.(row);
+          row.stagingKey = randomUUID();
+          this.save();
+          await this.channel.install(row, target, false, pid => this.recordInstaller(row, pid));
+          if (await this.channel.readInstalled(row) !== row.latest) throw Error("Target version mismatch");
+          row.status = "updated";
+        } catch {
+          row.status = await this.restore(row, scratch);
+        }
+      });
+      if (!accepted) row.status = "busy";
+    } catch { row.status = "incomplete"; }
+    finally {
+      this.updatingProviders.delete(`${report.batch}:${row.id}`);
+      if (["restored", "updated"].includes(row.status)) this.channel.clearStaging?.(row);
+      delete row.installer;
+      delete row.packages;
+      delete row.staging;
+      delete row.stagingKey;
+      this.save();
+      if (scratch) rmSync(scratch, { recursive: true, force: true });
+      this.deliverReport(report);
+    }
+  }
+}
+

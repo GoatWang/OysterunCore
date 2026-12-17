@@ -1,0 +1,946 @@
+{
+ "source": "recorded claude-agent-acp 0.93.0 probe AM_093 (20261017_background_completion_experiment)",
+ "bridge_version": "0.93.0",
+ "records": [
+  {
+   "t": 1.75,
+   "out": "session/prompt",
+   "id": 3,
+   "text": "Work only in the current directory. Use the Monitor tool to run this exact command: `for i in 1 2 3; do echo mon-$i; python3 -c 'import time;time.sleep(20)'; done; python3 -c 'import time;print(time.time())' > mon_end.txt`. For each output line, reply with one short sentence that quotes the line. When the watch ends, reply with the token MON-ENDED. For now, reply only with: OK, started in the background. END-Q1"
+  },
+  {
+   "t": 1.76,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 2.23,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 5.57,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17915,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 5.57,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01DRwfBH8qTf97jm8Z88d4D5",
+    "sessionUpdate": "tool_call",
+    "name": "ToolSearch",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ToolSearch",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 5.81,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01DRwfBH8qTf97jm8Z88d4D5",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:Monitor"
+    }
+   }
+  },
+  {
+   "t": 5.92,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01DRwfBH8qTf97jm8Z88d4D5",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:Monitor",
+     "max_results": 1
+    }
+   }
+  },
+  {
+   "t": 5.93,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "matches": [
+        "Monitor"
+       ],
+       "query": "select:Monitor",
+       "total_deferred_tools": 24
+      },
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01DRwfBH8qTf97jm8Z88d4D5",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 5.94,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17969,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 5.95,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01DRwfBH8qTf97jm8Z88d4D5",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": [
+     {
+      "type": "tool_reference",
+      "tool_name": "Monitor"
+     }
+    ],
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Tool: Monitor"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 8.24,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 22964,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 8.24,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call",
+    "name": "Monitor",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Monitor",
+    "kind": "other",
+    "content": []
+   }
+  },
+  {
+   "t": 8.88,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo mon-$i; python3 -c 'import time;time.sleep(20)'; done; python3 -c 'import time;print(time.time())' > mon_end.txt"
+    }
+   }
+  },
+  {
+   "t": 9.08,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo mon-$i; python3 -c 'import time;time.sleep(20)'; done; python3 -c 'import time;print(time.time())' > mon_end.txt",
+     "description": "mon-N counter lines"
+    }
+   }
+  },
+  {
+   "t": 9.26,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo mon-$i; python3 -c 'import time;time.sleep(20)'; done; python3 -c 'import time;print(time.time())' > mon_end.txt",
+     "description": "mon-N counter lines",
+     "timeout_ms": 300000
+    }
+   }
+  },
+  {
+   "t": 9.29,
+   "in": "session/request_permission",
+   "id": 0,
+   "params": {
+    "toolCall": {
+     "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+     "name": "Monitor",
+     "status": "pending",
+     "rawInput": {
+      "description": "mon-N counter lines",
+      "timeout_ms": 300000,
+      "command": "for i in 1 2 3; do echo mon-$i; python3 -c 'import time;time.sleep(20)'; done; python3 -c 'import time;print(time.time())' > mon_end.txt"
+     },
+     "title": "Monitor",
+     "kind": "other",
+     "content": []
+    },
+    "options": [
+     {
+      "optionId": "allow-once",
+      "name": "Yes",
+      "kind": "allow_once"
+     },
+     {
+      "optionId": "allow-with-updates",
+      "name": "Yes, and don't ask again for Monitor commands",
+      "kind": "allow_always"
+     },
+     {
+      "optionId": "reject",
+      "name": "No",
+      "kind": "reject_once"
+     }
+    ]
+   }
+  },
+  {
+   "t": 9.29,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23116,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 9.34,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": [
+     {
+      "task_id": "bi89za02t",
+      "run_id": "0mvbwgszq-9bc57135",
+      "task_type": "local_bash",
+      "description": "mon-N counter lines"
+     }
+    ]
+   }
+  },
+  {
+   "t": 9.34,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "bi89za02t",
+    "run_id": "0mvbwgszq-9bc57135",
+    "tool_use_id": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "task_type": "local_bash",
+    "description": "mon-N counter lines",
+    "is_backgrounded": true
+   }
+  },
+  {
+   "t": 9.34,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "taskId": "bi89za02t",
+       "timeoutMs": 300000,
+       "persistent": false
+      },
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 9.34,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_017VRY28ex18hHYKhhEJTJQP",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Monitor started (task bi89za02t, expires in 5m unless the source ends first; you get one notice at expiry \u2014 re-arm if you still need the watch). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Monitor started (task bi89za02t, expires in 5m unless the source ends first; you get one notice at expiry \u2014 re-arm if you still need the watch). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 10.83,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23257,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 10.84,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "OK, started in the background."
+    },
+    "messageId": "msg_011Cg7BZyhpBoUHNyobog6TH"
+   }
+  },
+  {
+   "t": 10.84,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " END-Q1"
+    },
+    "messageId": "msg_011Cg7BZyhpBoUHNyobog6TH"
+   }
+  },
+  {
+   "t": 10.85,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23257,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.1323222,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 10.85,
+   "in": "prompt_response",
+   "id": 3,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 6,
+     "outputTokens": 261,
+     "cachedReadTokens": 49444,
+     "cachedWriteTokens": 14631,
+     "totalTokens": 64342
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 64342,
+       "inputTokens": 6,
+       "cachedInputTokens": 49444,
+       "cachedWriteTokens": 14631,
+       "outputTokens": 261,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-haiku-5-5",
+        "token_count": {
+         "totalTokens": 1338,
+         "inputTokens": 1319,
+         "cachedInputTokens": 0,
+         "cachedWriteTokens": 0,
+         "outputTokens": 19,
+         "reasoningOutputTokens": 0
+        }
+       },
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 64342,
+         "inputTokens": 6,
+         "cachedInputTokens": 49444,
+         "cachedWriteTokens": 14631,
+         "outputTokens": 261,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  },
+  {
+   "t": 12.68,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23503,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 12.68,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "The monitor printed \""
+    },
+    "messageId": "msg_011Cg7Ba6FxMuw3zHKheaZNA"
+   }
+  },
+  {
+   "t": 12.72,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "mon-1\"."
+    },
+    "messageId": "msg_011Cg7Ba6FxMuw3zHKheaZNA"
+   }
+  },
+  {
+   "t": 12.73,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23510,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 12.74,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23510,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.1392822,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 12.74,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Monitor tool background watch command",
+    "updatedAt": "2026-10-17T04:32:05.641Z"
+   }
+  },
+  {
+   "t": 32.73,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23755,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 32.73,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "The monitor printed \"m"
+    },
+    "messageId": "msg_011Cg7BbVBPEgX4nqUfYG35g"
+   }
+  },
+  {
+   "t": 32.77,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "on-2\"."
+    },
+    "messageId": "msg_011Cg7BbVBPEgX4nqUfYG35g"
+   }
+  },
+  {
+   "t": 32.78,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23761,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 32.8,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 23761,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.15362979999999998,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 51.84,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24006,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 51.84,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "The monitor printed \"m"
+    },
+    "messageId": "msg_011Cg7Bcy3DQatS9Z6oe3UdJ"
+   }
+  },
+  {
+   "t": 51.88,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "on-3\"."
+    },
+    "messageId": "msg_011Cg7Bcy3DQatS9Z6oe3UdJ"
+   }
+  },
+  {
+   "t": 51.89,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24012,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 51.9,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24012,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0.01,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 51.9,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24012,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.16871779999999997,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 54.81,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24012,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 69.66,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": []
+   }
+  },
+  {
+   "t": 73.43,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24383,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 73.44,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "MON-ENDED"
+    },
+    "messageId": "msg_011Cg7BeS2iPXjKfqTjrJtzV"
+   }
+  },
+  {
+   "t": 73.44,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24384,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 73.44,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24384,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0.01,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 73.45,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24384,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.1859542,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task",
+      "runId": "0mvbwgszq-9bc57135"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 78.95,
+   "out": "session/prompt",
+   "id": 4,
+   "text": "What is 2+3? Reply with only the number, then the token END-Q2."
+  },
+  {
+   "t": 81.43,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24435,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 81.43,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "5 "
+    },
+    "messageId": "msg_011Cg7Bf7Yz69QMkpPT2wb45"
+   }
+  },
+  {
+   "t": 81.51,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "END-Q2"
+    },
+    "messageId": "msg_011Cg7Bf7Yz69QMkpPT2wb45"
+   }
+  },
+  {
+   "t": 81.52,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24442,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 81.53,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 24442,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.20059639999999998,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 81.53,
+   "in": "prompt_response",
+   "id": 4,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 2,
+     "outputTokens": 9,
+     "cachedReadTokens": 24380,
+     "cachedWriteTokens": 51,
+     "totalTokens": 24442
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 24442,
+       "inputTokens": 2,
+       "cachedInputTokens": 24380,
+       "cachedWriteTokens": 51,
+       "outputTokens": 9,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 49438,
+         "inputTokens": 508,
+         "cachedInputTokens": 48751,
+         "cachedWriteTokens": 60,
+         "outputTokens": 119,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  }
+ ]
+}

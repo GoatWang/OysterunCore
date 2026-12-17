@@ -1,0 +1,12 @@
+{
+  "schema": "oysterun.product_site_links.v1",
+  "links": [
+    {
+      "url": "https://oysterun.com/getting-started/en/index.html#add-linux-swap",
+      "sources": [
+        "host-service/update-memory-preflight.mjs",
+        "dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx"
+      ]
+    }
+  ]
+}

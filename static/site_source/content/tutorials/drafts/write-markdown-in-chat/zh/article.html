@@ -1,0 +1,104 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Markdown 可以在不附加其他檔案的情況下，讓聊天訊息清楚分隔標題、步驟、檔名與程式碼。先送出一則簡短的代表性訊息，檢查畫面上的結果，再把相同結構用於較長的工作。</p>
+
+  <aside class="tutorial-result">
+    <strong>最短操作原則：</strong>將區塊標記放在各行開頭，行內程式碼使用一對反引號，程式碼區塊則在前後各使用一行相符的三個反引號。
+  </aside>
+
+  <section aria-labelledby="prepare-markdown-zh">
+    <h2 id="prepare-markdown-zh">1. 從預定的 Session 開始</h2>
+    <p><strong>起始畫面：</strong>預定操作的 Session 聊天，其名稱、時間軸與空白輸入框都可見。</p>
+    <ol>
+      <li>確認標頭中的 Session 名稱。</li>
+      <li>確認輸入框中沒有需要保留的未完成訊息。</li>
+      <li>如果 Markdown 符號之前一直顯示為一般文字，請開啟 <strong>Settings</strong>、選擇 <strong>General</strong>，並確認 <strong>Markdown Formatting</strong> 已開啟，再回到同一個 Session。</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>檢查點：</strong>預定的 Session 與空白輸入框可見，而且 Markdown Formatting 已啟用。</aside>
+  </section>
+
+  <section aria-labelledby="write-sample-zh">
+    <h2 id="write-sample-zh">2. 撰寫一則代表性訊息</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-source">
+      <img src="../assets/publication/markdown-source.webp" width="1280" height="800" alt="Session 輸入框顯示完整 Markdown 範例，包含標題、編號清單、連結語法、行內程式碼與圍欄 JSON。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：輸入框顯示完整範例，包含 Release details 的 Markdown 連結語法。</figcaption>
+    </figure>
+
+    <p>在輸入框輸入下列範例。保留空白行，並讓每一組三個反引號都從獨立一行的開頭開始。</p>
+    <pre class="markdown-source"><code>### Release check
+
+1. Read `summary.md`.
+2. Open [Release details](https://example.com/release); status: **ready**.
+
+```json
+{
+  "status": "ready"
+}
+```</code></pre>
+    <p>這個範例包含標題、編號清單、一般 Markdown 連結、粗體強調、行內程式碼與圍欄程式碼區塊。選用的 <code>json</code> 標籤用來指出程式碼語言。</p>
+    <aside class="tutorial-checkpoint"><strong>傳送前檢查點：</strong>開頭與結尾的圍欄都各自在獨立一行，而且都正好是三個反引號；JSON 位於兩者之間。</aside>
+  </section>
+
+  <section aria-labelledby="send-and-inspect-zh">
+    <h2 id="send-and-inspect-zh">3. 傳送一次並檢查可見結果</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-rendered">
+      <img src="../assets/publication/markdown-rendered.webp" width="1280" height="800" alt="傳送後在 Session chat 顯示的 Markdown，其中 Release details 是可見超連結。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：已傳送訊息正確顯示範例，且 Release details 顯示為超連結。</figcaption>
+    </figure>
+
+    <ol>
+      <li>使用輸入框的一般傳送動作送出範例。</li>
+      <li>先檢查出現在時間軸中的訊息，再撰寫其他內容。</li>
+      <li>依下列清單比較畫面上的每個部分。</li>
+    </ol>
+    <ul class="inspection-list">
+      <li><strong>Release check</strong> 顯示為標題，而不是顯示可見的 <code>###</code> 符號。</li>
+      <li>兩個步驟顯示為分開的編號項目，畫面上可見 <strong>1.</strong> 與 <strong>2.</strong>。</li>
+      <li><strong>Release details</strong> 顯示為指向公開範例 release 頁面的連結。</li>
+      <li><strong>ready</strong> 已強調，而且兩側不會顯示成對的星號。</li>
+      <li><code>summary.md</code> 以行內形式留在句子中。</li>
+      <li>JSON 顯示在獨立程式碼區塊中，而且保留縮排。</li>
+    </ul>
+    <aside class="tutorial-result"><strong>預期結果：</strong>訊息具有清楚的視覺層級，行內程式碼留在句子內，只有 JSON 位於程式碼區塊中。</aside>
+  </section>
+
+  <section aria-labelledby="write-reliable-fences-zh">
+    <h2 id="write-reliable-fences-zh">4. 讓程式碼圍欄穩定顯示</h2>
+    <ul class="guidance-list">
+      <li>開頭與結尾都使用相同的三個反引號字元。</li>
+      <li>每個圍欄都放在獨立一行。最簡單可靠的方式是從行首開始。</li>
+      <li>圍欄前有一、二或三個空格也受到支援，但四個前置空格不是支援的圍欄程式碼形式。</li>
+      <li>保留區塊內有意加入的縮排。Oysterun 會保留超出圍欄本身前置空格的縮排。</li>
+      <li>只有應留在句子內的短項目才使用單一反引號。</li>
+    </ul>
+    <aside class="safety-note"><strong>連結與程式碼：</strong>寫在行內程式碼或圍欄程式碼區塊中的網址或支援連結會保持為程式碼，不預期可以選取開啟。需要讓讀者開啟連結時，請把連結放在程式碼範圍之外。</aside>
+  </section>
+
+  <section aria-labelledby="correct-unexpected-markdown-zh">
+    <h2 id="correct-unexpected-markdown-zh">5. 修正格式錯誤或非預期顯示</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-correction">
+      <img src="../assets/publication/markdown-correction.webp" width="1280" height="800" alt="同一個桌面 Session 時間線同時顯示可辨認的格式錯誤 Markdown 訊息與明確標示的修正版訊息。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：同一個桌面 Session 時間線讓格式錯誤的嘗試與明確標示的修正版訊息保持同時可讀。</figcaption>
+    </figure>
+
+    <table class="recovery-table">
+      <thead>
+        <tr><th>看到的情況</th><th>需要檢查的項目</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>整則訊息仍顯示 Markdown 符號</td><td>確認 <strong>Settings</strong> → <strong>General</strong> → <strong>Markdown Formatting</strong> 已開啟，再嘗試一則簡短的修正版訊息。</td></tr>
+        <tr><td>程式碼顯示為一般文字</td><td>將前後三個反引號移到各自獨立的一行，並移除任一圍欄前的四個空格縮排。</td></tr>
+        <tr><td>範例後方的文字仍在程式碼區塊中</td><td>在獨立一行加入或修正結尾的三個反引號。</td></tr>
+        <tr><td>短檔名變成大型程式碼區塊</td><td>在檔名前後各使用一個反引號，不要使用三個。</td></tr>
+        <tr><td>程式碼內的連結無法選取開啟</td><td>保留程式碼中的範例，再將連結以一般 Markdown 形式放在程式碼範圍外。</td></tr>
+        <tr><td>需要讓 Markdown 標點保持原樣</td><td>緊接在 Markdown 標點前加上反斜線，例如 <code>\*literal\*</code>。</td></tr>
+      </tbody>
+    </table>
+    <p>請用一則簡短而且明確標示的修正版訊息修正格式錯誤。之後的修正版正確顯示時，已送出的訊息不會因此自動改寫。</p>
+    <aside class="tutorial-checkpoint"><strong>復原檢查點：</strong>修正版訊息符合五項檢查清單，原始訊息則仍可辨認為較早的嘗試。</aside>
+  </section>
+
+  <section aria-labelledby="stop-markdown-zh">
+    <h2 id="stop-markdown-zh">6. 在建立重複工作前停止</h2>
+    <p>如果確認設定並修正圍欄一次後，最小的標題與程式碼區塊仍顯示異常，請停止。讓格式錯誤與修正版訊息保持可見，記下未通過的檢查項目，然後尋求協助。不要只是為了測試外觀而重複送出很長的指令、設定或要求。</p>
+  </section>
+</div>

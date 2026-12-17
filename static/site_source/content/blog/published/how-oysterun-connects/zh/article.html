@@ -1,0 +1,170 @@
+<div data-oysterun-article-body>
+  <p>Oysterun 讓你不需要固定 IP、不用設定路由器 Port Forwarding，也不用裝任何 VPN，就能用手機或筆電隨時連回家裡的 Mac／Linux Host（你自己電腦或伺服器上執行的 Oysterun 服務）。這篇文章將深入拆解底層三條路徑的技術原理、我們如何實作「中繼無縫升級直連（The Switch）」，以及它和 ngrok、Tailscale 在架構層級上的根本差異。</p>
+
+  <div class="tunnel-callout">
+    <strong>只想快速了解每月中繼流量怎麼計費？</strong>
+    請看精簡版 <a href="https://oysterun.com/guides/managed-relay-usage/zh/index.html">Managed Relay 流量說明文件 →</a>（一頁看懂 Bootstrap／TURN 計費與免費 STUN Direct）。
+  </div>
+
+  <h2 id="three-building-blocks">一、底層三大元件的技術原理</h2>
+
+  <div class="tunnel-card">
+    <h3 id="bootstrap">1）Bootstrap — 託管反向代理隧道（HAProxy ＋ frps／frpc）</h3>
+    <p>Host 啟動後，內建的隧道客戶端（<code>frpc</code>）會主動向外建立一條驗證 TLS 憑證的連線到 Oysterun Relay（HAProxy 後方的 <code>frps</code>）。因為是電腦主動對外連線，不需要任何對外開埠即可穿透家用 NAT 與防火牆。</p>
+    <ul>
+      <li><strong>為什麼一定要有 Bootstrap：</strong>瀏覽器與手機 WebView 在還沒下載 HTML 與 JavaScript 之前，根本無法啟動 STUN 或 TURN。Bootstrap 負責在固定網址（<code>https://&lt;name&gt;.tunnel.oysterun.com</code>）回傳初始應用與完成 WebRTC 握手信令。</li>
+      <li><strong>單機短效憑證無感輪換：</strong>Cloud 為每台 Host 簽發 60 分鐘短效憑證，每 50 分鐘自動換新；換新時只更新 Host 記憶體與設定檔，不重啟運行中的 <code>frpc</code>，避免週期性斷線。</li>
+      <li><strong>加密邊界：</strong>HTTPS/TLS 在 Relay 邊緣終止（以便 HAProxy 依子網域路由），再經已驗證的專屬隧道轉送回 Host。</li>
+    </ul>
+  </div>
+
+  <div class="tunnel-card">
+    <h3 id="stun-direct">2）STUN Direct — ICE NAT 打洞 ＋ WebRTC DTLS/SCTP DataChannel <span class="tunnel-badge-ok">0 中繼流量 · 端對端加密</span></h3>
+    <p>STUN（<em>Session Traversal Utilities for NAT</em>）只是極輕量的「地址探測」，並不是資料中繼伺服器。手機與家裡電腦各自問一次 STUN 伺服器：<em>「我的 NAT 路由器對外配給這個 Socket 的公開 IP 與 UDP Port 是什麼？」</em></p>
+    <ul>
+      <li><strong>ICE 候選路徑蒐集：</strong>雙方透過已驗證的信令交換所有候選位址（區網 LAN IP、IPv6、以及 STUN 取得的公開 <code>srflx</code> 位址）。</li>
+      <li><strong>雙向同時打洞（Hole Punching）：</strong>雙方同時向對方的公開 IP:Port 發送 UDP 探測封包；各自路由器看到「內部主動送出」就會暫時開出回程通道，讓對方封包順利穿透。</li>
+      <li><strong>DTLS ＋ SCTP DataChannel：</strong>一旦直連配對通過 ICE 檢查，WebRTC 會在手機與你的電腦之間直接建立 <strong>DTLS 端對端加密</strong> 的 <code>RTCDataChannel</code>。所有對話與同步資料完全不經過 Oysterun 伺服器——<strong>延遲最低、完全不扣每月中繼流量，且連中繼端也無法讀取內容</strong>。</li>
+    </ul>
+  </div>
+
+  <div class="tunnel-card">
+    <h3 id="turn-fallback">3）TURN — 加密中繼安全網 <span class="tunnel-badge-warn">計入中繼流量 · 仍維持 DTLS 端對端加密</span></h3>
+    <p>部分嚴格的企業防火牆、飯店 Wi-Fi 或電信商 Symmetric NAT／CGNAT 會阻擋 UDP 直連打洞。此時 ICE 會自動切換到 TURN（<em>Traversal Using Relays around NAT</em>），透過 UDP 或 TLS/443 中繼轉送。</p>
+    <ul>
+      <li><strong>和 Bootstrap 的關鍵差別：</strong>雖然 TURN 封包會經過 Oysterun 中繼伺服器（因此計入每月中繼出站額度），但裡面的 WebRTC 資料依然是<strong>手機與 Host 之間的 DTLS 端對端加密密文</strong>，TURN 伺服器只負責轉送密文、看不到明文。</li>
+    </ul>
+  </div>
+
+  <h2 id="the-switch">二、「無縫切換（The Switch）」是怎麼做出來的？</h2>
+  <p>在瀏覽器與手機 App 裡做透明傳輸升級，最大的難題是：如何在底層從中繼切換到 P2P 直連的同時，<strong>不改網址、不掉登入 Cookie／狀態、也不中斷正在進行的對話</strong>？</p>
+
+  <div class="tunnel-diagram-box">
+    <svg viewBox="0 0 820 250" width="100%" role="img" aria-label="從 Bootstrap 無縫升級到 WebRTC DataChannel 的切換流程圖">
+      <rect x="8" y="10" width="175" height="44" rx="10" fill="#ffffff" stroke="#95532c" stroke-width="1.6"/>
+      <text x="95" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">手機 App ／ 瀏覽器</text>
+      <text x="95" y="45" text-anchor="middle" font-size="11" fill="#6e665c">網址與登入來源不變</text>
+      <rect x="320" y="10" width="180" height="44" rx="10" fill="#f2e2d8" stroke="#95532c" stroke-width="1.6"/>
+      <text x="410" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">Oysterun Relay</text>
+      <text x="410" y="45" text-anchor="middle" font-size="11" fill="#6e665c">HAProxy · frps · STUN · TURN</text>
+      <rect x="635" y="10" width="175" height="44" rx="10" fill="#ffffff" stroke="#95532c" stroke-width="1.6"/>
+      <text x="722" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#24211d">你的電腦 Host</text>
+      <text x="722" y="45" text-anchor="middle" font-size="11" fill="#6e665c">frpc ＋ Node WebRTC</text>
+      <line x1="95" y1="54" x2="95" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="410" y1="54" x2="410" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="722" y1="54" x2="722" y2="238" stroke="#d4c7b4" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <line x1="95" y1="82" x2="722" y2="82" stroke="#95532c" stroke-width="2"/>
+      <rect x="215" y="66" width="390" height="22" rx="6" fill="#fff"/>
+      <text x="410" y="81" text-anchor="middle" font-size="12" font-weight="600" fill="#7d4c17">1. Bootstrap HTTPS（載入 App Shell、登入態與短效信令票證）</text>
+      <line x1="95" y1="122" x2="410" y2="122" stroke="#6e665c" stroke-width="1.6" stroke-dasharray="5 3"/>
+      <line x1="722" y1="122" x2="410" y2="122" stroke="#6e665c" stroke-width="1.6" stroke-dasharray="5 3"/>
+      <rect x="245" y="106" width="330" height="22" rx="6" fill="#fff"/>
+      <text x="410" y="121" text-anchor="middle" font-size="12" fill="#24211d">2. 背景 ICE：同步探測 LAN ／ STUN ／ TURN 候選路徑</text>
+      <line x1="95" y1="168" x2="722" y2="168" stroke="#1f6340" stroke-width="3"/>
+      <rect x="195" y="150" width="430" height="26" rx="8" fill="#e7f3ec" stroke="#1f6340" stroke-width="1"/>
+      <text x="410" y="167" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f6340">3. 無縫切換！將對話／同步請求升格至直連 DTLS DataChannel（0 中繼流量）</text>
+      <line x1="95" y1="214" x2="722" y2="214" stroke="#95532c" stroke-width="1.8" stroke-dasharray="6 4"/>
+      <rect x="210" y="198" width="400" height="24" rx="6" fill="#f7ecd8"/>
+      <text x="410" y="214" text-anchor="middle" font-size="12" fill="#7d4c17">4. 網路切換或嚴格 NAT → 即時優雅退回 TURN 或 Bootstrap</text>
+    </svg>
+  </div>
+
+  <div class="tunnel-step-grid">
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">設計原則 1 · 可用性優先（Relay-First）</span>
+      <p>所有功能透過 Bootstrap 就能立刻使用；即使打洞失敗也絕不會卡住登入或聊天，WebRTC 直連升級完全在背景靜默進行。</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">設計原則 2 · 安全來源不變（Origin Preservation）</span>
+      <p>瀏覽器網址始終維持 <code>https://&lt;name&gt;.tunnel.oysterun.com</code>，不會跳轉到裸 IP。傳輸層會攔截符合條件的 API 與即時同步請求，直接封裝成多工訊框送進已驗證的 <code>RTCDataChannel</code>。</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">設計原則 3 · Persistent App Shell 避免換頁斷線</span>
+      <p>瀏覽器裡的 <code>RTCPeerConnection</code> 一旦整頁重載就會銷毀。我們把 Dashboard、Chat、Explorer、Mail、Scheduler 整合在同一個單頁殼層（Persistent App Shell）內，在各頁面間切換都能沿用同一條免費直連線。</p>
+    </div>
+    <div class="tunnel-step-card">
+      <span class="tunnel-step-num">設計原則 4 · 手機切背景與換網優雅復原</span>
+      <p>App 退背景或從 Wi-Fi 切到 5G 時，會主動清掉失效的舊連線；回到前景瞬間由 Bootstrap 立刻補齊最新訊息，同時背景數秒內重新升格回 STUN Direct。</p>
+    </div>
+  </div>
+
+  <div class="tunnel-metric-row">
+    <div class="tunnel-metric">
+      <strong>0 Bytes</strong>
+      <span>穩定 STUN Direct 對話期間的實測 Cloud Bootstrap 與 TURN 流量增量。</span>
+    </div>
+    <div class="tunnel-metric">
+      <strong>約 373 KB</strong>
+      <span>單次整頁重新載入消耗的 Bootstrap 流量——這也是單頁殼層（Persistent App Shell）的關鍵價值。</span>
+    </div>
+    <div class="tunnel-metric">
+      <strong>10 GB ＋ 10 GB</strong>
+      <span>Oysterun App 流量與對外分享網站流量各自擁有獨立的 UTC 自然月額度。</span>
+    </div>
+  </div>
+
+  <h2 id="comparison">三、深度比較：Oysterun Managed Tunnel vs. ngrok vs. Tailscale</h2>
+  <p>技術讀者常問：<em>「為什麼不直接用 ngrok 或 Tailscale？」</em> 這三種方案各自站在不同的網路層級，對一般手機與瀏覽器使用者的體驗取捨完全不同。</p>
+
+  <div class="tunnel-table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>比較項目</th>
+          <th>Oysterun Managed Tunnel（Bootstrap ＋ WebRTC STUN/TURN）</th>
+          <th>ngrok（雲端反向代理隧道）</th>
+          <th>Tailscale（作業系統層 WireGuard VPN ＋ DERP）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>運作層級</strong></td>
+          <td>應用層（瀏覽器／App WebView ＋ Host Node 程式）</td>
+          <td>雲端邊緣反向代理 ＋ Host 代理程式</td>
+          <td>作業系統層 VPN 虛擬網卡與核心路由表</td>
+        </tr>
+        <tr>
+          <td><strong>使用者門檻</strong></td>
+          <td><strong>零安裝</strong>——任意瀏覽器開網址或登入 Oysterun App 即連</td>
+          <td>瀏覽器端免裝；但 Host 端需另開 ngrok 帳號並管理 Token</td>
+          <td><strong>電腦與每一支手機都要裝 Tailscale App</strong>、登入帳號並開啟系統 VPN</td>
+        </tr>
+        <tr>
+          <td><strong>點對點直連升級</strong></td>
+          <td><strong>有</strong>——背景自動打洞升級 STUN Direct WebRTC</td>
+          <td><strong>無</strong>——100% 流量全程繞經 ngrok 雲端伺服器</td>
+          <td><strong>有</strong>——WireGuard UDP 打洞（不通時改走 DERP 中繼）</td>
+        </tr>
+        <tr>
+          <td><strong>加密邊界</strong></td>
+          <td>Bootstrap：TLS 至 Relay 邊緣；STUN Direct 與 TURN：<strong>DTLS 端對端直達 Host</strong></td>
+          <td>TLS 在 ngrok 雲端邊緣解密（邊緣伺服器可讀取明文 HTTP）</td>
+          <td><strong>WireGuard 全程端對端加密</strong>（即使經 DERP 中繼亦同）</td>
+        </tr>
+        <tr>
+          <td><strong>整頁重載是否保留</strong></td>
+          <td>靠 Persistent App Shell 切換頁面不掉線；硬重整頁面會重新 Bootstrap</td>
+          <td>是（無狀態 HTTP 代理）</td>
+          <td><strong>是</strong>（作業系統層路由不受任何瀏覽器重整影響）</td>
+        </tr>
+        <tr>
+          <td><strong>對外分享網站</strong></td>
+          <td>內建隔離子網域（<code>--sites.tunnel.oysterun.com</code>）與選配密碼保護</td>
+          <td>支援，但所有流量皆計入 ngrok 方案頻寬上限</td>
+          <td>需設定 Tailscale Funnel（beta，頻寬有固定不可調上限且需 CLI 設定）</td>
+        </tr>
+        <tr>
+          <td><strong>為何不把 Tailscale 內嵌進 App？</strong></td>
+          <td>標準 WebRTC 免 VPN 系統權限，iOS／Android／桌面瀏覽器共用同一套機制</td>
+          <td>不適用</td>
+          <td>授權條款與尾網計費限制、iOS <code>NetworkExtension</code> 系統 VPN 衝突，且實驗性 <code>TailscaleKit</code> 在 iOS 暫停 App 後本機代理埠會永久失效</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="tunnel-callout">
+    <strong>進階小技巧——你還是可以把 Tailscale 搭配 Oysterun 一起用！</strong>
+    Oysterun 原生保留了 <strong>Direct Host URL</strong> 連線模式。如果你本來就在電腦和手機上都裝了 Tailscale，只要在 Oysterun App 直接填入該電腦的 Tailscale 位址，所有對話與分享網站流量都會 100% 留在你自己的 WireGuard 私人網路內，完全不經過 Oysterun 中繼伺服器。
+  </div>
+</div>

@@ -1,0 +1,13 @@
+{
+  "design_asset_base": "https://lucide.dev/icons/",
+  "license_source": "https://raw.githubusercontent.com/lucide-icons/lucide/main/LICENSE",
+  "sha256": {
+    "copy.svg": "ea80e566c7a12628a447cb53179b19aea4f60b9143e2becd0d0f20bf260e5718",
+    "corner-up-left.svg": "10653642ac35cae8efbdf1a5572a15adccae921c80b1acfc7b9a5455fc7a23ef",
+    "link.svg": "4f3237183dcaabfac92f4e94c776a9a9e45c3c5e77a921061a6b34b61eb5413f",
+    "pin-off.svg": "149a4fb01201562c05dd7eb53573090cd3a0ba5b111686c45e2df8c6cd04a3be",
+    "pin.svg": "55e8e5e04bcb671179fc1dd589abf09cf6a1e71301ff14eb739419cfab6011e7",
+    "quote.svg": "3c7a2f8443ae5c88cb3f35fdcc27a037a1af13fe35be28eb8cabded8672a9ac1"
+  },
+  "license_sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57"
+}

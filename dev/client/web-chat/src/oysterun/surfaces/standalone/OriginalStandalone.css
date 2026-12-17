@@ -1,0 +1,56 @@
+/* Original d991edc00 scoped Browser geometry; chrome comes from unchanged Mail original style extraction. */
+.p273-standalone .browser-titlebar-icon{
+  width: 20px;
+  height: 20px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.p273-standalone .panel{
+  background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(9px);
+}
+.p273-standalone .standalone-workspace{
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 18px;
+}
+.p273-standalone .page-screen{
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 16px;
+  overflow-x: clip;
+}
+.p273-standalone .standalone-workspace {flex:1;min-height:0;overflow-y:auto;}
+.p273-standalone .standalone-workspace.collection-workspace {padding:0;background:#f4ecdd;}
+.p273-standalone .browser-surface-panel {display:flex;flex-direction:column;min-height:calc(100vh - 120px);overflow:hidden;}
+.p273-standalone .standalone-nav {flex-shrink:0;}
+.p273-standalone .empty-state.sessions-empty-state {margin:12px 22px;}
+.p273-standalone .collection-workspace > section > section {padding-bottom:24px;}
+@media (max-width:599px), (max-height:479px){.p273-standalone .standalone-workspace {padding:12px;}.p273-standalone .standalone-workspace.collection-workspace {padding:0;}.p273-standalone .empty-state.sessions-empty-state{margin:10px 14px;}.p273-standalone .topbar-title strong{font-size:14px;}}
+/* Original html/body backdrop, scoped to these migrated surfaces. */
+.p273-standalone.p273-mail {
+  background: radial-gradient(circle at top left, rgba(255,255,255,.8), transparent 32%), radial-gradient(circle at bottom right, rgba(203,158,112,.18), transparent 28%), linear-gradient(180deg,#f8f3ea 0%,#f2eadf 100%);
+}
+
+/* Preserve original workspace > scrollable view > page-screen clipping hierarchy. */
+.p273-standalone .standalone-workspace:not(.collection-workspace) {overflow:hidden;}
+.p273-standalone .browser-view {height:100%;min-height:0;display:flex;flex-direction:column;flex:1 1 auto;width:100%;overflow-x:clip;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}
+@media (max-width:599px), (max-height:479px){.p273-standalone .topbar-title .brand-link strong{font-size:14px;}}
+/* Original native button defaults, overridden by Cinny's global reset. */
+.p273-standalone [data-oysterun-browser-real-topbar-action] {appearance:auto;text-align:center;padding:1px 6px;}
+@media (max-width:599px), (max-height:479px){.p273-standalone [data-oysterun-browser-real-topbar-action]{padding:0;}}

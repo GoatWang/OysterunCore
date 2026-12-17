@@ -1,0 +1,131 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">為新 Session 選擇要使用的 agent runtime，分清楚 Oysterun dashboard 存取與提供者登入，再用實際回覆證明所選提供者現在可用；不要把「已安裝命令」或「已載入模型清單」當成就緒。</p>
+
+  <aside class="tutorial-result">
+    <strong>成功結果：</strong><strong>Session Setup</strong> 顯示預期的 <strong>Agent Runtime</strong>、目前有效的 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>；<strong>Start Session</strong> 進入 Chat；而一則簡短訊息收到該 Session 的回覆。開始重新整理、略過重新整理、命令不可用或出現登入提示，都不等於就緒。
+  </aside>
+
+  <section aria-labelledby="prepare-provider">
+    <h2 id="prepare-provider">1. 從正確的 Host 與資料夾開始</h2>
+    <ul>
+      <li>開啟預期的 Oysterun Host 並進入 <strong>Sessions</strong>。輸入 Host dashboard 密碼只會解鎖 Oysterun，不會替 Codex、Claude、Grok、Antigravity 或 OpenCode 登入。</li>
+      <li>確認預期的 Codex、Claude、Grok、Antigravity（<code>agy</code>）或 OpenCode（<code>opencode</code>）命令，可由「執行 Host 的同一個作業系統使用者」解析。若它只安裝給另一個使用者，不會讓這裡的 runtime 變成可用。</li>
+      <li>先知道新 Session 應使用哪個 <strong>Start Folder</strong>。你要確認的是即將建立之 Session 的提供者狀態，不是另一個 Host 或資料夾。</li>
+    </ul>
+    <aside class="safety-note">
+      <strong>不要讓祕密進入 Oysterun 內容：</strong>絕不可把提供者 token、登入碼、Host 密碼、dashboard token 或私密登入 URL 貼進 Chat、AgentFolder 檔案、支援報告或截圖。只在提供者支援的登入流程輸入憑證。
+    </aside>
+  </section>
+
+  <section aria-labelledby="choose-runtime">
+    <h2 id="choose-runtime">2. 在 Session Setup 選擇 Agent Runtime</h2>
+    <ol>
+      <li>從 <strong>OYSTERUN</strong> 側欄選擇 <strong>New Session</strong>。</li>
+      <li>先選擇 <strong>Start Folder</strong> 並填入不重複的 <strong>Session Name</strong>（選完資料夾後可用 <strong>Generate name</strong> 自動命名）。</li>
+      <li>在 <strong>Provider Runtime</strong> 的 <strong>Agent Runtime</strong> 下拉選單選擇 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode</strong>。Oysterun 只列出其已儲存命令目前可在此 Host 使用的 runtime。</li>
+      <li>繼續前，讀取畫面上的 <strong>Model</strong>、<strong>Reasoning Effort</strong>，以及該提供者專用的固定控制項；之後也可以在<a href="https://oysterun.com/guides/set-default-models/zh/">設定預設模型</a>調整預設值，或在對話頂部的模型膠囊直接切換模型。</li>
+    </ol>
+
+    <div class="provider-grid">
+      <article class="provider-card claude-card">
+        <h3 id="claude-controls">Claude</h3>
+        <p>介面標籤為 <strong>Claude</strong>，使用 <strong>Permission Mode</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> 灰色固定控制項不是不可用錯誤。Claude 的推理選項可能包含 <code>auto</code>，表示沿用提供者的預設 effort。</p>
+      </article>
+      <article class="provider-card codex-card">
+        <h3 id="codex-controls">Codex</h3>
+        <p>Codex 使用 <strong>Approval Style</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> Codex 沒有 <code>auto</code> 推理選項。若所選 Codex 模型支援原生 <code>xhigh</code>，Oysterun 會顯示產品標籤 <code>max</code>。</p>
+      </article>
+      <article class="provider-card grok-card">
+        <h3 id="grok-controls">Grok</h3>
+        <p>Model 與 Reasoning Effort 來自 provider 的結構化 metadata；若 Oysterun 提示官方 CLI 版本過舊或無法驗證，請先依提示更新 CLI。</p>
+      </article>
+      <article class="provider-card agy-card">
+        <h3 id="agy-controls">Antigravity（<code>agy</code>）</h3>
+        <p>透過本機 <code>agy</code> CLI 執行。若 Oysterun 提示 CLI 版本過舊，請先依畫面提示更新 <code>agy</code> 後再重新整理模型清單。</p>
+      </article>
+      <article class="provider-card opencode-card">
+        <h3 id="opencode-controls">OpenCode（<code>opencode</code>）</h3>
+        <p>透過本機 <code>opencode</code> CLI 執行。可用模型會依你已在 OpenCode 登入或設定的提供者清單載入。</p>
+      </article>
+    </div>
+
+    <p>若已儲存的預設 runtime 不可用，Oysterun 可以暫時為新 Session 選取另一個可用 runtime，並說明哪個已儲存提供者不可用、新 Sessions 會使用哪個提供者。請以 <strong>Agent Runtime</strong> 下拉選單目前顯示的項目為準，不要沿用舊預設的印象。切換提供者後，開始前要重新檢查 Model 與 Reasoning Effort。</p>
+  </section>
+
+  <section aria-labelledby="refresh-catalog">
+    <h2 id="refresh-catalog">3. 有需要時，只重新整理所選目錄一次</h2>
+    <p>Oysterun 會在背景維護 Host 擁有的提供者目錄。若選項是空的、過時，或與所選提供者目前支援的內容不符，再使用手動控制項：</p>
+    <ol>
+      <li>確認已選擇預期的 <strong>Agent Runtime</strong>。</li>
+      <li>在 <strong>Model</strong> 旁選擇 ↻ 按鈕；它的無障礙標籤是 <strong>Refresh provider models</strong>。</li>
+      <li>等待終止狀態。成功訊息會說所選提供者的 <strong>models and reasoning efforts refreshed</strong>，並可能包含模型數量。</li>
+      <li>重新讀取 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>。已移除的值會退回重新整理後目錄中的有效值；不要靠猜測重建舊值。</li>
+    </ol>
+    <p><strong>以下不是成功：</strong><strong>refresh skipped</strong>、<strong>provider unavailable</strong> 或 <strong>Could not refresh</strong> 都表示就緒狀態仍未確認。不要連續按重新整理，也不要宣稱推理選項已更新。</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-refresh-ready">
+      <img src="../assets/publication/provider-refresh-ready.webp" width="1280" height="800" alt="Session Setup 顯示已選擇 Claude、Model Opus 5.5、Reasoning Effort auto、固定 Permission Mode、重新整理控制項，以及模型重新整理成功的狀態。" loading="lazy" decoding="async">
+      <figcaption>在 Session Setup 選擇 Claude，設定 Model 與 Reasoning Effort 後，即可確認模型清單已更新完成。</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="prove-ready">
+    <h2 id="prove-ready">4. 用一個 Session 證明 runtime 已就緒</h2>
+    <ol>
+      <li>依序確認預期的 <strong>Start Folder</strong>、不重複的 <strong>Session Name</strong>，以及所選的 <strong>Agent Runtime</strong>／<strong>Model</strong>。</li>
+      <li>確認 <strong>Start Session</strong> 已啟用，並只選擇一次。</li>
+      <li>讓 Oysterun 完成提供者啟動檢查。致命的命令／啟動失敗可能留在 Session Setup；但提供者登入失敗也可能等到 Chat 開啟並送出第一則訊息後才顯示。</li>
+      <li>Chat 開啟後，傳送一則不含敏感資料的簡短訊息，等待正常回覆。</li>
+    </ol>
+    <p><strong>確認已就緒：</strong>進到對話畫面並收到一句正常回覆，就代表這個 Session 與所選的 AI 工具都能正常運作。</p>
+    <aside class="safety-note">
+      <strong>啟動比較慢時：</strong>若畫面出現 <strong>Check Sessions</strong>，先點它確認對話是否已經建立；確認還沒建立再點 <strong>Retry</strong>。
+    </aside>
+  </section>
+
+  <section aria-labelledby="recover-command">
+    <h2 id="recover-command">5. 如果找不到或無法使用 Provider</h2>
+    <p>如果 <strong>Agent Runtime</strong> 下拉選單裡沒有你想用的 AI 工具，或畫面提示無法讀取狀態，可以先點一次 <strong>Retry</strong> 重新檢查；若還是沒有出現，再到 <strong>Host Preferences</strong> 確認執行檔路徑設定。</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-command-unavailable">
+      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Host Preferences 顯示 Codex 指令路徑為 Unavailable on this Host。" loading="lazy" decoding="async">
+      <figcaption>在 Host Preferences 可以直接看到每個 Provider 的指令路徑是否可用（Available 或 Unavailable on this Host）。</figcaption>
+    </figure>
+
+    <ol>
+      <li>在左側 <strong>OYSTERUN</strong> 選單打開 <strong>Host Preferences</strong>（手機版先點左上角 <strong>&gt;|</strong>）。</li>
+      <li>找到對應的 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode Runtime Defaults</strong>。</li>
+      <li>確認指令欄位：留白代表停用；路徑正確會顯示 <strong>Available on this Host</strong>，找不到執行檔會顯示 <strong>Unavailable on this Host</strong>。</li>
+      <li>在本機安裝好該工具或修正執行檔路徑後按 <strong>Save</strong>，再回到 Session Setup 重新選取即可。</li>
+    </ol>
+    <p>注意：指令欄位只填執行檔名稱或路徑，不要填入密碼、token 或登入碼。</p>
+  </section>
+
+  <section aria-labelledby="recover-login">
+    <h2 id="recover-login">6. 完成各家 Provider 登入</h2>
+    <p>如果開啟對話後提示 <strong>Provider login is required before this session can continue.</strong>，代表這台電腦上的 AI 工具還沒登入帳號，照下面步驟登入一次即可：</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-login-required">
+      <img src="../assets/publication/provider-login-required.webp" width="1280" height="800" alt="對話內顯示需要登入 Provider 的提示，並附上 Open Terminal 與 Restart session 指引。" loading="lazy" decoding="async">
+      <figcaption>若尚未登入 Provider，對話內會直接提示登入指令並提供 Open Terminal 連結。</figcaption>
+    </figure>
+
+    <ol>
+      <li>打開電腦的終端機（或直接點提示中的 <strong>Open Terminal</strong>）。</li>
+      <li>執行對應的登入指令：Claude 用 <code>claude /login</code>；Codex 用 <code>codex /login</code>；Grok 用 <code>grok login</code>；Antigravity 執行 <code>agy</code> 依提示登入；OpenCode 用 <code>opencode auth login</code>。</li>
+      <li>在瀏覽器或終端機完成登入。</li>
+      <li>回到原本的對話，點右上角 <strong>More Options</strong>（<code>⋮</code>）→ <strong>Restart</strong> 重新啟動這個 Session。</li>
+      <li>傳送一句簡短訊息，收到正常回覆就完成了。</li>
+    </ol>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-restart-menu">
+      <img src="../assets/publication/provider-restart-menu.webp" width="1280" height="800" alt="右上角 More Options 選單展開 Restart 選項。" loading="lazy" decoding="async">
+      <figcaption>登入完成後，點右上角 <strong>More Options</strong> 選擇 <strong>Restart</strong> 重新啟動這個 Session。</figcaption>
+    </figure>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-ready-after-restart">
+      <img src="../assets/publication/provider-ready-after-restart.webp" width="1280" height="800" alt="重新啟動 Session 後傳送簡短訊息，收到正常回覆。" loading="lazy" decoding="async">
+      <figcaption>重啟後送出簡短訊息並收到正常回覆，就代表這個 Provider 已經可以開始使用。</figcaption>
+    </figure>
+  </section>
+</div>

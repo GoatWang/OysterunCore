@@ -1,0 +1,31 @@
+[data-oysterun-article-body] {
+  max-width: 760px;
+  color: #181b20;
+}
+
+[data-oysterun-article-body] p,
+[data-oysterun-article-body] li {
+  line-height: 1.72;
+}
+
+[data-oysterun-article-body] img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.75rem;
+}
+
+[data-oysterun-article-body] pre {
+  overflow-x: auto;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: #15181d;
+  color: #f5f7fa;
+}
+
+[data-oysterun-article-body] blockquote {
+  margin-inline: 0;
+  padding: 0.8rem 1rem;
+  border-left: 4px solid #2563eb;
+  background: #eef3f7;
+}

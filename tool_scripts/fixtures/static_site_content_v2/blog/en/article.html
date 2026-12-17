@@ -1,0 +1,33 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">This fragment starts below the renderer-owned title. It does not provide a document, site navigation, footer, H1, or global stylesheet.</p>
+  <section aria-labelledby="semantic-result">
+    <h2 id="semantic-result">Semantic result chart</h2>
+    <figure class="article-result-card">
+      <svg class="article-score-chart" viewBox="0 0 640 210" role="img" aria-labelledby="score-title score-description">
+        <title id="score-title">Safe results by cleanup approach</title>
+        <desc id="score-description">Local cleanup passed 19 checks, GPT Transcribe passed 26, and Gemini Flash passed 30.</desc>
+        <g class="article-score-grid"><line x1="150" y1="35" x2="590" y2="35"></line><line x1="150" y1="95" x2="590" y2="95"></line><line x1="150" y1="155" x2="590" y2="155"></line></g>
+        <g class="article-score-bars"><text x="10" y="45">Local</text><rect x="150" y="20" width="279" height="30"></rect><text x="440" y="43">19</text><text x="10" y="105">GPT Transcribe</text><rect x="150" y="80" width="381" height="30"></rect><text x="542" y="103">26</text><text x="10" y="165">Gemini Flash</text><rect x="150" y="140" width="440" height="30"></rect><text x="600" y="163">30</text></g>
+      </svg>
+      <figcaption>Use semantic SVG, HTML bars, tables, or figures for deterministic charts that do not require JavaScript.</figcaption>
+    </figure>
+    <h3 id="semantic-result-reading">Read the result</h3>
+    <p>Use H3 only as a child of the preceding H2; the shared renderer nests it in the article navigation.</p>
+  </section>
+  <section aria-labelledby="interactive-result">
+    <h2 id="interactive-result">Optional sandboxed Canvas chart</h2>
+    <figure data-oysterun-interactive-figure>
+      <div data-oysterun-interactive-frame="model-comparison"></div>
+      <figcaption>The shared renderer creates this iframe with exactly <code>sandbox="allow-scripts"</code>.</figcaption>
+      <table data-oysterun-interactive-fallback>
+        <caption>Safe results</caption>
+        <thead><tr><th>Model</th><th>Safe</th></tr></thead>
+        <tbody><tr><td>Local</td><td>19</td></tr><tr><td>GPT Transcribe</td><td>26</td></tr><tr><td>Gemini Flash</td><td>30</td></tr></tbody>
+      </table>
+    </figure>
+  </section>
+  <section aria-labelledby="references">
+    <h2 id="references">Media and references</h2>
+    <p>Keep assets bundle-local and cite public HTTPS sources with ordinary links, such as the <a href="https://www.w3.org/WAI/tutorials/images/">WAI image guidance</a>.</p>
+  </section>
+</div>

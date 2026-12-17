@@ -1,0 +1,54 @@
+<section class="p132-hero">
+  <p class="eyebrow">Privacy</p>
+  <h1>Oysterun Privacy Policy.</h1>
+  <p class="lead">Oysterun is designed around local control. Agent conversations, files, and Host runtime normally remain on your own computer.</p>
+  <p class="supporting">Last updated: December 17, 2026</p>
+</section>
+<section>
+  <h2>What Oysterun includes</h2>
+  <p>Oysterun includes a local Host service, Clients such as the phone app and browser, third-party agent providers and tools you choose, and limited Oysterun Cloud services. The path used by a feature determines which party processes its data. Product analytics on the website and optional Host daily statistics are kept separate from Oysterun accounts, Cloud operational data, and external voice transcription.</p>
+</section>
+<section>
+  <h2>Data on your local Host</h2>
+  <p>Your local Host normally stores Session and conversation history, Agent Folder and allowed-path configuration, workspace settings, local website files, and runtime metadata needed to resume or manage Sessions. Oysterun Cloud does not host normal local conversations or workspace files as part of this core Host flow.</p>
+</section>
+<section>
+  <h2 id="website-analytics">Public website analytics (oysterun.com homepage)</h2>
+  <p>The public <code>oysterun.com</code> homepages (English and Traditional Chinese) send lightweight first-party event counts directly to Oysterun Cloud (no third-party analytics) to understand page views, viewed sections, primary install button clicks, and outbound link clicks.</p>
+  <p>Website analytics uses no cookies, no visitor identifiers, and no account credentials, and does not send full destination URLs, query strings, or hash fragments. Oysterun Cloud stores only daily aggregate counts and retains them for <strong>45 days</strong>. You can opt out on your browser using Do Not Track or by opening the homepage with <code>?analytics=off</code>. Non-homepage documentation and legal pages do not send website analytics.</p>
+</section>
+<section>
+  <h2 id="host-telemetry">Optional Host daily usage statistics</h2>
+  <p>If you choose to enable daily telemetry during Setup or in <strong>Host Preferences</strong>, your Host sends one daily aggregate summary directly to Oysterun Cloud (no third-party analytics) after each completed local day, with up to <strong>30 completed days</strong> of offline catchup.</p>
+  <p>Each daily summary contains a random local telemetry ID (<code>telemetry_id</code>, which persists across days on that installation to count active installations and is not linked to your Oysterun account, email, or Host identity), Oysterun version, operating system, CPU architecture, Node.js major version, a daily active flag, and aggregate feature-usage counts. It never sends chats, prompts, files, file paths, terminal output, project names, or credentials/secrets.</p>
+  <p>During HTTPS transmission, the network layer sees your egress IP address; Oysterun Cloud uses it only in memory for short-term rate limiting and never writes it to telemetry tables or request logs. Daily Host reports are retained on Oysterun Cloud for <strong>45 days</strong>. Turning daily telemetry off in Host Preferences immediately stops future reports and clears unsent local counts; reports already submitted remain subject to the 45-day retention window, and requests already in flight to the server may still complete (Oysterun does not claim remote deletion of already submitted aggregates).</p>
+</section>
+<section>
+  <h2>Limited Oysterun Cloud operational data</h2>
+  <p>Separate from product usage statistics, Oysterun Cloud processes bounded technical data when needed for app identity, Host and app pairing, Managed connectivity, notification registration and delivery, operational security, and troubleshooting. Notification data is limited to what is needed to route and deliver an Oysterun alert; these support paths are separate from normal direct Client-to-Host product traffic.</p>
+</section>
+<section>
+  <h2 id="accounts">Oysterun accounts</h2>
+  <p>An Oysterun account is optional and separate from product usage statistics. You sign in with Apple or Google; Oysterun does not keep a password for it. Oysterun Cloud stores your account ID, which sign-in you used and the identifier that sign-in gives Oysterun, the email it shares, which Hosts are bound to the account, and your active account sign-ins. The email is only shown to you, for example in Host Preferences; Oysterun does not use it to merge accounts or to send you messages. Apple and Google sign-in tokens are not kept after sign-in.</p>
+  <p>You can delete your account at any time on <a href="/account-deletion/en/index.html">oysterun.com/account-deletion</a>. Deleting it removes the account record and its email, the Apple or Google sign-in link and your account sign-ins (for Sign in with Apple, Oysterun also revokes its Apple token), and unbinds every Host. Your Host, local files, chats, and Host password stay on your computer.</p>
+</section>
+<section>
+  <h2>Third-party providers, voice transcription, and tools</h2>
+  <p>Agent providers and other tools you choose may process prompts, files, messages, or tool data that you send through them. If you enable Voice Input, your Host sends voice audio to the external speech-to-text transcription service you configure (Voice Input transcription does not run solely offline). Their own privacy policies and terms apply; Oysterun's local-control design does not replace those third-party terms.</p>
+</section>
+<section>
+  <h2>Sharing and sale</h2>
+  <p>Oysterun does not sell your data. Oysterun does not share local Host files, conversations, prompts, or workspace content as part of the normal product flow. Limited Cloud operational data and first-party usage statistics are used only for the product purposes described in this policy.</p>
+</section>
+<section>
+  <h2>Retention and security</h2>
+  <p>Local data remains under your Host and operating-system controls. Website daily aggregate counts and optional Host daily reports are retained on Oysterun Cloud for 45 days. Other Oysterun Cloud operational records are retained only as long as needed for pairing, notification delivery, security, troubleshooting, or applicable obligations. Oysterun uses authentication, scoped tokens, and platform notification mechanisms, but no security system is perfect; keep your computer, phone, Node.js, providers, and Oysterun installation current.</p>
+</section>
+<section>
+  <h2>Your choices</h2>
+  <p>You choose which Host to use, which local folders Agents may access, which third-party providers and tools receive data, whether notifications are enabled, whether optional Host daily statistics are enabled, and whether to opt out of homepage counts via Do Not Track or <code>?analytics=off</code>. You can remove local Host data using your own machine's controls and stop using optional Cloud pairing or notification features.</p>
+</section>
+<section>
+  <h2>Contact</h2>
+  <p>For privacy questions, email <a href="mailto:privacy@oysterun.com">privacy@oysterun.com</a>. To report abuse on an Oysterun Host address, see <a href="/report-abuse/en/index.html">oysterun.com/report-abuse</a>.</p>
+</section>

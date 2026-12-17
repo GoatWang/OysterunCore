@@ -1,0 +1,575 @@
+{
+ "source": "live claude-agent-acp capture, Empty Tool Call RCA 2026-10-17",
+ "bridge_version": "0.44.0",
+ "records": [
+  {
+   "sequence": 10,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 16577,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 22,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Bash"
+       }
+      },
+      "toolCallId": "toolu_01AGiqb2sTfxpNkTAVc7AhhT",
+      "sessionUpdate": "tool_call",
+      "rawInput": {},
+      "status": "pending",
+      "title": "Terminal",
+      "kind": "execute",
+      "content": []
+     }
+    }
+   }
+  },
+  {
+   "sequence": 23,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Bash"
+       }
+      },
+      "toolCallId": "toolu_01AGiqb2sTfxpNkTAVc7AhhT",
+      "sessionUpdate": "tool_call_update",
+      "rawInput": {
+       "command": "echo RCA-BASH-OK && ls",
+       "description": "Echo test string and list files"
+      },
+      "title": "echo RCA-BASH-OK && ls",
+      "kind": "execute",
+      "content": [
+       {
+        "type": "content",
+        "content": {
+         "type": "text",
+         "text": "Echo test string and list files"
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "sequence": 24,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 16699,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 25,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolResponse": {
+         "stdout": "RCA-BASH-OK\nnotes.txt",
+         "stderr": "",
+         "interrupted": false,
+         "isImage": false,
+         "noOutputExpected": false
+        },
+        "toolName": "Bash"
+       }
+      },
+      "toolCallId": "toolu_01AGiqb2sTfxpNkTAVc7AhhT",
+      "sessionUpdate": "tool_call_update"
+     }
+    }
+   }
+  },
+  {
+   "sequence": 26,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Bash"
+       }
+      },
+      "toolCallId": "toolu_01AGiqb2sTfxpNkTAVc7AhhT",
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "rawOutput": "RCA-BASH-OK\nnotes.txt",
+      "content": [
+       {
+        "type": "content",
+        "content": {
+         "type": "text",
+         "text": "```console\nRCA-BASH-OK\nnotes.txt\n```"
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "sequence": 27,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 17275,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 28,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Read"
+       }
+      },
+      "toolCallId": "toolu_01LmEK2XLqsuDthefNQXWhVn",
+      "sessionUpdate": "tool_call",
+      "rawInput": {},
+      "status": "pending",
+      "title": "Read File",
+      "kind": "read",
+      "locations": [],
+      "content": []
+     }
+    }
+   }
+  },
+  {
+   "sequence": 29,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Read"
+       }
+      },
+      "toolCallId": "toolu_01LmEK2XLqsuDthefNQXWhVn",
+      "sessionUpdate": "tool_call_update",
+      "rawInput": {
+       "file_path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt"
+      },
+      "title": "Read /private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+      "kind": "read",
+      "locations": [
+       {
+        "path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+        "line": 1
+       }
+      ],
+      "content": []
+     }
+    }
+   }
+  },
+  {
+   "sequence": 30,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 17330,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 31,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolResponse": {
+         "type": "text",
+         "file": {
+          "filePath": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+          "content": "alpha line one\nsecond line\n",
+          "numLines": 3,
+          "startLine": 1,
+          "totalLines": 3
+         }
+        },
+        "toolName": "Read"
+       }
+      },
+      "toolCallId": "toolu_01LmEK2XLqsuDthefNQXWhVn",
+      "sessionUpdate": "tool_call_update"
+     }
+    }
+   }
+  },
+  {
+   "sequence": 32,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Read"
+       }
+      },
+      "toolCallId": "toolu_01LmEK2XLqsuDthefNQXWhVn",
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "rawOutput": "1\talpha line one\n2\tsecond line\n3\t",
+      "content": [
+       {
+        "type": "content",
+        "content": {
+         "type": "text",
+         "text": "```\n1\talpha line one\n2\tsecond line\n3\t\n```"
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "sequence": 33,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 18690,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 34,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Edit"
+       }
+      },
+      "toolCallId": "toolu_01KKW1tALdZ8JTR8y3rzS594",
+      "sessionUpdate": "tool_call",
+      "rawInput": {},
+      "status": "pending",
+      "title": "Edit",
+      "kind": "edit",
+      "content": [],
+      "locations": []
+     }
+    }
+   }
+  },
+  {
+   "sequence": 35,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Edit"
+       }
+      },
+      "toolCallId": "toolu_01KKW1tALdZ8JTR8y3rzS594",
+      "sessionUpdate": "tool_call_update",
+      "rawInput": {
+       "replace_all": false,
+       "file_path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+       "old_string": "alpha",
+       "new_string": "beta"
+      },
+      "title": "Edit /private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+      "kind": "edit",
+      "content": [
+       {
+        "type": "diff",
+        "path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+        "oldText": "alpha",
+        "newText": "beta"
+       }
+      ],
+      "locations": [
+       {
+        "path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "sequence": 36,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 18783,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 37,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolResponse": {
+         "filePath": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+         "oldString": "alpha",
+         "newString": "beta",
+         "originalFile": "alpha line one\nsecond line\n",
+         "structuredPatch": [
+          {
+           "oldStart": 1,
+           "oldLines": 2,
+           "newStart": 1,
+           "newLines": 2,
+           "lines": [
+            "-alpha line one",
+            "+beta line one",
+            " second line"
+           ]
+          }
+         ],
+         "userModified": false,
+         "replaceAll": false
+        },
+        "toolName": "Edit"
+       }
+      },
+      "toolCallId": "toolu_01KKW1tALdZ8JTR8y3rzS594",
+      "sessionUpdate": "tool_call_update",
+      "content": [
+       {
+        "type": "diff",
+        "path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+        "oldText": "alpha line one\nsecond line",
+        "newText": "beta line one\nsecond line"
+       }
+      ],
+      "locations": [
+       {
+        "path": "/private/tmp/empty-tool-call-rca-20261017/work044/notes.txt",
+        "line": 1
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "sequence": 38,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "_meta": {
+       "claudeCode": {
+        "toolName": "Edit"
+       }
+      },
+      "toolCallId": "toolu_01KKW1tALdZ8JTR8y3rzS594",
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "rawOutput": "The file /private/tmp/empty-tool-call-rca-20261017/work044/notes.txt has been updated successfully. (file state is current in your context \u2014 no need to Read it back)"
+     }
+    }
+   }
+  },
+  {
+   "sequence": 39,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 18865,
+      "size": 200000
+     }
+    }
+   }
+  },
+  {
+   "sequence": 40,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "content": {
+       "type": "text",
+       "text": ""
+      },
+      "messageId": "msg_011Cg7KGrersEvrJheKoW3Rh"
+     }
+    }
+   }
+  },
+  {
+   "sequence": 41,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "content": {
+       "type": "text",
+       "text": "DONE"
+      },
+      "messageId": "msg_011Cg7KGrersEvrJheKoW3Rh"
+     }
+    }
+   }
+  },
+  {
+   "sequence": 42,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "26e88cd2-06c4-4229-82e6-67dcb2eb5061",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "used": 18865,
+      "size": 200000,
+      "cost": {
+       "amount": 0.14902205,
+       "currency": "USD"
+      }
+     }
+    }
+   }
+  },
+  {
+   "sequence": 43,
+   "direction": "in",
+   "message": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+     "stopReason": "end_turn",
+     "usage": {
+      "inputTokens": 5,
+      "outputTokens": 318,
+      "cachedReadTokens": 35921,
+      "cachedWriteTokens": 35433,
+      "totalTokens": 71677
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,246 @@
+<script>
+  (() => {
+    const defaultEndpoint = "https://api.oysterun.com/v1/telemetry/site-event?oysterun_stage=prod";
+    const preferenceKey = "oysterun_landing_analytics";
+    const parameters = new URLSearchParams(window.location.search);
+    const requestedValues = parameters.getAll("analytics");
+    if (requestedValues.includes("off")) {
+      try {
+        localStorage.setItem(preferenceKey, "off");
+      } catch {
+        // Storage can be unavailable in restricted browsing modes; still stop on this page.
+      }
+      return;
+    }
+    if (requestedValues.includes("on")) {
+      try {
+        localStorage.removeItem(preferenceKey);
+      } catch {
+        // Ignore storage errors in restricted browsing modes.
+      }
+    }
+    const optedOut = (() => {
+      try {
+        return localStorage.getItem(preferenceKey) === "off";
+      } catch {
+        return false;
+      }
+    })();
+    if (optedOut || navigator.doNotTrack === "1" || window.doNotTrack === "1") return;
+
+    const normalizeHomePath = (rawPath) => {
+      const p = String(rawPath || "").replace(/\/index\.html$/u, "/");
+      if (p === "/en" || p === "/en/") return "/en/";
+      if (p === "/zh" || p === "/zh/") return "/zh/";
+      return null;
+    };
+    const pagePath = normalizeHomePath(window.location.pathname);
+    if (!pagePath) return;
+
+    const normalizeLanguage = (lang, fallbackPath) => {
+      const value = String(lang || "").trim().toLowerCase();
+      if (value === "zh" || value.startsWith("zh-")) return "zh";
+      if (value === "en" || value.startsWith("en-")) return "en";
+      return fallbackPath === "/zh/" ? "zh" : "en";
+    };
+    const pageLanguage = normalizeLanguage(document.documentElement.lang, pagePath);
+
+    const resolveEndpoint = () => {
+      const override = window.__OYSTERUN_SITE_TELEMETRY_ENDPOINT__;
+      if (typeof override === "string" && override) {
+        try {
+          const pageHost = window.location.hostname;
+          const isLocalTestHost = pageHost === "127.0.0.1" || pageHost === "localhost" || pageHost === "::1" || pageHost.endsWith(".test");
+          const parsed = new URL(override);
+          const isLoopbackTarget = parsed.protocol === "http:" && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+          if (isLocalTestHost && isLoopbackTarget && parsed.pathname === "/v1/telemetry/site-event") {
+            return parsed.href;
+          }
+        } catch {
+          // Ignore invalid test overrides and keep default production endpoint.
+        }
+      }
+      return defaultEndpoint;
+    };
+    const endpoint = resolveEndpoint();
+
+    const classifyReferrerHost = (rawReferrer) => {
+      if (!rawReferrer) return "direct";
+      let parsed;
+      try {
+        parsed = new URL(rawReferrer);
+      } catch {
+        return "other";
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "other";
+      const host = parsed.hostname.toLowerCase().replace(/^www\./u, "");
+      if (!host || /^[0-9.]+$/u.test(host) || host.includes(":")) return "other";
+      if (host === "oysterun.com" || host.endsWith(".oysterun.com")) return "oysterun";
+      if (host === "google.com" || /^google\.[a-z]{2,3}(?:\.[a-z]{2})?$/u.test(host) || host.endsWith(".google.com")) return "google";
+      if (host === "github.com" || host === "gist.github.com") return "github";
+      if (host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com" || host === "t.co") return "x";
+      if (host === "reddit.com" || host.endsWith(".reddit.com")) return "reddit";
+      if (host === "news.ycombinator.com") return "hackernews";
+      if (host === "linkedin.com" || host.endsWith(".linkedin.com") || host === "lnkd.in") return "linkedin";
+      if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "youtube";
+      if (host === "bing.com" || host.endsWith(".bing.com")) return "bing";
+      if (host === "duckduckgo.com") return "duckduckgo";
+      if (host === "threads.net" || host === "threads.com") return "threads";
+      if (host === "facebook.com" || host.endsWith(".facebook.com") || host === "fb.com") return "facebook";
+      if (host === "producthunt.com") return "producthunt";
+      if (host === "substack.com" || host.endsWith(".substack.com")) return "substack";
+      if (host === "medium.com" || host.endsWith(".medium.com")) return "medium";
+      if (host === "discord.com" || host === "discord.gg") return "discord";
+      if (host === "t.me" || host === "telegram.org" || host.endsWith(".telegram.org")) return "telegram";
+      if (host === "slack.com" || host.endsWith(".slack.com")) return "slack";
+      if (host === "chatgpt.com" || host === "chat.openai.com") return "chatgpt";
+      if (host === "claude.ai") return "claude";
+      if (host === "perplexity.ai") return "perplexity";
+      return "other";
+    };
+    const referrerHost = classifyReferrerHost(document.referrer || "");
+
+    const allowedEvents = new Set(["page_view", "install_cta_click", "section_view", "outbound_click"]);
+    const allowedSectionTargets = new Set(["hero", "capabilities", "feature-clips", "skills", "final-cta"]);
+    const allowedInstallCtas = new Set(["install_host_hero", "getting_started_final", "host_install"]);
+    const allowedOutboundTargets = new Set(["github_header", "github", "app_store", "testflight", "google_play", "external"]);
+
+    const sendEvent = (eventName, targetLabel = "none") => {
+      if (!allowedEvents.has(eventName)) return;
+      const body = JSON.stringify({
+        event_name: eventName,
+        page_path: pagePath,
+        page_language: pageLanguage,
+        target_label: targetLabel,
+        referrer_host: referrerHost
+      });
+      try {
+        fetch(endpoint, {
+          method: "POST",
+          keepalive: true,
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body
+        }).catch(() => {});
+      } catch {
+        // Telemetry must never block page interaction or navigation.
+      }
+    };
+
+    sendEvent("page_view", "none");
+
+    const viewedSections = new Set();
+    const markSectionViewed = (section) => {
+      const id = section.dataset.landingSection || "";
+      if (!allowedSectionTargets.has(id) || viewedSections.has(id)) return;
+      viewedSections.add(id);
+      sendEvent("section_view", id);
+    };
+    if ("IntersectionObserver" in window) {
+      const sections = Array.from(document.querySelectorAll("[data-landing-section]"));
+      const observer = new IntersectionObserver((entries) => entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        markSectionViewed(entry.target);
+        observer.unobserve(entry.target);
+      }), { threshold: 0.1 });
+      sections.forEach((section) => observer.observe(section));
+    }
+
+    document.addEventListener("click", (event) => {
+      const link = event.target.closest("a[href]");
+      if (!link) return;
+      const cta = link.dataset.landingCta || "";
+      const installIntent = link.dataset.landingInstallIntent || "";
+      if (installIntent || allowedInstallCtas.has(cta)) {
+        const label = allowedInstallCtas.has(cta)
+          ? cta
+          : (allowedInstallCtas.has(installIntent) ? installIntent : "host_install");
+        sendEvent("install_cta_click", label);
+        return;
+      }
+      let url;
+      try {
+        url = new URL(link.getAttribute("href") || "", window.location.href);
+      } catch {
+        return;
+      }
+      if (/^https?:$/u.test(url.protocol) && url.origin !== window.location.origin) {
+        let label = "external";
+        if (link.dataset.landingGithub === "header") label = "github_header";
+        else if (link.dataset.landingGithub || url.hostname === "github.com") label = "github";
+        else if (allowedOutboundTargets.has(link.dataset.landingExternalType || "")) label = link.dataset.landingExternalType;
+        else if (url.hostname === "apps.apple.com") label = "app_store";
+        else if (url.hostname === "testflight.apple.com") label = "testflight";
+        else if (url.hostname === "play.google.com") label = "google_play";
+        sendEvent("outbound_click", label);
+      }
+    });
+  })();
+</script>
+<script>
+  (() => {
+    const clips = Array.from(document.querySelectorAll(".home-clip-media"));
+    if (!clips.length) return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const pause = (media) => {
+      const video = media.querySelector("video");
+      if (video && !video.paused) video.pause();
+    };
+    const updateButton = (media) => {
+      const video = media.querySelector("video");
+      const button = media.querySelector(".home-clip-play");
+      if (!video || !button) return;
+      button.textContent = video.paused ? (document.documentElement.lang.startsWith("zh") ? "播放" : "Play") : (document.documentElement.lang.startsWith("zh") ? "暫停" : "Pause");
+      button.setAttribute("aria-pressed", video.paused ? "false" : "true");
+    };
+    const applyMotionPreference = () => {
+      clips.forEach((media) => {
+        pause(media);
+        updateButton(media);
+      });
+    };
+    clips.forEach((media) => {
+      const video = media.querySelector("video");
+      const button = media.querySelector(".home-clip-play");
+      if (!video || !button) return;
+      button.addEventListener("click", () => {
+        if (video.paused) video.play().catch(() => {});
+        else video.pause();
+        updateButton(media);
+      });
+      video.addEventListener("play", () => updateButton(media));
+      video.addEventListener("pause", () => updateButton(media));
+      video.addEventListener("click", () => {
+        if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
+        else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+      });
+      updateButton(media);
+    });
+    // Posters load only when a clip comes near the viewport (Owner 2026-11-23: faster first load).
+    const showPoster = (video) => { if (video && video.dataset.poster && !video.getAttribute("poster")) video.setAttribute("poster", video.dataset.poster); };
+    if ("IntersectionObserver" in window) {
+      const posterObserver = new IntersectionObserver((entries) => entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        showPoster(entry.target.querySelector("video"));
+        posterObserver.unobserve(entry.target);
+      }), { rootMargin: "400px 0px" });
+      clips.forEach((media) => posterObserver.observe(media));
+    } else {
+      clips.forEach((media) => showPoster(media.querySelector("video")));
+    }
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver((entries) => entries.forEach((entry) => {
+        const media = entry.target;
+        const video = media.querySelector("video");
+        if (!video) return;
+        if (reducedMotion.matches || !entry.isIntersecting) pause(media);
+        else video.play().catch(() => {});
+      }), { threshold: 0.45 });
+      clips.forEach((media) => observer.observe(media));
+    }
+    reducedMotion.addEventListener?.("change", applyMotionPreference);
+    applyMotionPreference();
+  })();
+</script>

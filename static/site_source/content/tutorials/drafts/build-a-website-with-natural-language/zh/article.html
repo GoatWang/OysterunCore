@@ -1,0 +1,116 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">你不需要從 Agent Store 範本開始。這篇教學會建立一個完全空白的新專案，用自然語言描述原創產品，再由 Codex 建立、測試、驗證並啟用一個手機優先的 Oysterun Website。</p>
+
+  <aside class="tutorial-result">
+    <strong>實際驗證結果：</strong>教學中的 Agent 使用 Hacker News 公開資料建立 AI Launch Radar，8 項測試全部通過，從最近 1,000 則文章產生報告，完成 Website 驗證，並以 <code>owner_only</code> 權限啟用。
+  </aside>
+
+  <section>
+    <h2 id="website-zh-what-you-will-build">你將建立什麼</h2>
+    <p>範例專案是一個原創的 <strong>AI Launch Radar</strong>。可重複執行的 Node.js 報告產生器會取得 Hacker News 公開資料、排列相關產品發布訊號，再產生一個手機優先的靜態 Website。</p>
+    <p>這個範例刻意保持自給自足：只使用 Node.js 22 內建 API、不需要 API key，也不會複製或查看 Agent Store 裡的兩個現有系統。</p>
+    <ul class="checklist">
+      <li>含測試的資料與報告產生命令</li>
+      <li>桌面與手機都可使用的靜態 Website</li>
+      <li>啟用前已完成驗證的 Oysterun Website 設定</li>
+      <li>從 Oysterun Web 目錄開啟、僅 Owner 可存取的 Website URL</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2 id="website-zh-before-you-start">開始之前</h2>
+    <p>你需要已運行的 Oysterun Host、已連線的瀏覽器或手機，以及可正常使用的 Codex 登入。如果這是你的第一個 Session，請先完成 Oysterun 新手入門教學。</p>
+    <p>本流程使用 Codex 並啟用 Oysterun Skills。Session 開始時 Website 開關維持關閉；Agent 會透過 Website skill 完成初始化、驗證與啟用。</p>
+  </section>
+
+  <section>
+    <h2 id="website-zh-step-one-empty-project">1. 建立全新空白專案</h2>
+    <ol class="setup-steps">
+      <li>從 Oysterun 開啟 <strong>Explorer</strong>。</li>
+      <li>選擇 <strong>Add Folder</strong>。</li>
+      <li>將資料夾命名為 <code>ai-launch-radar-site</code>，然後開啟它。</li>
+      <li>啟動 Session 前，確認專案內沒有任何檔案。</li>
+    </ol>
+    <p>不要開啟或下載 Agent Store 範例。空白狀態正是這次教學的重點：Agent 會從你的需求描述推導實作。</p>
+    <figure class="article-media">
+      <img src="../assets/empty-project.webp" width="1280" height="800" alt="Oysterun Explorer 顯示沒有任何檔案的新 AI Launch Radar 資料夾">
+      <figcaption>專案從畫面上可確認的空白資料夾開始。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-zh-step-two-session">2. 啟動 Codex Session</h2>
+    <ol class="setup-steps">
+      <li>在空白專案中選擇 <strong>Start Session</strong>。</li>
+      <li>選擇 <strong>Codex</strong>，並啟用 <strong>Oysterun Skills</strong>。</li>
+      <li>選擇偏好的模型與推理程度。實際驗證使用 <code>gpt-5.6-sol</code> 與 high reasoning。</li>
+      <li>啟動 Session，等待聊天輸入框可用。</li>
+    </ol>
+    <p>不需要在 Session Setup 先開啟 Website。請 Agent 使用 Website skill，就能把初始化、驗證、存取權限與啟用留在同一個專案流程中。</p>
+  </section>
+
+  <section>
+    <h2 id="website-zh-step-three-prompt">3. 提供完整的自然語言需求</h2>
+    <p>將以下指令一次貼入聊天。它定義了成果、資料界線、實作限制、Website 存取層級與工作順序。</p>
+    <pre><code>從這個空白專案開始，建立一個原創的 AI Launch Radar Website。
+
+不要 clone、下載、查看或複製任何 Agent Store 或既有 Agent 專案；所有內容都要在目前資料夾內建立。
+
+使用不需要 API key 的 Hacker News 公開資料。只使用 Node.js 22 內建 API。建立測試、可重複使用的報告產生器，以及手機優先的靜態 Website。
+
+使用 Oysterun Website project skill 初始化、驗證並啟用 Website，存取權限設為 owner_only。不要使用本機 Web Server、本機檔案 URL、固定 IP、Scheduler、Mail 或 Telegram。
+
+修改檔案前先提出簡短計畫，接著實作、測試、產生目前報告、驗證 Website，最後回報 Oysterun Website URL。</code></pre>
+    <figure class="article-media">
+      <img src="../assets/natural-language-prompt.webp" width="1280" height="800" alt="完整的 AI Launch Radar 自然語言需求已填入 Oysterun 聊天輸入框">
+      <figcaption>清楚描述成果與限制即可，不必逐一指定檔案結構。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-zh-step-four-build">4. 讓 Codex 規劃、建立與驗證</h2>
+    <p>Codex 會先提出短計畫，再於專案內建立應用程式與測試。開啟成果前，先等待 Session 完成。健康的完成回報應分別包含：</p>
+    <ul class="checklist">
+      <li>測試結果；</li>
+      <li>目前報告的產生結果；</li>
+      <li>Website 驗證結果；</li>
+      <li>Website 存取層級與 URL。</li>
+    </ul>
+    <figure class="article-media">
+      <img src="../assets/build-complete.webp" width="1280" height="800" alt="Codex 完成訊息顯示測試通過且 owner-only Website 已驗證">
+      <figcaption>實際驗證中，8 項測試全部通過，Website 驗證回傳 <code>website_valid</code>。</figcaption>
+    </figure>
+    <blockquote>如果 Agent 回報測試或驗證失敗，請它修正那個明確錯誤，再重跑同一項檢查。只有 URL 並不足以證明 Website 已通過驗證。</blockquote>
+  </section>
+
+  <section>
+    <h2 id="website-zh-step-five-open">5. 從 Web 目錄開啟 Website</h2>
+    <ol class="setup-steps">
+      <li>在 Oysterun 開啟 <strong>Web</strong>。</li>
+      <li>找到 <strong>AI Launch Radar</strong>。</li>
+      <li>確認存取標記顯示 <strong>Owner only</strong>。</li>
+      <li>開啟 Website，檢查首頁與報告頁。</li>
+      <li>縮放瀏覽器寬度或改用手機開啟，檢查行動版版面。</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/web-catalog-owner-only.webp" width="1280" height="800" alt="Oysterun Web 目錄顯示具有 owner-only 權限的 AI Launch Radar">
+      <figcaption>Web 目錄直接呈現已啟用的 Website，不需要另外啟動本機 Server。</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/website-result.webp" width="1280" height="800" alt="完成的 AI Launch Radar Website 顯示目前的產品發布訊號">
+      <figcaption>最終 Website 由專案產生，並在瀏覽器原生分頁中開啟。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-zh-finish-checklist">完成檢查表</h2>
+    <ul class="checklist">
+      <li>專案從空白開始，且沒有複製 Agent Store 專案。</li>
+      <li>啟用 Website 前測試已通過。</li>
+      <li>Website 驗證成功。</li>
+      <li>Web 目錄顯示預期的存取層級。</li>
+      <li>首頁與報告在桌面和手機上都能使用。</li>
+    </ul>
+    <p>到這裡，你已經用一段自然語言產品需求建立 Website，並把實作與 Website 設定一起保留在同一個 Oysterun 專案中。</p>
+  </section>
+</div>

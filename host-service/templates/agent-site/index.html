@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f4efe6">
+  <title>Oysterun Site</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-serif, Georgia, serif; }
+    body { margin: 0; background: #f4efe6; color: #24211d; }
+    main { width: min(44rem, calc(100% - 2rem)); margin: 0 auto; padding: 3rem 0; }
+    h1 { font-size: clamp(2rem, 8vw, 4rem); margin: 0 0 2rem; }
+    h2 { font-size: 1rem; letter-spacing: .12em; text-transform: uppercase; }
+    .post-index { border-top: 1px solid #8e867a; padding-top: 1rem; }
+    .post-index ul { padding-left: 1.25rem; }
+    a { color: inherit; text-underline-offset: .2em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Oysterun Site</h1>
+    <section class="post-index" data-oysterun-post-index aria-labelledby="posts-heading">
+      <h2 id="posts-heading">Posts</h2>
+      <ul data-oysterun-post-list></ul>
+      <p data-oysterun-post-empty>No posts yet.</p>
+    </section>
+  </main>
+</body>
+</html>

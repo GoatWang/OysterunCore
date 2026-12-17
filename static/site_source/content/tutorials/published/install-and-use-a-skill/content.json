@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "install-and-use-a-skill",
+  "content_type": "tutorial",
+  "content_id": "tutorial-install-and-use-a-skill",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "published",
+  "order": 19,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "Oysterun Skill（架網頁、跨 Session 溝通、排程、Oysterun Mail）",
+      "description": "在對話裡安裝、更新並使用 Oysterun 內建 Skill，讓 AI 幫你架網頁、跨 Session 協作、設排程與寄送 Mail 報告。",
+      "cover_alt": "Oysterun Skill 從尋找、安裝、驗證到使用的四步驟流程"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "Oysterun Skills (websites, cross-Session chat, scheduler, Mail)",
+      "description": "Install, update, and use built-in Oysterun Skills so your agent can publish websites, talk across Sessions, schedule tasks, and send Mail reports.",
+      "cover_alt": "Four-step Oysterun Skill flow from discovery and installation to verification and use"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

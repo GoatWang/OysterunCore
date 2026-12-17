@@ -1,0 +1,114 @@
+// R1027-OW18: the v1.6.0-beta.32 dashboard sign-in handling inside the Oysterun iOS App
+// (dev/client/web/src/index.template.html:21789-21884, 15585-15596, 15683-15686, 22704-22711,
+// 22806-22831, 46692). The App keeps the dashboard token in the iOS Keychain through the native
+// OysterunDashboardAuth plugin; its own bootstrap page is the App's sign-in page. Every function
+// is a no-op outside the Capacitor App, so the browser behaviour is unchanged. P598: the Android
+// App has no native token store yet, so only logout returns it to its own sign-in page.
+
+import { getOysterunAppStartPageUrl, isOysterunNativeApp } from './device/OysterunDevice';
+
+type OysterunDashboardAuthPlugin = {
+  load: (options: { origin: string }) => Promise<unknown>;
+  save: (options: { origin: string; token: string }) => Promise<unknown>;
+  clear: (options: { origin: string }) => Promise<unknown>;
+};
+
+type OysterunCapacitorWindow = Window & {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    getPlatform?: () => string;
+    Plugins?: { OysterunDashboardAuth?: Partial<OysterunDashboardAuthPlugin> };
+  };
+};
+
+// beta.32 DASHBOARD_CONNECTIVITY_RETRY_MS (index.template.html:4600).
+export const OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_MS = 3500;
+export const OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_COPY =
+  'Connection interrupted. Retrying stored session...';
+
+const appWindow = () => window as OysterunCapacitorWindow;
+
+export function isOysterunCapacitorAppRuntime(): boolean {
+  return isOysterunNativeApp();
+}
+
+function getOysterunDashboardAuthPlugin(): OysterunDashboardAuthPlugin | null {
+  const plugin = appWindow().Capacitor?.Plugins?.OysterunDashboardAuth;
+  if (
+    plugin &&
+    typeof plugin.clear === 'function' &&
+    typeof plugin.load === 'function' &&
+    typeof plugin.save === 'function'
+  ) {
+    return plugin as OysterunDashboardAuthPlugin;
+  }
+  return null;
+}
+
+/** The App with its native Keychain store: beta.32's condition for recovery and confirmed rejection. */
+export function isOysterunCapacitorDashboardAuthRuntime(): boolean {
+  return isOysterunCapacitorAppRuntime() && Boolean(getOysterunDashboardAuthPlugin());
+}
+
+export function clearOysterunCapacitorDashboardToken(): void {
+  if (!isOysterunCapacitorAppRuntime()) return;
+  const plugin = getOysterunDashboardAuthPlugin();
+  if (!plugin) return;
+  try {
+    void plugin.clear({ origin: window.location.origin }).catch(() => undefined);
+  } catch {
+    // Native token clearing is best-effort; local logout continues.
+  }
+}
+
+export function saveOysterunCapacitorDashboardToken(dashboardToken: string): void {
+  if (!isOysterunCapacitorAppRuntime()) return;
+  if (!dashboardToken) return;
+  const plugin = getOysterunDashboardAuthPlugin();
+  if (!plugin) return;
+  try {
+    void plugin.save({ origin: window.location.origin, token: dashboardToken }).catch(() => undefined);
+  } catch {
+    // Native token saving is best-effort; localStorage remains authoritative in-page.
+  }
+}
+
+// beta.32 dashboardNativeRecoveryPending: one bootstrap navigation per page.
+let bootstrapNavigationPending = false;
+
+/**
+ * No dashboard token in this page: the App bootstrap restores the saved Host's sign-in from the phone. P620 (Owner
+ * 2026-11-20): the start screen takes no Host from its URL, so nothing is passed.
+ */
+export function redirectToOysterunCapacitorBootstrapForRecovery(): boolean {
+  if (!isOysterunCapacitorDashboardAuthRuntime()) return false;
+  if (bootstrapNavigationPending) return true;
+  bootstrapNavigationPending = true;
+  window.location.replace(getOysterunAppStartPageUrl());
+  return true;
+}
+
+/** Logout or a confirmed rejection in the App: forget the token and open the App sign-in page. */
+export function redirectToOysterunCapacitorBootstrapAfterLogout(options?: {
+  reason?: string;
+}): boolean {
+  if (!isOysterunCapacitorAppRuntime()) return false;
+  clearOysterunCapacitorDashboardToken();
+  window.localStorage.removeItem('oysterun_token');
+  bootstrapNavigationPending = true;
+  const query = options?.reason === 'inactivity_expired'
+    ? '?logged_out=1&reason=inactivity_expired'
+    : '?logged_out=1';
+  window.location.replace(`${getOysterunAppStartPageUrl()}${query}`);
+  return true;
+}
+
+/**
+ * A Host page request was answered 401 or 403. That alone does not end the sign-in (P481):
+ * the page asks the Host through isOysterunHostRequestSignInRejected, the same rule in the
+ * browser and the App.
+ */
+export function isOysterunHostAuthRejection(error: unknown): boolean {
+  const e = error as { status?: number } | null;
+  return [401, 403].includes(e?.status || 0);
+}

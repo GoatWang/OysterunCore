@@ -1,0 +1,100 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "b3f5fff6e5d4a6656712c344661068b286263748",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T07:17:05Z",
+  "required_checkpoints": [
+    "markdown-source",
+    "markdown-rendered",
+    "markdown-correction"
+  ],
+  "screenshots": [
+    {
+      "id": "markdown-source",
+      "path": "assets/publication/markdown-source.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "a42e63bd25107e4d39e311c3b634cc9ea9c873e51266b8872055663269069b7d",
+      "source_step": "write-markdown-in-chat / write-sample",
+      "checkpoints": [
+        "markdown-source"
+      ],
+      "source_evidence": {
+        "commit": "b3f5fff6e5d4a6656712c344661068b286263748",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_b/b_p04/correction_attempt_2/run_20260830_001/originals/b-p04-s01-markdown-source-link-original-2026-08-30T07-16-41-439Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "write-sample-zh",
+          "alt": "Session 輸入框顯示完整 Markdown 範例，包含標題、編號清單、連結語法、行內程式碼與圍欄 JSON。",
+          "caption": "畫面 checkpoint：輸入框顯示完整範例，包含 Release details 的 Markdown 連結語法。"
+        },
+        "en": {
+          "after_heading": "write-sample",
+          "alt": "Session composer showing a complete Markdown sample with a heading, numbered list, link syntax, inline code, and fenced JSON.",
+          "caption": "Visible checkpoint: the composer shows the complete sample, including the Markdown link syntax for Release details."
+        }
+      }
+    },
+    {
+      "id": "markdown-rendered",
+      "path": "assets/publication/markdown-rendered.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "439c90afe2ca64657d21322922b28abeaa2a5c31bdf753213b93a9ddc4d8ef9c",
+      "source_step": "write-markdown-in-chat / send-and-inspect",
+      "checkpoints": [
+        "markdown-rendered"
+      ],
+      "source_evidence": {
+        "commit": "b3f5fff6e5d4a6656712c344661068b286263748",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_b/b_p04/correction_attempt_2/run_20260830_001/originals/b-p04-s02-markdown-rendered-link-original-2026-08-30T07-17-05-984Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "send-and-inspect-zh",
+          "alt": "傳送後在 Session chat 顯示的 Markdown，其中 Release details 是可見超連結。",
+          "caption": "畫面 checkpoint：已傳送訊息正確顯示範例，且 Release details 顯示為超連結。"
+        },
+        "en": {
+          "after_heading": "send-and-inspect",
+          "alt": "The sent Markdown rendered in the Session chat with a visible Release details hyperlink.",
+          "caption": "Visible checkpoint: the sent message renders the sample and shows Release details as a hyperlink."
+        }
+      }
+    },
+    {
+      "id": "markdown-correction",
+      "path": "assets/publication/markdown-correction.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "1c69ccd4cdcbabd50766626d90b21def9638df4c271f07a8aacec84e87dac0d2",
+      "source_step": "write-markdown-in-chat / correct-unexpected-markdown",
+      "checkpoints": [
+        "markdown-correction"
+      ],
+      "source_evidence": {
+        "commit": "c214ea041f45e3d809b61d9b5ced1299fe5d9d0b",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_b/b_p04/construction/run_20260830_001/originals/b-p04-s03-markdown-correction-original-2026-08-30T06-22-51-087Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "correct-unexpected-markdown-zh",
+          "alt": "同一個桌面 Session 時間線同時顯示可辨認的格式錯誤 Markdown 訊息與明確標示的修正版訊息。",
+          "caption": "畫面 checkpoint：同一個桌面 Session 時間線讓格式錯誤的嘗試與明確標示的修正版訊息保持同時可讀。"
+        },
+        "en": {
+          "after_heading": "correct-unexpected-markdown",
+          "alt": "One desktop Session timeline showing a recognizable malformed Markdown message and a clearly labelled corrected message.",
+          "caption": "Visible checkpoint: The same desktop Session timeline keeps the malformed attempt and the clearly labelled corrected message readable together."
+        }
+      }
+    }
+  ]
+}

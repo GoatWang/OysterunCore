@@ -1,0 +1,116 @@
+<div data-oysterun-article-body lang="zh-Hant">
+  <p class="article-lead">當 Session 裡有一長串 Tool 活動，或單一 Tool 結果太大而無法一次顯示完時，請使用本指南。你可以先判斷是哪一種情況，再打開詳細資料逐頁檢視，不需為了看更多內容而重跑可能改變資料的指令。</p>
+
+  <aside class="tutorial-result">
+    <strong>簡短原則：</strong>一長串 Tool 執行與單一超大 Tool 結果是兩種不同的限制。<strong>View details</strong> 可以整理多次 Tool 呼叫並分頁顯示，但不能讓單一超大結果的完整內容變得可用。
+  </aside>
+
+  <section aria-labelledby="before-you-start-zh">
+    <h2 id="before-you-start-zh">開始前</h2>
+    <ul class="checklist">
+      <li>你的 Oysterun Host 已連線，而且你能開啟相關的 Session。</li>
+      <li>該 Session 內有可見的 <strong>Tool Call</strong>、<strong>Tool Update</strong>、<strong>Tool Output</strong>、<strong>Tool Result</strong>、<strong>Tool Error</strong>，或已群組的 Tool 資料列。</li>
+      <li>你知道原始指令是否可能變更檔案、帳號、服務或其他外部狀態。如果有可能，請勿只為了換一種顯示方式而再次執行。</li>
+    </ul>
+    <p><strong>起始畫面：</strong>開啟該 Session 的聊天頁面，捲動到與你要檢查的結果相對應的 Tool 資料列。</p>
+  </section>
+
+  <section aria-labelledby="identify-case-zh">
+    <h2 id="identify-case-zh">1. 判斷你遇到哪一種大型結果</h2>
+    <table class="status-table">
+      <thead>
+        <tr><th>你看到的內容</th><th>代表的意義</th><th>受支援的閱讀方式</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td data-label="你看到的內容">一筆保留的 Tool 資料列代表一長串呼叫、更新、輸出、結果或失敗事件</td>
+          <td data-label="代表的意義">這是多事件的長串 Tool 執行。後續事件可在主要聊天時間軸之外群組呈現。</td>
+          <td data-label="受支援的方式">選擇 <strong>View details</strong>，再使用呼叫分頁。</td>
+        </tr>
+        <tr>
+          <td data-label="你看到的內容">單一 Tool 結果只顯示摘要、預覽或大小限制狀態</td>
+          <td data-label="代表的意義">該單一結果有顯示上限；完整內容可能太大，Oysterun 無法顯示。</td>
+          <td data-label="受支援的方式">閱讀可用的預覽或詳細資料。不要預期長串執行的分頁會顯示此單一結果的剩餘內容。</td>
+        </tr>
+        <tr>
+          <td data-label="你看到的內容">一般的舊 Tool 資料列沒有 <strong>View details</strong> 操作</td>
+          <td data-label="代表的意義">它可能是沒有受支援延續內容的舊式單一事件。</td>
+          <td data-label="受支援的方式">使用資料列中可見的內容；不要因為操作不存在，就判定指令執行失敗。</td>
+        </tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>不要從長度推斷成功。</strong>長串執行可能以失敗或不完整的呼叫結束，短預覽也可能屬於成功結果。請閱讀所選呼叫的可見狀態與結果。</aside>
+  </section>
+
+  <section aria-labelledby="open-details-zh">
+    <h2 id="open-details-zh">2. 開啟受支援的 Tool 詳細資料</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-row-view-details">
+      <img src="../assets/publication/tool-row-view-details.webp" width="1280" height="800" alt="開啟詳細資料前，同一個 Session 中的 Tool 資料列標題、預覽與 View details 操作同時可見。" loading="lazy" decoding="async">
+      <figcaption>點開詳細資料前，可以看到 Tool 資料列標題、預覽與 <strong>View details</strong> 按鈕。</figcaption>
+    </figure>
+
+    <ol>
+      <li>找到你要檢查的執行流程中，第一筆保留的 Tool 資料列。</li>
+      <li>先讀取標題與預覽，避免誤開相鄰的結果。</li>
+      <li>選擇 <strong>View details</strong>。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>檢查點：</strong>詳細資料對話框已開啟，標題可能是 <strong>Tool Usage</strong>、<strong>Tool Message Group</strong> 或 <strong>Tool Output Batch</strong>。如果資料列沒有 <strong>View details</strong> 操作，請停在目前可見的資料列；該事件沒有可開啟的受支援延續內容。</aside>
+  </section>
+
+  <section aria-labelledby="read-run-zh">
+    <h2 id="read-run-zh">3. 逐次呼叫閱讀長串 Tool 執行</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-detail-page-two">
+      <img src="../assets/publication/tool-detail-page-two.webp" width="1280" height="800" alt="Tool Usage 第 2 頁（共 2 頁）顯示第 11 次呼叫、成功狀態、Call、Output、Result、Previous 與停用的 Next。" loading="lazy" decoding="async">
+      <figcaption>第 2 頁會顯示第 11 次呼叫的狀態、可用區段，以及底部的 <strong>Previous</strong>／<strong>Next</strong> 分頁按鈕。</figcaption>
+    </figure>
+
+    <ol>
+      <li>從目前選取的 <strong>Tool Invocation</strong> 開始。它的狀態可能是進行中、成功、失敗或不完整。</li>
+      <li>閱讀存在的區段：<strong>Call</strong>、<strong>Updates</strong>、<strong>Output</strong> 與 <strong>Result</strong>。如果該次呼叫沒有產生某種事件，相對應的區段可能不會出現。</li>
+      <li>如果對話框出現分頁控制，使用 <span class="button-sequence" aria-label="Previous、頁碼與 Next 控制"><span class="button-label">Previous</span><span class="button-label">Page N of M</span><span class="button-label">Next</span></span> 瀏覽整段執行。每頁最多包含 10 次邏輯呼叫。</li>
+      <li>在每一頁選取你需要的呼叫，再閱讀它目前可用的區段。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>檢查點：</strong>移至其他頁面時，頁碼標籤會改變；所選呼叫的可見 Call、Updates、Output 或 Result 屬於該頁。<strong>Previous</strong> 或 <strong>Next</strong> 停用，代表你已位於可用頁面的那一端。</aside>
+  </section>
+
+  <section aria-labelledby="oversized-result-zh">
+    <h2 id="oversized-result-zh">4. 理解單一超大結果的界線</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="oversized-result">
+      <img src="../assets/publication/oversized-result.webp" width="1280" height="800" alt="超大 Tool 詳細資料顯示一個會產生 2,100,000 bytes 的指令、有界輸出，以及精確的 1,051,424 bytes omitted 標記。" loading="lazy" decoding="async">
+      <figcaption>單一結果超過 1 MiB 時，詳細資料會清楚標示省略的位元組數（例如 <strong>1,051,424 bytes omitted</strong>）。</figcaption>
+    </figure>
+
+    <p>Oysterun 會限制 Tool 詳細資料的大小，避免單一結果壓垮 Session 畫面。收合的資料列可能只有摘要或預覽，而 <strong>View details</strong> 只會顯示目前可供呈現的部分。</p>
+    <aside class="limit-note">
+      <strong>1 MiB 顯示界線：</strong>當一次 Tool 呼叫所選的 <strong>Call</strong> 或 <strong>Output</strong> 超過 1 MiB（1,048,576 bytes）時，Oysterun 在此詳細資料檢視中只顯示最前面的 1 MiB。因此，2,100,000-byte 測試資料會精確標示 <strong>1,051,424 bytes omitted</strong>。呼叫分頁不會揭露被省略的剩餘內容，本檢視也不提供其延續內容或下載功能。
+    </aside>
+    <p>請用可見的摘要、預覽、狀態與有界詳細資料判斷發生的情況。不要把 provider 端的本機路徑或隱藏儲存位置當成公開的復原途徑。</p>
+  </section>
+
+  <section aria-labelledby="recover-zh">
+    <h2 id="recover-zh">5. 在不重複 Tool 操作的情況下復原</h2>
+    <ul class="checklist">
+      <li><strong>開啟了錯誤的詳細資料：</strong>選擇 <strong>Close</strong>，找出正確的 Tool 資料列，再選擇該列的 <strong>View details</strong>。</li>
+      <li><strong>詳細資料仍在載入：</strong>等待目前的請求結束。如果沒有結束，關閉對話框，再重新開啟同一筆資料列一次。</li>
+      <li><strong>對話框回報不完整或較舊的 Tool Detail pipeline：</strong>關閉它，重新開啟同一個 Session 一次，再嘗試同一筆資料列一次。如果訊息仍存在，保留可見錯誤並向管理該 Host 的人員求助。除非該人員明確指示，否則不要自行重新啟動 Host。</li>
+      <li><strong>結果受到大小限制：</strong>將缺少的部分視為無法在此檢視中取得。若你希望日後的結果能在這裡閱讀，請在再次執行任務前，先要求較短的摘要或有明確範圍的分段內容。</li>
+      <li><strong>原始指令可能有副作用：</strong>不要只為了取得更多詳細資料而重新執行。請先確認可見的最終狀態，再詢問 Host 管理者或任務負責人下一步。</li>
+    </ul>
+    <aside class="safety-note"><strong>無法展開時：</strong>重新開啟一次後若詳細內容仍無法載入，不需要重複送出相同指令，直接保留畫面上的錯誤提示即可排查。</aside>
+  </section>
+
+  <section aria-labelledby="finish-zh">
+    <h2 id="finish-zh">6. 關閉詳細資料並確認所在位置</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-row-after-close">
+      <img src="../assets/publication/tool-row-after-close.webp" width="1280" height="800" alt="選擇 Close 後，同一個 Session 仍顯示原始 Tool 資料列與 FIXTURE READY 完成狀態，沒有第二次 Tool 操作。" loading="lazy" decoding="async">
+      <figcaption>按 <strong>Close</strong> 關閉詳細資料後，會回到原本的對話畫面，不會重新執行任何 Tool。</figcaption>
+    </figure>
+
+    <ol>
+      <li>選擇 <strong>Close</strong>。</li>
+      <li>確認你回到同一個 Session，而且原始 Tool 資料列仍然可見。</li>
+      <li>記錄呼叫狀態與你實際讀到的有界資訊。不要把未看見的內容描述成已復原。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>完成：</strong>你已分辨多事件的長串執行與單一超大結果，讀完所需的所有受支援分頁或有界區段，並保持原始 Tool 操作不變。</aside>
+  </section>
+</div>

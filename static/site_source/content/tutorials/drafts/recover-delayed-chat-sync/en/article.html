@@ -1,0 +1,102 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">A delayed chat can make a sent message or new output appear late even though Oysterun is already retrying. Use the visible sync banner to identify the state, keep the original work unchanged, and complete one bounded recovery before deciding that the Session needs help.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> do not resend. Wait when <strong>Reconnecting...</strong> is visible. If <strong>Connection Lost. Still retrying.</strong> persists, prove Oysterun is reachable, return to the same Session, and stop after the five-minute bound.
+  </aside>
+
+  <section aria-labelledby="recognize-sync-state">
+    <h2 id="recognize-sync-state">1. Recognize the visible sync state</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="reconnecting">
+      <img src="../assets/publication/reconnecting.webp" width="1280" height="800" alt="The task-owned Session shows the exact Reconnecting... banner while its original message, result, and composer remain visible." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: <strong>Reconnecting...</strong> appears in the same Session without hiding the original message, result, or composer.</figcaption>
+    </figure>
+
+    <p><strong>Starting screen:</strong> the intended Session chat with its name and timeline visible. The composer may be empty or may contain an unsent draft.</p>
+    <ol>
+      <li>Confirm the Session name in the header.</li>
+      <li>Note the last visible message or result. If you already sent a message, note a short, nonprivate phrase from it.</li>
+      <li>Look for a banner above the chat.</li>
+    </ol>
+    <table class="state-table">
+      <thead>
+        <tr><th>Visible state</th><th>Meaning for this recovery</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>No sync banner</td><td>The chat is prepared or syncing normally. Initial loading or an Agent still working is not, by itself, a delayed-sync warning.</td></tr>
+        <tr><td><strong>Reconnecting...</strong></td><td>Chat recovery is underway. Keep the page open and wait.</td></tr>
+        <tr><td><strong>Connection Lost. Still retrying.</strong></td><td>The recovery has remained continuous long enough to require the bounded reachability check below.</td></tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>Protect the original work:</strong> do not send the same request again, start a replacement Session, or discard an unsent draft while the current state is uncertain.</aside>
+  </section>
+
+  <section aria-labelledby="wait-for-reconnecting">
+    <h2 id="wait-for-reconnecting">2. Let the ordinary reconnect finish</h2>
+    <ol>
+      <li>If <strong>Reconnecting...</strong> is visible, keep the same chat open.</li>
+      <li>Wait without reloading, clearing data, or sending another message.</li>
+      <li>Watch for the banner to disappear.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> when the banner clears, the same Session name and timeline remain visible. Continue to the recovery check in step 5; do not resend first.</aside>
+    <p>If the banner changes to <strong>Connection Lost. Still retrying.</strong>, continue with the reachability check.</p>
+  </section>
+
+  <section aria-labelledby="confirm-reachability">
+    <h2 id="confirm-reachability">3. Confirm Oysterun is reachable</h2>
+    <p>Use another desktop tab, or return to the app's main view without discarding the affected chat.</p>
+    <ol>
+      <li>Open the normal Oysterun dashboard or main view.</li>
+      <li>Look for the <strong>Sessions</strong> list or the normal sign-in screen.</li>
+      <li>If <strong>Sessions</strong> appears, note the affected Session name and return to its chat.</li>
+      <li>If the sign-in screen appears, sign in through that normal screen, open <strong>Sessions</strong>, and reopen the same Session.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> <strong>Sessions</strong> or the normal sign-in screen proves the Oysterun surface is reachable, and you return to the same named Session rather than creating another one.</aside>
+    <p>If neither the Sessions list nor sign-in screen loads, stop this chat-sync path. The visible problem is broader reachability, so keep the evidence and ask for help without restarting anything.</p>
+  </section>
+
+  <section aria-labelledby="bounded-wait">
+    <h2 id="bounded-wait">4. Give the same chat one bounded recovery window</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="connection-lost">
+      <img src="../assets/publication/connection-lost.webp" width="1280" height="800" alt="The same task-owned Session shows the exact Connection Lost. Still retrying. banner with its original message, result, and composer unchanged." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: <strong>Connection Lost. Still retrying.</strong> remains above the same Session and its unchanged message context.</figcaption>
+    </figure>
+
+    <ol>
+      <li>After confirming reachability, keep the affected Session chat open.</li>
+      <li>Let Oysterun continue retrying automatically.</li>
+      <li>Wait no more than five minutes for <strong>Connection Lost. Still retrying.</strong> to disappear.</li>
+    </ol>
+    <p>During this window, do not use <strong>Clear Cache and Reload</strong>, clear browser storage, restart the Host, or create a replacement Session. Those actions can remove useful context and do not prove whether the original message was already accepted.</p>
+  </section>
+
+  <section aria-labelledby="confirm-recovered-chat">
+    <h2 id="confirm-recovered-chat">5. Confirm recovery before doing more work</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="recovered">
+      <img src="../assets/publication/recovered.webp" width="1280" height="800" alt="The same task-owned Session has recovered: the sync banner is gone, the original message appears once, and its newest result remains visible." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the banner is gone from the same Session; its one original message and newest result remain visible.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Confirm the sync banner is gone.</li>
+      <li>If <strong>Jump to Latest</strong> is visible, select it once and wait.</li>
+      <li>Find the short phrase you noted from the original message, if you had already sent one.</li>
+      <li>Check the newest output and any visible working or stop state.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Recovered result:</strong> the same Session is visible, no sync banner remains, and the original message appears at most once. You can now decide whether to continue from the existing result or send the unsent draft once.</aside>
+    <p>A missing response with no sync banner can mean the current work is still running. Wait for its visible activity or terminal result instead of repeating the request.</p>
+  </section>
+
+  <section aria-labelledby="stop-and-escalate">
+    <h2 id="stop-and-escalate">6. Stop safely after the bound</h2>
+    <p>If the same reachable Session still shows <strong>Connection Lost. Still retrying.</strong> after five minutes, stop waiting and record only nonsecret evidence:</p>
+    <ul class="evidence-list">
+      <li>the visible <strong>Sessions</strong> list or normal sign-in screen that proved reachability;</li>
+      <li>the affected Session name;</li>
+      <li>the exact sync banner and how long it remained after reachability was confirmed;</li>
+      <li>whether sign-in was requested and completed; and</li>
+      <li>whether the newest message, older content, or working/stop state remained visible.</li>
+    </ul>
+    <aside class="safety-note"><strong>Safe stop:</strong> do not include passwords, tokens, cookies, private URLs, or private message text. Do not clear storage, restart the Host, start another Session, or resend the request merely to hide the warning.</aside>
+  </section>
+</div>

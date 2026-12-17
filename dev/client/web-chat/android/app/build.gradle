@@ -1,0 +1,123 @@
+apply plugin: 'com.android.application'
+
+// P598: the App identity (OysterunCoreDev / OysterunCoreBeta / Oysterun) comes from the ignored file written by
+// tool_scripts/sync_routec_capacitor_android.sh, like ios/oysterun.local.xcconfig on iOS.
+def oysterunIdentityFile = rootProject.file('oysterun.local.properties')
+if (!oysterunIdentityFile.isFile()) {
+    throw new GradleException("Missing ${oysterunIdentityFile}; run tool_scripts/sync_routec_capacitor_android.sh first.")
+}
+def oysterunIdentity = new Properties()
+oysterunIdentityFile.withInputStream { oysterunIdentity.load(it) }
+def oysterunAppId = oysterunIdentity.getProperty('OYSTERUN_CAPACITOR_APP_ID', '').trim()
+def oysterunAppName = oysterunIdentity.getProperty('OYSTERUN_CAPACITOR_APP_NAME', '').trim()
+if (!oysterunAppId || !oysterunAppName) {
+    throw new GradleException("${oysterunIdentityFile} must set OYSTERUN_CAPACITOR_APP_ID and OYSTERUN_CAPACITOR_APP_NAME.")
+}
+
+android {
+    namespace = "com.oysterun.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId oysterunAppId
+        resValue "string", "app_name", oysterunAppName
+        resValue "string", "title_activity_main", oysterunAppName
+        resValue "string", "package_name", oysterunAppId
+        resValue "string", "custom_url_scheme", oysterunAppId
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // P739: Google Play needs a new versionCode for every upload; the release workflow bumps both.
+        versionCode 30
+        versionName "1.7.13"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // P739: release builds are signed with the Google Play upload key. OYSTERUN_ANDROID_UPLOAD_SIGNING names an
+    // ignored properties file (storeFile, storePassword, keyAlias, keyPassword); see
+    // README.md (Local Android Signing Overrides).
+    signingConfigs {
+        def uploadSigningPath = System.getenv('OYSTERUN_ANDROID_UPLOAD_SIGNING')
+        if (uploadSigningPath) {
+            def uploadSigningFile = new File(uploadSigningPath)
+            if (!uploadSigningFile.isFile()) {
+                throw new GradleException("OYSTERUN_ANDROID_UPLOAD_SIGNING=${uploadSigningPath} is not a file.")
+            }
+            def uploadSigning = new Properties()
+            uploadSigningFile.withInputStream { uploadSigning.load(it) }
+            ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].each { key ->
+                if (!uploadSigning.getProperty(key, '').trim()) {
+                    throw new GradleException("${uploadSigningPath} must set ${key}.")
+                }
+            }
+            upload {
+                storeFile new File(uploadSigning.getProperty('storeFile').trim())
+                storePassword uploadSigning.getProperty('storePassword').trim()
+                keyAlias uploadSigning.getProperty('keyAlias').trim()
+                keyPassword uploadSigning.getProperty('keyPassword').trim()
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingConfigs.findByName('upload')) {
+                signingConfig signingConfigs.upload
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+// P739: never produce an unsigned release build; Google Play rejects it.
+gradle.taskGraph.whenReady { graph ->
+    def releasePackaging = graph.allTasks.any { it.project == project && it.name in ['bundleRelease', 'assembleRelease'] }
+    if (releasePackaging && !android.signingConfigs.findByName('upload')) {
+        throw new GradleException('Release builds need OYSTERUN_ANDROID_UPLOAD_SIGNING (Google Play upload key).')
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // P598: MainActivity adds Capacitor's bridge script to Host pages (WebViewCompat.addDocumentStartJavaScript).
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+// P598: same check as the iOS "Verify Capacitor Bundle Parity" build phase: the packaged start screen must be the
+// canonical capacitor-bootstrap bundle, and the production identity must be Host-free.
+def oysterunRepoRoot = rootProject.file('../../../..').canonicalPath
+tasks.register('verifyOysterunCapacitorBundleParity', Exec) {
+    def emptyDefault = oysterunAppId == 'com.example.oysteruncore' ? ' --require-empty-default' : ''
+    commandLine 'bash', '-c', 'set -euo pipefail; source "$1/tool_scripts/oysterun_service_common.sh"; ' +
+        'NODE_BIN="$(require_node_runtime "Capacitor bundle parity Gradle build")"; ' +
+        '"$NODE_BIN" "$1/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs" --platform android' +
+        emptyDefault, 'oysterun-parity', oysterunRepoRoot
+}
+tasks.named('preBuild') { dependsOn 'verifyOysterunCapacitorBundleParity' }
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

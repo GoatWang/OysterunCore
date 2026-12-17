@@ -1,0 +1,9 @@
+{
+  "schema": "oysterun.connectivity.retry_policy.v1",
+  "max_attempts": 3,
+  "max_elapsed_ms": 120000,
+  "base_delay_ms": 1000,
+  "max_delay_ms": 30000,
+  "retryable_http_statuses": [408, 429],
+  "retryable_http_status_range": { "min": 500, "max": 599 }
+}

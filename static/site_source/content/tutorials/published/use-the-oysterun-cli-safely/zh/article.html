@@ -1,0 +1,173 @@
+<div data-oysterun-article-body lang="zh-Hant">
+  <p class="article-lead">需要從終端機檢查或操作 Oysterun 時，請使用本指南。你會找到受支援的產品模組、確認預定的 Host、分辨唯讀命令與會改變狀態的命令，並對受保護變更使用正確的 dry-run 與確認界線。</p>
+
+  <aside class="tutorial-result">
+    <strong>簡短原則：</strong>命令沒有 <strong>--confirm</strong>，不代表它是安全的。唯讀命令只檢查狀態；一般變更在必要輸入通過後立即執行；受保護變更若沒有單獨的 <strong>--confirm</strong> 就會拒絕。使用 <strong>--dry-run</strong> 預覽受保護變更，並加入 <strong>--json</strong> 以檢查預定請求。
+  </aside>
+
+  <section aria-labelledby="before-you-start-zh">
+    <h2 id="before-you-start-zh">開始前</h2>
+    <ul class="checklist">
+      <li>你要執行命令的機器已安裝 Oysterun。</li>
+      <li>你知道該命令預定連到哪一個 Oysterun Host。</li>
+      <li>你已取得該 Host 核准的存取權，來源是已驗證的操作者終端機或目前的即時 Session 環境。</li>
+      <li>你擁有操作所需的確切 Session、schedule、Loop、Mail、Website 或 Agent 識別碼。</li>
+    </ul>
+    <p><strong>起始畫面：</strong>在擁有或能連到預定 Host 的機器上開啟終端機。請勿從猜測 action 名稱開始。</p>
+    <aside class="safety-note"><strong>不要讓秘密進入命令列與證據。</strong>請勿把密碼、token、cookie 或私人 Host URL 貼入截圖、共用 shell 歷史或支援訊息。</aside>
+  </section>
+
+  <section aria-labelledby="find-commands-zh">
+    <h2 id="find-commands-zh">1. 找出受支援的產品模組</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-supported-modules">
+      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="乾淨的 Host Terminal 顯示 oysterun 說明、命令格式與目前產品模組清單。" loading="lazy" decoding="async">
+      <figcaption><code>oysterun --help</code> 在乾淨終端機中顯示命令格式與目前受支援的模組。</figcaption>
+    </figure>
+
+    <p>執行最上層說明命令：</p>
+    <pre><code>oysterun --help</code></pre>
+    <p>目前 CLI 會在 <strong>Product modules</strong> 下列出：</p>
+    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills</code></pre>
+    <aside class="tutorial-result"><strong>檢查點：</strong>說明輸出顯示命令格式 <code>oysterun &lt;module&gt; &lt;action&gt; [options]</code>，以及上方的產品模組清單。</aside>
+    <aside class="boundary-note"><strong>只用最上層說明探索。</strong>不要為了測試而執行不熟悉的 action；有效的 action 可能會立即執行。說明也會列出 setup 與 service 維護命令；它們不在本產品操作指南的範圍內，只能依照相關 Host 維護指南使用。</aside>
+  </section>
+
+  <section aria-labelledby="target-host-zh">
+    <h2 id="target-host-zh">2. 在進行任何操作前先確認目標</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-target-read">
+      <img src="../assets/publication/cli-target-read.webp" width="1280" height="800" alt="乾淨的 Host Terminal 顯示明確遮蔽的 Host 唯讀命令，以及確切任務目標的成功狀態 envelope。" loading="lazy" decoding="async">
+      <figcaption>已遮蔽 Host 的唯讀命令回傳 <code>ok</code>、<code>sessions status</code>，並顯示預期的目標 Session。</figcaption>
+    </figure>
+
+    <p>有多個 Host 可用時，請提供明確的 <strong>--host</strong>。先從唯讀操作開始：</p>
+    <pre><code>oysterun sessions list --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <p>如果你使用先前已核准的 dashboard CLI 存取權，可以在不變更 Session 的情況下檢查：</p>
+    <pre><code>oysterun auth status --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <ol>
+      <li>閱讀目標與回傳狀態。</li>
+      <li>確認列出的 Sessions 屬於預定 Host。</li>
+      <li>只從這次可信任的唯讀結果複製確切識別碼；不要從顯示名稱猜測。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>檢查點：</strong>成功的唯讀操作回傳預定 Host 的目前資訊。如果目標、授權或身分不符合預期，請在任何變更前停止。</aside>
+  </section>
+
+  <section aria-labelledby="safe-reads-zh">
+    <h2 id="safe-reads-zh">3. 辨認唯讀操作</h2>
+    <p>下列受支援的 action 會檢查目前狀態，不會要求產品變更：</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>模組</th><th>唯讀 action</th><th>一般結果</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="模組">auth</td><td data-label="唯讀 action"><code>status</code></td><td data-label="結果">目前的 dashboard CLI 登入狀態</td></tr>
+        <tr><td data-label="模組">sessions</td><td data-label="唯讀 action"><code>list</code>、<code>history</code>、<code>status</code>、<code>url</code>、<code>profile get</code></td><td data-label="結果">執行中／歷史 Session 身分、狀態、URL 或 profile</td></tr>
+        <tr><td data-label="模組">chat</td><td data-label="唯讀 action"><code>recent</code>、<code>messages</code>、<code>messages-around</code>、<code>search</code>、<code>callback list</code>/<code>get</code>、<code>loop list</code></td><td data-label="結果">有界訊息、前後文、搜尋結果、callback 狀態或 Loop 定義</td></tr>
+        <tr><td data-label="模組">scheduler</td><td data-label="唯讀 action"><code>list</code>、<code>get</code>、<code>runs</code>、<code>run-log</code></td><td data-label="結果">Schedules 及其已記錄的執行資訊</td></tr>
+        <tr><td data-label="模組">mail</td><td data-label="唯讀 action"><code>unread-count</code>、<code>list</code>、<code>get</code></td><td data-label="結果">Mail 計數、清單或單一項目</td></tr>
+        <tr><td data-label="模組">notifications</td><td data-label="唯讀 action"><code>status</code></td><td data-label="結果">目前的通知可用狀態</td></tr>
+        <tr><td data-label="模組">website</td><td data-label="唯讀 action"><code>status</code>、<code>url</code>、<code>validate</code>、<code>access get</code></td><td data-label="結果">Website 狀態、URL、驗證結果或存取模式</td></tr>
+        <tr><td data-label="模組">telegram</td><td data-label="唯讀 action"><code>status</code>；<code>sessions telegram get</code></td><td data-label="結果">Telegram 或每個 Session 的 Telegram 狀態</td></tr>
+        <tr><td data-label="模組">usage</td><td data-label="唯讀 action"><code>tokens</code>、<code>limits</code>、<code>tunnel</code></td><td data-label="結果">Token 統計、AI 方案額度或連線流量（唯讀）</td></tr>
+        <tr><td data-label="模組">skills</td><td data-label="唯讀 action"><code>status</code></td><td data-label="結果">Host 上各資料夾與 provider 的受管理 Skill 狀態</td></tr>
+      </tbody>
+    </table>
+    <p>需要結構化 envelope 時加入 <strong>--json</strong>。其中包含 <code>ok</code>、<code>command</code>、<code>contract</code>、<code>result</code> 與 <code>error</code>。</p>
+  </section>
+
+  <section aria-labelledby="ordinary-mutations-zh">
+    <h2 id="ordinary-mutations-zh">4. 辨認不等待確認的一般變更</h2>
+    <p>下列 action 類別會在必要輸入與授權通過後改變產品狀態。沒有出現確認提示，並不會讓它們變安全：</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>模組</th><th>立即改變狀態的 action</th><th>可能改變的內容</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="模組">auth</td><td data-label="變更 action"><code>login</code>、<code>logout</code></td><td data-label="影響">CLI 登入狀態</td></tr>
+        <tr><td data-label="模組">sessions</td><td data-label="變更 action"><code>start</code>、<code>profile update</code>、<code>rename</code>、<code>resume</code>、<code>model set</code>/<code>cancel</code>、Telegram <code>enable</code>/<code>disable</code>/<code>update</code></td><td data-label="影響">Sessions、執行中模型切換或 Session profile 設定（註：Grok 的 <code>--provider</code> 值為 <code>xai</code>）</td></tr>
+        <tr><td data-label="模組">chat</td><td data-label="變更 action"><code>send</code>、<code>callback cancel</code>；Loop <code>create</code>、<code>update</code>、<code>enable</code>、<code>disable</code></td><td data-label="影響">訊息、取消等待 callback 或 Loop 定義與狀態</td></tr>
+        <tr><td data-label="模組">scheduler</td><td data-label="變更 action"><code>create</code>、<code>update</code>、<code>enable</code>、<code>test-run</code></td><td data-label="影響">Schedules 或一次真正的測試執行</td></tr>
+        <tr><td data-label="模組">mail</td><td data-label="變更 action"><code>send</code>、<code>read</code>、<code>unread</code>、<code>archive</code>、<code>unarchive</code>、<code>update</code></td><td data-label="影響">Mail 傳送或項目狀態</td></tr>
+        <tr><td data-label="模組">notifications</td><td data-label="變更 action"><code>send</code></td><td data-label="影響">除非使用該 action 已記載的 dry run，否則會傳送通知</td></tr>
+        <tr><td data-label="模組">website</td><td data-label="變更 action"><code>init</code>、<code>enable</code></td><td data-label="影響">除非使用該 action 已記載的 dry run，否則會改變 Website 檔案或啟用狀態</td></tr>
+        <tr><td data-label="模組">skills</td><td data-label="變更 action"><code>update --all</code></td><td data-label="影響">更新 Host 上符合條件的受管理 Oysterun Skill 副本</td></tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>--dry-run 不是通用開關。</strong>不要把它加入任意變更後，就假設命令不會產生影響。只有已記載支援的 action 才能使用。例如，<code>chat send</code>、<code>sessions start</code> 與 <code>scheduler test-run</code> 都是真正的操作，不是 dry-run 測試。</aside>
+  </section>
+
+  <section aria-labelledby="protected-mutations-zh">
+    <h2 id="protected-mutations-zh">5. 預覽並確認受保護變更</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-protected-dry-run">
+      <img src="../assets/publication/cli-protected-dry-run.webp" width="1280" height="800" alt="乾淨的 Host Terminal 顯示確切 Session restart dry run 與預定的受保護請求。" loading="lazy" decoding="async">
+      <figcaption>確切目標以 <code>dry_run: true</code> 和 <code>POST /session/restart</code> 預覽；受保護變更並未執行。</figcaption>
+    </figure>
+
+    <p>下列目前操作具有強制確認界線：</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>範圍</th><th>受保護操作</th><th>界線</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="範圍">Sessions</td><td data-label="操作"><code>sessions stop</code>、<code>sessions interrupt</code>、<code>sessions restart</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+        <tr><td data-label="範圍">Chat</td><td data-label="操作"><code>chat loop delete</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+        <tr><td data-label="範圍">Scheduler</td><td data-label="操作"><code>scheduler disable</code>、<code>scheduler delete</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+        <tr><td data-label="範圍">Mail</td><td data-label="操作"><code>mail delete</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+        <tr><td data-label="範圍">Website</td><td data-label="操作"><code>website access set</code>、<code>website disable</code>、<code>website password set</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+      </tbody>
+    </table>
+    <p>先預覽確切操作。使用 <strong>--json</strong>，讓預定請求可見，而不是只看到簡短的人類可讀狀態：</p>
+    <pre><code>oysterun sessions restart \
+  --host &lt;HOST_ORIGIN&gt; \
+  --session-id &lt;SESSION_ID&gt; \
+  --dry-run \
+  --json</code></pre>
+    <ol>
+      <li>確認結果包含 <code>dry_run: true</code>。</li>
+      <li>重新確認你輸入的命令中所指定的 Host；在已遮蔽敏感資訊的計畫裡，檢查 request method、path 與確切目標識別碼。</li>
+      <li>任何內容錯誤或不清楚時，請停止。dry run 並未進行變更。</li>
+      <li>只有在變更已獲明確授權時，才以單獨的 <strong>--confirm</strong> 取代 <strong>--dry-run</strong>，重新執行同一條已檢查的命令。第二條命令會真正進行變更。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>檢查點：</strong>如果兩種界線都沒有，CLI 會拒絕並顯示類似 <q>sessions restart requires --confirm. Use --dry-run to preview without mutation.</q> 的訊息。dry run 會回傳 <code>dry_run: true</code>；已確認的執行則是真正的狀態變更。</aside>
+  </section>
+
+  <section aria-labelledby="read-output-zh">
+    <h2 id="read-output-zh">6. 閱讀輸出但不暴露私人資料</h2>
+    <ul class="checklist">
+      <li>預設為人類可讀輸出。需要確認確切 command/result envelope 或 dry-run 計畫時，請使用 <strong>--json</strong>。</li>
+      <li>一般輸出會遮蔽類似秘密的欄位，但 Host origin、Session 識別碼、訊息內容與檔名仍可能是私人資訊。</li>
+      <li>成功時確認 <code>ok</code>、<code>command</code> 與預期 result。失敗時，在修改命令前先閱讀 <code>error</code>。</li>
+      <li>只分享支援工作所需的最小遮蔽片段。絕對不要分享 auth option 或完整環境。</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="recover-zh">
+    <h2 id="recover-zh">7. 復原時不要把唯讀變成變更</h2>
+    <ul class="checklist">
+      <li><strong>Unknown command 或 action：</strong>停止並回到 <code>oysterun --help</code>。不要嘗試相近的 action 名稱。</li>
+      <li><strong>Host origin is required 或錯誤的 Host 回應：</strong>停止、取得已核准的 Host origin，再使用明確的 <strong>--host</strong> 重跑唯讀操作。</li>
+      <li><strong>需要授權：</strong>使用該 Host 核准的登入途徑或目前的即時 Session 授權。不要把廣泛 token 當成捷徑貼入。</li>
+      <li><strong>CLI 要求 --confirm：</strong>不要立即加上它。對同一個受保護操作使用 <strong>--dry-run --json</strong>、檢查計畫；若尚未有明確授權，再提出授權要求。</li>
+      <li><strong>目標名稱不明確：</strong>使用唯讀命令取得確切識別碼，再只重試預定操作。</li>
+      <li><strong>dry-run 計畫沒有 <code>dry_run: true</code>：</strong>不要進入確認步驟。保留已遮蔽輸出並檢查目前的命令指南；切勿把未記載的 dry-run 當成安全測試。</li>
+    </ul>
+    <aside class="safety-note"><strong>操作提醒：</strong>執行任何會修改狀態的指令前，請先確認目標 Session 或設定正確無誤；若輸出與預期不符，請先停下來檢查，分享紀錄時記得遮蔽密碼與權杖。</aside>
+  </section>
+
+  <section aria-labelledby="finish-zh">
+    <h2 id="finish-zh">8. 確認最終狀態</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-post-status">
+      <img src="../assets/publication/cli-post-status.webp" width="1280" height="800" alt="乾淨的 Host Terminal 顯示同一個確切 Session 目標的唯讀事後狀態。" loading="lazy" decoding="async">
+      <figcaption>最後一次唯讀 status 確認同一個確切 Session 在 dry run 後仍為 active、alive 且 ready。</figcaption>
+    </figure>
+
+    <p><code>active</code>、<code>alive</code> 與 <code>ready</code> 是 lifecycle 與 readiness 欄位。這些欄位本身不能證明 provider 正在回應、輸入、被占用或產生有用進度。</p>
+
+    <ol>
+      <li>最後再確認一次 Host 與確切目標。</li>
+      <li>將命令分類為唯讀、一般變更或受保護變更。</li>
+      <li>受保護變更需保留 dry-run 結果與已確認操作的授權。</li>
+      <li>每次一般變更或已確認的受保護變更之後，都要對同一個 Host 與確切目標執行相關唯讀命令。dry run 之後，請以事後唯讀確認預定變更並未發生。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>完成：</strong>你已找到受支援的操作、確認目標、沒有跨越未記載的界線、完成必要的事後唯讀，並能說明 CLI 是只讀取狀態、立即改變狀態，或需要明確確認。</aside>
+  </section>
+</div>

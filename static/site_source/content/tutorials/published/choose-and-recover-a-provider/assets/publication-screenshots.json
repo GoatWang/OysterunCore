@@ -1,0 +1,160 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "f52a128b996b6ed3106cb8ea14b44a8689759f85",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T09:05:01Z",
+  "required_checkpoints": [
+    "provider-refresh-ready",
+    "provider-command-unavailable",
+    "provider-login-required",
+    "provider-restart-menu",
+    "provider-ready-after-restart"
+  ],
+  "screenshots": [
+    {
+      "id": "provider-refresh-ready",
+      "path": "assets/publication/provider-refresh-ready.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "84e8131a3a34824dfd1780287e4b266b738caa3793a1975769c4084580aa1320",
+      "source_step": "choose-and-recover-a-provider / choose-runtime + refresh-catalog + prove-ready",
+      "checkpoints": [
+        "provider-refresh-ready"
+      ],
+      "source_evidence": {
+        "commit": "13aeeeb37b62951809d77fb16f5a80114b8997a2",
+        "path": "docs/routec/dev/evidence/p296_formal_host_url_screenshots_20261016/originals/provider-refresh-ready.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "refresh-catalog",
+          "alt": "Session Setup 顯示已選擇 Claude、Model Opus 5.5、Reasoning Effort auto、固定 Permission Mode、重新整理控制項，以及模型重新整理成功的狀態。",
+          "caption": "在 Session Setup 選擇 Claude，設定 Model 與 Reasoning Effort 後，即可確認模型清單已更新完成。"
+        },
+        "en": {
+          "after_heading": "refresh-catalog",
+          "alt": "Session Setup showing the selected Claude provider, Model Opus 5.5, Reasoning Effort auto, the fixed Permission Mode, refresh control, and a successful model refresh status.",
+          "caption": "Select Claude in Session Setup, choose your Model and Reasoning Effort, and confirm the model list is refreshed."
+        }
+      }
+    },
+    {
+      "id": "provider-command-unavailable",
+      "path": "assets/publication/provider-command-unavailable.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "fabb178d5277f8e1e36a38d6867eb7e0fba3881be4f99266ef10382c9782da48",
+      "source_step": "choose-and-recover-a-provider / recover-command",
+      "checkpoints": [
+        "provider-command-unavailable"
+      ],
+      "source_evidence": {
+        "commit": "cff26731d6814563d489dbb97c8af228524cec5b",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_a/a_p06/construction/run_20260830_001/originals/A-P06-S02-provider-command-unavailable.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "recover-command",
+          "alt": "Host Preferences 顯示 Codex 指令路徑為 Unavailable on this Host。",
+          "caption": "在 Host Preferences 可以直接看到每個 Provider 的指令路徑是否可用（Available 或 Unavailable on this Host）。"
+        },
+        "en": {
+          "after_heading": "recover-command",
+          "alt": "Host Preferences showing Unavailable on this Host next to the Codex command path.",
+          "caption": "Host Preferences shows whether each provider command is Available or Unavailable on this Host."
+        }
+      }
+    },
+    {
+      "id": "provider-login-required",
+      "path": "assets/publication/provider-login-required.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "5146668b9393f6aafcde860fa00982b230ed878b1bf02068e536aeb035b65df0",
+      "source_step": "choose-and-recover-a-provider / recover-login",
+      "checkpoints": [
+        "provider-login-required"
+      ],
+      "source_evidence": {
+        "commit": "6533904cf6b27b122314e49665aaa162f1b46f60",
+        "path": "static/site_source/content/tutorials/published/choose-and-recover-a-provider/assets/codex-login-required.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "recover-login",
+          "alt": "對話內顯示需要登入 Provider 的提示，並附上 Open Terminal 與 Restart session 指引。",
+          "caption": "若尚未登入 Provider，對話內會直接提示登入指令並提供 Open Terminal 連結。"
+        },
+        "en": {
+          "after_heading": "recover-login",
+          "alt": "Session chat showing the provider login prompt with Open Terminal and Restart session guidance.",
+          "caption": "When a provider needs login, the chat shows the sign-in command and an Open Terminal link."
+        }
+      }
+    },
+    {
+      "id": "provider-restart-menu",
+      "path": "assets/publication/provider-restart-menu.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "3ebfe9d4641907825aa1b77ca6454245c1754b9f3c3121a7ce12d0a51f0f5d2e",
+      "source_step": "choose-and-recover-a-provider / recover-login",
+      "checkpoints": [
+        "provider-restart-menu"
+      ],
+      "source_evidence": {
+        "commit": "84cf540733a5e242e29898b9d3599827c7d32c2c",
+        "path": "docs/routec/dev/evidence/p129_p128_residual_documentation_20260829/engineer_a/p129_a_p06_v1/screenshots/07-more-options-restart-visible-desktop-2026-08-29T09-23-40-158Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "recover-login",
+          "alt": "右上角 More Options 選單展開 Restart 選項。",
+          "caption": "登入完成後，點右上角 More Options 選擇 Restart 重新啟動這個 Session。"
+        },
+        "en": {
+          "after_heading": "recover-login",
+          "alt": "More Options menu showing the Restart action.",
+          "caption": "After signing in, open More Options and click Restart to restart this Session."
+        }
+      }
+    },
+    {
+      "id": "provider-ready-after-restart",
+      "path": "assets/publication/provider-ready-after-restart.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "caf0ecf55a2604e9c4bba22f84efa7936a454932a0f047a2ead94123e01a88f4",
+      "source_step": "choose-and-recover-a-provider / recover-login",
+      "checkpoints": [
+        "provider-ready-after-restart"
+      ],
+      "source_evidence": {
+        "commit": "84cf540733a5e242e29898b9d3599827c7d32c2c",
+        "path": "docs/routec/dev/evidence/p129_p128_residual_documentation_20260829/engineer_a/p129_a_p06_v1/screenshots/06-preserved-auth-required-and-ready-desktop-2026-08-29T09-22-32-342Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "recover-login",
+          "alt": "重新啟動 Session 後傳送簡短訊息，收到正常回覆。",
+          "caption": "重啟後送出簡短訊息並收到正常回覆，就代表這個 Provider 已經可以開始使用。"
+        },
+        "en": {
+          "after_heading": "recover-login",
+          "alt": "Session chat receiving a normal reply after restarting.",
+          "caption": "Send a short message after restarting—once you receive a normal reply, the provider is ready to use."
+        }
+      }
+    }
+  ]
+}

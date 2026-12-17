@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "recover-delayed-chat-sync",
+  "content_type": "tutorial",
+  "content_id": "tutorial-recover-delayed-chat-sync",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 15,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何從延遲的聊天同步安全復原",
+      "description": "辨認 Reconnecting 與 Connection Lost 狀態、確認 Oysterun 仍可連線、等待一次有界復原，並避免重複訊息或工作。",
+      "cover_alt": "聊天時間軸在重新連線後恢復，並以單一訊息與勾號表示沒有建立重複工作的示意圖"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to recover safely from delayed chat sync",
+      "description": "Recognize Reconnecting and Connection Lost states, confirm Oysterun remains reachable, wait through one bounded recovery, and avoid duplicate messages or work.",
+      "cover_alt": "A chat timeline recovering after reconnection, with one message and a check mark showing that no duplicate work was created"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

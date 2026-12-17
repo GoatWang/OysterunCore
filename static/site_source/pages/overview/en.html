@@ -1,0 +1,25 @@
+<div data-getting-started-nav-how></div>
+<section class="p132-hero"><p class="eyebrow">Getting Started</p><h1 id="article-title">How Oysterun works</h1><p class="lead">Trace the direct Client-to-Host path, the bounded role of Cloud, the install handoff, and the product surfaces verified today.</p></section>
+<div class="article-reading-layout">
+  <details class="article-toc-panel" data-article-toc-panel open>
+    <summary class="article-toc-summary">
+      <span class="article-toc-summary-label">On this page</span>
+      <span class="article-toc-current" data-article-toc-current>How it works</span>
+    </summary>
+    <nav class="article-toc" aria-label="On this page" data-article-toc>
+      <strong>On this page</strong>
+      <ol>
+        <li class="article-toc-level-2"><a href="#how-it-works" data-article-toc-link data-article-toc-target="how-it-works" aria-current="location">How it works</a></li>
+        <li class="article-toc-level-2"><a href="#architecture" data-article-toc-link data-article-toc-target="architecture">Architecture</a></li>
+        <li class="article-toc-level-2"><a href="#install" data-article-toc-link data-article-toc-target="install">Install</a></li>
+        <li class="article-toc-level-2"><a href="#features" data-article-toc-link data-article-toc-target="features">Features</a></li>
+      </ol>
+    </nav>
+  </details>
+  <div class="article-body-column" data-oysterun-article-body>
+    <section id="how-it-works"><h2>How it works</h2><p>Oysterun runs a Host beside a supported Codex, Claude Code, Grok, Antigravity, or OpenCode provider for the same operating-system user. The phone client and an ordinary website browser are two ways to reach that one Host identity; they open the same Session state instead of creating separate Hosts.</p></section>
+    <section id="architecture"><h2>Architecture</h2><p>After a Client reaches the Host, Chat, Explorer and file access, websites, and Session control use the direct Client-to-Host path.</p><p>Oysterun Cloud separately supports bounded Host registration and notification delivery. Whether those support paths are used depends on the configured feature; they are distinct from direct product traffic.</p></section>
+    <section id="install"><h2>Install Oysterun Host</h2><p>Prerequisites: Ubuntu 22.04+ with Bash, or macOS with Bash or zsh. Download requires <code>curl</code>. On Ubuntu, direct root can run <code>apt-get update &amp;&amp; apt-get install -y curl</code>; an ordinary administrator can run <code>sudo apt-get update &amp;&amp; apt-get install -y curl</code>. macOS normally includes <code>/usr/bin/curl</code>; if it is missing, stop and restore it through macOS Software Update or <a href="https://support.apple.com/macos">Apple Support</a>. Use administrator access only for these bounded prerequisites or when the installer explicitly requests it.</p><p>The installer downloads and checksum-verifies an Oysterun-managed Node.js 22 runtime. It does not require Homebrew or alter Ubuntu package repositories for Node.js.</p><div data-p228-overview-install></div></section>
+    <section id="features"><h2>Features</h2><p>The current product surface includes Sessions, Chat (including mid-session model switching and optional Voice Input, which is off by default and requires your own OpenAI API token), Explorer, File Preview, Terminal, websites, Scheduler, Loops, Mail, notifications, Telegram, search, Usage (plan limits, token statistics, tunnel traffic, and machine stats), and Host lifecycle controls. A particular provider or Host configuration may expose only the surfaces it supports.</p><h3>Current maturity and roadmap</h3><p>Oysterun is currently distributed as Beta software. The documentation records behavior verified today; it does not turn unshipped work or a roadmap date into a delivery promise.</p></section>
+  </div>
+</div>

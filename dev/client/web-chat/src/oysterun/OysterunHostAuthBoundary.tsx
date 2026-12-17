@@ -1,0 +1,1685 @@
+import React, { FormEvent, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+
+import {
+  managedHostFetch,
+  refreshManagedHostAuthentication,
+} from '../../../connectivity/managed-host-browser.mjs';
+import { isManagedHostUnavailableResponse } from '../../../connectivity/managed-host-unavailable-response.mjs';
+import './OysterunHostAuthBoundary.css';
+import { OysterunChevron } from './OysterunControls';
+import { OysterunPageLoadingCard } from './OysterunPageLoadingCard';
+import {
+  clearOysterunCapacitorDashboardToken,
+  isOysterunCapacitorAppRuntime,
+  isOysterunCapacitorDashboardAuthRuntime,
+  isOysterunHostAuthRejection,
+  OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_COPY,
+  OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_MS,
+  redirectToOysterunCapacitorBootstrapAfterLogout,
+  redirectToOysterunCapacitorBootstrapForRecovery,
+  saveOysterunCapacitorDashboardToken,
+} from './OysterunCapacitorDashboardAuth';
+import {
+  OYSTERUN_STALE_SESSION_NOTICE_PARAM,
+  queueOysterunStaleSessionNotice,
+} from './OysterunStaleSessionNotice';
+import { ensureOysterunIOSPushRegistered } from './OysterunNotificationRuntime';
+import {
+  OYSTERUN_HOST_REQUEST_REJECTED_EVENT,
+  requestOysterunSessionSurface,
+  setOysterunHostSignedIn,
+} from './OysterunHostClient';
+import { openOysterunLifecycleResultHref, readOysterunLifecycleResult } from './OysterunLifecycleResult';
+import { showOysterunLifecycleResultNotice } from './OysterunLifecycleResultNotice';
+import { showLatestOysterunLifecycleResultNotice } from './OysterunLifecycleResultTrigger';
+import {
+  CapturedAccountLoginUrlParams,
+  HOST_ACCOUNT_LOGIN_AUTO_PARAM,
+  HOST_ACCOUNT_LOGIN_CODE_PARAM,
+  HOST_ACCOUNT_LOGIN_ERROR_PARAM,
+  HOST_AUTO_ACCOUNT_LOGIN_GUARD_STORAGE_KEY,
+  HOST_AUTO_ACCOUNT_LOGIN_GUARD_WINDOW_MS,
+  HostAccountLoginOptions,
+  HostAccountLoginProvider,
+  consumeAccountLoginParamsFromUrl,
+  formatAccountLoginErrorMessage,
+  isAllowedHostAccountLoginOrigin,
+} from './OysterunAccountLoginHelpers';
+
+export {
+  HOST_ACCOUNT_LOGIN_AUTO_PARAM,
+  HOST_ACCOUNT_LOGIN_CODE_PARAM,
+  HOST_ACCOUNT_LOGIN_ERROR_PARAM,
+  HOST_AUTO_ACCOUNT_LOGIN_GUARD_STORAGE_KEY,
+  consumeAccountLoginParamsFromUrl,
+  formatAccountLoginErrorMessage,
+  isAllowedHostAccountLoginOrigin,
+};
+export type { CapturedAccountLoginUrlParams, HostAccountLoginOptions, HostAccountLoginProvider };
+
+export const OYSTERUN_HOST_AUTH_CHANGED_EVENT = 'oysterun-host-auth-changed';
+export const OYSTERUN_HOST_RESTART_GATE_EVENT = 'oysterun-host-restart-gate';
+export const OYSTERUN_HOST_SESSION_EXPIRED_EVENT = 'oysterun-host-session-expired';
+
+// R1027-OW15: the v1.6.0-beta.32 Host restart sign-in gate
+// (dev/client/web/src/index.template.html:6856-7049, 22520-22523, 31116-31125).
+// The boundary sits above the router, so the gate replaces every /app route.
+export const HOST_RESTART_LOGIN_BLOCKED_COPY =
+  'Oysterun is restarting. Sign in will be available when the Host is ready.';
+export const HOST_RESTART_LOGIN_WAITING_COPY =
+  'Waiting for the Host to become available before signing in.';
+export const HOST_RESTART_LOGIN_READY_COPY = 'Oysterun is ready. Sign in again.';
+// P450: named only when the gate belongs to the restart that started this Host
+// process (current_host_restart) and this page saw that gate block sign-in.
+export const hostRestartLoginReadyCopy = (kind: 'update' | 'restart' | undefined): string =>
+  kind ? `Oysterun is ready. Sign in to see the result of the ${kind}.` : HOST_RESTART_LOGIN_READY_COPY;
+export const HOST_UPDATE_LOGIN_BLOCKED_COPY =
+  'Oysterun is updating and restarting. Sign in will be available when the Host is ready.';
+function restartGateKind(mode: unknown): 'update' | 'restart' | undefined {
+  if (mode === 'restart' || mode === 'restore') return 'restart';
+  if (mode === 'latest' || mode === 'beta' || mode === 'repair' || mode === 'complete') return 'update';
+  return undefined;
+}
+export const HOST_RESTART_LOGIN_EXPIRED_TITLE =
+  'Oysterun restarted more than 10 minutes ago.';
+export const hostRestartLoginExpiredDetail = (kind: string | undefined): string =>
+  kind === 'restart' || kind === 'update'
+    ? `For safety, this browser needs to sign in again. The ${kind} result appears at the top of the Sessions page after you sign in.`
+    : 'For safety, this browser needs to sign in again.';
+export const HOST_RESTART_LOGIN_RETURN_STORAGE_KEY = 'oysterun_host_restart_login_return';
+export const HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY =
+  'oysterun_host_restart_login_expired_kind';
+export const HOST_RESTART_LOGIN_GATE_POLL_MS = 1000;
+export const HOST_AUTH_RECONNECT_MESSAGE_DELAY_MS = 10000;
+export const HOST_AUTH_CHECK_TIMEOUT_MS = 3000;
+export const HOST_AUTH_RECONNECT_TITLE = "Can't reach the Host right now";
+export const HOST_AUTH_RECONNECT_DETAIL =
+  'Your sign-in is kept, and we keep trying. This usually clears when the Host finishes restarting.';
+export const HOST_AUTH_RECONNECT_WAIT_DETAIL =
+  'We suggest waiting about 30 more seconds first before clicking the button below.';
+export const HOST_AUTH_RECONNECT_LOGOUT_LABEL = 'Log out and open login';
+export const HOST_AUTH_RECONNECT_LOGOUT_NOTE = 'You can sign in again only after the Host is back.';
+export const HOST_LOGIN_UNAVAILABLE_COPY =
+  'The Host is unavailable right now. Start the Host, then try again.';
+
+function canTriggerAutoAccountLogin(pathname: string): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(HOST_AUTO_ACCOUNT_LOGIN_GUARD_STORAGE_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { pathname?: unknown; ts?: unknown };
+    if (
+      parsed.pathname === pathname &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts < HOST_AUTO_ACCOUNT_LOGIN_GUARD_WINDOW_MS
+    ) {
+      return false;
+    }
+  } catch {
+    // Allow one attempt if storage is unavailable.
+  }
+  return true;
+}
+
+function markAutoAccountLoginAttempted(pathname: string): void {
+  try {
+    window.sessionStorage.setItem(
+      HOST_AUTO_ACCOUNT_LOGIN_GUARD_STORAGE_KEY,
+      JSON.stringify({ pathname, ts: Date.now() })
+    );
+  } catch {
+    // Best-effort loop guard.
+  }
+}
+
+function clearAutoAccountLoginGuard(): void {
+  try {
+    window.sessionStorage.removeItem(HOST_AUTO_ACCOUNT_LOGIN_GUARD_STORAGE_KEY);
+  } catch {
+    // Ignore.
+  }
+}
+
+let pendingAccountLoginParams: CapturedAccountLoginUrlParams | null = null;
+function capturePendingAccountLoginParams(): CapturedAccountLoginUrlParams {
+  const latest = consumeAccountLoginParamsFromUrl(window.location, (data, unused, url) =>
+    window.history.replaceState(data, unused, url)
+  );
+  if (!pendingAccountLoginParams) {
+    pendingAccountLoginParams = latest;
+  } else if (latest.autoAccountLogin || latest.hostLoginCode || latest.accountLoginError) {
+    pendingAccountLoginParams = {
+      autoAccountLogin: pendingAccountLoginParams.autoAccountLogin || latest.autoAccountLogin,
+      hostLoginCode: latest.hostLoginCode || pendingAccountLoginParams.hostLoginCode,
+      accountLoginError: latest.accountLoginError || pendingAccountLoginParams.accountLoginError,
+    };
+  }
+  return pendingAccountLoginParams;
+}
+
+function takePendingAccountLoginParams(): CapturedAccountLoginUrlParams {
+  const current = capturePendingAccountLoginParams();
+  pendingAccountLoginParams = {
+    autoAccountLogin: false,
+    hostLoginCode: null,
+    accountLoginError: null,
+  };
+  return current;
+}
+
+type RestartLoginGate = {
+  // checking: beta.32 initializeLoggedOutLoginAvailability ("Checking...");
+  // blocked: login disabled ("Restarting..."); ready / none: login enabled.
+  phase: 'none' | 'checking' | 'blocked' | 'ready';
+  notice: string;
+  // beta.32 showLoginNotice(message, isError): the expired-session notice is red.
+  noticeIsError?: boolean;
+};
+let restartLoginGate: RestartLoginGate = { phase: 'none', notice: '' };
+const restartLoginGateListeners = new Set<() => void>();
+let restartLoginGatePollTimer: number | null = null;
+let restartLoginGatePollGeneration = 0;
+let restartLoginReturnPending = false;
+
+export type OysterunHostAuthReconnectState = 'reconnecting' | 'restored' | 'expired';
+let hostAuthReconnectState: OysterunHostAuthReconnectState = 'restored';
+const hostAuthReconnectListeners = new Set<() => void>();
+
+function setHostAuthReconnectState(next: OysterunHostAuthReconnectState): void {
+  if (hostAuthReconnectState === next) return;
+  hostAuthReconnectState = next;
+  hostAuthReconnectListeners.forEach((listener) => listener());
+}
+
+// A successful sign-in ends an earlier expiry. Without this the state stayed
+// 'expired' after signing in again on the same page, and the lifecycle overlay
+// (which hides while expired) never opened until a reload (Owner recheck
+// 2026-11-04, VM-F iPhone Safari). 'expired' -> 'restored' is not a reconnect:
+// the Chat rebuild and the update-status refresh still need 'reconnecting'.
+function endExpiredHostAuthReconnectState(): void {
+  if (hostAuthReconnectState === 'expired') setHostAuthReconnectState('restored');
+}
+
+export function getOysterunHostAuthReconnectState(): OysterunHostAuthReconnectState {
+  return hostAuthReconnectState;
+}
+
+export function subscribeOysterunHostAuthReconnectState(listener: () => void): () => void {
+  hostAuthReconnectListeners.add(listener);
+  return () => hostAuthReconnectListeners.delete(listener);
+}
+
+export function useOysterunHostAuthReconnectState(): OysterunHostAuthReconnectState {
+  return useSyncExternalStore(
+    subscribeOysterunHostAuthReconnectState,
+    getOysterunHostAuthReconnectState
+  );
+}
+
+async function showLatestLifecycleResultAfterSignIn(): Promise<void> {
+  await showLatestOysterunLifecycleResultNotice({
+    request: () => requestOysterunSessionSurface('/admin/lifecycle-status', { method: 'GET' }),
+    showNotice: (value) => {
+      // This boundary sits outside the router; the router registers its
+      // navigation, so Open Update changes page inside the app (P450).
+      showOysterunLifecycleResultNotice(readOysterunLifecycleResult(value), openOysterunLifecycleResultHref);
+    },
+  });
+}
+
+function setRestartLoginGate(next: RestartLoginGate): void {
+  restartLoginGate = next;
+  restartLoginGateListeners.forEach((listener) => listener());
+}
+
+function subscribeRestartLoginGate(listener: () => void): () => void {
+  restartLoginGateListeners.add(listener);
+  return () => restartLoginGateListeners.delete(listener);
+}
+
+function clearRestartLoginGatePoll(): void {
+  restartLoginGatePollGeneration += 1;
+  if (restartLoginGatePollTimer !== null) {
+    window.clearTimeout(restartLoginGatePollTimer);
+    restartLoginGatePollTimer = null;
+  }
+}
+
+function markRestartLoginReturnPending(): void {
+  restartLoginReturnPending = true;
+  try {
+    window.sessionStorage.setItem(HOST_RESTART_LOGIN_RETURN_STORAGE_KEY, '1');
+  } catch {
+    // In-memory state still preserves this tab's restart return.
+  }
+}
+
+function consumeRestartLoginReturnPending(): boolean {
+  let stored = false;
+  try {
+    stored = window.sessionStorage.getItem(HOST_RESTART_LOGIN_RETURN_STORAGE_KEY) === '1';
+    window.sessionStorage.removeItem(HOST_RESTART_LOGIN_RETURN_STORAGE_KEY);
+  } catch {
+    // In-memory state remains authoritative for this tab.
+  }
+  const pending = restartLoginReturnPending || stored;
+  restartLoginReturnPending = false;
+  return pending;
+}
+
+// beta.32 replaceRouteForHostRestartLoginReturn: after a restart sign-in the
+// page opens Sessions, except the standalone and clean Session surfaces that
+// beta.32 returned to directly.
+function replaceRouteForRestartLoginReturn(): void {
+  const { pathname } = window.location;
+  if (/^\/app\/(?:mail(?:\/[^/]+)?|web|browser|file-preview|explorer|folder-picker|change-password|tool-detail|terminal)\/?$/.test(pathname)) return;
+  if (/^\/app\/sessions\/[^/]+\/(?:chat|profile|loop|file-preview|explorer)\/?$/.test(pathname)) return;
+  window.history.replaceState(null, '', '/app/sessions');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+async function readRestartStatus(): Promise<{ ok: boolean; status: Record<string, unknown> }> {
+  const response = await fetch('/auth/restart-status', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+  const status = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  return { ok: response.ok, status };
+}
+
+async function readCurrentRestartLifecycleKind(): Promise<string | undefined> {
+  try {
+    const { ok, status } = await readRestartStatus();
+    if (!ok || status.current_host_restart !== true) return undefined;
+    const mode = typeof status.mode === 'string' ? status.mode : '';
+    if (mode === 'restart' || mode === 'restore') return 'restart';
+    if (mode === 'latest' || mode === 'beta' || mode === 'repair' || mode === 'complete') {
+      return 'update';
+    }
+  } catch {
+    // Missing or stale restart attribution uses the secret-free neutral copy.
+  }
+  return undefined;
+}
+
+// beta.32 startHostRestartLoginGatePoll (index.template.html:6961-7003).
+export function startOysterunHostRestartLoginGatePoll({
+  notice = HOST_RESTART_LOGIN_BLOCKED_COPY,
+  restartReturn = false,
+  sawBlocked = false,
+}: { notice?: string; restartReturn?: boolean; sawBlocked?: boolean } = {}): void {
+  clearRestartLoginGatePoll();
+  // beta.32 showHostRestartLoginBlockedState -> resetDashboardRuntimeStateForLogout also
+  // forgets the App's Keychain token (R1027-OW18); a no-op in the browser.
+  clearOysterunCapacitorDashboardToken();
+  setRestartLoginGate({ phase: 'blocked', notice });
+  if (restartReturn) markRestartLoginReturnPending();
+  const generation = restartLoginGatePollGeneration;
+  let pageSawBlockedGate = sawBlocked;
+  const poll = async () => {
+    if (generation !== restartLoginGatePollGeneration) return;
+    restartLoginGatePollTimer = null;
+    try {
+      const { ok, status } = await readRestartStatus();
+      if (generation !== restartLoginGatePollGeneration) return;
+      if (ok && status.login_blocked !== true && status.status === 'ready') {
+        clearRestartLoginGatePoll();
+        const kind = pageSawBlockedGate && status.current_host_restart === true ? restartGateKind(status.mode) : undefined;
+        setRestartLoginGate({ phase: 'ready', notice: hostRestartLoginReadyCopy(kind) });
+        return;
+      }
+      if (status.login_blocked === true) {
+        pageSawBlockedGate = true;
+        // An active gate is the current restart; an update says so.
+        if (restartGateKind(status.mode) === 'update' && restartLoginGate.notice === HOST_RESTART_LOGIN_BLOCKED_COPY) {
+          setRestartLoginGate({ ...restartLoginGate, notice: HOST_UPDATE_LOGIN_BLOCKED_COPY });
+        }
+      }
+    } catch {
+      // Host downtime is expected. Keep login disabled and retry.
+    }
+    if (generation !== restartLoginGatePollGeneration) return;
+    restartLoginGatePollTimer = window.setTimeout(poll, HOST_RESTART_LOGIN_GATE_POLL_MS);
+  };
+  restartLoginGatePollTimer = window.setTimeout(poll, 0);
+}
+
+export const OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY = 'oysterun.utility-login-notice';
+// P539: the page whose sign-in ended; the next sign-in in this tab returns to it.
+const HOST_EXPIRED_LOGIN_RETURN_STORAGE_KEY = 'oysterun.expired-login-return';
+function returnToPageAfterExpiredSignIn(): void {
+  let target: string | null = null;
+  try {
+    target = window.sessionStorage.getItem(HOST_EXPIRED_LOGIN_RETURN_STORAGE_KEY);
+    window.sessionStorage.removeItem(HOST_EXPIRED_LOGIN_RETURN_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  // A page opened while the login was shown is the newer choice and stays.
+  if (!target || !/^\/(?:app|home)\//.test(target) || window.location.pathname !== '/app/sessions') return;
+  window.history.replaceState(null, '', target);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+export const HOST_SESSION_EXPIRED_NOTICE_COPY = 'Your dashboard session expired. Please log in again.';
+// P825 H29 (Owner Tweak 4 = A): unified 30-day inactivity copy across web & translator (P751 compatible).
+export const HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY =
+  'You were signed out after 30 days of inactivity. Sign in again.';
+export const HOST_SESSION_SIGNED_OUT_NOTICE_COPY = 'You have been signed out. Sign in again.';
+export const HOST_PASSWORD_CHANGED_NOTICE_COPY = 'Password changed. Please log in again.';
+
+// beta.32 consumeUtilityLoginNotice (index.template.html:7005-7016).
+function consumeUtilityLoginNotice(): Pick<RestartLoginGate, 'notice' | 'noticeIsError'> {
+  let utilityNotice: string | null = null;
+  try {
+    utilityNotice = window.sessionStorage.getItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY);
+    window.sessionStorage.removeItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY);
+  } catch {
+    // No stored notice in this tab.
+  }
+  if (utilityNotice === 'password_changed') return { notice: HOST_PASSWORD_CHANGED_NOTICE_COPY, noticeIsError: false };
+  if (utilityNotice === 'inactivity_expired') {
+    return { notice: HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY, noticeIsError: true };
+  }
+  if (utilityNotice === 'expired') return { notice: HOST_SESSION_EXPIRED_NOTICE_COPY, noticeIsError: true };
+  return { notice: '', noticeIsError: false };
+}
+
+/**
+ * beta.32 handleHostPreferencesAuthFailure / doLogout(buildExpiredSessionLogoutOptions())
+ * (index.template.html:22553-22559, 15656-15663): a Host page whose dashboard sign-in was
+ * rejected signs out to Sessions with "Your dashboard session expired. Please log in again.".
+ * In the iOS App, doLogout opens the App's own sign-in page instead (R1027-OW18).
+ */
+// P539 follow-up: this browser's sign-in ended by expiry (not by Logout), so its other tabs show the expired notice.
+const HOST_SIGN_IN_EXPIRED_STORAGE_KEY = 'oysterun.sign-in-expired';
+function setHostSignInExpiredMark(expired: boolean): void {
+  try {
+    if (expired) window.localStorage.setItem(HOST_SIGN_IN_EXPIRED_STORAGE_KEY, '1');
+    else window.localStorage.removeItem(HOST_SIGN_IN_EXPIRED_STORAGE_KEY);
+  } catch {
+    // Without storage the other tabs fall back to the plain login.
+  }
+}
+function hasHostSignInExpiredMark(): boolean {
+  try {
+    return window.localStorage.getItem(HOST_SIGN_IN_EXPIRED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function expireOysterunHostSession(reason?: 'inactivity_expired'): void {
+  if (!storedToken()) return;
+  if (redirectToOysterunCapacitorBootstrapAfterLogout(reason ? { reason } : undefined)) return;
+  window.localStorage.removeItem('oysterun_token');
+  setHostSignInExpiredMark(true);
+  showExpiredOysterunHostSignIn(reason);
+}
+
+// P539: the expired sign-in page for this tab, also when another tab of this browser already forgot the shared
+// sign-in after the same password change.
+function showExpiredOysterunHostSignIn(reason?: 'inactivity_expired'): void {
+  try {
+    window.sessionStorage.setItem(
+      OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
+      reason === 'inactivity_expired' ? 'inactivity_expired' : 'expired'
+    );
+    if (window.location.pathname !== '/app/sessions') {
+      window.sessionStorage.setItem(
+        HOST_EXPIRED_LOGIN_RETURN_STORAGE_KEY,
+        `${window.location.pathname}${window.location.search}`
+      );
+    }
+  } catch {
+    // The sign-in page still opens without the notice.
+  }
+  // beta.32 showLoggedOutState: the sign-in page opens without another auth check.
+  // P793: the page leaves first, so the Sessions entry never mounts for a moment without the sign-in (its refused read
+  // was the stray "Authentication required" shown after signing in again); then the address changes.
+  window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_SESSION_EXPIRED_EVENT));
+  if (window.location.pathname !== '/app/sessions') {
+    window.history.replaceState(null, '', '/app/sessions');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+}
+
+// beta.32 initializeLoggedOutLoginAvailability (index.template.html:7018-7049):
+// a logged-out entry confirms the Host is not restarting before enabling login.
+async function initializeLoggedOutLoginAvailability(): Promise<void> {
+  clearRestartLoginGatePoll();
+  const generation = restartLoginGatePollGeneration;
+  const utilityNotice = consumeUtilityLoginNotice();
+  setRestartLoginGate({ phase: 'checking', ...utilityNotice });
+  try {
+    const { ok, status } = await readRestartStatus();
+    if (generation !== restartLoginGatePollGeneration) return;
+    if (status.login_blocked === true || status.code === 'host_restart_state_unavailable') {
+      startOysterunHostRestartLoginGatePoll({ restartReturn: true, sawBlocked: status.login_blocked === true });
+      return;
+    }
+    if (ok && status.status === 'ready') {
+      setRestartLoginGate({ phase: 'none', ...utilityNotice });
+      return;
+    }
+  } catch {
+    // A cached page can outlive the Host process during restart.
+  }
+  if (generation !== restartLoginGatePollGeneration) return;
+  startOysterunHostRestartLoginGatePoll({ notice: HOST_RESTART_LOGIN_WAITING_COPY });
+}
+
+/**
+ * beta.32 enterHostRestartLoginGateAfterUpdate: Host Preferences signals this
+ * after its restart countdown (or a 401/403 / sustained unreachability while it
+ * follows the lifecycle operation). The boundary logs out and shows the gate.
+ */
+export function enterOysterunHostRestartGate(): void {
+  window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_RESTART_GATE_EVENT));
+}
+
+function storedToken(): string {
+  return window.localStorage.getItem('oysterun_token')?.trim() ?? '';
+}
+
+function authHeaders(): HeadersInit {
+  const token = storedToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// P554 (Release HP B28): a Logout the Host did not confirm (Host unreachable) is finished before this browser may
+// be signed in by the Host's cookie again; until then the page shows the login. A new sign-in drops it.
+const PENDING_LOGOUT_STORAGE_KEY = 'oysterun.pending-logout';
+
+const HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS = 8000;
+const HOST_LOGOUT_FETCH_TIMEOUT_MS = 5000;
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  if (typeof AbortController !== 'function') return fetch(url, init);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function sendHostLogout(token: string): Promise<boolean> {
+  try {
+    const response = await fetchWithTimeout(
+      '/auth/logout',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      },
+      HOST_LOGOUT_FETCH_TIMEOUT_MS
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function readPendingLogout(): { token: string } | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_LOGOUT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown };
+    return { token: typeof parsed.token === 'string' ? parsed.token : '' };
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingLogout(): void {
+  try {
+    window.localStorage.removeItem(PENDING_LOGOUT_STORAGE_KEY);
+  } catch {
+    // Nothing stored.
+  }
+}
+
+export async function logoutOysterunHost(): Promise<void> {
+  const token = storedToken();
+  setHostSignInExpiredMark(false);
+  try {
+    if (!(await sendHostLogout(token))) {
+      window.localStorage.setItem(PENDING_LOGOUT_STORAGE_KEY, JSON.stringify({ token }));
+    }
+  } finally {
+    // beta.32 doLogout (index.template.html:22806-22831): in the App, logout forgets the
+    // Keychain token and returns to the App's own sign-in page (R1027-OW18).
+    if (!redirectToOysterunCapacitorBootstrapAfterLogout()) {
+      window.localStorage.removeItem('oysterun_token');
+      window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_AUTH_CHANGED_EVENT));
+    }
+  }
+}
+
+type BrowserAuthCheck =
+  | { status: 'authenticated' }
+  | { status: 'restart_recovery_expired'; lifecycleKind?: string }
+  | { status: 'inactivity_expired' }
+  | { status: 'rejected' };
+
+async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
+  const pendingLogout = readPendingLogout();
+  if (pendingLogout) {
+    // P554: finish the earlier Logout first; signed out either way.
+    if (await sendHostLogout(pendingLogout.token)) clearPendingLogout();
+    return { status: 'rejected' };
+  }
+  const sentToken = storedToken();
+  const request = {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: authHeaders(),
+  } satisfies RequestInit;
+  // The bootstrap HTTP path can return the Host's specific expiry payload
+  // before Managed WebRTC authentication rejects the same stale token at its
+  // configuration layer. Prefer that exact response; use the managed path
+  // when direct bootstrap transport is unavailable.
+  let response: Response;
+  try {
+    response = await fetchWithTimeout('/auth/status', request, HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS);
+  } catch {
+    response = await managedHostFetch('/auth/status', request);
+  }
+  if (response.ok) return { status: 'authenticated' };
+  const payload = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown };
+  if (payload.code !== 'dashboard_restart_recovery_expired') {
+    // P684: only the Host's own refusal (401/403 "Authentication required", the P129 rule the App uses) signs out.
+    // A Relay error page, a 5xx or a non-JSON answer keeps the sign-in: the caller shows "reconnecting" and retries.
+    const decision = decideOysterunDashboardAuthentication({
+      sentToken,
+      currentToken: storedToken(),
+      responseStatus: response.status,
+      responseOk: false,
+      payload,
+    });
+    if (decision.status === 'really_expired') {
+      return decision.reason === 'inactivity_expired'
+        ? { status: 'inactivity_expired' }
+        : { status: 'rejected' };
+    }
+    // The caller tells an HTTP answer (a Relay page, a 5xx, an unexpected 401/403) from no answer at all.
+    throw Object.assign(new Error(`Host sign-in check answered ${response.status}`), {
+      oysterunAuthStatus: response.status,
+    });
+  }
+  const lifecycleKind = await readCurrentRestartLifecycleKind();
+  return {
+    status: 'restart_recovery_expired',
+    ...(lifecycleKind ? { lifecycleKind } : {}),
+  };
+}
+
+export type OysterunDashboardAuthDecision =
+  | { status: 'valid' }
+  | {
+      status: 'really_expired';
+      reason: 'authentication_required' | 'restart_recovery_expired' | 'inactivity_expired';
+    }
+  | { status: 'unknown'; showLogoutOption: boolean };
+
+export function decideOysterunDashboardAuthentication({
+  sentToken,
+  currentToken,
+  responseStatus,
+  responseOk,
+  payload,
+}: {
+  sentToken: string;
+  currentToken: string;
+  responseStatus?: number;
+  responseOk?: boolean;
+  payload?: { error?: unknown; code?: unknown } | null;
+}): OysterunDashboardAuthDecision {
+  if (responseOk) return { status: 'valid' };
+  const sameStoredToken = Boolean(sentToken) && sentToken === currentToken;
+  if (
+    (sameStoredToken || currentToken === '') &&
+    responseStatus === 401 &&
+    payload?.code === 'dashboard_session_inactivity_expired'
+  ) {
+    return { status: 'really_expired', reason: 'inactivity_expired' };
+  }
+  if (
+    (sameStoredToken || currentToken === '') &&
+    (responseStatus === 401 || responseStatus === 403) &&
+    payload?.error === 'Authentication required'
+  ) {
+    return { status: 'really_expired', reason: 'authentication_required' };
+  }
+  // P793: a page with no stored sign-in left (it was just forgotten) is signed out too.
+  if (
+    (sameStoredToken || currentToken === '') &&
+    responseStatus === 401 &&
+    payload?.code === 'dashboard_restart_recovery_expired'
+  ) {
+    return { status: 'really_expired', reason: 'restart_recovery_expired' };
+  }
+  return {
+    status: 'unknown',
+    showLogoutOption: responseStatus === 401 || responseStatus === 403,
+  };
+}
+
+type AppAuthCheck = OysterunDashboardAuthDecision;
+
+let hostSignInCheck: { token: string; result: Promise<OysterunDashboardAuthDecision> } | null = null;
+
+/**
+ * P481: asks the Host once whether the stored sign-in has ended (one question at a time).
+ * True only for the shared decision's really_expired; no answer keeps the sign-in.
+ * P539: a question about another sign-in (signed in again meanwhile) is not shared.
+ */
+export function isOysterunHostSignInRejected(): Promise<boolean> {
+  return askSharedHostSignInDecision().then((decision) => decision.status === 'really_expired');
+}
+
+function askSharedHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
+  const token = storedToken();
+  if (!hostSignInCheck || hostSignInCheck.token !== token) {
+    const check = {
+      token,
+      result: askHostSignInDecision().finally(() => {
+        if (hostSignInCheck === check) hostSignInCheck = null;
+      }),
+    };
+    hostSignInCheck = check;
+  }
+  return hostSignInCheck.result;
+}
+
+/** P481: a page request answered 401/403 ends the sign-in only when the Host confirms it. */
+export async function isOysterunHostRequestSignInRejected(error: unknown): Promise<boolean> {
+  if (!isOysterunHostAuthRejection(error)) return false;
+  const tokenAtRequest = storedToken();
+  const rejected = await isOysterunHostSignInRejected();
+  // P539: an answer about an earlier sign-in never ends one made meanwhile (signing in again during the check).
+  return rejected && storedToken() === tokenAtRequest;
+}
+
+/**
+ * P793: what a refused page request means. "signed_out": the Host confirms this page's sign-in ended. "stale_sign_in":
+ * the request was refused but the sign-in this page holds now is valid (it was sent with an earlier sign-in, for
+ * example while another tab signed in again); the caller retries it once or ignores it, and never shows the refusal.
+ * "other": any other failure, handled as before.
+ */
+export type OysterunHostRequestAuthOutcome = 'signed_out' | 'stale_sign_in' | 'other';
+export async function classifyOysterunHostRequestAuthRejection(
+  error: unknown
+): Promise<OysterunHostRequestAuthOutcome> {
+  if (!isOysterunHostAuthRejection(error)) return 'other';
+  const tokenAtRequest = storedToken();
+  const decision = await askSharedHostSignInDecision();
+  // The sign-in changed meanwhile (another tab signed in or out): the refusal was about the earlier one.
+  if (storedToken() !== tokenAtRequest) return 'stale_sign_in';
+  if (decision.status === 'really_expired') return 'signed_out';
+  return decision.status === 'valid' ? 'stale_sign_in' : 'other';
+}
+
+/** A chat token was refused on a Host page: only the Host's answer about the sign-in ends it. */
+export async function expireOysterunHostSessionIfRejected(): Promise<boolean> {
+  const decision = await askSharedHostSignInDecision();
+  if (decision.status === 'really_expired') {
+    expireOysterunHostSession(
+      decision.reason === 'inactivity_expired' ? 'inactivity_expired' : undefined
+    );
+    return true;
+  }
+  return false;
+}
+
+async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
+  const sentToken = storedToken();
+  try {
+    const response = await fetchAuthenticationStatus({
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: authHeaders(),
+      cache: 'no-store',
+    });
+    if (response.ok) return { status: 'valid' };
+    const payload = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown };
+    return decideOysterunDashboardAuthentication({
+      sentToken,
+      currentToken: storedToken(),
+      responseStatus: response.status,
+      responseOk: response.ok,
+      payload,
+    });
+  } catch {
+    // No answer says nothing about the sign-in.
+    return { status: 'unknown', showLogoutOption: false };
+  }
+}
+
+async function fetchAuthenticationStatus(request: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  let timeout: number | null = null;
+  try {
+    return await Promise.race([
+      fetch('/auth/status', { ...request, signal: controller.signal }),
+      new Promise<Response>((_resolve, reject) => {
+        timeout = window.setTimeout(() => {
+          controller.abort();
+          reject(new Error('Dashboard authentication check timed out'));
+        }, HOST_AUTH_CHECK_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
+  }
+}
+
+// beta.32 bootStoredDashboardSession + handleStoredTokenBootFailure in the App
+// (index.template.html:15585-15596, 15683-15686, 22704-22711): only a confirmed rejection of the
+// stored token signs out; any other failure keeps the token and retries.
+async function checkAppAuthentication(): Promise<AppAuthCheck> {
+  const sentToken = storedToken();
+  try {
+    const response = await fetchAuthenticationStatus({
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: authHeaders(),
+    });
+    const payload = response.ok
+      ? null
+      : ((await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown });
+    return decideOysterunDashboardAuthentication({
+      sentToken,
+      currentToken: storedToken(),
+      responseStatus: response.status,
+      responseOk: response.ok,
+      payload,
+    });
+  } catch {
+    return decideOysterunDashboardAuthentication({ sentToken, currentToken: storedToken() });
+  }
+}
+
+async function recoverStaleCleanSessionPath(): Promise<void> {
+  const match = window.location.pathname.match(/^\/app\/sessions\/([^/]+)(?:\/|$)/);
+  if (!match) return;
+  const sessionId = decodeURIComponent(match[1]);
+  const response = await fetch(`/session/status?session_id=${encodeURIComponent(sessionId)}`, {
+    credentials: 'same-origin',
+    headers: authHeaders(),
+  });
+  if (response.status === 404) {
+    queueOysterunStaleSessionNotice();
+    window.history.replaceState(
+      null,
+      '',
+      `/app/sessions?notice=${OYSTERUN_STALE_SESSION_NOTICE_PARAM}`
+    );
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+}
+
+function LoginScreen({
+  onAuthenticated,
+  expiredLifecycleKind,
+}: {
+  onAuthenticated: () => void;
+  expiredLifecycleKind?: string | null;
+}) {
+  const [error, setError] = useState('');
+  const [accountErrorCode, setAccountErrorCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountOptions, setAccountOptions] = useState<HostAccountLoginOptions>({
+    account_login_available: false,
+    provider: null,
+  });
+  const [accountOptionsLoaded, setAccountOptionsLoaded] = useState(false);
+  const autoLoginTriggeredRef = useRef(false);
+  const pendingAutoLoginRef = useRef(false);
+  const gate = useSyncExternalStore(subscribeRestartLoginGate, () => restartLoginGate);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+  const gateBlocked = gate.phase === 'blocked' || gate.phase === 'checking';
+  const originEligible =
+    typeof window !== 'undefined' && isAllowedHostAccountLoginOrigin(window.location.origin);
+  const showAccountButton =
+    originEligible &&
+    accountOptions.account_login_available &&
+    (accountOptions.provider === 'apple' || accountOptions.provider === 'google');
+  const displayError =
+    error ||
+    (accountErrorCode ? formatAccountLoginErrorMessage(accountErrorCode, accountOptions.provider) : '');
+  // P578: when the Host cannot be reached, the expired notice is not the cause; show only the
+  // Host-unavailable error.
+  const gateNotice =
+    displayError === HOST_LOGIN_UNAVAILABLE_COPY &&
+    (gate.notice === HOST_SESSION_EXPIRED_NOTICE_COPY ||
+      gate.notice === HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY)
+      ? ''
+      : gate.notice;
+
+  const finalizeAuthenticatedSession = useCallback(
+    async (token: string, form?: HTMLFormElement | null) => {
+      clearAutoAccountLoginGuard();
+      window.localStorage.setItem('oysterun_token', token);
+      clearPendingLogout();
+      setHostSignInExpiredMark(false);
+      // beta.32 doLogin saveOysterunCapacitorDashboardToken: the App keeps this sign-in (R1027-OW18).
+      saveOysterunCapacitorDashboardToken(token);
+      await refreshManagedHostAuthentication();
+      await recoverStaleCleanSessionPath();
+      if (consumeRestartLoginReturnPending()) replaceRouteForRestartLoginReturn();
+      else returnToPageAfterExpiredSignIn();
+      setRestartLoginGate({ phase: 'none', notice: '' });
+      form?.reset();
+      onAuthenticated();
+      window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_AUTH_CHANGED_EVENT));
+    },
+    [onAuthenticated]
+  );
+
+  const startAccountLogin = useCallback(async () => {
+    if (gateBlocked || busy || accountBusy || !showAccountButton) return;
+    setAccountBusy(true);
+    setError('');
+    setAccountErrorCode(null);
+    try {
+      const response = await fetch('/auth/account-login/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          return_origin: window.location.origin,
+          return_path: `${window.location.pathname}${window.location.search}`,
+        }),
+      });
+      const hostUnavailable = await isManagedHostUnavailableResponse(response);
+      const payload = (await response.json().catch(() => ({}))) as {
+        login_url?: string;
+        error?: string;
+        code?: string;
+      };
+      if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+      if (
+        payload.code === 'host_restart_in_progress' ||
+        payload.code === 'host_restart_state_unavailable'
+      ) {
+        startOysterunHostRestartLoginGatePoll({
+          restartReturn: true,
+          sawBlocked: payload.code === 'host_restart_in_progress',
+        });
+        return;
+      }
+      if (!response.ok || !payload.login_url) {
+        throw new Error(payload.error || 'Could not start Oysterun account sign-in.');
+      }
+      window.location.assign(payload.login_url);
+    } catch (accountErr) {
+      if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
+      setError(
+        accountErr instanceof Error ? accountErr.message : 'Could not start Oysterun account sign-in.'
+      );
+      setAccountBusy(false);
+    }
+  }, [accountBusy, busy, gateBlocked, showAccountButton]);
+
+  useEffect(() => {
+    if (gate.phase !== 'blocked') return;
+    // beta.32 showHostRestartLoginBlockedState empties the password field.
+    if (passwordRef.current) passwordRef.current.value = '';
+    setError('');
+    setAccountErrorCode(null);
+  }, [gate.phase]);
+
+  // P827: fetch minimal login options (/auth/login-options, zero PII) on mount.
+  useEffect(() => {
+    let cancelled = false;
+    if (!originEligible) {
+      setAccountOptionsLoaded(true);
+      return;
+    }
+    void fetch('/auth/login-options', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { account_login_available?: unknown; provider?: unknown } | null) => {
+        if (cancelled) return;
+        const provider =
+          data?.provider === 'apple' || data?.provider === 'google' ? data.provider : null;
+        setAccountOptions({
+          account_login_available: data?.account_login_available === true && provider !== null,
+          provider,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAccountOptions({ account_login_available: false, provider: null });
+      })
+      .finally(() => {
+        if (!cancelled) setAccountOptionsLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [originEligible]);
+
+  // P827: handle captured host_login_code / account_login_error / auto_account_login params.
+  useEffect(() => {
+    const captured = takePendingAccountLoginParams();
+    if (captured.accountLoginError) {
+      pendingAutoLoginRef.current = false;
+      setAccountErrorCode(captured.accountLoginError);
+      setError('');
+      return;
+    }
+    if (captured.hostLoginCode) {
+      pendingAutoLoginRef.current = false;
+      let cancelled = false;
+      setAccountBusy(true);
+      setError('');
+      setAccountErrorCode(null);
+      void (async () => {
+        try {
+          const response = await fetch('/auth/account-login/complete', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: captured.hostLoginCode }),
+          });
+          if (cancelled) return;
+          const hostUnavailable = await isManagedHostUnavailableResponse(response);
+          const payload = (await response.json().catch(() => ({}))) as {
+            token?: string;
+            error?: string;
+            code?: string;
+          };
+          if (cancelled) return;
+          if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+          if (
+            payload.code === 'host_restart_in_progress' ||
+            payload.code === 'host_restart_state_unavailable'
+          ) {
+            startOysterunHostRestartLoginGatePoll({
+              restartReturn: true,
+              sawBlocked: payload.code === 'host_restart_in_progress',
+            });
+            return;
+          }
+          if (!response.ok || !payload.token) {
+            if (payload.code) {
+              setAccountErrorCode(payload.code);
+              setError('');
+            } else {
+              setError(payload.error || 'Account sign-in could not be completed.');
+            }
+            return;
+          }
+          await finalizeAuthenticatedSession(payload.token);
+        } catch (completeErr) {
+          if (cancelled) return;
+          setError(
+            completeErr instanceof Error
+              ? completeErr.message
+              : 'Account sign-in could not be completed.'
+          );
+        } finally {
+          if (!cancelled) setAccountBusy(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (captured.autoAccountLogin) {
+      pendingAutoLoginRef.current = true;
+    }
+  }, [finalizeAuthenticatedSession]);
+
+  // P827: one-time auto-trigger when landing with ?auto_account_login=1 and Host is ready.
+  useEffect(() => {
+    if (
+      !pendingAutoLoginRef.current ||
+      autoLoginTriggeredRef.current ||
+      !accountOptionsLoaded ||
+      !showAccountButton ||
+      gateBlocked ||
+      accountBusy ||
+      busy ||
+      accountErrorCode ||
+      error
+    ) {
+      return;
+    }
+    const pathname = window.location.pathname;
+    if (!canTriggerAutoAccountLogin(pathname)) {
+      pendingAutoLoginRef.current = false;
+      return;
+    }
+    autoLoginTriggeredRef.current = true;
+    pendingAutoLoginRef.current = false;
+    markAutoAccountLoginAttempted(pathname);
+    void startAccountLogin();
+  }, [
+    accountBusy,
+    accountErrorCode,
+    accountOptionsLoaded,
+    busy,
+    error,
+    gateBlocked,
+    showAccountButton,
+    startAccountLogin,
+  ]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const password = String(new FormData(form).get('password') ?? '');
+    if (!password || gateBlocked) return;
+    setBusy(true);
+    setError('');
+    setAccountErrorCode(null);
+    try {
+      const response = await fetch('/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password }),
+      });
+      const hostUnavailable = await isManagedHostUnavailableResponse(response);
+      const payload = (await response.json().catch(() => ({}))) as {
+        token?: string;
+        error?: string;
+        code?: string;
+      };
+      if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+      if (
+        payload.code === 'host_restart_in_progress' ||
+        payload.code === 'host_restart_state_unavailable'
+      ) {
+        // beta.32 doLogin: a restart-gate answer enters the gate, not an error.
+        startOysterunHostRestartLoginGatePoll({ restartReturn: true, sawBlocked: payload.code === 'host_restart_in_progress' });
+        return;
+      }
+      if (!response.ok || !payload.token) {
+        throw new Error(payload.error || `Login failed (HTTP ${response.status})`);
+      }
+      await finalizeAuthenticatedSession(payload.token, form);
+    } catch (loginError) {
+      // beta.32 doLogin clears the login notice beside an ordinary error.
+      if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
+      setError(loginError instanceof Error ? loginError.message : 'Could not open Oysterun.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="oysterun-host-login" data-oysterun-react-login="true">
+      <form className="oysterun-host-login-card" onSubmit={submit}>
+        <span className="oysterun-host-login-eyebrow">This Host</span>
+        <h1>Oysterun</h1>
+        <p>
+          Host-served Oysterun access for managing sessions from desktop or phone. Chat stays
+          central, session controls stay compact, and local browsing stays available without turning
+          the page into a full admin dashboard.
+        </p>
+        {expiredLifecycleKind !== undefined ? (
+          <div className="oysterun-host-login-notice is-error" role="status">
+            <strong>{HOST_RESTART_LOGIN_EXPIRED_TITLE}</strong>
+            <span>{hostRestartLoginExpiredDetail(expiredLifecycleKind ?? undefined)}</span>
+          </div>
+        ) : null}
+        {gateNotice ? (
+          <div className={`oysterun-host-login-notice${gate.noticeIsError ? ' is-error' : ''}`} role="status">
+            {gateNotice}
+          </div>
+        ) : null}
+        {displayError ? (
+          <div className="oysterun-host-login-error" role="alert" data-account-login-error={accountErrorCode || undefined}>
+            {displayError}
+          </div>
+        ) : null}
+        {showAccountButton ? (
+          <>
+            <button
+              type="button"
+              className={`oysterun-host-login-provider-btn ${accountOptions.provider === 'apple' ? 'is-apple' : 'is-google'}`}
+              data-oysterun-account-login-provider={accountOptions.provider || undefined}
+              disabled={busy || accountBusy || gateBlocked}
+              onClick={() => void startAccountLogin()}
+            >
+              {accountOptions.provider === 'apple' ? (
+                <>
+                  <svg
+                    width="15"
+                    height="18"
+                    viewBox="0 0 814 1000"
+                    preserveAspectRatio="xMidYMid meet"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M788.1 340.9c-5.8 4.5-108.2 62.2-108.2 190.5 0 148.4 130.3 200.9 134.2 202.2-.6 3.2-20.7 71.9-68.7 141.9-42.8 61.6-87.5 123.1-155.5 123.1s-85.5-39.5-164-39.5c-76.5 0-103.7 40.8-165.9 40.8s-105.6-57-155.5-127C46.7 790.7 0 663 0 541.8c0-194.4 126.4-297.5 250.8-297.5 66.1 0 121.2 43.4 162.7 43.4 39.5 0 101.1-46 176.3-46 28.5 0 130.9 2.6 198.3 99.2zm-234-181.5c31.1-36.9 53.1-88.1 53.1-139.3 0-7.1-.6-14.3-1.9-20.1-50.6 1.9-110.8 33.7-147.1 75.8-28.5 32.4-55.1 83.6-55.1 135.5 0 7.8 1.3 15.6 1.9 18.1 3.2.6 8.4 1.3 13.6 1.3 45.4 0 102.5-30.4 135.5-71.3z" />
+                  </svg>
+                  <span>{accountBusy ? 'Signing in…' : 'Continue with Apple'}</span>
+                </>
+              ) : (
+                <>
+                  <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"
+                    />
+                  </svg>
+                  <span>{accountBusy ? 'Signing in…' : 'Continue with Google'}</span>
+                </>
+              )}
+            </button>
+            <div className="oysterun-host-login-divider" aria-hidden="true">
+              <span>or</span>
+            </div>
+          </>
+        ) : null}
+        <label
+          htmlFor="oysterun-host-login-password"
+          className={showAccountButton ? 'has-account-divider' : undefined}
+        >
+          Password
+        </label>
+        <input
+          id="oysterun-host-login-password"
+          name="password"
+          autoComplete="current-password"
+          type="password"
+          placeholder="••••••••"
+          autoFocus={!showAccountButton}
+          ref={passwordRef}
+          disabled={gateBlocked || accountBusy}
+        />
+        <button type="submit" disabled={busy || accountBusy || gateBlocked}>
+          {gate.phase === 'checking'
+            ? 'Checking...'
+            : gate.phase === 'blocked'
+              ? 'Restarting...'
+              : busy
+                ? 'Opening…'
+                : 'Open Oysterun'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
+  // P539 follow-up: whether this tab shows the login, read by the refused-request listener.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const [expiredLifecycleKind, setExpiredLifecycleKind] = useState<string | null | undefined>(() => {
+    const stored = window.sessionStorage.getItem(HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY);
+    return stored === null ? undefined : stored || null;
+  });
+  const [checkingMessage, setCheckingMessage] = useState('');
+  const [authReconnectUnknown, setAuthReconnectUnknown] = useState<{
+    visible: boolean;
+    showLogoutOption: boolean;
+  }>({ visible: false, showLogoutOption: false });
+  const appRetryTimer = useRef<number | null>(null);
+  const browserRetryTimer = useRef<number | null>(null);
+  const reconnectTimer = useRef<number | null>(null);
+  const reconnectMessageTimer = useRef<number | null>(null);
+  const appCheckGeneration = useRef(0);
+  const browserCheckGeneration = useRef(0);
+  const reconnectCheckGeneration = useRef(0);
+  const cancelAppCheck = useCallback(() => {
+    appCheckGeneration.current += 1;
+    if (appRetryTimer.current !== null) {
+      window.clearTimeout(appRetryTimer.current);
+      appRetryTimer.current = null;
+    }
+  }, []);
+  const cancelReconnectCheck = useCallback(() => {
+    reconnectCheckGeneration.current += 1;
+    if (reconnectTimer.current !== null) {
+      window.clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = null;
+    }
+  }, []);
+  const clearReconnectUnknown = useCallback(() => {
+    if (reconnectMessageTimer.current !== null) {
+      window.clearTimeout(reconnectMessageTimer.current);
+      reconnectMessageTimer.current = null;
+    }
+    setAuthReconnectUnknown({ visible: false, showLogoutOption: false });
+  }, []);
+  const noteReconnectUnknown = useCallback((showLogoutOption: boolean) => {
+    setAuthReconnectUnknown((current) => ({
+      ...current,
+      showLogoutOption: current.showLogoutOption || showLogoutOption,
+    }));
+    if (reconnectMessageTimer.current !== null) return;
+    reconnectMessageTimer.current = window.setTimeout(() => {
+      reconnectMessageTimer.current = null;
+      setAuthReconnectUnknown((current) => ({ ...current, visible: true }));
+      setState('checking');
+    }, HOST_AUTH_RECONNECT_MESSAGE_DELAY_MS);
+  }, []);
+  const cancelBrowserCheck = useCallback(() => {
+    browserCheckGeneration.current += 1;
+    if (browserRetryTimer.current !== null) {
+      window.clearTimeout(browserRetryTimer.current);
+      browserRetryTimer.current = null;
+    }
+  }, []);
+  const check = useCallback(() => {
+    cancelAppCheck();
+    cancelBrowserCheck();
+    cancelReconnectCheck();
+    clearReconnectUnknown();
+    setState('checking');
+    if (isOysterunCapacitorDashboardAuthRuntime()) {
+      // R1027-OW18: the iOS App follows beta.32; the browser path below is unchanged.
+      if (!storedToken()) {
+        // beta.32 index.template.html:46692: the App bootstrap restores the Keychain token.
+        redirectToOysterunCapacitorBootstrapForRecovery();
+        return;
+      }
+      setCheckingMessage('');
+      const generation = appCheckGeneration.current;
+      noteReconnectUnknown(false);
+      const runAppCheck = () => {
+        appRetryTimer.current = null;
+        void checkAppAuthentication().then((result) => {
+          if (generation !== appCheckGeneration.current) return;
+          if (result.status === 'valid') {
+            clearReconnectUnknown();
+            setCheckingMessage('');
+            endExpiredHostAuthReconnectState();
+            setState('authenticated');
+            return;
+          }
+          if (!storedToken() && redirectToOysterunCapacitorBootstrapForRecovery()) return;
+          if (result.status === 'really_expired') {
+            clearReconnectUnknown();
+            redirectToOysterunCapacitorBootstrapAfterLogout(
+              result.reason === 'inactivity_expired' ? { reason: 'inactivity_expired' } : undefined
+            );
+            return;
+          }
+          // beta.32 showConnectivityUnknownState + scheduleDashboardConnectivityRetry.
+          setCheckingMessage(OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_COPY);
+          noteReconnectUnknown(result.showLogoutOption);
+          appRetryTimer.current = window.setTimeout(
+            runAppCheck,
+            OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_MS
+          );
+        });
+      };
+      runAppCheck();
+      return;
+    }
+    const loggedOut = () => {
+      clearReconnectUnknown();
+      // A StrictMode remount or overlapping auth-change check can receive a
+      // generic 401 after the first request consumed the Host's recovery hash.
+      // Preserve a specific expiry reason until a successful sign-in clears it.
+      setState('unauthenticated');
+      void initializeLoggedOutLoginAvailability();
+    };
+    const generation = browserCheckGeneration.current;
+    let transportFailed = false;
+    // P825 H29 (Auth 2b): start the 10s reconnect-unknown countdown before the first check when a
+    // stored token exists, so a hung initial /auth/status surfaces the existing reconnect/logout screen.
+    if (storedToken()) noteReconnectUnknown(true);
+    const runBrowserCheck = () => {
+      browserRetryTimer.current = null;
+      void checkBrowserAuthentication().then((result) => {
+        if (generation !== browserCheckGeneration.current) return;
+        if (result.status === 'authenticated') {
+          clearReconnectUnknown();
+          setCheckingMessage('');
+          // A transport failure above set "reconnecting"; the Host answered
+          // with the stored sign-in, so it is back (VM-P454 2026-11-03: the
+          // state stayed "reconnecting" and the Chat never retried). Without
+          // a failure nothing was restored (VM-P447 2026-11-03: every Chat
+          // entry rebuilt its client while the first one was loading).
+          if (transportFailed) setHostAuthReconnectState('restored');
+          endExpiredHostAuthReconnectState();
+          setState('authenticated');
+          return;
+        }
+        if (result.status === 'restart_recovery_expired') {
+          clearReconnectUnknown();
+          setHostAuthReconnectState('expired');
+          window.sessionStorage.setItem(
+            HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY,
+            result.lifecycleKind ?? ''
+          );
+          window.localStorage.removeItem('oysterun_token');
+          setHostSignInExpiredMark(true);
+          setRestartLoginGate({
+            phase: 'none',
+            notice: '',
+          });
+          setExpiredLifecycleKind(result.lifecycleKind ?? null);
+          setState('unauthenticated');
+          return;
+        }
+        if (result.status === 'inactivity_expired') {
+          clearReconnectUnknown();
+          setHostAuthReconnectState('expired');
+          window.localStorage.removeItem('oysterun_token');
+          setHostSignInExpiredMark(true);
+          try {
+            window.sessionStorage.setItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY, 'inactivity_expired');
+          } catch {
+            // Still opens the login screen.
+          }
+          loggedOut();
+          return;
+        }
+        loggedOut();
+      })
+        .catch((error: unknown) => {
+          if (generation !== browserCheckGeneration.current) return;
+          // P684: without a stored code the 30-day sign-in cookie may still be
+          // valid (Safari drops script storage after 7 days). An HTTP answer that
+          // is not the Host's refusal (a Relay page, a 5xx) keeps retrying below.
+          // The Host's own 401/403, and no answer at all (the logged-out entry's
+          // "waiting for the Host" sign-in page, P463/P578), show the login page.
+          const answeredStatus = (error as { oysterunAuthStatus?: number } | null)?.oysterunAuthStatus;
+          if (
+            !storedToken() &&
+            (answeredStatus === undefined || answeredStatus === 401 || answeredStatus === 403)
+          ) {
+            loggedOut();
+            return;
+          }
+          // P437 / P825 H29: a transport failure is restart connectivity, not proof that
+          // the stored sign-in was rejected. Keep the token, retry, and arm the 10s
+          // existing "Can't reach the Host right now" + "More options" screen (covers Safari 5xx too).
+          transportFailed = true;
+          setHostAuthReconnectState('reconnecting');
+          noteReconnectUnknown(true);
+          setCheckingMessage(OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_COPY);
+          browserRetryTimer.current = window.setTimeout(
+            runBrowserCheck,
+            OYSTERUN_DASHBOARD_CONNECTIVITY_RETRY_MS
+          );
+        });
+    };
+    runBrowserCheck();
+  }, [cancelAppCheck, cancelBrowserCheck, cancelReconnectCheck, clearReconnectUnknown, noteReconnectUnknown]);
+  // P437: downtime is not authentication loss. Keep the browser/App token and
+  // routed page while the Host is unreachable; only a real 401/403 expires it.
+  const enterRestartGate = useCallback(() => {
+    cancelAppCheck();
+    cancelReconnectCheck();
+    setHostAuthReconnectState('reconnecting');
+    noteReconnectUnknown(false);
+    const generation = reconnectCheckGeneration.current;
+    const run = async () => {
+      reconnectTimer.current = null;
+      const sentToken = storedToken();
+      try {
+        const response = await fetchAuthenticationStatus({
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: authHeaders(),
+          cache: 'no-store',
+        });
+        if (generation !== reconnectCheckGeneration.current) return;
+        const payload = response.ok
+          ? null
+          : ((await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown });
+        const decision = decideOysterunDashboardAuthentication({
+          sentToken,
+          currentToken: storedToken(),
+          responseStatus: response.status,
+          responseOk: response.ok,
+          payload,
+        });
+        if (decision.status === 'valid') {
+          clearReconnectUnknown();
+          setHostAuthReconnectState('restored');
+          setState('authenticated');
+          void showLatestLifecycleResultAfterSignIn().catch(() => undefined);
+          return;
+        }
+        if (decision.status === 'really_expired') {
+          clearReconnectUnknown();
+          setHostAuthReconnectState('expired');
+          const isRestartRecoveryExpired =
+            payload?.code === 'dashboard_restart_recovery_expired' ||
+            decision.reason === 'restart_recovery_expired';
+          const inactivityReason =
+            !isRestartRecoveryExpired && decision.reason === 'inactivity_expired'
+              ? 'inactivity_expired'
+              : undefined;
+          if (redirectToOysterunCapacitorBootstrapAfterLogout(inactivityReason ? { reason: inactivityReason } : undefined)) {
+            return;
+          }
+          window.localStorage.removeItem('oysterun_token');
+          setHostSignInExpiredMark(true);
+          // P825 H29: split restart_recovery_expired vs inactivity_expired vs generic authentication_required.
+          if (isRestartRecoveryExpired) {
+            const lifecycleKind = await readCurrentRestartLifecycleKind();
+            try {
+              window.sessionStorage.setItem(
+                HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY,
+                lifecycleKind ?? ''
+              );
+            } catch {
+              // Still opens the login screen.
+            }
+            setRestartLoginGate({ phase: 'none', notice: '' });
+            setExpiredLifecycleKind(lifecycleKind ?? null);
+          } else {
+            try {
+              window.sessionStorage.removeItem(HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY);
+              if (inactivityReason) {
+                window.sessionStorage.setItem(
+                  OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
+                  'inactivity_expired'
+                );
+              }
+            } catch {
+              // Still opens the login screen.
+            }
+            setRestartLoginGate({
+              phase: 'none',
+              notice: inactivityReason
+                ? HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY
+                : HOST_SESSION_SIGNED_OUT_NOTICE_COPY,
+              noticeIsError: true,
+            });
+            setExpiredLifecycleKind(undefined);
+          }
+          setState('unauthenticated');
+          return;
+        }
+        noteReconnectUnknown(decision.showLogoutOption);
+      } catch {
+        if (generation !== reconnectCheckGeneration.current) return;
+        // Connection failure means the Host is still restarting, not logout.
+        noteReconnectUnknown(false);
+      }
+      if (generation !== reconnectCheckGeneration.current) return;
+      reconnectTimer.current = window.setTimeout(run, HOST_RESTART_LOGIN_GATE_POLL_MS);
+    };
+    void run();
+  }, [cancelAppCheck, cancelReconnectCheck, clearReconnectUnknown, noteReconnectUnknown]);
+  // expireOysterunHostSession: the rejected sign-in is already forgotten locally.
+  const enterExpiredSignIn = useCallback(() => {
+    cancelAppCheck();
+    cancelReconnectCheck();
+    clearReconnectUnknown();
+    stateRef.current = 'unauthenticated';
+    setState('unauthenticated');
+    void initializeLoggedOutLoginAvailability();
+  }, [cancelAppCheck, cancelReconnectCheck, clearReconnectUnknown]);
+
+  const initialHandoff = useRef((window as Window & {
+    __oysterunMatchesAppHandoff?: (token: string) => boolean;
+  }).__oysterunMatchesAppHandoff);
+  useEffect(() => {
+    // P827: capture and immediately strip auto_account_login / host_login_code /
+    // account_login_error from the URL before auth resolution, even if already signed in.
+    capturePendingAccountLoginParams();
+    delete (window as Window & { __oysterunMatchesAppHandoff?: unknown }).__oysterunMatchesAppHandoff;
+    if (initialHandoff.current?.(storedToken()) && isOysterunCapacitorAppRuntime()) {
+      endExpiredHostAuthReconnectState();
+      setState('authenticated');
+    } else {
+      check();
+    }
+    window.addEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, check);
+    window.addEventListener(OYSTERUN_HOST_RESTART_GATE_EVENT, enterRestartGate);
+    window.addEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, enterExpiredSignIn);
+    // P539: any page's refused request (Mail, Scheduler, Explorer, Web, ...) ends the sign-in when the Host confirms.
+    const onRequestRejected = (event: Event) => {
+      const tokenAtEvent = storedToken();
+      if (!isOysterunHostAuthRejection((event as CustomEvent).detail)) return;
+      void askSharedHostSignInDecision().then((decision) => {
+        // An answer about an earlier sign-in never ends one made meanwhile.
+        if (storedToken() !== tokenAtEvent) return;
+        // No stored sign-in: show the expired page only when another tab ended it by expiry, never after a Logout, and
+        // only when this tab is not on the login yet; reopening it disabled the login while the user signs in again.
+        if (!tokenAtEvent) {
+          if (hasHostSignInExpiredMark() && stateRef.current !== 'unauthenticated') {
+            showExpiredOysterunHostSignIn(
+              decision.status === 'really_expired' && decision.reason === 'inactivity_expired'
+                ? 'inactivity_expired'
+                : undefined
+            );
+          }
+        } else if (decision.status === 'really_expired') {
+          expireOysterunHostSession(
+            decision.reason === 'inactivity_expired' ? 'inactivity_expired' : undefined
+          );
+        }
+      });
+    };
+    window.addEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
+    // P793: tabs of this site share one sign-in. Another tab forgetting it (Logout, an expired sign-in) shows the login
+    // here at once, on the same page, so nothing keeps asking with it; another tab signing in brings this one back to
+    // the page it was on (the Chat draft is kept in this page's memory).
+    const onSignInChangedInAnotherTab = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage || (event.key !== null && event.key !== 'oysterun_token')) return;
+      if (isOysterunCapacitorAppRuntime()) return;
+      if (storedToken()) {
+        if (stateRef.current !== 'unauthenticated') return;
+        // As after signing in here: the Managed WebRTC connection was opened with the earlier sign-in and must be
+        // replaced (its requests were refused and shown on Mail), and an expired page returns to where it was.
+        void (async () => {
+          await refreshManagedHostAuthentication().catch(() => undefined);
+          returnToPageAfterExpiredSignIn();
+          check();
+        })();
+        return;
+      }
+      if (stateRef.current !== 'authenticated') return;
+      if (hasHostSignInExpiredMark()) {
+        try {
+          window.sessionStorage.setItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY, 'expired');
+        } catch {
+          // The login still opens without the notice.
+        }
+      }
+      enterExpiredSignIn();
+    };
+    window.addEventListener('storage', onSignInChangedInAnotherTab);
+    return () => {
+      window.removeEventListener('storage', onSignInChangedInAnotherTab);
+      window.removeEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
+      window.removeEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, check);
+      window.removeEventListener(OYSTERUN_HOST_RESTART_GATE_EVENT, enterRestartGate);
+      window.removeEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, enterExpiredSignIn);
+      cancelAppCheck();
+      cancelBrowserCheck();
+      cancelReconnectCheck();
+      if (reconnectMessageTimer.current !== null) {
+        window.clearTimeout(reconnectMessageTimer.current);
+        reconnectMessageTimer.current = null;
+      }
+    };
+  }, [cancelAppCheck, cancelBrowserCheck, cancelReconnectCheck, check, enterExpiredSignIn, enterRestartGate]);
+
+  // P793: signed out, the Session list feed and the unread readers stop asking (they were refused every few seconds);
+  // signed in again, they start at once.
+  useEffect(() => {
+    if (state !== 'checking') setOysterunHostSignedIn(state === 'authenticated');
+  }, [state]);
+
+  useEffect(() => {
+    if (state !== 'authenticated') return;
+    // beta.32 maybeAutoRegisterOysterunIOSPush ran after interactive login and
+    // after a persisted signed-in App boot. This boundary owns both Host-page
+    // transitions, including routes where no Chat has mounted.
+    void ensureOysterunIOSPushRegistered();
+    // P437: every already-signed-in page load checks the latest P450 result.
+    // Let the child App shell subscribe to shell notices first; the presenter
+    // marks a result seen as soon as it publishes, so publishing before that
+    // subscription would lose the notice permanently on this browser.
+    const lifecycleNoticeTimer = window.setTimeout(() => {
+      void showLatestLifecycleResultAfterSignIn().catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(lifecycleNoticeTimer);
+  }, [state]);
+
+  if (state === 'checking') {
+    return (
+      <OysterunPageLoadingCard
+        authCheck
+        title={authReconnectUnknown.visible ? HOST_AUTH_RECONNECT_TITLE : 'Opening Oysterun...'}
+        copy={authReconnectUnknown.visible ? HOST_AUTH_RECONNECT_DETAIL : checkingMessage || 'Loading sessions...'}
+      >
+        {authReconnectUnknown.visible && authReconnectUnknown.showLogoutOption ? (
+          <>
+            <p className="oysterun-web-chat-loading-copy">{HOST_AUTH_RECONNECT_WAIT_DETAIL}</p>
+            <details className="oysterun-host-auth-reconnect-options">
+              <summary><OysterunChevron variant="inline" size={16} /><span>More options</span></summary>
+              <button type="button" onClick={() => void logoutOysterunHost()}>
+                {HOST_AUTH_RECONNECT_LOGOUT_LABEL}
+              </button>
+              <small>{HOST_AUTH_RECONNECT_LOGOUT_NOTE}</small>
+            </details>
+          </>
+        ) : null}
+      </OysterunPageLoadingCard>
+    );
+  }
+  if (state === 'unauthenticated') {
+    return (
+      <LoginScreen
+        expiredLifecycleKind={expiredLifecycleKind}
+        onAuthenticated={() => {
+          try {
+            window.sessionStorage.removeItem(HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY);
+            window.sessionStorage.removeItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY);
+          } catch {
+            // Storage unavailable.
+          }
+          setExpiredLifecycleKind(undefined);
+          endExpiredHostAuthReconnectState();
+          setState('authenticated');
+        }}
+      />
+    );
+  }
+  return <>{children}</>;
+}

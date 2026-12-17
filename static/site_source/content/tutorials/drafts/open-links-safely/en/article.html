@@ -1,0 +1,111 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">A link in Oysterun can open a file, a folder, an Oysterun Website, another Oysterun screen, or an external website. The destination comes from the link target—not from a filename extension. This guide shows what to expect before you open each kind of link and how to return to the Session where you found it.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> local file and folder links reveal only the target basename before opening. Other supported links open directly. In the Oysterun Host browser, on desktop or phone web, the destination follows browser tab or window policy while the source Session remains in the original Oysterun tab.
+  </aside>
+
+  <section aria-labelledby="before-opening">
+    <h2 id="before-opening">1. Start from a link you recognize</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="source-links">
+      <img src="../assets/publication/source-links.webp" width="1280" height="800" alt="Session message with recognizable task-owned link targets." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: Session message with recognizable task-owned link targets.</figcaption>
+    </figure>
+
+    <p><strong>Starting screen:</strong> the intended Session chat with its header and composer visible, and a message containing a visible link label.</p>
+    <p>Before selecting the link:</p>
+    <ol>
+      <li>Confirm the Session name in the header.</li>
+      <li>Read the sentence around the link. The visible label and surrounding message should describe the destination you expect.</li>
+      <li>Do not open a link whose sender, label, or purpose you do not recognize.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> you know which Session and source message you will return to, and the visible link label matches the task you intend to perform.</aside>
+  </section>
+
+  <section aria-labelledby="predict-destination">
+    <h2 id="predict-destination">2. Predict where the link should open</h2>
+    <table class="link-result-table">
+      <thead>
+        <tr><th>Link kind</th><th>Host browser — desktop</th><th>Host browser — phone web</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Existing local file</td><td><strong>File Preview</strong> in a separate browser tab or window</td><td><strong>File Preview</strong> in a separate browser tab or window</td></tr>
+        <tr><td>Existing local folder</td><td><strong>Explorer</strong> in a separate browser tab or window</td><td><strong>Explorer</strong> in a separate browser tab or window</td></tr>
+        <tr><td>Oysterun Website under <code>/sites/...</code></td><td>The Website page directly in a separate browser tab or window</td><td>The Website page directly in a separate browser tab or window</td></tr>
+        <tr><td>Oysterun screen under <code>/app/...</code></td><td>The Oysterun screen in a separate browser tab or window</td><td>The Oysterun screen in a separate browser tab or window</td></tr>
+        <tr><td>External <code>http://</code> or <code>https://</code> address</td><td>The browser's normal external-link policy</td><td>The phone browser's normal external-link policy</td></tr>
+      </tbody>
+    </table>
+    <p>This table covers the current Oysterun Host web UI. It does not use native-app controls as the prediction for a desktop or phone browser.</p>
+    <p>A local <code>.html</code> file is still a file and opens in File Preview. Only an Oysterun Website route under <code>/sites/...</code> opens as a Host-served Website page.</p>
+    <aside class="safety-note"><strong>Do not guess from the extension:</strong> <code>report.html</code> can be either a local file or a Website page. Its target namespace decides the destination.</aside>
+  </section>
+
+  <section aria-labelledby="open-local-link">
+    <h2 id="open-local-link">3. Check a local file or folder before opening it</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="local-link-confirmed">
+      <img src="../assets/publication/local-link-confirmed.webp" width="1280" height="800" alt="Local file link confirmed without exposing its parent path." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: Local file link confirmed without exposing its parent path.</figcaption>
+    </figure>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="file-preview-safe">
+      <img src="../assets/publication/file-preview-safe.webp" width="1280" height="800" alt="File Preview showing task-owned content at a publication-safe temporary path." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: File Preview shows the task-owned note and its publication-safe temporary path.</figcaption>
+    </figure>
+
+    <p>Local links use a two-step confirmation because even a filename can identify private Host content. For a current agent-relative target, the visible link may already be the basename, such as <code>tutorial-note.txt</code>. The first selection confirms or expands that basename without revealing parent folders or a project path.</p>
+    <ol>
+      <li>Select the local file or folder link once.</li>
+      <li>Read the confirmed basename. Compare it with the surrounding message and the file or folder name you expected; do not expect an absolute path to appear.</li>
+      <li>If the basename and message are sufficient to identify the intended target, select the expanded link one time.</li>
+      <li>Confirm that a file opened in <strong>File Preview</strong> or a folder opened in <strong>Explorer</strong> in a separate browser tab or window.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> the first selection leaves only the safe basename visible and never reveals its parent path. The second selection performs one handoff to the matching Oysterun surface; wait for that destination instead of selecting the link again and creating duplicate tabs.</aside>
+    <p>If the basename is wrong, or if you need the parent project path to distinguish the target, press <strong>Escape</strong> or select an empty part of the message to collapse it. Stop without opening the target and ask the sender to identify the project or provide a clearer link.</p>
+  </section>
+
+  <section aria-labelledby="open-web-link">
+    <h2 id="open-web-link">4. Open Website, Oysterun-screen, and external links</h2>
+    <h3 id="open-website-link">Oysterun Website link</h3>
+    <ol>
+      <li>Select the visible Website link once.</li>
+      <li>In a desktop or phone Host browser, confirm the destination opened directly in a separate browser tab or window and shows the expected Website address.</li>
+      <li>Wait for that destination. Do not select the source link again merely because the new tab is still loading.</li>
+    </ol>
+    <p>A missing or malformed Website can show a friendly unavailable or <strong>404</strong> page. That means the route was handled safely; it does not make a missing page appear.</p>
+
+    <h3 id="open-app-route">Oysterun screen link</h3>
+    <p>Select a trusted <code>/app/...</code> link once. In a desktop or phone Host browser, it opens another Oysterun screen in a separate browser tab or window. An unknown Oysterun screen stays within Oysterun's route handling instead of being guessed as a local file.</p>
+
+    <h3 id="open-external-link">External website link</h3>
+    <p>Select an external web link only when you trust the sender and destination. Your desktop or phone browser applies its normal external-link policy. Stop at any certificate, sign-in, download, or security warning you did not expect.</p>
+  </section>
+
+  <section aria-labelledby="return-to-session">
+    <h2 id="return-to-session">5. Return to the source Session</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="returned-source-session">
+      <img src="../assets/publication/returned-source-session.webp" width="1280" height="800" alt="Original Session restored with its source message and composer visible." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the original Session, source message, and composer are visible again.</figcaption>
+    </figure>
+    <ul class="return-list">
+      <li><strong>Desktop Host browser:</strong> close the destination tab or window, or switch back to the original Oysterun tab.</li>
+      <li><strong>Phone Host browser:</strong> use the browser's tab switcher to close the destination tab or select the original Oysterun tab. If browser policy reused the current tab, use the browser's normal back control once.</li>
+      <li><strong>External website:</strong> use the desktop or phone browser's normal tab, close, or back action, then return to Oysterun.</li>
+      <li><strong>Recovery:</strong> if the original tab is no longer available, open <strong>Sessions</strong> and select the original Session again.</li>
+    </ul>
+    <aside class="tutorial-result"><strong>Return result:</strong> the original Session name and source message are visible again. Opening and returning from one link did not require sending or changing a chat message, and only one destination tab was created.</aside>
+  </section>
+
+  <section aria-labelledby="unavailable-link">
+    <h2 id="unavailable-link">6. Stop safely when a link is unavailable</h2>
+    <p>Oysterun can leave an unsupported local path as plain text or show an unavailable state. This is a safety result, not a reason to bypass the product route.</p>
+    <ol>
+      <li>Check that you selected the intended visible label.</li>
+      <li>For a local link, compare the confirmed basename with the expected file or folder name. If you need the parent project path, collapse the link and stop.</li>
+      <li>If a local target moved, ask for a new link from its current location or open the known folder through Explorer.</li>
+      <li>If a Website shows <strong>404</strong>, check the Website project and page name with the sender.</li>
+      <li>If the destination is still unclear, close it and return to the source Session.</li>
+    </ol>
+    <aside class="safety-note"><strong>Safe stop:</strong> do not paste a local path into the browser address bar, change a file extension, dismiss an unexpected security warning, or enter credentials merely to force an unavailable link to open.</aside>
+  </section>
+</div>

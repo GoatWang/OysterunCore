@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "open-links-safely",
+  "content_type": "tutorial",
+  "content_id": "tutorial-open-links-safely",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 11,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何在 Oysterun 安全開啟連結",
+      "description": "辨認檔案、資料夾、Website、Oysterun 介面與外部網站連結，預測開啟位置，並安全回到原本的 Session。",
+      "cover_alt": "檔案、資料夾與網站卡片透過安全連結匯入 Oysterun 視窗的示意圖"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to open links safely in Oysterun",
+      "description": "Recognize file, folder, Website, Oysterun screen, and external links, predict where they open, and return safely to your Session.",
+      "cover_alt": "File, folder, and website cards entering an Oysterun window through a protected link"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

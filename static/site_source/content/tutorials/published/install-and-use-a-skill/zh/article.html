@@ -1,0 +1,184 @@
+<div data-oysterun-article-body lang="zh-Hant">
+  <p class="article-lead">當你希望 Oysterun Session（支援 Claude、Codex、Grok、Antigravity 與 OpenCode）透過已安裝的 Skill 執行 Oysterun 產品任務時，請使用本指南。你會找出目前的 Skill 狀態、安裝或更新受管理的 Oysterun Skill 組（或透過 Host Preferences 全機更新）、從可見 UI 驗證，並使用一個 Skill 完成唯讀任務。</p>
+
+  <aside class="tutorial-result">
+    <strong>簡短原則：</strong>選取安裝或更新項目後會立即執行；產品 Skill 輔助項目只會在草稿中插入參照。決定下一步前，務必讀清楚項目與草稿。
+  </aside>
+
+  <section aria-labelledby="skills-video-walkthrough-zh">
+    <h2 id="skills-video-walkthrough-zh">影音示範：5 個最常用的 Oysterun Skill 怎麼點、怎麼用</h2>
+    <p>在訊息框輸入 <code>/</code> 就能看到所有內建 Skill。點擊下方任一分頁或按「下一步」，直接看 <code>/oysterun_website_skill</code>、<code>/oysterun_session_chat_skill</code>、<code>/oysterun_scheduler_skill</code>、<code>/oysterun_mail_skill</code> 與 <code>/loop</code> 的實際操作（播完一段會自動接播下一段）。</p>
+    <div class="step-player" data-step-player data-steps="[{&quot;label&quot;:&quot;① /sites 建站&quot;,&quot;video&quot;:&quot;../assets/skills-step1-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step1-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 1（輸入 /sites → 點選 website skill）：叫 Agent 把專案或分析直接做成可（自訂密碼）分享的網頁，並回傳專屬網址。&quot;},{&quot;label&quot;:&quot;② /session_chat&quot;,&quot;video&quot;:&quot;../assets/skills-step2-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step2-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 2（輸入 /session_chat → 點選 session chat skill）：把訊息或任務送給另一個 Session 協作，對方完成後自動回報結果。&quot;},{&quot;label&quot;:&quot;③ /scheduler 排程&quot;,&quot;video&quot;:&quot;../assets/skills-step3-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step3-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 3（輸入 /scheduler → 點選 scheduler skill）：一句話建立 Host 層級定時排程（例如每天早上 8 點跑報告），關掉瀏覽器依然自動執行。&quot;},{&quot;label&quot;:&quot;④ /mail 報告&quot;,&quot;video&quot;:&quot;../assets/skills-step4-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step4-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 4（輸入 /mail → 點選 mail skill）：Agent 整理好重點後直接寄進 Oysterun Mail 收件匣，電腦與手機都能清楚閱讀。&quot;},{&quot;label&quot;:&quot;⑤ /loop 重複&quot;,&quot;video&quot;:&quot;../assets/skills-step5-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step5-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 5（輸入 /loop 點選）：/loop 只在目前這個對話裡每隔幾分鐘重複跑同一個檢查；/scheduler 則是電腦常駐的定時排程。&quot;}]">
+      <div class="step-player-head">
+        <strong>互動步驟語音教學（播完自動接續下一段）</strong>
+        <span class="step-player-count" data-step-count>1 / 5</span>
+      </div>
+      <div class="step-player-tabs" role="group">
+        <button type="button" class="step-player-tab is-active" data-step-idx="0" aria-pressed="true">① /sites 建站</button>
+        <button type="button" class="step-player-tab" data-step-idx="1" aria-pressed="false">② /session_chat</button>
+        <button type="button" class="step-player-tab" data-step-idx="2" aria-pressed="false">③ /scheduler 排程</button>
+        <button type="button" class="step-player-tab" data-step-idx="3" aria-pressed="false">④ /mail 報告</button>
+        <button type="button" class="step-player-tab" data-step-idx="4" aria-pressed="false">⑤ /loop 重複</button>
+      </div>
+      <div class="step-player-stage">
+        <video controls playsinline preload="metadata" poster="../assets/skills-step1-zh-poster.webp" data-step-video>
+          <source src="../assets/skills-step1-zh.mp4" type="video/mp4">
+        </video>
+      </div>
+      <p class="step-player-caption" data-step-caption>步驟 1（/oysterun_website_skill）：輸入 / 點選 website skill，叫 Agent 把專案或分析直接做成可（自訂密碼）分享的網頁，並回傳專屬網址。</p>
+      <div class="step-player-nav">
+        <button type="button" class="step-player-btn" data-step-prev disabled>← 上一步</button>
+        <button type="button" class="step-player-btn step-player-btn--primary" data-step-next>下一步 →</button>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="before-you-start-zh">
+    <h2 id="before-you-start-zh">開始前</h2>
+    <ul class="checklist">
+      <li>你已登入 Oysterun，並開啟一個即時 Session。</li>
+      <li>該 Session 使用受支援的 provider：<strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode</strong>。</li>
+      <li>在 <strong>Session Setup</strong> 裡，<strong>Install/Overwrite Oysterun Skills</strong> 通常已預設勾選，會幫新建 Session 自動配置由 Oysterun 管理的 Skill 組。是否需要安裝，應依可見選單狀態判斷，而不是依 Session 是否剛建立。</li>
+      <li>該 Session 使用的資料夾，就是你希望 Oysterun Skill 組可用的位置。</li>
+      <li>截圖或共用證據不會包含私人憑證、本機路徑或無關 Session 內容。</li>
+    </ul>
+    <p><strong>起始畫面：</strong>你希望 Skill 協助的確切即時 Session Chat 畫面，而且訊息輸入框可見。</p>
+    <aside class="boundary-note"><strong>範圍：</strong>安裝只適用於這個 provider 與 Session 資料夾。它不會替 provider 登入、不會授予新的 Oysterun 權限、不會變更其他 Session 資料夾，也不代表 provider 之後的回覆一定用了正確 Skill。</aside>
+  </section>
+
+  <section aria-labelledby="find-current-state-zh">
+    <h2 id="find-current-state-zh">1. 找出目前的 Skill 狀態</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-state-menu">
+      <img src="../assets/publication/skill-state-menu.webp" width="1280" height="800" alt="完整桌面輸入框選單顯示目前的 Oysterun 更新動作與產品 Skill 輔助項目。" loading="lazy" decoding="async">
+      <figcaption>目前 Session 選單同時顯示已安裝狀態的 <strong>/update_oysterun_skill</strong> 動作與 Oysterun 產品 Skill 輔助項目。</figcaption>
+    </figure>
+
+    <ol>
+      <li>按一下訊息輸入框。</li>
+      <li>輸入 <strong>/</strong>，等待 <strong>Commands and Prompts</strong> 出現。</li>
+      <li>閱讀 <strong>Oysterun</strong> 下的項目。在確定要執行前，不要選取安裝或更新項目。</li>
+    </ol>
+    <p><strong>一般預期狀態：</strong>新建且符合條件的 Session，通常會顯示 <strong>/update_oysterun_skill</strong> 與產品 Skill 輔助項目，因為受管理的 Skill 組已自動配置。不要假設新 Session 一定缺少 Skill 組；請依畫面實際顯示的狀態繼續。</p>
+    <table class="state-table">
+      <thead>
+        <tr><th>可見項目或狀態</th><th>意義</th><th>下一步</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="可見狀態"><code>/install_oysterun_skill</code></td><td data-label="意義">符合條件的 Oysterun Skill 組實際上尚未安裝。</td><td data-label="下一步">只有看見此項目時，才使用條件式步驟 2。</td></tr>
+        <tr><td data-label="可見狀態"><code>/update_oysterun_skill</code> 與產品 Skill 輔助項目</td><td data-label="意義">由 Oysterun 管理的 Skill 組已安裝；這是新建且符合條件之 Session 的一般狀態。</td><td data-label="下一步">略過步驟 2。驗證或使用；只有需要時才更新。</td></tr>
+        <tr><td data-label="可見狀態">Oysterun skill folder is not managed</td><td data-label="意義">現有資料夾並非由 Oysterun 管理。</td><td data-label="下一步">停止；Oysterun 不會覆寫。</td></tr>
+        <tr><td data-label="可見狀態">Oysterun skills unavailable</td><td data-label="意義">這個 provider 沒有受支援的 Skill 資料夾。</td><td data-label="下一步">改用受支援的 provider（Claude、Codex、Grok、Antigravity 或 OpenCode）。</td></tr>
+        <tr><td data-label="可見狀態">Oysterun commands unavailable</td><td data-label="意義">狀態檢查失敗。</td><td data-label="下一步">使用步驟 8 的有界復原。</td></tr>
+      </tbody>
+    </table>
+    <aside class="tutorial-result"><strong>檢查點：</strong>選單對這個 Session 顯示一個明確的未安裝、已安裝、非管理、未支援或無法取得狀態。</aside>
+  </section>
+
+  <section aria-labelledby="install-missing-zh">
+    <h2 id="install-missing-zh">2. 只有選單顯示缺少 Skill 組時才安裝</h2>
+    <p>這是依狀態使用的復原途徑，不是每個新 Session 都保證使用的設定途徑。只有在實際選單提供 <strong>/install_oysterun_skill</strong> 時才執行；若更新與輔助項目已存在，請略過本步驟。</p>
+    <ol>
+      <li>選取 <strong>/install_oysterun_skill</strong>。</li>
+      <li>選取後會立即執行本機 Oysterun 動作。它不會成為草稿，也不會當作一般 prompt 傳給 Claude 或 Codex。</li>
+      <li>等待時間軸中的結果。缺少 Skill 組安裝成功時會顯示 <q>Oysterun skills installed for this agent folder. Provider delivery suppressed.</q></li>
+      <li>再次輸入 <strong>/</strong>。選單現在應提供 <strong>/update_oysterun_skill</strong> 與產品 Skill 輔助項目。</li>
+    </ol>
+    <aside class="safety-note"><strong>不要點兩次。</strong>如果沒有出現結果，不要因為選單關閉就重複安裝。先等待時間軸結果，再使用復原段落。</aside>
+  </section>
+
+  <section aria-labelledby="update-installed-zh">
+    <h2 id="update-installed-zh">3. 只有確定要替換時才更新受管理 Skill 組</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-update-result">
+      <img src="../assets/publication/skill-update-result.webp" width="1280" height="800" alt="同一 Session 時間軸顯示有意更新受管理 Skill 組後的終端結果。" loading="lazy" decoding="async">
+      <figcaption>對話時間軸會直接顯示 Skill 更新完成的結果。</figcaption>
+    </figure>
+
+    <p>若選單顯示 <strong>/update_oysterun_skill</strong> 與輔助項目，表示受管理 Skill 組已安裝，請略過步驟 2。目前受支援的更新途徑是輸入框項目；選取後會立即替換這個 provider 與 Session 資料夾中的受管理 Skill 組：</p>
+    <ol>
+      <li>在同一個 Session 輸入框輸入 <strong>/</strong>，等待 <strong>Commands and Prompts</strong> 出現。</li>
+      <li>確認 <strong>/update_oysterun_skill</strong> 是預定 Session 與資料夾所顯示的已安裝狀態動作。</li>
+      <li>只有確定要替換時，才選取一次 <strong>/update_oysterun_skill</strong>。選取後會立即執行本機 Oysterun 動作；它不會插入草稿，也不會再顯示第二個確認對話框。</li>
+      <li>等待時間軸結果。透過輸入框完成更新時會顯示 <q>Oysterun skills updated for this agent folder. Provider delivery suppressed.</q></li>
+      <li>不要因為選單關閉就再次選取。只有在時間軸結果出現後，才重新開啟 <strong>/</strong>。</li>
+    </ol>
+    <aside class="boundary-note"><strong>全機一次更新（Host Preferences）：</strong>如果想一次檢查並更新這台 Host 所有資料夾與全部 5 家 provider 的受管理 Skill，請到 <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> 使用 <strong>Update all</strong>（或透過 CLI 執行 <code>oysterun skills status</code> 與 <code>oysterun skills update --all</code>）。若只想檢查單一 Session，也可開 <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> 閱讀 <strong>Provider Skill Set</strong>。</aside>
+  </section>
+
+  <section aria-labelledby="verify-installation-zh">
+    <h2 id="verify-installation-zh">4. 要求 provider 使用 Skill 前先驗證</h2>
+    <ol>
+      <li>回到同一個即時 Session，輸入 <strong>/</strong>。</li>
+      <li>等待狀態檢查完成。</li>
+      <li>確認 <strong>/update_oysterun_skill</strong> 與產品 Skill 輔助項目存在。</li>
+      <li>若在步驟 3 選取了更新，必須同時看到更新完成的時間軸結果與這個重新整理後的已安裝狀態選單，才算驗證更新。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>檢查點：</strong>只有成功訊息還不是最後證明。重新整理後的選單必須對這個確切 Session 顯示已安裝狀態的輔助項目。</aside>
+  </section>
+
+  <section aria-labelledby="choose-skill-zh">
+    <h2 id="choose-skill-zh">5. 選擇符合任務的輔助項目</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-helper-draft">
+      <img src="../assets/publication/skill-helper-draft.webp" width="1280" height="800" alt="完整桌面輸入框草稿含 Codex sessions Skill 參照，以及傳送前的唯讀狀態與 URL 要求。" loading="lazy" decoding="async">
+      <figcaption>選取 <strong>/oysterun_sessions_skill</strong> 後插入適用於 Codex 的正確參照，而完整唯讀要求在傳送前仍是草稿。</figcaption>
+    </figure>
+
+    <table class="skill-table">
+      <thead>
+        <tr><th>輔助項目</th><th>用途</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="輔助項目"><code>/oysterun_sessions_skill</code></td><td data-label="用途">Session 清單、狀態、URL、profile、啟動、續接、重新命名、重新啟動、中斷或停止</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_session_chat_skill</code></td><td data-label="用途">Session 訊息、搜尋、傳送或 Session 內 Loop</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_scheduler_skill</code></td><td data-label="用途">Host schedules 及其執行或記錄，不是 Session 內 Loop</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_mail_skill</code></td><td data-label="用途">Oysterun Mail</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_notifications_skill</code></td><td data-label="用途">通知狀態，或已明確授權的傳送</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_website_skill</code></td><td data-label="用途">Website 狀態、設定、驗證、URL 或存取</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_telegram_skill</code></td><td data-label="用途">Telegram 狀態或每個 Session 的 Telegram 設定</td></tr>
+        <tr><td data-label="輔助項目"><code>/loop</code>、<code>/search</code></td><td data-label="用途">在聊天輸入框快速建立循環任務（Loop）或搜尋訊息</td></tr>
+      </tbody>
+    </table>
+    <p>除了從 <strong>/</strong> 選單點選外，直接把 <code>/oysterun_*_skill</code> 貼進聊天輸入框也會自動展開為對應的 Skill 參照。<code>oysterun-usage</code> 模組會隨 Skill 組一併安裝，但不提供獨立的 <strong>/</strong> 選單捷徑。</p>
+    <aside class="safety-note"><strong>依使用者目標選擇。</strong>Host schedule 與 Session 內 Loop 是不同的儲存區。真實的空白 schedule 清單不能證明 Loop 不存在。</aside>
+  </section>
+
+  <section aria-labelledby="use-skill-zh">
+    <h2 id="use-skill-zh">6. 使用一個 Skill 完成唯讀任務</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-read-only-result">
+      <img src="../assets/publication/skill-read-only-result.webp" width="1280" height="800" alt="同一 Session 的終端 Codex 回覆顯示目前 Session 狀態與 URL，並說明沒有進行變更。" loading="lazy" decoding="async">
+      <figcaption>送出唯讀查詢後，AI 會直接回報目前狀態與網址，並確認 <strong>No changes made.</strong></figcaption>
+    </figure>
+    <ol>
+      <li>在同一個輸入框輸入 <strong>/oysterun_sessions_skill</strong>。</li>
+      <li>選取相符的輔助項目。Oysterun 會把適用於該 provider 的正確 Skill 參照插入草稿；此時不會傳送或執行任何內容。</li>
+      <li>在插入的參照後加入：<q>Show this current Session's status and URL. Do not change anything.</q></li>
+      <li>檢查完整草稿，再選取一次 <strong>Send message</strong>。</li>
+      <li>等待 provider 的終端回覆。確認內容回報目前 Session 的狀態與 URL，而不是一般說明或另一個 Session。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>完成：</strong>輔助項目選取了符合條件的 Skill、provider 回傳要求的唯讀產品結果，而且結果符合一開始的 Session。</aside>
+  </section>
+
+  <section aria-labelledby="provider-parity-zh">
+    <h2 id="provider-parity-zh">7. 跨 Provider 行為一致</h2>
+    <ul class="checklist">
+      <li>5 家受支援的 provider（Claude、Codex、Grok、Antigravity、OpenCode）都提供相同的 7 個 <code>/oysterun_*_skill</code> 輔助項目（另加 <code>/loop</code> 與 <code>/search</code>）。</li>
+      <li>這段流程沒有另外的 capability 選擇步驟。符合條件且已安裝的 Oysterun Skill 組預設會顯示輔助項目，但每個選取的 Skill 仍保留自己的安全與授權規則。</li>
+      <li>讓選單插入符合目前 provider 的 Skill 參照。不要把某個 provider Session 產生的路徑直接複製到另一個 provider。</li>
+      <li>變更 Session provider 或 Session 資料夾，就會改變 Skill 狀態的目標。重新開啟 <strong>/</strong> 檢查新狀態，不要假設先前安裝仍適用。</li>
+      <li>安裝只代表 Skill 檔案可用；provider 仍必須遵循選取的 Skill，並回傳要求的結果。</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="recover-zh">
+    <h2 id="recover-zh">8. 復原時不要強制覆寫或重複操作</h2>
+    <ul class="checklist">
+      <li><strong>Loading Oysterun commands...</strong>：等待狀態完成。若一直沒有完成，重新載入同一個 Session 一次，再開啟 <strong>/</strong>。</li>
+      <li><strong>Oysterun commands unavailable</strong>：保留可見錯誤、確認 Session 仍為即時狀態，然後重試狀態檢查一次。</li>
+      <li><strong>Oysterun skill folder is not managed</strong>：停止。不要使用更新，也不要從此流程刪除現有資料夾。</li>
+      <li><strong>Oysterun skills unavailable</strong>：停止此途徑，改用支援 Skill 資料夾的 provider Session（Claude、Codex、Grok、Antigravity 或 OpenCode）。</li>
+      <li><strong>安裝或更新失敗</strong>：不要盲目重複。保留可見結果，並重新開啟 <strong>Session Profile</strong>，閱讀目前的 <strong>Provider Skill Set</strong> 狀態。</li>
+      <li><strong>已安裝但沒有輔助項目</strong>：狀態重新整理後，再開啟輸入框選單一次。若仍然沒有，請保留可見狀態並停止，不要宣稱驗證成功。</li>
+      <li><strong>provider 回傳錯誤任務或途徑</strong>：不要把已安裝當成已使用 Skill 的證明。重複相同輔助項目與唯讀要求一次；若結果仍錯誤，請保留並停止。</li>
+    </ul>
+    <aside class="safety-note"><strong>排查提醒：</strong>如果安裝按鈕無法點選、選單沒出現 Skill，或執行後報錯，請先確認專案資料夾可寫入、Provider 支援 Skill，並保留畫面錯誤訊息以便排查，不需要重複連點或手動改路徑。</aside>
+  </section>
+</div>

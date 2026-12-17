@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#102a43"></stop>
+      <stop offset="1" stop-color="#486581"></stop>
+    </linearGradient>
+    <linearGradient id="message" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#f0f4f8"></stop>
+      <stop offset="1" stop-color="#d9e2ec"></stop>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#background)"></rect>
+  <g fill="none" stroke="#9fb3c8" stroke-width="10" opacity="0.38">
+    <path d="M180 170h1240"></path>
+    <path d="M180 730h1240"></path>
+  </g>
+  <g transform="translate(235 190)">
+    <rect width="760" height="205" rx="34" fill="url(#message)"></rect>
+    <circle cx="90" cy="78" r="34" fill="#2680c2"></circle>
+    <rect x="150" y="54" width="470" height="28" rx="14" fill="#486581"></rect>
+    <rect x="150" y="109" width="360" height="24" rx="12" fill="#829ab1"></rect>
+    <path d="M74 205l78 0-62 52z" fill="#d9e2ec"></path>
+  </g>
+  <g transform="translate(605 505)">
+    <rect width="760" height="205" rx="34" fill="url(#message)"></rect>
+    <circle cx="90" cy="78" r="34" fill="#2680c2"></circle>
+    <rect x="150" y="54" width="470" height="28" rx="14" fill="#486581"></rect>
+    <rect x="150" y="109" width="410" height="24" rx="12" fill="#829ab1"></rect>
+    <path d="M610 205h78l62 52z" fill="#d9e2ec"></path>
+  </g>
+  <g transform="translate(1110 190)" fill="#ffffff">
+    <circle cx="92" cy="90" r="60" fill="#2680c2"></circle>
+    <path d="M92 52l-34 38h22v38h24V90h22z"></path>
+    <circle cx="92" cy="250" r="60" fill="#2680c2"></circle>
+    <path d="M92 288l34-38h-22v-38H80v38H58z"></path>
+  </g>
+  <path d="M455 510c-88-12-150-62-150-130 0-47 30-87 80-112" fill="none" stroke="#f6ad55" stroke-linecap="round" stroke-width="24"></path>
+  <path d="M382 234l24 61-66-4" fill="#f6ad55"></path>
+  <path d="M1145 420c88 12 150 62 150 130 0 47-30 87-80 112" fill="none" stroke="#f6ad55" stroke-linecap="round" stroke-width="24"></path>
+  <path d="M1218 696l-24-61 66 4" fill="#f6ad55"></path>
+</svg>

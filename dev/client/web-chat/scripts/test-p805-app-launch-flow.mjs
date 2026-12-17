@@ -1,0 +1,359 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const chatDir = join(here, '..');
+const bootstrapHtml = readFileSync(join(chatDir, 'capacitor-bootstrap/index.html'), 'utf8');
+const navigationJs = readFileSync(join(chatDir, 'capacitor-bootstrap/oysterun-capacitor-bootstrap-navigation.js'), 'utf8');
+const ACCOUNT_SESSION_KEY = 'oysterun.account.session.v1';
+
+async function flush(n = 25) {
+  for (let i = 0; i < n; i += 1) await Promise.resolve();
+}
+
+function mountBootstrap({
+  platform = 'android',
+  native = true,
+  session = null,
+  savedTargets = null,
+  query = '',
+  responder = null,
+} = {}) {
+  const dom = new JSDOM(bootstrapHtml, {
+    url: `https://bootstrap.invalid/index.html${query}`,
+    runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  const openedUrls = [];
+  const fetches = [];
+  let backListener = null;
+  let appStateListener = null;
+  let minimizeCalls = 0;
+
+  // JSDOM has no layout engine: treat any element not hidden/inert as having a non-empty rect.
+  w.HTMLElement.prototype.getClientRects = function getClientRects() {
+    if (this.hidden || this.closest('[hidden], [inert], [aria-hidden="true"]')) return [];
+    return [{ width: 40, height: 40, top: 0, left: 0, right: 40, bottom: 40 }];
+  };
+
+  w.OYSTERUN_CAPACITOR_BOOTSTRAP_CONFIG = {
+    defaultHostOrigin: '',
+    hostTargetStorageKey: 'oysterun.stage1.host_target.v1',
+    installHelpUrl: 'https://oysterun.com/getting-started/',
+    cloudBackendUrl: 'https://api.oysterun.com',
+  };
+  w.Capacitor = {
+    isNativePlatform: () => native,
+    getPlatform: () => platform,
+    Plugins: {
+      Browser: {
+        open: async ({ url }) => openedUrls.push(url),
+        close: async () => undefined,
+      },
+      App: {
+        addListener: async (name, cb) => {
+          if (name === 'backButton') backListener = cb;
+          if (name === 'appStateChange') appStateListener = cb;
+          return { remove() {} };
+        },
+        minimizeApp: async () => {
+          minimizeCalls += 1;
+        },
+      },
+    },
+  };
+  w.open = (url) => {
+    openedUrls.push(url);
+    return {};
+  };
+  w.setTimeout = () => 1;
+  w.clearTimeout = () => {};
+  w.fetch = async (url, init = {}) => {
+    fetches.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: init.body || null });
+    if (responder) return responder(new URL(String(url)), init);
+    return { ok: true, status: 200, json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+  };
+
+  if (session) {
+    w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(session));
+  }
+  if (savedTargets) {
+    w.localStorage.setItem('oysterun.stage1.host_target.v1', JSON.stringify(savedTargets));
+  }
+
+  w.eval(navigationJs);
+  const inlineScript = [...bootstrapHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+  w.eval(inlineScript);
+
+  return {
+    dom,
+    w,
+    el: (id) => w.document.getElementById(id),
+    openedUrls,
+    fetches,
+    triggerBack: () => backListener && backListener(),
+    triggerForeground: () => appStateListener && appStateListener({ isActive: true }),
+    getMinimizeCalls: () => minimizeCalls,
+  };
+}
+
+test('P805 Q2/Q3: unauthenticated launch shows clean welcome screen with equal-weight Apple & Google OAuth and manual return nav', async (t) => {
+  const app = mountBootstrap({ session: null });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  // State 1: Welcome visible, manual form hidden, nav bar hidden
+  assert.equal(app.el('account-entry-card').hidden, false);
+  assert.equal(app.el('connect-form').hidden, true);
+  assert.equal(app.el('manual-nav-bar').hidden, true);
+  assert.equal(app.el('my-hosts-section').hidden, true);
+
+  // Equal-weight Apple & Google buttons route directly to /account/oauth/{provider}/start
+  app.el('signin-apple-btn').click();
+  await flush();
+  assert.match(app.openedUrls[0], /^https:\/\/api\.oysterun\.com\/account\/oauth\/apple\/start\?intent=login&return_to=/);
+
+  app.el('signin-google-btn').click();
+  await flush();
+  assert.match(app.openedUrls[1], /^https:\/\/api\.oysterun\.com\/account\/oauth\/google\/start\?intent=login&return_to=/);
+
+  // Enter State 3 via "Use URL & Password instead"
+  app.el('welcome-use-password-btn').click();
+  await flush();
+  assert.equal(app.el('account-entry-card').hidden, true);
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-nav-bar').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Back to Sign In');
+  assert.equal(app.el('manual-signed-in-badge').hidden, true);
+  assert.equal(app.el('manual-back-button').getAttribute('data-oysterun-back-action'), 'primary');
+
+  // Return via header ← Back to Sign In
+  app.el('manual-back-button').click();
+  await flush();
+  assert.equal(app.el('account-entry-card').hidden, false);
+  assert.equal(app.el('connect-form').hidden, true);
+  assert.equal(app.el('manual-nav-bar').hidden, true);
+});
+
+test('P805 Q1: nested Android back navigation (My Hosts -> Manual -> QR Scanner -> Manual -> My Hosts -> minimizeApp)', async (t) => {
+  const session = {
+    session_token: 'tok-p805',
+    user_id: 'usr-1',
+    provider: 'google',
+    email_display: 'owner@example.com',
+  };
+  const app = mountBootstrap({
+    platform: 'android',
+    session,
+    responder: () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        hosts: [
+          {
+            host_id: 'h-studio',
+            display_name: 'Studio Mac',
+            permanent_url: 'https://h-studio.tunnel.oysterun.com',
+            online: true,
+          },
+        ],
+        bound_hosts_count: 1,
+        max_hosts_per_account: 5,
+      }),
+    }),
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  // State 2: My Hosts
+  assert.equal(app.el('my-hosts-section').hidden, false);
+  assert.equal(app.el('manual-nav-bar').hidden, true);
+
+  // Enter State 3 from My Hosts
+  app.el('my-hosts-use-password-btn').click();
+  await flush();
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Back to My Hosts');
+  assert.equal(app.el('manual-signed-in-badge').hidden, false);
+
+  // Open QR scanner from Manual
+  app.el('scan-qr-button').click();
+  await flush();
+  assert.equal(app.el('qr-scanner-view').classList.contains('open'), true);
+
+  // Android Back #1: closes QR scanner -> returns to Manual (does NOT minimize)
+  app.triggerBack();
+  await flush();
+  assert.equal(app.el('qr-scanner-view').classList.contains('open'), false);
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.getMinimizeCalls(), 0);
+
+  // Android Back #2: leaves Manual -> returns to My Hosts (does NOT minimize)
+  app.triggerBack();
+  await flush();
+  assert.equal(app.el('connect-form').hidden, true);
+  assert.equal(app.el('my-hosts-section').hidden, false);
+  assert.equal(app.getMinimizeCalls(), 0);
+
+  // Android Back #3 on root My Hosts: minimizes app
+  app.triggerBack();
+  await flush();
+  assert.equal(app.getMinimizeCalls(), 1);
+});
+
+test('P805 Q1 offline fallback: Cloud unreachable shows ← Retry My Hosts and retries on back', async (t) => {
+  const session = {
+    session_token: 'tok-offline',
+    user_id: 'usr-offline',
+    provider: 'apple',
+    email_display: 'apple@example.com',
+  };
+  let cloudOnline = false;
+  const app = mountBootstrap({
+    session,
+    responder: () => {
+      if (!cloudOnline) throw new TypeError('Failed to fetch');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          hosts: [
+            { host_id: 'h-1', display_name: 'Mac Mini', permanent_url: 'https://h-1.tunnel.oysterun.com', online: true },
+          ],
+          bound_hosts_count: 1,
+          max_hosts_per_account: 5,
+        }),
+      };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  // Falls back to State 3 with ← Retry My Hosts + P449 error notice
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Retry My Hosts');
+  assert.equal(app.el('manual-signed-in-badge').hidden, false);
+  assert.equal(app.el('p449-notice-slot').hidden, false);
+  assert.equal(app.el('p449-notice-box').classList.contains('is-error'), true);
+
+  // Cloud comes back -> click ← Retry My Hosts -> returns to My Hosts list
+  cloudOnline = true;
+  app.el('manual-back-button').click();
+  await flush();
+  assert.equal(app.el('my-hosts-section').hidden, false);
+  assert.equal(app.el('connect-form').hidden, true);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 1);
+});
+
+test('P805 Q4/Q5: My Hosts cards omit Unbind button + Empty State + Refresh Hosts + foreground sync', async (t) => {
+  const session = {
+    session_token: 'tok-myhosts',
+    user_id: 'usr-2',
+    provider: 'apple',
+    email_display: 'owner@icloud.com',
+  };
+  let serverHosts = [
+    { host_id: 'h-online', display_name: 'Studio Mac', permanent_url: 'https://h-online.tunnel.oysterun.com', online: true },
+    { host_id: 'h-offline', display_name: 'Old MacBook', permanent_url: 'https://h-offline.tunnel.oysterun.com', online: false },
+  ];
+
+  const app = mountBootstrap({
+    session,
+    responder: (url) => {
+      if (url.pathname === '/v1/account/hosts') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ hosts: serverHosts, bound_hosts_count: serverHosts.length, max_hosts_per_account: 5 }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  // Initial: 2 hosts, single Open action per card, NO Unbind button or overlay on My Hosts
+  const cards = app.el('my-hosts-list').querySelectorAll('.my-host-card');
+  assert.equal(cards.length, 2);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('[data-host-action="open"]').length, 2);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('[data-host-action="unbind"]').length, 0);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-unbind-btn').length, 0);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-foot').length, 0);
+  assert.equal(app.el('host-unbind-overlay'), null);
+  assert.equal(app.el('my-hosts-empty').hidden, true);
+  assert.equal(app.el('my-hosts-refresh-btn').hidden, false, 'top-right refresh button stays visible when >= 1 Host is bound');
+  assert.equal(app.el('my-hosts-use-password-btn').hidden, false, 'bottom manual button stays visible when >= 1 Host is bound');
+  assert.match(app.el('my-hosts-account-meta').textContent, /2 of 5 Hosts/);
+
+  // Simulate unbinding Hosts from Host Preferences -> foreground sync transitions to State 4 Empty State
+  serverHosts = [];
+  app.triggerForeground();
+  await flush();
+
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 0);
+  assert.equal(app.el('my-hosts-empty').hidden, false);
+  assert.match(app.el('my-hosts-account-meta').textContent, /0 of 5 Hosts/);
+  assert.equal(app.el('empty-provider-name').textContent, 'Apple');
+  assert.equal(app.el('my-hosts-refresh-btn').hidden, true, 'P827 Q3: empty state hides top-right refresh icon button');
+  assert.equal(app.el('my-hosts-use-password-btn').hidden, true, 'empty state avoids duplicate manual button');
+
+  // Empty state: Use URL & Password instead -> ← Back to My Hosts returns to Empty state
+  app.el('empty-use-password-btn').click();
+  await flush();
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Back to My Hosts');
+  app.el('manual-back-button').click();
+  await flush();
+  assert.equal(app.el('my-hosts-section').hidden, false);
+  assert.equal(app.el('my-hosts-empty').hidden, false);
+
+  // Simulate binding a Host on desktop -> Refresh Hosts picks it up cleanly (still no Unbind button)
+  serverHosts = [
+    { host_id: 'h-new', display_name: 'New Linux Box', permanent_url: 'https://h-new.tunnel.oysterun.com', online: true },
+  ];
+  app.el('empty-refresh-hosts-btn').click();
+  await flush();
+  assert.equal(app.el('my-hosts-empty').hidden, true);
+  assert.equal(app.el('my-hosts-refresh-btn').hidden, false, 'top-right refresh button reappears when Host is bound');
+  assert.equal(app.el('my-hosts-use-password-btn').hidden, false, 'bottom manual button reappears when Host is bound');
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 1);
+  assert.equal(app.el('my-hosts-list').querySelectorAll('[data-host-action="unbind"]').length, 0);
+
+  // Simulate unbinding from Host Preferences again -> returning to foreground syncs My Hosts back to Empty state
+  serverHosts = [];
+  app.triggerForeground();
+  await flush();
+  assert.equal(app.el('my-hosts-empty').hidden, false);
+  assert.equal(app.el('my-hosts-refresh-btn').hidden, true, 'P827 Q3: returning to 0-Host empty state hides top-right refresh icon button again');
+  assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 0);
+});
+
+test('P805 + P751: ?logged_out=1&reason=inactivity_expired surfaces 30-day inactivity notice in unified P449 notice with ← Back to Sign In', async (t) => {
+  const app = mountBootstrap({
+    session: null,
+    query: '?logged_out=1&reason=inactivity_expired',
+    savedTargets: [{ direct_host_url: 'https://saved-host.tunnel.oysterun.com', display_name: 'Saved Mac' }],
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Back to Sign In');
+  assert.equal(app.el('p449-notice-slot').hidden, false);
+  assert.equal(app.el('p449-notice-box').classList.contains('is-error'), true);
+  assert.equal(
+    app.el('status').textContent,
+    'Your login expired after 30 days of inactivity. Please log in again.'
+  );
+
+  // Clicking ← Back to Sign In returns cleanly to State 1 Welcome
+  app.el('manual-back-button').click();
+  await flush();
+  assert.equal(app.el('account-entry-card').hidden, false);
+  assert.equal(app.el('connect-form').hidden, true);
+});

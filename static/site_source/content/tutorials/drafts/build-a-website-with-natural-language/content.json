@@ -1,0 +1,33 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "build-a-website-with-natural-language",
+  "content_type": "tutorial",
+  "content_id": "tutorial-natural-language-website",
+  "layout": "article",
+  "date": "2026-08-05",
+  "status": "draft",
+  "order": 2,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "用自然語言建立並發布 Oysterun Website",
+      "description": "從全新空白專案開始，讓 Codex 建立、測試、驗證並以 owner_only 權限啟用一個手機優先的 Oysterun Website。",
+      "cover_alt": "從自然語言指令到已驗證 Oysterun Website 的完整流程"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "Build and publish an Oysterun Website with natural language",
+      "description": "Start with a new empty project and have Codex build, test, validate, and enable a phone-first Oysterun Website with owner-only access.",
+      "cover_alt": "The complete path from a natural-language brief to a validated Oysterun Website"
+    }
+  }
+}

@@ -1,0 +1,44 @@
+// P452: the production-isolation guard runs before any Host module is imported.
+import "../host-service/production-isolation-test-guard.mjs";
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {randomBytes,createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const repo=fileURLToPath(new URL('..',import.meta.url));
+const clean=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('OYSTERUN_')&&!k.startsWith('P262_')));
+const installer=fs.readFileSync(path.join(repo,'static/site_source/downloads/install.sh'),'utf8');
+const helper=fs.readFileSync(path.join(repo,'tool_scripts/oysterun_setup_input.sh'),'utf8').replace('setup_input_validate() {','fixture_validate_native_owner() {');
+const account=installer.slice(installer.indexOf('if [[ "$platform" == "Linux" && "$(id -u)" -eq 0 && "$target_user" == "oysterun" ]]'),installer.indexOf('stage="target identity validation"'));
+function fixture(t){
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'p262-root-memory-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const input=path.join(root,'input'),calls=path.join(root,'calls'),uid=path.join(root,'created-uid'),cfg=path.join(root,'config');const secret=randomBytes(24).toString('hex');const content=`display_name=memory fixture\ndefault_browse_root=${root}\ndashboard_password=${secret}\ndaily_telemetry_enabled=false\n`;fs.writeFileSync(input,content,{mode:0o600});
+ return{root,input,calls,uid,cfg,secret,content,base:`${helper}\nplatform=Linux;target_user=oysterun;target_uid='';config_dir=${JSON.stringify(cfg)};dry_run=false;install_only=false;setup_input_root_memory=false;setup_input_file=${JSON.stringify(input)};id() {  if [[ "$1" == -u && $# == 1 ]];then echo 0;elif [[ -f ${JSON.stringify(uid)} ]];then cat ${JSON.stringify(uid)};else return 1;fi; };fail() {  echo "$*" >&2;exit 1; };setup_input_validate() {  [[ "$2" == 0 ]] || exit 93;echo validated-before-useradd >> ${JSON.stringify(calls)};fixture_validate_native_owner "$1" ${process.getuid()} "$3"; };require_fresh_onboarding_terminal() {  setup_input_validate "$setup_input_file" 0 "$1" || fail 'invalid inputs'; };`,env:{...clean,HOME:root,OYSTERUN_CONFIG_DIR:cfg,OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH:path.join(cfg,'matrix/homeserver.db')}};
+}
+test('canonical absent-account block prevalidates absent/incomplete/unsafe input before synthetic useradd',t=>{
+ const f=fixture(t);
+ for(const [content,mode] of [['display_name=only name\n',0o600],[f.content.replace('enabled=false','enabled=invalid'),0o600],[f.content,0o644]]){
+ fs.writeFileSync(f.input,content);fs.chmodSync(f.input,mode);const r=spawnSync('/bin/bash',['-c',`${f.base}\nuseradd() { echo useradd >> ${JSON.stringify(f.calls)};exit 94;};${account}`],{env:f.env,detached:true,encoding:'utf8'});assert.equal(r.status,1,r.stderr);assert.equal(fs.existsSync(f.uid),false);assert.doesNotMatch(fs.readFileSync(f.calls,'utf8'),/^useradd$/m);assert.equal(r.stderr.includes(f.secret),false);
+ }
+ const absent=spawnSync('/bin/bash',['-c',`${f.base}\nsetup_input_file='';useradd() { exit 95;};${account}`],{env:f.env,detached:true,encoding:'utf8'});assert.equal(absent.status,1);assert.match(absent.stderr,/Missing onboarding inputs: display_name default_browse_root dashboard_password daily_telemetry_enabled/);assert.equal(fs.existsSync(f.cfg),false);
+});
+test('root memory survives source mutation and reaches canonical onboard→setup descriptor transport bound to returned account UID',t=>{
+ const f=fixture(t),parent=path.join(f.root,'onboard-probe.mjs'),child=path.join(f.root,'setup-probe.mjs'),preload=path.join(f.root,'privilege-boundary-stub.mjs');
+ const onboard=fs.readFileSync(path.join(repo,'host-service/onboard.mjs'),'utf8');const run=onboard.slice(onboard.indexOf('function run(command,'),onboard.indexOf('function service('));const runSetup=onboard.slice(onboard.indexOf('function runSetup('),onboard.indexOf('async function main()'));
+ const module=new URL('../host-service/setup-input-file.mjs',import.meta.url).href;
+ // Actual kernel pipe/read-only behavior; only root ownership/Linux mode/target identity and
+ // Linux procfs metadata are substituted. This is not real privileged runtime.
+ fs.writeFileSync(preload,`import fs from 'node:fs';const nativeStat=fs.fstatSync,nativeRead=fs.readFileSync,nativeLink=fs.readlinkSync;const realUid=process.getuid();const uid=Number(nativeRead(${JSON.stringify(f.uid)},'utf8'));Object.defineProperty(process,'platform',{value:'linux'});process.getuid=()=>uid;function pipe(fd){const stat=nativeStat(fd);let readonly=false;try{fs.writeSync(fd,Buffer.from('!'));}catch(e){readonly=e.code==='EBADF';}if(!stat.isFIFO()||!readonly)throw Error('actual anonymous read pipe required');return stat;}fs.fstatSync=(fd,...args)=>{const stat=nativeStat(fd,...args);if((fd===3||fd===4)&&stat.isFIFO())return Object.assign(stat,{uid:0,mode:(stat.mode&~0o777)|0o600});return stat;};fs.readlinkSync=(p,...args)=>/^\\/proc\\/self\\/fd\\/[34]$/.test(String(p))?(pipe(Number(String(p).slice(-1))),'pipe:[12345]'):nativeLink(p,...args);fs.readFileSync=(p,...args)=>/^\\/proc\\/self\\/fdinfo\\/[34]$/.test(String(p))?(pipe(Number(String(p).slice(-1))),'flags:\\t00\\n'):nativeRead(p,...args);global.fixtureRealUid=realUid;`);
+ const check=`const values=readSetupInputFile({file:${JSON.stringify(f.input)},configDir:${JSON.stringify(f.cfg)}});if(createHash('sha256').update(values.dashboard_password).digest('hex')!==process.env.P262_EXPECTED_SHA||values.daily_telemetry_enabled!=='false')throw Error('snapshot changed');if(process.argv.some(x=>x.includes(values.dashboard_password))||Object.values(process.env).some(x=>x.includes(values.dashboard_password)))throw Error('secret transport leak');`;
+ fs.writeFileSync(child,`import fs from 'node:fs';import {createHash} from 'node:crypto';import {readSetupInputFile} from ${JSON.stringify(module)};${check}console.log(JSON.stringify({setup_snapshot:true,target_uid:process.getuid(),actual_kernel_uid:global.fixtureRealUid,pipe_real_readonly:true,secret_argv_env_absent:true,config_created:fs.existsSync(${JSON.stringify(f.cfg)})}));`);
+ fs.writeFileSync(parent,`import {spawnSync} from 'node:child_process';import {dirname} from 'node:path';import {createHash} from 'node:crypto';import {readSetupInputFile} from ${JSON.stringify(module)};const repoRoot=${JSON.stringify(f.root)},setupScript=${JSON.stringify(child)};${check}${run}${runSetup}runSetup({setupInputFile:${JSON.stringify(f.input)}});`);
+ const returnedUID=51000+Math.floor(Math.random()*1000);const env={...f.env,NODE_OPTIONS:`--import=${preload}`,P262_EXPECTED_SHA:createHash('sha256').update(f.secret).digest('hex')};
+ const emit=installer.slice(installer.indexOf('    run_user env OYSTERUN_SETUP_INPUT_FD=3'),installer.indexOf('  elif ( : </dev/tty )',installer.indexOf('    run_user env OYSTERUN_SETUP_INPUT_FD=3')));
+ const script=`${f.base}\nuseradd() { echo useradd >> ${JSON.stringify(f.calls)};builtin printf '%s' ${returnedUID} > ${JSON.stringify(f.uid)};builtin printf 'daily_telemetry_enabled=invalid\\n' > ${JSON.stringify(f.input)};};${account}\ntarget_uid="$(id -u oysterun)";run_user() { "$@";};onboard_command=(${JSON.stringify(process.execPath)} ${JSON.stringify(parent)});${emit}`;
+ const r=spawnSync('/bin/bash',['-c',script],{env,encoding:'utf8',detached:true});assert.equal(r.status,0,r.stderr);const receipt=JSON.parse(r.stdout);assert.equal(receipt.setup_snapshot,true);assert.equal(receipt.target_uid,Number(fs.readFileSync(f.uid,'utf8')));assert.equal(receipt.target_uid,returnedUID);assert.equal(receipt.secret_argv_env_absent,true);assert.equal(receipt.config_created,false);assert.deepEqual(fs.readFileSync(f.calls,'utf8').trim().split('\n'),['validated-before-useradd','useradd']);assert.equal(r.stdout.includes(f.secret)||r.stderr.includes(f.secret),false);assert.equal(fs.readFileSync(f.input,'utf8'),'daily_telemetry_enabled=invalid\n');assert.equal(fs.readdirSync(f.root).some(n=>n.includes('secret-copy')),false);
+ fs.unlinkSync(f.uid);fs.unlinkSync(f.calls);fs.writeFileSync(f.input,f.content);
+ const wrong=spawnSync('/bin/bash',['-c',script.replace('target_uid="$(id -u oysterun)";', 'target_uid="$(id -u oysterun)";target_uid="$((target_uid+1))";')],{env,encoding:'utf8',detached:true});assert.equal(wrong.status,1);assert.match(wrong.stderr,/does not match the actual target UID/);assert.equal(wrong.stderr.includes(f.secret),false);assert.equal(fs.existsSync(f.cfg),false);
+ if(process.env.P262_RECEIPT_DIR)fs.writeFileSync(path.join(process.env.P262_RECEIPT_DIR,'root-memory-descriptor.json'),JSON.stringify({...receipt,source_changed_after_prevalidation:true,canonical_useradd_stub_once:true,source_owner_root_and_target_uid_boundary_stubbed:true,no_real_account_VM_service_calls:true}));
+});

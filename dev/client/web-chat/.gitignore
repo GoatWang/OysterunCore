@@ -1,0 +1,14 @@
+experiment
+dist
+node_modules
+devAssets
+capacitor.config.json
+ios/oysterun.local.xcconfig
+capacitor-bootstrap/jsQR.js
+capacitor-bootstrap/oysterun-capacitor-bootstrap-config.js
+
+.DS_Store
+.idea
+
+# Scratch folders and bundles the r1028 tests write beside the web client, where their imports resolve.
+.r1028-*

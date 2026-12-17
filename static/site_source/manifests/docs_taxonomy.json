@@ -1,0 +1,98 @@
+{
+  "schema": "oysterun.docs_taxonomy.v1",
+  "groups": [
+    {
+      "group_id": "screen",
+      "labels": {
+        "en": "Get to know the screen",
+        "zh": "熟悉畫面"
+      }
+    },
+    {
+      "group_id": "conversations",
+      "labels": {
+        "en": "Conversations and Agents",
+        "zh": "對話與 Agent"
+      }
+    },
+    {
+      "group_id": "automation",
+      "labels": {
+        "en": "Automation and reports",
+        "zh": "自動化與報告"
+      }
+    },
+    {
+      "group_id": "websites-files",
+      "labels": {
+        "en": "Websites and files",
+        "zh": "網站與檔案"
+      }
+    },
+    {
+      "group_id": "remote-access",
+      "labels": {
+        "en": "Remote access",
+        "zh": "遠端連線"
+      }
+    },
+    {
+      "group_id": "your-host",
+      "labels": {
+        "en": "Manage your Host",
+        "zh": "管理你的 Host"
+      }
+    },
+    {
+      "group_id": "troubleshooting",
+      "labels": {
+        "en": "Troubleshooting",
+        "zh": "疑難排解"
+      }
+    },
+    {
+      "group_id": "advanced",
+      "labels": {
+        "en": "Advanced",
+        "zh": "進階"
+      }
+    }
+  ],
+  "documents": [
+    {
+      "slug": "configure-session-files-and-settings",
+      "group_id": "conversations",
+      "content_kind": "how-to",
+      "order": 1,
+      "popular": false
+    },
+    {
+      "slug": "choose-and-recover-a-provider",
+      "group_id": "conversations",
+      "content_kind": "troubleshooting",
+      "order": 2,
+      "popular": false
+    },
+    {
+      "slug": "read-large-tool-results",
+      "group_id": "conversations",
+      "content_kind": "how-to",
+      "order": 3,
+      "popular": false
+    },
+    {
+      "slug": "use-the-oysterun-cli-safely",
+      "group_id": "advanced",
+      "content_kind": "reference",
+      "order": 4,
+      "popular": false
+    },
+    {
+      "slug": "install-and-use-a-skill",
+      "group_id": "conversations",
+      "content_kind": "how-to",
+      "order": 5,
+      "popular": false
+    }
+  ]
+}

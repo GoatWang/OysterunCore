@@ -1,0 +1,43 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "blog",
+  "content_type": "blog",
+  "content_id": "blog-v2-executable-example",
+  "layout": "article",
+  "date": "2026-08-03",
+  "status": "draft",
+  "order": 0,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "V2 Blog 內容片段範例",
+      "description": "示範 shared shell、語意圖表與 sandboxed Canvas 圖表的可執行 Blog bundle。",
+      "cover_alt": "語音波形、比較長條與 Oysterun 標誌組成的 Blog 範例封面"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "V2 Blog fragment example",
+      "description": "An executable Blog bundle demonstrating the shared shell, semantic charts, and a sandboxed Canvas chart.",
+      "cover_alt": "Blog example cover combining a voice waveform, comparison bars, and the Oysterun mark"
+    }
+  },
+  "interactive_components": {
+    "model-comparison": {
+      "path": "assets/interactive/model-comparison",
+      "height": 360,
+      "titles": {
+        "zh": "三個模型的互動式安全通過數比較",
+        "en": "Interactive comparison of safe results for three models"
+      }
+    }
+  }
+}

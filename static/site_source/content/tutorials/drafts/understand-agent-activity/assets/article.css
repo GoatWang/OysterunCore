@@ -1,0 +1,154 @@
+[data-oysterun-article-body] {
+  max-width: 840px;
+  color: #181b20;
+}
+
+[data-oysterun-article-body] .article-lead {
+  font-size: 1.15rem;
+}
+
+[data-oysterun-article-body] p,
+[data-oysterun-article-body] li,
+[data-oysterun-article-body] td,
+[data-oysterun-article-body] th {
+  line-height: 1.72;
+}
+
+[data-oysterun-article-body] section {
+  margin-block: 2.6rem;
+}
+
+[data-oysterun-article-body] .tutorial-result,
+[data-oysterun-article-body] .safety-note {
+  display: block;
+  margin-block: 1.5rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid #2563eb;
+  border-radius: 0.75rem;
+  background: #eff6ff;
+}
+
+[data-oysterun-article-body] .safety-note {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+[data-oysterun-article-body] .article-media {
+  margin: 1.5rem 0;
+}
+
+[data-oysterun-article-body] .activity-crop-frame {
+  overflow: hidden;
+  border: 1px solid #d7dde5;
+  border-radius: 0.75rem;
+  background: #f7f9fb;
+}
+
+[data-oysterun-article-body] .activity-crop img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}
+
+[data-oysterun-article-body] .article-media figcaption {
+  margin-top: 0.65rem;
+  color: #5f6875;
+  font-size: 0.92rem;
+}
+
+[data-oysterun-article-body] .checklist li + li {
+  margin-top: 0.55rem;
+}
+
+[data-oysterun-article-body] .status-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+[data-oysterun-article-body] .status-table th,
+[data-oysterun-article-body] .status-table td {
+  padding: 0.75rem;
+  border: 1px solid #d7dde5;
+  text-align: left;
+  vertical-align: top;
+}
+
+[data-oysterun-article-body] .status-table th {
+  background: #eef3f7;
+}
+
+@media (max-width: 620px) {
+  [data-oysterun-article-body] .status-table,
+  [data-oysterun-article-body] .status-table tbody,
+  [data-oysterun-article-body] .status-table tr,
+  [data-oysterun-article-body] .status-table td {
+    display: block;
+    width: 100%;
+  }
+
+  [data-oysterun-article-body] .status-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  [data-oysterun-article-body] .status-table tr + tr {
+    margin-top: 1rem;
+  }
+
+  [data-oysterun-article-body] .status-table td::before {
+    display: block;
+    margin-bottom: 0.2rem;
+    color: #5f6875;
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  [data-oysterun-article-body] .status-table td:nth-child(1)::before {
+    content: "Signal";
+  }
+
+  [data-oysterun-article-body] .status-table td:nth-child(2)::before {
+    content: "Meaning";
+  }
+
+  [data-oysterun-article-body] .status-table td:nth-child(3)::before {
+    content: "Action";
+  }
+
+  [data-oysterun-article-body]:lang(zh-Hant) .status-table td:nth-child(1)::before {
+    content: "狀態";
+  }
+
+  [data-oysterun-article-body]:lang(zh-Hant) .status-table td:nth-child(2)::before {
+    content: "意義";
+  }
+
+  [data-oysterun-article-body]:lang(zh-Hant) .status-table td:nth-child(3)::before {
+    content: "操作";
+  }
+}
+
+[data-oysterun-article-body] .tutorial-screenshot {
+  margin: 1.25rem 0 1.75rem;
+}
+
+[data-oysterun-article-body] .tutorial-screenshot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #d8e1ea;
+  border-radius: 0.75rem;
+  background: #f7f9fc;
+}
+
+[data-oysterun-article-body] .tutorial-screenshot figcaption {
+  margin-top: 0.55rem;
+  color: #4b5968;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}

@@ -1,0 +1,679 @@
+/* R1027-OW6: every rule here applies only inside the Explorer and folder
+   picker roots. Nesting under :where() adds no specificity, so the Explorer
+   look is unchanged while its generic rules (.toolbar, .modal, .field,
+   .error-box, ...) no longer reach the other Host pages. */
+:where(.oysterun-explorer-surface) {
+&.oysterun-explorer-surface {
+  --ink: #271c12;
+  --ink-soft: #7a6651;
+  --accent: #b96335;
+  --accent-strong: #8e451f;
+  --accent-soft: rgba(185, 99, 53, 0.12);
+  --panel-dark: #1d1712;
+  --blue: #2f5e8b;
+  --line: rgba(62, 47, 31, 0.12);
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  display: flex;
+  flex-direction: column;
+  background: #f7f1e8;
+  color: var(--ink);
+  font-family: 'Avenir Next', 'Segoe UI Variable', sans-serif;
+}
+&.oysterun-explorer-surface button,
+&.oysterun-explorer-surface input {
+  color: inherit;
+  font: inherit;
+}
+.oysterun-explorer-topbar {
+  flex: 0 0 72px;
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 58px;
+  align-items: center;
+  gap: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.6);
+  background: rgba(248, 242, 233, 0.84);
+}
+&.oysterun-explorer-surface .oysterun-session-connection {
+  min-height: 30px;
+}
+.oysterun-explorer-topbar button {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(39, 28, 18, 0.06);
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 16px;
+}
+.oysterun-explorer-topbar [data-testid='oysterun-explorer-add-folder'] {
+  width: 36px;
+  height: 36px;
+  justify-self: end;
+  padding: 0;
+  background: transparent;
+}
+.oysterun-explorer-topbar > div {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+}
+.oysterun-explorer-topbar strong,
+.oysterun-explorer-topbar span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oysterun-explorer-topbar strong {
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.oysterun-explorer-topbar span {
+  display: none;
+}
+.oysterun-explorer-add-folder-icon {
+  display: block;
+  width: 21px;
+  height: 21px;
+  flex-shrink: 0;
+}
+.oysterun-explorer-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 18px;
+}
+.oysterun-explorer-content .view {
+  height: 100%;
+  min-height: 0;
+}
+.oysterun-explorer-route-state {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 22px;
+  background: rgba(255, 252, 247, 0.92);
+  color: var(--ink-soft);
+  box-shadow: 0 20px 60px rgba(43, 27, 12, 0.12);
+}
+.oysterun-explorer-route-state[data-error='true'] {
+  border-color: rgba(141, 36, 36, 0.16);
+  background: #fdeaea;
+  color: #8d2424;
+}
+.oysterun-explorer-error {
+  padding: 12px 16px;
+  color: #8d2424;
+  background: #fdeaea;
+}
+.oysterun-explorer-topbar button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.host-direct-access-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid rgba(185, 99, 53, 0.28);
+  border-radius: 14px;
+  background: rgba(185, 99, 53, 0.08);
+}
+.host-direct-access-head,
+.toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.host-direct-access-card .meta-text {
+  margin-top: 6px;
+  color: var(--ink-soft);
+}
+.host-direct-access-card .pill {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(185, 99, 53, 0.12);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.explorer-grid {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+}
+.explorer-list-panel {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 22px;
+  background: rgba(255, 252, 247, 0.92);
+  box-shadow: 0 20px 60px rgba(43, 27, 12, 0.12);
+}
+.explorer-list-panel .panel-head {
+  min-width: 0;
+  padding: 18px 20px 0;
+}
+.entries-header,
+.entries-header-nav {
+  min-width: 0;
+}
+.entries-header-top,
+.entries-header-nav,
+.explorer-breadcrumb-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.entries-header-nav {
+  display: flex;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.browse-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.explorer-back-btn {
+  /* ROUND_20261117 walk W6C: the glyph is centred in its circle on every surface (only the standalone page did), and
+     the circle keeps its full size at the start of the path row (it never shrinks or is cut by the row). */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  margin: 0;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink-soft);
+  box-shadow: inset 0 0 0 1px rgba(39, 28, 18, 0.06);
+  cursor: pointer;
+}
+.explorer-breadcrumbs {
+  display: block;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.explorer-breadcrumbs::-webkit-scrollbar {
+  display: none;
+}
+.explorer-breadcrumb-track {
+  display: inline-flex;
+  min-width: max-content;
+  flex-wrap: nowrap;
+}
+&.oysterun-explorer-surface .crumb-btn,
+&.oysterun-explorer-surface .crumb-current,
+&.oysterun-explorer-surface .crumb-separator {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.crumb-btn {
+  height: 26px;
+  min-height: 0;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(39, 28, 18, 0.06);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+&.oysterun-explorer-surface .crumb-btn {
+  color: var(--ink-soft);
+}
+.crumb-current {
+  color: var(--ink);
+  font-weight: 700;
+}
+.crumb-separator {
+  color: var(--ink-soft);
+  opacity: 0.7;
+}
+.browse-search {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.browse-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+&.oysterun-explorer-surface .explorer-path-suggestion-btn,
+&.oysterun-explorer-surface .error-box {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.explorer-path-suggestion-btn,
+.error-box {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  text-align: left;
+}
+.explorer-path-suggestion-btn {
+  border: 1px solid rgba(46, 90, 144, 0.25);
+  background: rgba(46, 90, 144, 0.08);
+  cursor: pointer;
+}
+.error-box {
+  color: #8d2424;
+  background: #fdeaea;
+}
+.explorer-list-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px;
+}
+.explorer-table {
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.9);
+}
+.explorer-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.explorer-row:last-child {
+  border-bottom: 0;
+}
+.explorer-row-icon {
+  width: 18px;
+  text-align: center;
+  opacity: 0.78;
+}
+.explorer-row-oysterun-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+.explorer-row-link {
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.explorer-row-name {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--blue);
+  font-size: 14px;
+}
+.explorer-row .explorer-row-create-btn,
+.entries-header-nav .explorer-row-create-btn {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+}
+.explorer-row-create-btn {
+  grid-column: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  flex-shrink: 0;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+.explorer-row-create-icon {
+  display: block;
+  width: 11px;
+  height: 11px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+&.oysterun-explorer-surface .explorer-row-menu-btn {
+  grid-column: 5;
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #7f715f;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.explorer-row-menu-btn span::before {
+  content: '\2022\2022\2022';
+  display: block;
+  font-size: 12px;
+  letter-spacing: 2px;
+  line-height: 1;
+}
+.explorer-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.explorer-load-more-btn,
+.btn-secondary,
+.btn-primary {
+  padding: 9px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.btn-primary {
+  color: #fff;
+  background: var(--accent);
+}
+&.oysterun-explorer-surface .btn-secondary {
+  padding: 12px 15px;
+  border-radius: 14px;
+  color: #fff;
+  background: var(--ink);
+}
+.empty-state {
+  display: grid;
+  gap: 10px;
+  padding: 20px;
+  border: 1px dashed rgba(62, 47, 31, 0.2);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.48);
+  color: var(--ink-soft);
+  line-height: 1.6;
+  text-align: left;
+}
+.surface-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.modal-backdrop {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(39, 28, 18, 0.38);
+}
+.modal {
+  position: relative;
+  width: min(100%, 480px);
+  border-radius: 18px;
+  background: #fffaf3;
+  box-shadow: 0 24px 70px rgba(39, 28, 18, 0.28);
+}
+.modal-scroll {
+  display: grid;
+  gap: 8px;
+  padding: 22px;
+}
+.modal-scroll h2 {
+  margin: 0;
+}
+.modal-close-btn {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+}
+.field {
+  display: grid;
+  gap: 7px;
+}
+.field input {
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+.mono-path {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.modal-actions {
+  display: flex;
+  gap: 8px;
+  padding: 0 22px 22px;
+}
+.browse-create-folder-backdrop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: clamp(64px, 16vh, 150px) 24px 24px max(24px, calc((min(100vw, 620px) - 420px) / 2));
+  background: transparent;
+}
+.modal.browse-create-folder-modal {
+  position: relative;
+  width: min(420px, calc(100vw - 40px));
+  min-height: 0;
+  max-height: min(78dvh, 520px);
+  padding: 22px;
+  border-radius: 24px;
+  background: #fffdfa;
+  box-shadow: 0 18px 48px rgba(43, 27, 12, 0.16);
+}
+.browse-create-folder-modal .modal-scroll {
+  display: block;
+  min-height: 0;
+  overflow-x: clip;
+  overflow-y: auto;
+  padding: 0 4px 0 0;
+}
+.browse-create-folder-modal .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.browse-create-folder-modal h2 {
+  margin: 8px 0 6px;
+  font-size: 23px;
+  letter-spacing: 0;
+}
+.browse-create-folder-modal .field-hint {
+  color: var(--ink-soft);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.browse-create-folder-modal .field {
+  display: grid;
+  gap: 8px;
+}
+.browse-create-folder-modal .field label {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.browse-create-folder-modal .field input {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+.browse-create-folder-modal .field input:focus {
+  border-color: rgba(185, 99, 53, 0.56);
+  outline: none;
+  box-shadow: 0 0 0 4px rgba(185, 99, 53, 0.1);
+}
+.browse-create-folder-parent-path {
+  max-height: 76px;
+  overflow: auto;
+  word-break: break-word;
+}
+.browse-create-folder-close-btn {
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 18px;
+  line-height: 1;
+}
+.browse-create-folder-modal .modal-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+}
+.browse-create-folder-modal .modal-actions > button {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  justify-content: center;
+  text-align: center;
+  font-weight: 700;
+  line-height: 1.35;
+}
+&.oysterun-explorer-surface .browse-create-folder-modal .btn-primary {
+  padding: 12px 15px;
+  border-radius: 14px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+}
+&.oysterun-explorer-surface .browse-create-folder-modal .btn-secondary {
+  background: var(--panel-dark);
+}
+&.oysterun-explorer-surface .browse-context-menu {
+  position: fixed;
+  z-index: 110;
+  display: grid;
+  min-width: 168px;
+  max-width: min(220px, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid rgba(62, 47, 31, 0.14);
+  border-radius: 16px;
+  background: rgba(255, 252, 247, 0.98);
+  box-shadow: 0 20px 60px rgba(43, 27, 12, 0.12);
+  backdrop-filter: blur(14px);
+}
+&.oysterun-explorer-surface .browse-context-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+&.oysterun-explorer-surface .browse-context-menu-item + .browse-context-menu-item {
+  margin-top: 2px;
+}
+&.oysterun-explorer-surface .oysterun-session-notification-actions > button {
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 700;
+}
+&.oysterun-explorer-surface .oysterun-session-notification-copy > p {
+  color: var(--ink);
+}
+@media (max-width: 599px), (max-height: 479px) {
+  .oysterun-explorer-topbar {
+    flex-basis: 64px;
+    padding: 0 12px;
+  }
+  .oysterun-explorer-topbar button {
+    width: 40px;
+    height: 40px;
+  }
+  .oysterun-explorer-content {
+    padding: 12px;
+  }
+  .explorer-list-panel {
+    border-radius: 22px;
+  }
+  .modal-backdrop.browse-create-folder-backdrop {
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: 74px 18px 14px;
+  }
+  .modal-backdrop.browse-create-folder-backdrop:focus-within {
+    padding-top: 54px;
+  }
+  .browse-create-folder-backdrop .modal.browse-create-folder-modal {
+    width: min(330px, calc(100vw - 36px));
+    max-width: 330px;
+    min-height: 0;
+    max-height: min(calc(100dvh - 128px), 440px);
+    padding: 20px;
+    border-radius: 24px;
+  }
+}
+}

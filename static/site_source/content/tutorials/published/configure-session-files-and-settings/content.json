@@ -1,0 +1,23 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "configure-session-files-and-settings",
+  "content_type": "tutorial",
+  "content_id": "tutorial-configure-session-files-and-settings",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "published",
+  "order": 4,
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "Session 資料夾和設定",
+      "description": "選擇專案資料夾、設定對話名稱與通知，並決定設定只套用這一次還是存進專案設定檔。"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "Session folder and settings",
+      "description": "Choose your project folder, set the Session name and notifications, and decide whether settings apply once or save to the project config."
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

@@ -1,0 +1,291 @@
+.oysterun-host-login,
+.oysterun-host-auth-check {
+  --login-ink: #271c12;
+  --login-soft: #7a6651;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: max(24px, calc(env(safe-area-inset-top, 0px) + 16px)) 24px
+    max(24px, calc(env(safe-area-inset-bottom, 0px) + 16px));
+  color: var(--login-ink);
+  font-family: 'Avenir Next', 'Segoe UI Variable', sans-serif;
+  /* beta.32 #login-screen overlay over the beta.32 page background (styles.css:37-56, 837-850).
+     No Host page is mounted behind the React sign-in page, so it paints both layers;
+     otherwise the grey loading-screen body shows through and darkens it (R1027-OW15). */
+  background: linear-gradient(rgba(30, 21, 14, 0.42), rgba(30, 21, 14, 0.42)),
+    radial-gradient(circle at top left, rgba(255, 255, 255, 0.8), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(203, 158, 112, 0.18), transparent 28%),
+    linear-gradient(180deg, #f8f3ea 0%, #f2eadf 100%);
+  backdrop-filter: blur(12px);
+}
+.oysterun-host-login *,
+.oysterun-host-auth-check * {
+  box-sizing: border-box;
+}
+.oysterun-host-login-card {
+  width: min(92vw, 540px);
+  display: flex;
+  flex-direction: column;
+  padding: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 28px;
+  background: #fffdfa;
+  box-shadow: 0 20px 60px rgba(43, 27, 12, 0.12);
+}
+.oysterun-host-login-eyebrow {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(185, 99, 53, 0.12);
+  color: #b96335;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.oysterun-host-login-card h1 {
+  margin: 12px 0 8px;
+  font-size: 30px;
+  letter-spacing: -0.04em;
+}
+.oysterun-host-login-card p {
+  margin: 0;
+  color: var(--login-soft);
+  line-height: 1.6;
+}
+.oysterun-host-login-card label {
+  margin-top: 18px;
+  color: var(--login-soft);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.oysterun-host-login-card label.has-account-divider {
+  margin-top: 12px;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn {
+  align-self: stretch;
+  width: 100%;
+  height: 48px;
+  margin-top: 18px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn svg {
+  flex: 0 0 auto;
+  display: block;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn.is-apple {
+  background: #181512;
+  color: #fff;
+  border: 1px solid #181512;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn.is-apple:hover:not(:disabled) {
+  background: #000;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn.is-apple svg {
+  margin-top: -2px;
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn.is-google {
+  background: #fff;
+  color: #24211d;
+  border: 1px solid rgba(39, 28, 18, 0.22);
+}
+.oysterun-host-login-card .oysterun-host-login-provider-btn.is-google:hover:not(:disabled) {
+  background: #faf7f2;
+}
+.oysterun-host-login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  color: var(--login-soft);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.oysterun-host-login-divider::before,
+.oysterun-host-login-divider::after {
+  content: '';
+  flex: 1 1 auto;
+  height: 1px;
+  background: rgba(62, 47, 31, 0.14);
+}
+.oysterun-host-login-card input {
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(62, 47, 31, 0.12);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--login-ink);
+  font: inherit;
+  outline: none;
+}
+.oysterun-host-login-card input:focus {
+  border-color: rgba(185, 99, 53, 0.45);
+  box-shadow: 0 0 0 4px rgba(185, 99, 53, 0.08);
+}
+.oysterun-host-login-card button {
+  align-self: flex-start;
+  margin-top: 22px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #b96335;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.oysterun-host-login-card button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* beta.32 #login-notice: .banner with the green notice colours (showLoginNotice). */
+.oysterun-host-login-notice {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(55, 124, 92, 0.14);
+  color: #287756;
+  font-size: 14px;
+  line-height: 1.45;
+}
+/* beta.32 showLoginNotice(message, true): the expired-session notice in the red colours. */
+.oysterun-host-login-notice.is-error {
+  background: rgba(161, 60, 49, 0.12);
+  color: #a13c31;
+}
+.oysterun-host-login-notice strong,
+.oysterun-host-login-notice span {
+  display: block;
+}
+.oysterun-host-login-notice strong {
+  font-weight: 700;
+}
+.oysterun-host-login-error {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(161, 60, 49, 0.12);
+  color: #a13c31;
+}
+.oysterun-host-auth-check {
+  align-items: flex-start;
+  padding-top: clamp(104px, 24vh, 240px);
+  background: #9b968d;
+  backdrop-filter: none;
+}
+.oysterun-host-auth-check-card {
+  width: min(88vw, 520px);
+  min-height: 274px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 38px 34px;
+  border-radius: 30px;
+  background: #fffaf5;
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(64, 48, 36, 0.22);
+}
+.oysterun-host-auth-check-card > span {
+  width: 38px;
+  height: 38px;
+  border: 3px solid rgba(185, 116, 74, 0.2);
+  border-top-color: #b8744a;
+  border-radius: 50%;
+  animation: oysterun-auth-spin 900ms linear infinite;
+}
+.oysterun-host-auth-check-card b {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #f5d2bd;
+  color: #8d5638;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+.oysterun-host-auth-check-card h1 {
+  margin: 4px 0 0;
+  font-size: 28px;
+}
+.oysterun-host-auth-check-card p {
+  margin: 0;
+  color: #6d635b;
+}
+.oysterun-host-auth-reconnect-options {
+  width: min(100%, 360px);
+  color: #6d635b;
+  text-align: left;
+}
+.oysterun-host-auth-reconnect-options summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.oysterun-host-auth-reconnect-options summary::-webkit-details-marker {
+  display: none;
+}
+.oysterun-host-auth-reconnect-options button {
+  display: block;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: #b96335;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.oysterun-host-auth-reconnect-options small {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.45;
+}
+@keyframes oysterun-auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 599px), (max-height: 479px) {
+  .oysterun-host-login {
+    padding: 0;
+    align-items: stretch;
+  }
+  .oysterun-host-login-card {
+    width: 100vw;
+    min-height: 100dvh;
+    padding: calc(22px + env(safe-area-inset-top, 0px)) 18px
+      calc(22px + env(safe-area-inset-bottom, 0px));
+    border-radius: 0;
+  }
+  .oysterun-host-auth-check {
+    padding: clamp(76px, 22vh, 150px) 18px max(24px, calc(env(safe-area-inset-bottom, 0px) + 16px));
+  }
+  .oysterun-host-auth-check-card {
+    width: min(100%, 520px);
+    min-height: 252px;
+    padding: 32px 24px;
+  }
+}

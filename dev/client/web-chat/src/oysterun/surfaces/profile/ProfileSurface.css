@@ -1,0 +1,475 @@
+html:has(.oysterun-profile-surface),
+body:has(.oysterun-profile-surface),
+body:has(.oysterun-profile-surface) #root {
+  background-color: #f7f1e8;
+}
+
+.oysterun-profile-surface {
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(circle at top left, rgba(255, 255, 255, 0.8), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(203, 158, 112, 0.18), transparent 28%),
+    linear-gradient(180deg, #f8f3ea 0%, #f2eadf 100%);
+  color: #271c12;
+  font-family: 'Avenir Next', 'Segoe UI Variable', sans-serif;
+}
+.oysterun-profile-topbar {
+  flex: 0 0 72px;
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 58px;
+  align-items: center;
+  padding: 0 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.6);
+  background: rgba(248, 242, 233, 0.84);
+  text-align: center;
+}
+.oysterun-profile-topbar button {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(39, 28, 18, 0.06);
+  color: #b96335;
+  cursor: pointer;
+  font-size: 21px;
+}
+.oysterun-profile-topbar > span {
+  width: 36px;
+  height: 36px;
+  justify-self: end;
+}
+.oysterun-profile-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px;
+}
+.oysterun-profile-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: min(100%, 430px);
+  margin: 0 auto;
+  padding: 14px 14px 24px;
+}
+.oysterun-profile-card {
+  display: grid;
+  min-width: 0;
+  gap: 0;
+}
+.oysterun-profile-card h2 {
+  margin: 0;
+  padding: 0 2px 8px;
+  color: #7a6651;
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+  text-transform: uppercase;
+}
+.oysterun-profile-card:first-child h2 {
+  padding-top: 19px;
+}
+
+.session-setup-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.session-setup-error-banner > span {
+  min-width: 0;
+}
+
+.session-setup-error-dismiss {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.session-setup-error-dismiss:hover,
+.session-setup-error-dismiss:focus-visible {
+  background: rgba(161, 60, 49, 0.12);
+}
+
+.session-setup-error-dismiss svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 2;
+}
+.oysterun-profile-card h2 span {
+  font-size: inherit;
+  font-weight: inherit;
+}
+.oysterun-profile-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid rgba(62, 47, 31, 0.12);
+  border-radius: 8px;
+  background: #fffaf3;
+}
+.oysterun-profile-card form,
+.oysterun-profile-fields {
+  display: grid;
+  gap: 0;
+}
+.oysterun-profile-card label,
+.oysterun-profile-card p,
+.oysterun-profile-card button,
+.oysterun-profile-actions,
+.oysterun-profile-fields > dl {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border-bottom: 1px solid rgba(62, 47, 31, 0.12);
+}
+.oysterun-profile-card label {
+  display: grid;
+  gap: 8px;
+  color: #271c12;
+  font-size: 15px;
+  font-weight: 800;
+}
+.oysterun-profile-card p {
+  color: #7a6651;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.oysterun-profile-card input,
+.oysterun-profile-card select {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 11px;
+  border: 1px solid rgba(62, 47, 31, 0.12);
+  border-radius: 14px;
+  background-color: #fff;
+  color: #271c12;
+  font: inherit;
+  font-weight: 400;
+}
+.oysterun-profile-card select:not([multiple]):not([size]) {
+  padding-right: 36px;
+}
+.oysterun-profile-card button {
+  width: calc(100% - 28px);
+  margin: 14px;
+  padding: 12px 15px;
+  border-bottom: 0;
+  border-radius: 14px;
+  background: #271c12;
+  color: #fffaf3;
+  cursor: pointer;
+  font-weight: 800;
+  text-align: center;
+}
+.oysterun-profile-card button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.oysterun-profile-identity-form > .oysterun-name-controls { padding-inline: 14px; }
+.oysterun-profile-identity-form > label {
+  gap: 4px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.oysterun-profile-identity-form {
+  border-bottom: 1px solid rgba(62, 47, 31, 0.12);
+}
+.oysterun-profile-identity-form > button {
+  margin: 11px 14px 14px;
+  background: #1d1712;
+  color: #fff;
+  font-weight: 700;
+}
+.oysterun-profile-identity-form > button:disabled {
+  opacity: 0.45;
+}
+.oysterun-profile-card dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+}
+.oysterun-profile-card dt,
+.oysterun-profile-card dd {
+  min-width: 0;
+  margin: 0;
+}
+.oysterun-profile-card dt {
+  padding: 14px 14px 4px;
+  color: #271c12;
+  font-size: 15px;
+  font-weight: 800;
+}
+.oysterun-profile-card dd {
+  padding: 0 14px 14px;
+  border-bottom: 1px solid rgba(62, 47, 31, 0.12);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.oysterun-profile-card dd:last-child {
+  border-bottom: 0;
+}
+.oysterun-profile-card .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: right;
+}
+.oysterun-profile-toggle {
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+}
+.oysterun-profile-toggle input {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+}
+.oysterun-profile-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.oysterun-profile-actions button {
+  width: 100%;
+  margin: 0;
+  padding: 12px 15px;
+  border-bottom: 0;
+}
+.oysterun-profile-tags-label {
+  padding: 14px 14px 4px;
+  color: #271c12;
+  font-size: 15px;
+  font-weight: 800;
+}
+.oysterun-profile-tags-value {
+  display: grid;
+  padding: 0 14px 14px;
+}
+.oysterun-profile-tags-editor {
+  display: grid;
+  gap: 10px;
+}
+.oysterun-profile-tags-editor > p,
+.oysterun-profile-tags-value > p {
+  padding: 0;
+  border: 0;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.oysterun-profile-tags-value > .oysterun-profile-actions,
+.oysterun-profile-skills-table .oysterun-profile-actions {
+  padding: 0;
+  border: 0;
+}
+.oysterun-profile-tags-value > .oysterun-profile-actions button,
+.oysterun-profile-skills-table .oysterun-profile-actions button {
+  background: #1d1712;
+  color: #fff;
+  font-weight: 700;
+}
+.oysterun-profile-tags-value > .oysterun-profile-actions button:disabled {
+  opacity: 0.45;
+}
+.oysterun-profile-table > :last-child,
+.oysterun-profile-fields > :last-child {
+  border-bottom: 0;
+}
+.oysterun-profile-message,
+.oysterun-profile-error {
+  width: min(100%, 430px);
+  margin: 0 auto 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.oysterun-profile-message {
+  color: #2d6d38;
+  background: #e8f6ea;
+}
+.oysterun-profile-error {
+  color: #8d2424;
+  background: #fdeaea;
+}
+@media (max-width: 599px), (max-height: 479px) {
+  .oysterun-profile-topbar {
+    flex-basis: 64px;
+    padding: 0 12px;
+  }
+  .oysterun-profile-topbar button {
+    width: 40px;
+    height: 40px;
+  }
+  .oysterun-profile-card:first-child h2 {
+    padding-top: 14px;
+  }
+}
+
+/* Original Host topbar native arrow and viewport backdrop composition. */
+.oysterun-profile-surface { background-attachment: fixed; }
+.oysterun-profile-topbar { backdrop-filter: blur(14px); }
+.oysterun-profile-topbar > button { font: 700 16px 'Avenir Next', 'Segoe UI Variable', sans-serif; line-height: normal; color: #271c12; }
+
+.oysterun-profile-topbar { display: flex; justify-content: space-between; gap: 14px; }
+.oysterun-profile-topbar > button { flex: 0 0 auto; }
+.oysterun-profile-topbar > span { width: 0; height: 0; flex: 0 0 auto; }
+.oysterun-profile-topbar > strong { min-width: 0; min-height: 18px; font-size: 15px; line-height: 1.15; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Original settings-list-page backing, inside the accepted Profile containment. */
+.oysterun-profile-stack { min-height: 100%; background: #f7f1e8; }
+
+/* Native original controls and stream-state subtitle (desktop only). */
+.oysterun-profile-title { min-width: 0; display: grid; gap: 2px; flex: 1; text-align: left; }
+.oysterun-profile-title > strong { min-height: 18px; font-size: 15px; line-height: 1.15; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oysterun-profile-stream-state { min-height: 13px; font-size: 11px; font-weight: 700; line-height: 1.2; color: #7a6651; }
+.oysterun-profile-stream-state.live { color: #287756; }
+.oysterun-profile-stream-state.connecting { color: #8b611f; }
+.oysterun-profile-stream-state.disconnected { color: #a13c31; }
+.oysterun-profile-card input:focus, .oysterun-profile-card select:focus { outline: none; border-color: rgba(185, 99, 53, .45); box-shadow: 0 0 0 4px rgba(185, 99, 53, .08); }
+.oysterun-profile-identity-form input { padding: 12px 14px; font-size: 16px; line-height: 1.45; }
+.oysterun-profile-card .mono { font-family: 'JetBrains Mono', 'SFMono-Regular', monospace; }
+.oysterun-profile-tags-value { line-height: 1.45; }
+
+/* Original workspace/page-form-panel insets, including the mobile16px cascade. */
+.oysterun-profile-scroll { padding: 18px; }
+.oysterun-profile-card:first-child h2 { padding-top: 0; }
+@media (max-width: 599px), (max-height: 479px) { .oysterun-profile-scroll { padding: 12px; } .oysterun-profile-stack { padding: 16px 16px 24px; } }
+
+.oysterun-profile-surface { font-variant-ligatures: normal; }
+.oysterun-profile-stack { height: 100%; align-content: start; }
+.oysterun-profile-identity-form input { background: rgba(255,255,255,.86); }
+/* Original value-stack gap and inherited button line-height. */
+.oysterun-profile-identity-form > button { margin-top: 8px; line-height: 1.45; }
+.oysterun-profile-actions button { line-height: 1.45; }
+/* The original workspace inset surrounds the scroll viewport, not its content. */
+.oysterun-profile-scroll { margin: 18px; padding: 0; }
+@media (max-width: 599px), (max-height: 479px) { .oysterun-profile-scroll { margin: 12px; padding: 0; } }
+
+/* Original native control appearance and Tags field radius (styles.css). */
+.oysterun-profile-card button { appearance: auto; }
+
+.oysterun-profile-skills-table .oysterun-profile-tags-value { gap: 8px; }
+
+/* Original Website Access kv-value/value-stack and native Test Send disclosure. */
+.oysterun-profile-native-value { display: block; padding: 0 14px 14px; overflow-wrap: anywhere; word-break: break-word; }
+.oysterun-profile-native-stack { display: grid; gap: 8px; width: 100%; }
+.oysterun-profile-native-stack > label { padding: 14px; border: 1px solid rgba(62,47,31,.12); border-radius: 8px; background: #fffaf3; }
+.oysterun-profile-native-stack .oysterun-profile-toggle,
+.oysterun-profile-native-action-stack .oysterun-profile-toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid rgba(62,47,31,.12); border-radius: 8px; background: rgba(255,255,255,.64); font-weight: 400; }
+.oysterun-profile-native-stack .oysterun-profile-toggle > input,
+.oysterun-profile-native-action-stack .oysterun-profile-toggle > input { flex: 0 0 18px; }
+.oysterun-profile-native-stack .oysterun-profile-toggle strong,
+.oysterun-profile-native-action-stack .oysterun-profile-toggle strong { display: block; font-size: 15px; font-weight: 800; line-height: 1.35; }
+.oysterun-profile-native-stack label > input:not([type=checkbox]), .oysterun-profile-native-stack select { border-radius: 8px; font-size: 15px; padding: 12px 14px; }
+.oysterun-profile-native-stack select:not([multiple]):not([size]) { padding-right: 36px; }
+.oysterun-profile-native-stack input:disabled { color: #271c12; opacity: 1; background: #fbf8f2; -webkit-text-fill-color: #271c12; }
+.oysterun-profile-native-hint { color: #7a6651; font-weight: 400; line-height: 1.55; overflow-wrap: anywhere; word-break: break-word; }
+.oysterun-profile-native-warning { color: #c53030; margin-top: 2px; }
+.oysterun-profile-native-action-stack { display: grid; gap: 10px; align-items: stretch; }
+.oysterun-profile-native-action-stack > button { width: 100%; margin: 0; min-height: 40px; background: #1d1712; color: #fff; font-weight: 700; line-height: 1.45; }
+.oysterun-profile-test-send { border: 1px solid rgba(62,47,31,.12); border-radius: 8px; overflow: hidden; background: #fffaf3; }
+.oysterun-profile-test-send > summary { list-style: none; cursor: pointer; padding: 16px 18px; font-weight: 800; letter-spacing: -.02em; display: flex; justify-content: flex-start; align-items: center; gap: 8px; }
+.oysterun-profile-test-send > summary::-webkit-details-marker { display: none; }
+.oysterun-profile-test-send-content { display: grid; gap: 12px; padding: 0 18px 18px; }
+/* Original compact fields inherit the kv-value16px regular text. */
+.oysterun-profile-native-stack > label:not(.oysterun-profile-toggle), .oysterun-profile-native-hint { font-size: 16px; font-weight: 400; line-height: 1.45; }
+.oysterun-profile-native-hint { line-height: 1.55; }
+.oysterun-profile-native-value .oysterun-profile-toggle > input { appearance: auto; accent-color: auto; }
+.oysterun-profile-native-value .oysterun-profile-native-action-stack > .oysterun-profile-test-send { margin: 0; }
+.oysterun-profile-test-send-content > label { padding: 14px; border: 1px solid rgba(62,47,31,.12); border-radius: 8px; background: #fffaf3; font-size: 16px; font-weight: 400; }
+.oysterun-profile-test-send-content > button { margin: 0; width: 100%; background: #1d1712; color: #fff; font-weight: 700; }
+
+/* Original inherited16px/1.45 kv-value text, not the generic Profile label cascade. */
+.oysterun-profile-native-value { font-size: 16px; line-height: 1.45; }
+.oysterun-profile-native-value .oysterun-profile-toggle { font-size: 16px; line-height: 1.45; }
+.oysterun-profile-native-value input { appearance: auto; font-size: 15px; line-height: 1.45; }
+.oysterun-profile-native-value select { font-size: 15px; line-height: 1.45; }
+.oysterun-profile-workspace-table > dl { padding: 0; border-bottom: 0; }
+.oysterun-profile-workspace-table > dl > dd:last-child { border-bottom: 1px solid rgba(62,47,31,.12); }
+.oysterun-profile-notification-value { border-bottom: 1px solid rgba(62,47,31,.12); }
+.oysterun-profile-notification-value > .oysterun-profile-toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid rgba(62,47,31,.12); border-radius: 8px; background: rgba(255,255,255,.64); font-weight: 400; }
+.oysterun-profile-notification-value > .oysterun-profile-toggle strong { display: block; font-size: 15px; line-height: 1.35; font-weight: 800; }
+.oysterun-profile-notification-value > .oysterun-profile-toggle input { flex: 0 0 18px; }
+/* Original native input appearance also applies to identity and tag editors. */
+.oysterun-profile-card input { appearance: auto; }
+
+/* Original settings-list-page kv-value wins over the action-stack grid. */
+.oysterun-profile-workspace-table > .oysterun-profile-native-action-stack { display: block; }
+
+/* Original global button:disabled applies to Workspace Save. */
+.oysterun-profile-workspace-table > .oysterun-profile-native-action-stack > button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+
+/* P401 Session Profile tag picker: the design post mock rules (dashboard tokens written out),
+   scoped so the generic Profile button and input rules above do not apply to the chips. */
+.oysterun-profile-tags-editor .session-tag-picker{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;width:100%;min-width:0}
+.oysterun-profile-tags-editor .session-tag-selected{display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;min-height:92px;padding:6px;border:1px solid rgba(62,47,31,.12);border-radius:8px;background:#fff;cursor:text}
+.oysterun-profile-tags-editor .session-tag-selected:focus-within{border-color:rgba(185,99,53,.45);box-shadow:0 0 0 4px rgba(185,99,53,.08)}
+.oysterun-profile-tags-editor .session-tag-selected.has-error{border-color:#c53030}
+.oysterun-profile-tags-editor .session-tag-selected-list{display:contents;margin:0;padding:0;list-style:none}
+.oysterun-profile-tags-editor .session-tag-selected-list li{display:contents}
+.oysterun-profile-card .oysterun-profile-tags-editor input.session-tag-type{flex:1 1 120px;width:auto;min-width:120px;min-height:32px;height:32px;padding:0 6px;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:15px;appearance:none}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip{display:inline-flex;align-items:center;gap:4px;width:auto;max-width:100%;min-width:0;height:32px;min-height:32px;margin:0;padding:0 12px;border:1px solid rgba(62,47,31,.12);border-radius:999px;background:rgba(39,28,18,.05);color:#271c12;font-size:14px;font-weight:500;line-height:1;text-align:left;white-space:nowrap;appearance:none}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip:hover{background:rgba(39,28,18,.09)}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip:focus-visible{outline:2px solid #b96335;outline-offset:2px}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip:disabled{opacity:.55}
+.oysterun-profile-tags-editor .session-tag-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip.is-selected{padding-right:6px}
+.oysterun-profile-tags-editor .session-tag-chip-x{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:50%;color:#7a6651;font-size:15px;font-weight:700}
+.oysterun-profile-tags-editor .session-tag-chip.is-selected:hover .session-tag-chip-x{background:rgba(39,28,18,.1);color:#271c12}
+.oysterun-profile-tags-editor .session-tag-candidates{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.oysterun-profile-tags-editor .session-tag-candidates .field-hint{flex-basis:100%}
+/* Hints as the dashboard .field-hint (not the Profile's small divided paragraphs). */
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-picker > p,
+.oysterun-profile-tags-editor .session-tag-candidates .field-hint{margin:0;padding:0;border:0;color:#7a6651;font-size:16px;font-weight:400;line-height:1.55}
+.oysterun-profile-tags-editor .session-tag-live{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* P401 v2: drag handle, drop bar, lifted tag, longer typing hint. */
+.oysterun-profile-tags-editor .session-tag-selected{position:relative}
+.oysterun-profile-tags-editor .session-tag-selected-list li.session-tag-item{display:inline-flex;position:relative;max-width:100%;min-width:0}
+.oysterun-profile-card .oysterun-profile-tags-editor .session-tag-chip.is-selected.has-handle{padding-left:28px}
+.oysterun-profile-tags-editor .session-tag-handle{position:absolute;z-index:1;left:1px;top:1px;bottom:1px;width:26px;border-radius:999px 0 0 999px;color:#7a6651;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;background:linear-gradient(currentColor,currentColor) 10px 9px/12px 2px no-repeat,linear-gradient(currentColor,currentColor) 10px 14px/12px 2px no-repeat,linear-gradient(currentColor,currentColor) 10px 19px/12px 2px no-repeat}
+.oysterun-profile-tags-editor .session-tag-handle:hover{color:#271c12;background-color:rgba(39,28,18,.06)}
+.oysterun-profile-tags-editor .session-tag-item.is-drag-source{opacity:.35}
+/* P401 v3: a long press on a selected tag lifts it; no text selection or callout menu. */
+.oysterun-profile-tags-editor .session-tag-chip.is-selected{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.oysterun-profile-tags-editor .session-tag-drag-ghost{display:inline-flex;position:fixed;top:0;left:0;z-index:1000;pointer-events:none;margin:0;transform:rotate(-2deg) scale(1.04);border-radius:999px;background:#fff;box-shadow:0 10px 24px rgba(39,28,18,.22)}
+.oysterun-profile-tags-editor .session-tag-drop-indicator{position:absolute;z-index:2;width:3px;height:32px;border-radius:2px;background:#b96335;pointer-events:none}
+.oysterun-profile-tags-editor .session-tag-drop-indicator[hidden]{display:none}
+body.session-tag-dragging,body.session-tag-dragging *{cursor:grabbing!important;-webkit-user-select:none;user-select:none}
+.oysterun-profile-card .oysterun-profile-tags-editor input.session-tag-type.has-long-hint{flex-basis:230px;min-width:min(230px,100%)}
+
+/* P534 (Owner D1/D5 A): Model and Reasoning Effort fields, one status line and
+   Save, shared by the Session Profile Provider Runtime block and the Chat
+   model card; Permission Mode as Session Setup's disabled select. */
+.oysterun-profile-runtime-row > dd:last-child { border-bottom: 1px solid rgba(62, 47, 31, 0.12); }
+.oysterun-model-switch-fields { display: grid; min-width: 0; }
+.oysterun-model-switch-status { position: relative; padding: 14px 14px 14px 34px; border-bottom: 1px solid rgba(62, 47, 31, 0.12); color: #271c12; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.oysterun-model-switch-status::before { content: ''; position: absolute; left: 14px; top: 21px; width: 8px; height: 8px; border-radius: 50%; background: #b96335; }
+.oysterun-model-switch-status.failed { color: #a13c31; }
+.oysterun-model-switch-status.failed::before { background: #c53030; }
+.oysterun-model-switch-fields > .oysterun-profile-native-action-stack { padding-top: 14px; }
+.oysterun-profile-card select:disabled { background-color: #ece6dd; color: #7a6651; opacity: 1; cursor: not-allowed; }
+.oysterun-model-switch-fields > .oysterun-profile-native-action-stack > button:disabled,
+.oysterun-model-switch-card .oysterun-profile-native-action-stack > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.oysterun-model-switch-card { width: min(22rem, calc(100vw - 24px)); padding: 14px; border: 1px solid rgba(62, 47, 31, 0.12); border-radius: 14px; background: #f7f1e8; box-shadow: 0 12px 32px rgba(39, 28, 18, 0.16); color: #271c12; }
+.oysterun-profile-card.oysterun-model-switch-card h2 { padding-top: 0; }
+/* W10C: the card takes the focus when tapped open (no picker opens); it has no focus ring of its own. */
+.oysterun-model-switch-card:focus { outline: none; }

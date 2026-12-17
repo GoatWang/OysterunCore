@@ -1,0 +1,130 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "8f70c75659da5fac3ebece82121af68d76608aae",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T10:41:13Z",
+  "required_checkpoints": [
+    "pin-menu",
+    "pinned-list",
+    "pinned-focus",
+    "previous-page"
+  ],
+  "screenshots": [
+    {
+      "id": "pin-menu",
+      "path": "assets/publication/pin-menu.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "f979775ec0af975a6e35c25e6000ef07bcde56d41a913c90765ae3a65301ee76",
+      "source_step": "pin-and-return-to-messages / pin-message",
+      "checkpoints": [
+        "pin-menu"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_b_p06_pin_and_return_to_messages_20260827/verification/V-B-P06/run_20260828_002/14_beta_initial_unpinned_menu_desktop-2026-08-27T20-34-02-191Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "pin-message-zh",
+          "alt": "訊息選單顯示 Pin 動作。",
+          "caption": "畫面 checkpoint：訊息選單顯示 Pin 動作。"
+        },
+        "en": {
+          "after_heading": "pin-message",
+          "alt": "Message menu with the Pin action visible.",
+          "caption": "Visible checkpoint: Message menu with the Pin action visible."
+        }
+      }
+    },
+    {
+      "id": "pinned-list",
+      "path": "assets/publication/pinned-list.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "9861995194da8c686a804f87dec7ef307d52226c2e8159e39454f1388425b3c2",
+      "source_step": "pin-and-return-to-messages / focus-pinned-message",
+      "checkpoints": [
+        "pinned-list"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_b_p06_pin_and_return_to_messages_20260827/verification/V-B-P06/run_20260828_002/16_pinned_messages_desktop-2026-08-27T20-34-45-089Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "focus-pinned-message-zh",
+          "alt": "Pinned Messages 清單包含所選訊息。",
+          "caption": "畫面 checkpoint：Pinned Messages 清單包含所選訊息。"
+        },
+        "en": {
+          "after_heading": "focus-pinned-message",
+          "alt": "Pinned Messages list containing the selected message.",
+          "caption": "Visible checkpoint: Pinned Messages list containing the selected message."
+        }
+      }
+    },
+    {
+      "id": "pinned-focus",
+      "path": "assets/publication/pinned-focus.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "04e0f0e3a62346ae93ec1440429dc7603cafdd7a2ae3949d5dafa68a42da73e4",
+      "source_step": "pin-and-return-to-messages / focus-pinned-message",
+      "checkpoints": [
+        "pinned-focus"
+      ],
+      "source_evidence": {
+        "commit": "8f70c75659da5fac3ebece82121af68d76608aae",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_b/b_p06/construction/run_20260830_001/originals/b-p06-s03-pinned-focus-original-2026-08-30T10-41-13-175Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "focus-pinned-message-zh",
+          "alt": "精確的釘選訊息在未變更的 task-owned Session 中顯示藍色聚焦效果，附近對話與輸入框仍然可見。",
+          "caption": "畫面 checkpoint：選取一次 Open 後，精確的釘選訊息以藍色聚焦效果置中，在同一個 Session 中只出現一次。"
+        },
+        "en": {
+          "after_heading": "focus-pinned-message",
+          "alt": "The exact pinned message has a visible blue focus treatment in the unchanged task-owned Session, with nearby conversation and the composer still visible.",
+          "caption": "Visible checkpoint: after one Open action, the exact pinned message is centered with a blue focus treatment in the same Session and appears only once."
+        }
+      }
+    },
+    {
+      "id": "previous-page",
+      "path": "assets/publication/previous-page.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "dd377b44bd9a19550eaec59bf4141feb85c0bea4f36619bd5a2ce95f66bd6624",
+      "source_step": "pin-and-return-to-messages / choose-return-control",
+      "checkpoints": [
+        "previous-page"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_b_p06_pin_and_return_to_messages_20260827/verification/V-B-P06/run_20260828_002/18_chat_previous_page_sessions_desktop-2026-08-27T20-35-24-646Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "choose-return-control-zh",
+          "alt": "Previous Page 從 chat 返回 Sessions。",
+          "caption": "畫面 checkpoint：Previous Page 從 chat 返回 Sessions。"
+        },
+        "en": {
+          "after_heading": "choose-return-control",
+          "alt": "Previous Page returning from chat to Sessions.",
+          "caption": "Visible checkpoint: Previous Page returning from chat to Sessions."
+        }
+      }
+    }
+  ]
+}

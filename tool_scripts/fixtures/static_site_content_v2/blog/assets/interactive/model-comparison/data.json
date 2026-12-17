@@ -1,0 +1,5 @@
+{
+  "labels": ["Local", "GPT Transcribe", "Gemini Flash"],
+  "values": [19, 26, 30],
+  "maximum": 36
+}

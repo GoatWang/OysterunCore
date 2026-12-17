@@ -1,0 +1,124 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">當 Agent 已經能按需完成一項有用工作，Oysterun Scheduler 就能依可靠的週期重複執行它。這篇教學會從另一個空白專案開始，用自然語言建立 Daily Project Health 工具、安排每日早晨執行，再從頭到尾驗證一次真實的 Test Run。</p>
+
+  <aside class="tutorial-result">
+    <strong>實際驗證結果：</strong>教學中的 Agent 建立並測試健康報告命令，在不手動修改 Scheduler 檔案的情況下建立每日排程，完成 exit code 0 的 Codex Test Run，並重新產生 <code>reports/latest.md</code>。Runs 與 Run Log 畫面都顯示 Pass。
+  </aside>
+
+  <section>
+    <h2 id="scheduler-zh-what-you-will-build">你將建立什麼</h2>
+    <p>範例是一個原創的 <strong>Daily Project Health</strong> 系統。它會統計專案檔案與 TODO、FIXME 標記、執行專案測試，並將如實的 Markdown 摘要寫入 <code>reports/latest.md</code>。接著，Oysterun Scheduler 會要求目前成功的 Codex Session 每天重新產生並驗證報告。</p>
+    <p>專案只使用 Node.js 22 內建 API，從零開始建立，不會下載或查看 Agent Store 範例。</p>
+    <ul class="checklist">
+      <li>含測試的專案健康檢查命令</li>
+      <li>可重複產生的 <code>reports/latest.md</code> Markdown 報告</li>
+      <li>連結目前 Codex 設定的 Oysterun 每日排程</li>
+      <li>已驗證的 Test Run、執行歷史、終端紀錄與更新後報告</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-before-you-start">開始之前</h2>
+    <p>你需要已運行的 Oysterun Host、已連線的瀏覽器或手機，以及成功的 Codex 登入。請將這篇教學建立為新的獨立專案，不要與 Website 教學共用資料夾。</p>
+    <p>啟動 Session 時請開啟 Oysterun Skills。不要手動建立或修改 <code>.oysterun/schedulers.json</code>；排程建立、檢查、Test Run，以及受保護的停用或刪除動作都由 Scheduler skill 處理。</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-one-empty-project">1. 建立第二個空白專案</h2>
+    <ol class="setup-steps">
+      <li>開啟 <strong>Explorer</strong>，選擇 <strong>Add Folder</strong>。</li>
+      <li>將資料夾命名為 <code>daily-project-health</code>。</li>
+      <li>開啟資料夾，確認裡面沒有任何檔案。</li>
+      <li>選擇 <strong>Start Session</strong>、選取 <strong>Codex</strong>，並啟用 <strong>Oysterun Skills</strong>。</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/empty-project.webp" width="1280" height="800" alt="Oysterun Explorer 顯示空白的 Daily Project Health 專案">
+      <figcaption>Scheduler 教學從自己獨立且畫面上可確認的空白專案開始。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-two-prompt">2. 請 Codex 建立任務與排程</h2>
+    <p>將以下指令一次貼入聊天。這段 Prompt 刻意把「建立排程」和「執行排程」分開：Agent 必須先建立排程，但要等你明確要求才進行 Test Run。</p>
+    <pre><code>從這個空白專案開始，建立一個原創的 Daily Project Health 系統。
+
+不要 clone、下載、查看或複製任何 Agent Store 或既有 Agent 專案；所有內容都要在目前資料夾內建立。
+
+只使用 Node.js 22 內建 API。建立含測試的專案健康檢查命令：掃描目前專案、執行測試、統計檔案與 TODO/FIXME 標記，並將如實的 Markdown 報告寫入 reports/latest.md。
+
+接著使用 Oysterun Scheduler project skill，以目前成功的 Codex Session 設定建立一個每天 Asia/Taipei 09:00 執行的排程。排程任務必須重新產生並驗證 reports/latest.md。
+
+不要手動建立或修改 .oysterun/schedulers.json，不要呼叫 Host API，也不要使用 Website、Mail、Telegram 或 interval loop。只建立排程，在我提出要求前不要執行 Test Run。</code></pre>
+    <figure class="article-media">
+      <img src="../assets/natural-language-prompt.webp" width="1280" height="800" alt="Oysterun 聊天中完整的 Daily Project Health 自然語言需求">
+      <figcaption>指令同時定義可重複執行的工作與每日排程，並保留第一次執行的控制權。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-three-inspect">3. 執行前先檢查已儲存的排程</h2>
+    <p>等待 Codex 完成專案測試與排程建立。在 Oysterun 開啟 <strong>Scheduler</strong>，找到 <strong>Daily Project Health</strong>，確認：</p>
+    <ul class="checklist">
+      <li>排程處於啟用狀態；</li>
+      <li>任務使用 Codex 與預期的專案；</li>
+      <li>畫面顯示的下一次執行時間符合你的本地時間需求；</li>
+      <li>Runs 畫面顯示 <strong>No runs</strong>。</li>
+    </ul>
+    <figure class="article-media">
+      <img src="../assets/no-runs.webp" width="1280" height="800" alt="第一次執行前的 Oysterun Scheduler 清單，尚無任何執行紀錄">
+      <figcaption>建立排程不必立刻執行。實際驗證流程會先確認零執行紀錄。</figcaption>
+    </figure>
+    <aside class="time-note"><strong>時區檢查：</strong>本教學 Host 使用 UTC，因此 Asia/Taipei 09:00 的需求驗證為 UTC 01:00，也就是同一個時間點。你的 Host 時區可能不同，務必核對畫面顯示的下一次執行時間。若把可攜式排程檔複製到不同 Host，Oysterun 會將時區欄位正規化為目的 Host 時區，同時保留定期排程的牆上時鐘欄位。</aside>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-four-test-run">4. 用自然語言要求一次 Test Run</h2>
+    <p>回到同一個 Codex Session，傳送第二段界線明確的指令：</p>
+    <pre><code>將已儲存的排程執行一次 Test Run。等待終端結果，透過 Oysterun Scheduler skill 檢查 run history 與 run log，並確認 reports/latest.md 已更新。不要修改排程定義。</code></pre>
+    <figure class="article-media">
+      <img src="../assets/test-run-prompt.webp" width="1280" height="800" alt="第二段自然語言指令要求 Codex 執行並檢查一次 Scheduler Test Run">
+      <figcaption>Test Run 是明確提出的動作；指令也要求 Agent 檢查證據，但不修改已儲存的排程。</figcaption>
+    </figure>
+    <p>等待 Agent 回報終端結果。Test Run 可能比任務本身的 Script 更久，因為 Agent 需要啟動、執行並驗證排程工作。</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-five-evidence">5. 檢查 Runs、Run Log 與產生的報告</h2>
+    <p>開啟排程的動作選單，檢查實際驗證使用的三個畫面：</p>
+    <ol class="setup-steps">
+      <li><strong>Runs</strong> 應包含一筆標示為 <strong>Pass</strong> 的新紀錄。</li>
+      <li><strong>Run Log</strong> 應顯示 Codex 終端結果與 exit code 0。</li>
+      <li>Explorer 應顯示已更新的 <code>reports/latest.md</code>，其中包含目前測試與掃描結果。</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/run-history-pass.webp" width="1280" height="800" alt="Oysterun Scheduler 執行歷史顯示成功的 Pass 結果">
+      <figcaption>成功的執行結果會保留在排程歷史中。</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/run-log.webp" width="1280" height="800" alt="Oysterun Scheduler Run Log 顯示成功的 Codex 終端結果">
+      <figcaption>Run Log 提供終端層級的證據，而不只是一個綠色狀態標記。</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/latest-report.webp" width="1280" height="800" alt="Oysterun Explorer 預覽重新產生的 Daily Project Health Markdown 報告">
+      <figcaption>排程工作的持久產出是重新產生的 Markdown 報告。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-step-six-pause">6. 完成後暫停教學排程</h2>
+    <p>如果你不希望教學每天執行，檢閱完成後請停用排程。你可以要求 Agent 先預覽受保護的停用動作、確認精確的排程，再正式執行；也可以使用 Scheduler 動作選單。停用會保留排程定義與執行證據；刪除則會移除排程，只應用於明確的清理需求。</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-zh-finish-checklist">完成檢查表</h2>
+    <ul class="checklist">
+      <li>專案從空白開始，且沒有複製 Agent Store 範例。</li>
+      <li>本地任務與測試在建立排程前已通過。</li>
+      <li>已儲存的週期與下一次執行時間符合需求。</li>
+      <li>Test Run 以 Pass 與 exit code 0 完成。</li>
+      <li>Run Log 與重新產生的報告證明工作確實完成。</li>
+      <li>不再需要時，教學排程已停用。</li>
+    </ul>
+    <p>到這裡，你已經建立一個可重複執行的 Agent 工作流程，並能從 Oysterun 檢查程式、排程意圖、執行歷史、終端證據與持久報告。</p>
+  </section>
+</div>

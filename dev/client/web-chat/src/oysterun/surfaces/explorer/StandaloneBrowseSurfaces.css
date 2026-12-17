@@ -1,0 +1,210 @@
+.oysterun-standalone-browse {
+  min-height: 100dvh;
+  padding-bottom: 0;
+}
+
+.oysterun-folder-picker-surface {
+  padding-bottom: 0;
+}
+
+.oysterun-standalone-browse-topbar > div {
+  text-align: left;
+}
+
+.oysterun-folder-picker-surface .explorer-row-menu-btn {
+  display: none;
+}
+
+.oysterun-standalone-browse-topbar > button:last-child {
+  justify-self: end;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  background: transparent;
+}
+
+/* Standalone chrome follows the original dashboard owners; Chat geometry is separate. */
+.oysterun-standalone-browse {
+  height: 100dvh;
+  min-height: 0;
+  padding-bottom: 0;
+  background: radial-gradient(circle at top left, rgba(255, 255, 255, 0.8), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(203, 158, 112, 0.18), transparent 28%),
+    linear-gradient(180deg, #f8f3ea 0%, #f2eadf 100%);
+}
+.oysterun-standalone-browse .oysterun-explorer-content {
+  overflow: hidden;
+}
+.oysterun-standalone-browse .oysterun-explorer-topbar > button:first-child {
+  color: var(--ink);
+}
+
+.oysterun-folder-picker-surface {
+  padding-bottom: 0;
+}
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar > div {
+  flex: 1 1 auto;
+  justify-items: start;
+  gap: 3px;
+}
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar strong {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+  line-height: normal;
+}
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar span {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.oysterun-folder-picker-surface .oysterun-explorer-content {
+  overflow-y: auto;
+}
+.oysterun-folder-picker-surface .oysterun-explorer-content .view,
+.oysterun-folder-picker-surface .explorer-grid {
+  height: auto;
+  min-height: auto;
+}
+.oysterun-folder-picker-surface .explorer-list-panel {
+  display: block;
+  overflow: visible;
+}
+.oysterun-folder-picker-surface .explorer-list-panel .panel-head {
+  display: flex;
+}
+.oysterun-folder-picker-surface .explorer-list-body {
+  min-height: auto;
+  overflow: visible;
+}
+@media (max-width: 599px), (max-height: 479px) {
+  .oysterun-standalone-browse {
+    padding-bottom: 0;
+  }
+  .oysterun-standalone-browse-topbar {
+    flex-basis: 64px;
+    padding: 10px 12px;
+    grid-template-columns: 52px minmax(0, 1fr) 52px;
+  }
+  .oysterun-standalone-browse-topbar > button:first-child {
+    width: 40px;
+    height: 40px;
+  }
+  .oysterun-standalone-browse .oysterun-explorer-content {
+    padding: 12px;
+  }
+
+  .oysterun-folder-picker-surface {
+    padding-bottom: 0;
+  }
+  .oysterun-folder-picker-surface .oysterun-standalone-browse-topbar span {
+    display: none;
+  }
+}
+/* The original footer participates in layout; its mail icon determines row height. */
+.oysterun-standalone-browse {
+  padding-bottom: 0;
+}
+
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar strong {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  overflow: visible;
+}
+.oysterun-folder-picker-surface .oysterun-standalone-browse-topbar span {
+  line-height: normal;
+}
+@media (max-width: 599px), (max-height: 479px) {
+  .oysterun-folder-picker-surface .oysterun-standalone-browse-topbar strong {
+    font-size: 14px;
+  }
+}
+
+/* d991 native view owns scroll/clipping inside the padded workspace. */
+.oysterun-standalone-browse .oysterun-explorer-content .view {
+  overflow-x: clip;
+}
+.oysterun-folder-picker-surface .oysterun-explorer-content {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.oysterun-folder-picker-surface .oysterun-explorer-content .view {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.oysterun-standalone-browse .explorer-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+.oysterun-standalone-browse .explorer-row-icon {
+  font-size: 14px;
+}
+.oysterun-standalone-browse .explorer-row-name {
+  font-weight: 500;
+}
+.oysterun-standalone-browse .explorer-list-panel {
+  backdrop-filter: blur(9px);
+}
+
+/* Match the original scrolling view boundary and native focused input owner. */
+.oysterun-standalone-browse .oysterun-explorer-content .view {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.oysterun-standalone-browse .browse-search input {
+  outline: none;
+}
+.oysterun-standalone-browse .browse-search input:focus {
+  border-color: rgba(185, 99, 53, 0.45);
+  box-shadow: 0 0 0 4px rgba(185, 99, 53, 0.08);
+}
+.oysterun-standalone-browse .oysterun-session-connection:not(.oysterun-session-connection-reconnecting):not(.oysterun-session-connection-lost) {
+  color: #287756;
+}
+
+/* Native row-link interaction; unrelated Chat buttons retain their owner. */
+.oysterun-standalone-browse .explorer-row-link {
+  transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
+}
+.oysterun-standalone-browse .explorer-row-link:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.oysterun-standalone-browse .explorer-row-link:hover .explorer-row-name,
+.oysterun-standalone-browse .explorer-row-link:focus-visible .explorer-row-name {
+  text-decoration: underline;
+}
+
+/* Original standalone header/notification owners; Session/Chat controls retain their scope. */
+.oysterun-standalone-browse-topbar { backdrop-filter: blur(14px); }
+.oysterun-standalone-browse .oysterun-session-notification-actions > .oysterun-session-notification-enable { min-height: 0; }
+.oysterun-standalone-browse .oysterun-session-notification-actions > .oysterun-session-notification-close { min-height: 34px; font-size: 16px; }
+@media (max-width: 520px) {
+  .oysterun-standalone-browse .oysterun-session-notification-actions > .oysterun-session-notification-close { min-height: 40px; }
+}
+
+/* Original .icon-btn back/menu glyph weight, scoped to standalone toolbar. */
+.oysterun-standalone-browse-topbar > button:first-child { font-weight: 700; }
+
+/* Original desktop .topbar owns the padded 44px content track. */
+@media (min-width: 521px) {
+  .oysterun-standalone-browse-topbar {
+    padding: 14px 18px;
+    min-height: 0;
+  }
+}

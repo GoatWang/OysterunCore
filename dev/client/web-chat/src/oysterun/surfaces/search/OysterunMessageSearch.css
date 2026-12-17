@@ -1,0 +1,27 @@
+/* Owner walk 2026-11-04 (iPhone App): on a phone the result-group header put
+   the Session name, folder and last-active on one line and cut the name to
+   "P447 Lon…". On a phone the name gets its own full line; folder and the
+   label go to the second line. Desktop is unchanged. */
+@media (max-width: 599px), (max-height: 479px) {
+  [data-oysterun-search-group][data-oysterun-search-group] [data-oysterun-search-group-header='true'] {
+    height: auto;
+    padding-block: 6px;
+  }
+  [data-oysterun-search-group-header='true'] [data-oysterun-search-group-heading='true'] {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  /* The name fills the first line beside the avatar, so folder and label
+     wrap together to the second line. */
+  [data-oysterun-search-group-heading='true'] [data-oysterun-search-group-name='true'] {
+    flex: 1 1 calc(100% - 40px);
+    min-width: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  [data-oysterun-search-group-heading='true'] [data-oysterun-search-group-folder='true'] {
+    min-width: 0;
+  }
+}

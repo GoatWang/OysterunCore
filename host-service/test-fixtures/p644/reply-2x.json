@@ -1,0 +1,90 @@
+{
+ "info": {
+  "id": "ses_dfc2906a1ffendcM625zkJTZEg",
+  "projectID": "global",
+  "cost": 0,
+  "tokens": {
+   "input": 8103,
+   "output": 3,
+   "reasoning": 105,
+   "cache": {
+    "read": 6936,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1795360749951,
+   "updated": 1795360754049,
+   "busy": 1795360749966,
+   "idle": 1795360754053
+  },
+  "title": "",
+  "location": {
+   "directory": "/tmp/p644"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_203d6f988001v9XE8yD5vEUYdX",
+   "time": {
+    "created": 1795360749981
+   },
+   "text": "",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_203d6f9a4001KQufwzMazN1PTR",
+   "time": {
+    "created": 1795360749992,
+    "firstToken": 1795360752834,
+    "streamed": 1795360754047,
+    "completed": 1795360754049
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "tidepool-alpha-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "reasoning",
+     "text": "",
+     "native": {
+      "reasoningField": "reasoning_content"
+     },
+     "time": {
+      "created": 1795360752836,
+      "completed": 1795360754042
+     }
+    },
+    {
+     "type": "text",
+     "text": ""
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 8103,
+    "output": 3,
+    "reasoning": 105,
+    "cache": {
+     "read": 6936,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_203d70985001Z4zZpwnoLs6Igo",
+   "time": {
+    "created": 1795360754053
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

@@ -1,0 +1,20 @@
+:root {
+  --oysterun-session-action-menu-width: 190px;
+  --oysterun-session-action-menu-padding: 6px;
+  --oysterun-session-action-menu-radius: 14px;
+  --oysterun-session-action-row-min-height: 36px;
+  --oysterun-session-action-label-size: 13px;
+  --oysterun-session-action-icon-size: 22px;
+  --oysterun-session-action-gap: 8px;
+  --oysterun-session-action-inline-padding: 10px;
+  --oysterun-session-action-trigger-visual-size: 36px;
+  --oysterun-session-action-trigger-target-size: 44px;
+  --oysterun-session-action-hover: rgba(39, 28, 18, 0.08);
+  --oysterun-session-action-focus: #88b9e7;
+}
+
+@media (max-width: 520px) {
+  :root {
+    --oysterun-session-action-trigger-target-size: 48px;
+  }
+}

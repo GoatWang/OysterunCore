@@ -1,0 +1,33 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">這個片段從 renderer 產生的標題下方開始，不自行提供完整 document、網站導覽、footer、H1 或全站樣式。</p>
+  <section aria-labelledby="semantic-result-zh">
+    <h2 id="semantic-result-zh">語意化結果圖表</h2>
+    <figure class="article-result-card">
+      <svg class="article-score-chart" viewBox="0 0 640 210" role="img" aria-labelledby="score-title-zh score-description-zh">
+        <title id="score-title-zh">不同語音清理方法的安全通過數</title>
+        <desc id="score-description-zh">本機清理通過 19 項、GPT Transcribe 通過 26 項、Gemini Flash 通過 30 項。</desc>
+        <g class="article-score-grid"><line x1="150" y1="35" x2="590" y2="35"></line><line x1="150" y1="95" x2="590" y2="95"></line><line x1="150" y1="155" x2="590" y2="155"></line></g>
+        <g class="article-score-bars"><text x="10" y="45">本機</text><rect x="150" y="20" width="279" height="30"></rect><text x="440" y="43">19</text><text x="10" y="105">GPT Transcribe</text><rect x="150" y="80" width="381" height="30"></rect><text x="542" y="103">26</text><text x="10" y="165">Gemini Flash</text><rect x="150" y="140" width="440" height="30"></rect><text x="600" y="163">30</text></g>
+      </svg>
+      <figcaption>不需要 JavaScript 的圖表，優先使用語意化 SVG、HTML bar、table 或 figure。</figcaption>
+    </figure>
+    <h3 id="semantic-result-reading-zh">閱讀結果</h3>
+    <p>H3 只能作為前一個 H2 的子章節；shared renderer 會將它巢狀加入文章導覽。</p>
+  </section>
+  <section aria-labelledby="interactive-result-zh">
+    <h2 id="interactive-result-zh">選用的 sandboxed Canvas 圖表</h2>
+    <figure data-oysterun-interactive-figure>
+      <div data-oysterun-interactive-frame="model-comparison"></div>
+      <figcaption>shared renderer 會建立且只授權 <code>sandbox="allow-scripts"</code> 的 iframe。</figcaption>
+      <table data-oysterun-interactive-fallback>
+        <caption>安全通過數</caption>
+        <thead><tr><th>模型</th><th>通過數</th></tr></thead>
+        <tbody><tr><td>本機</td><td>19</td></tr><tr><td>GPT Transcribe</td><td>26</td></tr><tr><td>Gemini Flash</td><td>30</td></tr></tbody>
+      </table>
+    </figure>
+  </section>
+  <section aria-labelledby="references-zh">
+    <h2 id="references-zh">媒體與參考資料</h2>
+    <p>資產必須保留在 bundle 內；公開來源則使用一般 HTTPS 連結，例如 <a href="https://www.w3.org/WAI/tutorials/images/">WAI 圖像指南</a>。</p>
+  </section>
+</div>

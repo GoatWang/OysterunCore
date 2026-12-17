@@ -1,0 +1,104 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Markdown helps a chat message separate headings, steps, filenames, and code without attaching another file. Start with a short representative message, send it once, and inspect the visible result before using the same structure for longer work.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> put block markers at the start of their lines, use one backtick pair for inline code, and place matching three-backtick fences on their own lines around a code block.
+  </aside>
+
+  <section aria-labelledby="prepare-markdown">
+    <h2 id="prepare-markdown">1. Start in the intended Session</h2>
+    <p><strong>Starting screen:</strong> the intended Session chat with its name, timeline, and empty composer visible.</p>
+    <ol>
+      <li>Confirm the Session name in the header.</li>
+      <li>Make sure the composer does not contain an unfinished message you need to keep.</li>
+      <li>If your Markdown characters have previously stayed literal, open <strong>Settings</strong>, choose <strong>General</strong>, and confirm <strong>Markdown Formatting</strong> is on. Then return to the same Session.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> the intended Session and an empty composer are visible, and Markdown Formatting is enabled.</aside>
+  </section>
+
+  <section aria-labelledby="write-sample">
+    <h2 id="write-sample">2. Write one representative message</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-source">
+      <img src="../assets/publication/markdown-source.webp" width="1280" height="800" alt="Session composer showing a complete Markdown sample with a heading, numbered list, link syntax, inline code, and fenced JSON." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the composer shows the complete sample, including the Markdown link syntax for Release details.</figcaption>
+    </figure>
+
+    <p>Enter this sample in the composer. Keep the blank lines and put every three-backtick fence at the start of its own line.</p>
+    <pre class="markdown-source"><code>### Release check
+
+1. Read `summary.md`.
+2. Open [Release details](https://example.com/release); status: **ready**.
+
+```json
+{
+  "status": "ready"
+}
+```</code></pre>
+    <p>The sample combines a heading, a numbered list, a normal Markdown link, bold emphasis, inline code, and a fenced code block. The optional <code>json</code> label identifies the code language.</p>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint before sending:</strong> the opening and closing fences each contain exactly three backticks on a separate line, and the JSON sits between them.</aside>
+  </section>
+
+  <section aria-labelledby="send-and-inspect">
+    <h2 id="send-and-inspect">3. Send once and inspect the visible result</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-rendered">
+      <img src="../assets/publication/markdown-rendered.webp" width="1280" height="800" alt="The sent Markdown rendered in the Session chat with a visible Release details hyperlink." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the sent message renders the sample and shows Release details as a hyperlink.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Send the sample with your normal composer send action.</li>
+      <li>Inspect the message that appears in the timeline before composing anything else.</li>
+      <li>Compare each visible part with the checklist below.</li>
+    </ol>
+    <ul class="inspection-list">
+      <li><strong>Release check</strong> appears as a heading rather than with visible <code>###</code> marks.</li>
+      <li>The two steps appear as separate numbered items, visibly marked <strong>1.</strong> and <strong>2.</strong></li>
+      <li><strong>Release details</strong> appears as a link to the public example release page.</li>
+      <li><strong>ready</strong> is emphasized without visible pairs of asterisks.</li>
+      <li><code>summary.md</code> stays inline with its sentence.</li>
+      <li>The JSON appears in a separate code block with its indentation preserved.</li>
+    </ul>
+    <aside class="tutorial-result"><strong>Expected result:</strong> the message has a clear visual hierarchy, its inline code remains inside the sentence, and only the JSON is inside the block.</aside>
+  </section>
+
+  <section aria-labelledby="write-reliable-fences">
+    <h2 id="write-reliable-fences">4. Keep code fences reliable</h2>
+    <ul class="guidance-list">
+      <li>Use an opening and closing fence made from the same three backtick characters.</li>
+      <li>Put each fence on its own line. For the simplest result, begin at the start of the line.</li>
+      <li>A fence with one, two, or three leading spaces is also supported, but four leading spaces is not a supported fenced-code form.</li>
+      <li>Keep intentional indentation inside the block. Oysterun preserves indentation beyond the fence's own leading spacing.</li>
+      <li>Use single backticks only for a short item that should remain inline.</li>
+    </ul>
+    <aside class="safety-note"><strong>Links and code:</strong> a URL or supported link written inside inline code or a fenced code block remains code and is not expected to be clickable. Put a link outside the code region when readers should open it.</aside>
+  </section>
+
+  <section aria-labelledby="correct-unexpected-markdown">
+    <h2 id="correct-unexpected-markdown">5. Correct malformed or unexpected rendering</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="markdown-correction">
+      <img src="../assets/publication/markdown-correction.webp" width="1280" height="800" alt="One desktop Session timeline showing a recognizable malformed Markdown message and a clearly labelled corrected message." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: The same desktop Session timeline keeps the malformed attempt and the clearly labelled corrected message readable together.</figcaption>
+    </figure>
+
+    <table class="recovery-table">
+      <thead>
+        <tr><th>What you see</th><th>What to check</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Markdown marks remain visible throughout the message</td><td>Confirm <strong>Settings</strong> → <strong>General</strong> → <strong>Markdown Formatting</strong> is on, then try a short corrected message.</td></tr>
+        <tr><td>The code appears as ordinary text</td><td>Move both three-backtick fences onto their own lines and remove four-space indentation before either fence.</td></tr>
+        <tr><td>Text after the sample is still inside the code block</td><td>Add or correct the closing three-backtick fence on its own line.</td></tr>
+        <tr><td>A short filename became a large code block</td><td>Use one backtick before and after the filename, not three.</td></tr>
+        <tr><td>A link inside code is not clickable</td><td>Leave the example in code, then place the link again as normal Markdown outside the code region.</td></tr>
+        <tr><td>You need Markdown punctuation to stay literal</td><td>Place a backslash immediately before the Markdown punctuation, such as <code>\*literal\*</code>.</td></tr>
+      </tbody>
+    </table>
+    <p>Correct a malformed message with one small, clearly labeled correction. An already-sent message is not automatically rewritten when a later correction renders properly.</p>
+    <aside class="tutorial-checkpoint"><strong>Recovery checkpoint:</strong> the corrected message matches the five-part inspection checklist, while the original message remains recognizable as the earlier attempt.</aside>
+  </section>
+
+  <section aria-labelledby="stop-markdown">
+    <h2 id="stop-markdown">6. Stop before creating duplicate work</h2>
+    <p>If a minimal heading and code block still render unexpectedly after confirming the setting and correcting the fences once, stop. Keep the malformed and corrected messages visible, note which checklist item failed, and ask for help. Do not repeatedly resend a long command, configuration, or request merely to test its appearance.</p>
+  </section>
+</div>

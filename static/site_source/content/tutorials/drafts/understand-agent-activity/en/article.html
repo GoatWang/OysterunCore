@@ -1,0 +1,119 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Use this Docs guide to distinguish five states in one Oysterun Session: available, occupied, showing visible progress, terminal, and unknown. You will open a real Session, send one safe message, and choose the next action without accidentally sending the same work twice.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> Oysterun's current-provider responding indicator proves that the turn is occupied and not idle. It does not, by itself, prove that Codex or Claude has started or is making useful progress. A missing indicator does not prove idle; check the latest result before sending again. A typing notice from another chat participant is a separate signal and does not prove provider activity.
+  </aside>
+
+  <aside class="tutorial-result">
+    <strong>Unread versus running:</strong> on the Sessions page, a blue dot and stronger blue-accented row mean that a successful completed answer has not yet been read. The small green dot at the lower right of the Session avatar separately means that the Session runtime is running. A red dot on the Oysterun browser-tab icon means at least one Session is unread. Opening the newest completed answer in Chat clears only that Session after the answer is visible; notification permission does not control these indicators.
+  </aside>
+
+  <section aria-labelledby="before-you-start">
+    <h2 id="before-you-start">Before you start</h2>
+    <ul class="checklist">
+      <li>Your Oysterun Host is connected.</li>
+      <li>Codex or Claude Code is installed and signed in on that Host.</li>
+      <li>You have at least one Session that you can open. If the Sessions page is empty, choose <strong>New Session</strong>, select Codex or Claude and a Start Folder, then choose <strong>Start Session</strong>.</li>
+    </ul>
+    <p><strong>Starting screen:</strong> open Oysterun and choose <strong>Sessions</strong> in the main navigation.</p>
+  </section>
+
+  <section aria-labelledby="open-chat">
+    <h2 id="open-chat">1. Open the Session chat</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="session-available">
+      <img src="../assets/publication/session-available.webp" width="1280" height="800" alt="The same Session header and complete composer are visible in the latest conversation view." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the same Session header and complete composer are visible in the latest conversation view, confirming that the Session is available.</figcaption>
+    </figure>
+
+    <ol>
+      <li>On the <strong>Sessions</strong> page, choose the Session you want to check.</li>
+      <li>Wait for its chat page to open.</li>
+      <li>Confirm that the message composer is visible at the bottom of the page.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> the named Session and its composer are visible. This proves that the chat is available to inspect or use; it does not prove that the provider is idle, occupied, or making progress.</aside>
+  </section>
+
+  <section aria-labelledby="send-safe-message">
+    <h2 id="send-safe-message">2. Send one safe test message</h2>
+    <ol>
+      <li>In the composer, enter: <q>Without using tools, reading files, or changing anything, write five short bullet points about the kinds of software-project questions you can answer.</q></li>
+      <li>Send the message once.</li>
+      <li>Keep the same chat open while Oysterun accepts the message.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> your message stays visible in the conversation. If the answer completes before you notice a responding indicator, continue directly to step 5; that is a valid fast completion, so do not resend merely to force the indicator to appear. If Oysterun shows an immediate send error instead, the turn did not start; read that error before trying again.</aside>
+  </section>
+
+  <section aria-labelledby="occupied-state">
+    <h2 id="occupied-state">3. Recognize an occupied turn</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="turn-occupied">
+      <img src="../assets/publication/turn-occupied.webp" width="1280" height="800" alt="The same Session shows one safe test request and the current Codex responding indicator in a complete desktop frame." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the safe test request appears exactly once while the current provider responding indicator is visible in the same Session.</figcaption>
+    </figure>
+
+    <p>After Oysterun accepts the message, the current provider may appear below the conversation as <strong>Codex is typing…</strong>, <strong>Claude is typing…</strong>, or another provider-specific responding indicator. Read this as Oysterun's current-provider state, not as a generic chat participant's typing notice.</p>
+    <ul class="checklist">
+      <li><strong>Indicator visible:</strong> the turn is occupied. It may be accepted, queued, starting, running a tool, awaiting control, or suspected stalled; the indicator alone does not distinguish those conditions. Do not send the same request again.</li>
+      <li><strong>New assistant text or a current Tool result for this request appears while the turn remains occupied:</strong> the turn has produced visible progress. Continue following the original request.</li>
+      <li><strong>Stop response is available:</strong> Oysterun currently offers a way to request interruption. Whether interruption is still accepted is separate from whether the turn is occupied or showing progress.</li>
+    </ul>
+    <aside class="safety-note"><strong>Do not use typing or a timer as progress proof.</strong> A different participant can produce an ordinary typing notice, and some tools produce no intermediate text. Neither a few seconds of silence nor the provider indicator alone proves useful forward progress.</aside>
+  </section>
+
+  <section aria-labelledby="repeated-start-state">
+    <h2 id="repeated-start-state">4. Handle a suspicious repeated start</h2>
+    <p>A reconnect can make the same turn appear to start again. A repeated responding indicator or a page reconnect is not a reason to send the message again.</p>
+    <ol>
+      <li>Confirm that your original message is still visible in the chat.</li>
+      <li>Do not resend it and do not open a second Session for the same request.</li>
+      <li>Wait for one complete answer, explicit error, or stopped result.</li>
+      <li>If the same request appears to produce two answers, or the visible state keeps returning to responding without a final result, open the original message's <strong>…</strong> menu and choose <strong>Copy Reference</strong>.</li>
+      <li>Send that information privately to the person who manages this Host. Do not post it publicly.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> the original message remains the single request being followed. You either receive one terminal result or preserve one private debug record for the Host manager; you do not create another delivery while investigating.</aside>
+  </section>
+
+  <section aria-labelledby="terminal-state">
+    <h2 id="terminal-state">5. Confirm that the turn finished</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="turn-terminal">
+      <img src="../assets/publication/turn-terminal.webp" width="1280" height="800" alt="The same Session shows the single original request and a complete five-item answer with no responding indicator." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the original request remains singular, a complete answer is visible, and the provider responding indicator has cleared.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Wait for a complete assistant answer, an explicit error, or a visible stopped/canceled result.</li>
+      <li>Confirm that the responding indicator is no longer visible.</li>
+      <li>Read the final result before deciding what to send next.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> a complete answer, explicit error, or stopped result is visible and the responding indicator has cleared. The turn is terminal. A normal answer means you may send the next instruction; an error or stopped result means you should correct the stated cause before retrying once.</aside>
+  </section>
+
+  <section aria-labelledby="unknown-state">
+    <h2 id="unknown-state">6. Recover when the state is unclear</h2>
+    <p>If there is no current-provider responding indicator and no clear final result, or if the visible signals conflict, do not guess that the Session is idle.</p>
+    <ol>
+      <li>Use your browser's <strong>Reload</strong> control once.</li>
+      <li>Read the latest message again.</li>
+      <li>If the page still looks incomplete, return to <strong>Sessions</strong> and reopen the same Session once.</li>
+      <li>If a final result appears, follow it. If the state is still unclear, do not repeat the request. Open the latest committed message's <strong>…</strong> menu, choose <strong>Copy Reference</strong>, and send that information privately to the person who manages this Host. If that command is unavailable, preserve what you can see and contact the Host manager without resending.</li>
+    </ol>
+    <aside class="safety-note"><strong>Safe stop point:</strong> after one reload and one reopen, an unclear state remains unknown. Preserve the request and debug information instead of creating duplicate work.</aside>
+  </section>
+
+  <section aria-labelledby="status-reference">
+    <h2 id="status-reference">Status reference</h2>
+    <table class="status-table">
+      <thead>
+        <tr><th>What you see</th><th>What it proves</th><th>What to do</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>The Session opens and its composer is visible</td><td><strong>Available:</strong> the chat can be inspected or used; provider activity and idleness are not proved</td><td>Read the latest result before sending</td></tr>
+        <tr><td>Oysterun's current-provider responding indicator is visible</td><td><strong>Occupied:</strong> the current turn is not idle; continuous or useful progress is not proved</td><td>Do not repeat the request; wait, or use Stop response only if you intend to interrupt</td></tr>
+        <tr><td>New assistant text or a current Tool result for the same request appears while the turn remains occupied</td><td><strong>Visible progress:</strong> this turn has produced a new result since it started</td><td>Continue following the original request unless you intend to stop it</td></tr>
+        <tr><td>A blue dot and stronger Session row are visible; the browser-tab icon may have a red dot</td><td><strong>Unread completion:</strong> that Session has a successful completed answer you have not yet opened; the green runtime dot remains a separate signal</td><td>Open the Session and wait until its newest completed answer is visible; other unread Sessions stay unread</td></tr>
+        <tr><td>A complete answer, explicit error, or stopped/canceled result is visible and the provider indicator has cleared</td><td><strong>Terminal:</strong> the turn ended, normally or otherwise</td><td>Review the result; send the next instruction after a normal answer, or correct the stated cause before one appropriate retry</td></tr>
+        <tr><td>No provider indicator and no clear final result, or the visible signals conflict</td><td><strong>Unknown:</strong> neither idle nor active work is proved</td><td>Reload once, reopen once, then preserve debug info instead of resending</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>

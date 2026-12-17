@@ -1,0 +1,18 @@
+[data-oysterun-article-body] {
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+
+[data-oysterun-article-body] section {
+  margin-block: 2rem;
+  padding: 1.25rem;
+  border-left: 4px solid #f59e0b;
+  background: #fffbeb;
+}
+
+[data-oysterun-article-body] .tutorial-checkpoint {
+  padding: 1rem;
+  border: 1px solid #f59e0b;
+  border-radius: 0.75rem;
+  background: #fff;
+}

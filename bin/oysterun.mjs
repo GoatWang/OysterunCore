@@ -1,0 +1,530 @@
+#!/usr/bin/env node
+
+import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  getConfigPath,
+  getConfigDir,
+  readRawConfigSource,
+  readDashboardCredentials,
+  readCloudIdentity,
+} from "../host-service/config.mjs";
+import {
+  PRODUCT_CLI_MODULES,
+  runProductCli,
+} from "../host-service/cli/product-cli.mjs";
+
+import { preflightCompleteUninstall, executeCompleteUninstall } from "../host-service/complete-cli-uninstall.mjs";
+import * as hostConfig from "../host-service/config.mjs";
+import { describeCloudRetirement, retireHostCloudRegistration } from "../host-service/cloud-self-retirement.mjs";
+import { agyHooksPath, removeOysterunAgyHooks } from "../host-service/agy-background-work.mjs";
+import {
+  ONBOARD_USAGE,
+  SETUP_USAGE,
+  SHOW_QR_USAGE,
+  parseOnboardArgs,
+  parseSetupArgs,
+} from "../host-service/setup-cli-args.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..");
+const setupScript = join(repoRoot, "host-service", "setup.mjs");
+const onboardScript = join(repoRoot, "host-service", "onboard.mjs");
+const releaseServiceScript = join(
+  repoRoot,
+  "tool_scripts",
+  "oysterun_release_service.sh"
+);
+const packageJsonPath = join(repoRoot, "package.json");
+const hostPackageJsonPath = join(repoRoot, "host-service", "package.json");
+
+const serviceCommands = new Map([
+  ["service:install", "install"],
+  ["service:start", "start"],
+  ["service:stop", "stop"],
+  ["service:restart", "restart"],
+  ["service:update", "update"],
+  ["service:complete-update", "complete-update"],
+  ["service:repair", "repair"],
+  ["service:restore", "restore"],
+  ["service:lifecycle-status", "lifecycle-status"],
+  ["service:status", "status"],
+  ["service:logs", "logs"],
+  ["service:uninstall", "uninstall"],
+]);
+
+function run(command, args, { setupInput = false } = {}) {
+  const result = spawnSync(command, args, {
+    cwd: repoRoot,
+    env: process.env,
+    stdio: setupInput && process.env.OYSTERUN_SETUP_INPUT_FD !== undefined ? ["inherit", "inherit", "inherit", 3, 4] : "inherit",
+  });
+  if (result.error) {
+    console.error(`oysterun: failed to run ${command}: ${result.error.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  process.exitCode = result.status ?? 0;
+}
+
+// P337: `--help`/`-h` prints usage here and starts no process. Invalid
+// arguments still go to the child, which rejects them before any effect.
+function isHelpRequest(parse, args) {
+  try {
+    return parse(args).help === true;
+  } catch {
+    return false;
+  }
+}
+
+function runSetup(args = []) {
+  if (isHelpRequest(parseSetupArgs, args)) {
+    process.stdout.write(SETUP_USAGE);
+    return;
+  }
+  if (args.includes("--local")) {
+    console.error("oysterun: setup --local was removed; `oysterun setup` registers this Host with Oysterun Managed Tunnel.");
+    process.exitCode = 2;
+    return;
+  }
+  run(process.execPath, [setupScript, "--release-setup", ...args]);
+}
+
+function runService(command, args = []) {
+  const result = spawnSync(releaseServiceScript, [command, ...args], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      OYSTERUN_BOOTSTRAP_NODE_BIN: process.execPath,
+    },
+    stdio: "inherit",
+  });
+  if (result.error) {
+    console.error(
+      `oysterun: failed to run ${releaseServiceScript}: ${result.error.message}`
+    );
+    process.exitCode = 1;
+    return;
+  }
+  process.exitCode = result.status ?? 0;
+}
+
+function parseUninstallArgs(args = []) {
+  const options = {
+    confirm: null,
+    dryRun: false,
+    help: false,
+    keepConfig: false,
+    stack: null,
+  };
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--help" || arg === "-h") {
+      options.help = true;
+    } else if (arg === "--dry-run") {
+      options.dryRun = true;
+    } else if (arg === "--keep-config") {
+      options.keepConfig = true;
+    } else if (arg === "--confirm") {
+      const value = args[index + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error("--confirm requires a value");
+      }
+      if (value !== "DELETE") throw new Error("config deletion requires --confirm DELETE exactly");
+      options.confirm = value;
+      index += 1;
+    } else if (arg.startsWith("--confirm=")) {
+      const value = arg.slice("--confirm=".length);
+      if (value !== "DELETE") throw new Error("config deletion requires --confirm DELETE exactly");
+      options.confirm = value;
+    } else if (arg === "--stack") {
+      const value = args[index + 1];
+      if (!value) {
+        throw new Error("--stack requires production or all");
+      }
+      options.stack = value;
+      index += 1;
+    } else if (arg.startsWith("--stack=")) {
+      options.stack = arg.slice("--stack=".length);
+    } else {
+      throw new Error(`unknown uninstall argument: ${arg}`);
+    }
+  }
+
+  if (
+    options.stack !== null &&
+    !["production", "all"].includes(options.stack)
+  ) {
+    throw new Error("--stack must be production or all");
+  }
+  if (options.confirm !== null && options.confirm !== "DELETE") {
+    throw new Error("config deletion requires --confirm DELETE exactly");
+  }
+  if (options.keepConfig && options.confirm === "DELETE") {
+    throw new Error("--keep-config cannot be combined with --confirm DELETE");
+  }
+
+  return options;
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function inspectConfig() {
+  const configPath = getConfigPath();
+  if (!existsSync(configPath)) {
+    return {
+      configured: false,
+      configPath,
+      // Name the layout-aware file actually checked (config/host.json on v2).
+      missing: [relative(getConfigDir(), configPath)],
+      raw: {},
+    };
+  }
+
+  const raw = { ...readRawConfigSource(), ...readDashboardCredentials() };
+  const missing = [];
+  const port = Number(raw.port);
+  if (!Number.isInteger(port) || port <= 0) missing.push("port");
+  if (!isNonEmptyString(raw.dashboard_password_hash)) {
+    missing.push("dashboard_password_hash");
+  }
+  // A configured Host has its registered identity and formal Tunnel URL.
+  const identity = readCloudIdentity();
+  if (!isNonEmptyString(raw.managed_endpoint)) missing.push("managed_endpoint");
+  if (!isNonEmptyString(identity.device_id || identity.host_id) ||
+      !isNonEmptyString(identity.device_token || identity.host_credential)) {
+    missing.push("registered Host identity");
+  }
+
+  return {
+    configured: missing.length === 0,
+    configPath,
+    missing,
+    raw,
+  };
+}
+
+function readPackageVersion() {
+  for (const path of [packageJsonPath, hostPackageJsonPath]) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8"));
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // Keep version reporting best-effort so diagnostics never trigger setup.
+    }
+  }
+  return "unknown";
+}
+
+function printVersion() {
+  console.log(`oysterun ${readPackageVersion()}`);
+}
+
+function printHelp() {
+  console.log(`Oysterun Host
+
+Usage:
+  oysterun
+  oysterun --version
+  oysterun setup [options]
+  oysterun onboard [--package-changed] [--channel latest|beta]
+  oysterun show-qr
+  oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
+  oysterun service:start
+  oysterun service:stop
+  oysterun service:restart [--restore-sessions]
+  oysterun service:update --channel latest|beta
+  oysterun service:complete-update
+  oysterun service:repair
+  oysterun service:restore
+  oysterun service:lifecycle-status
+  oysterun service:status
+  oysterun service:logs [--follow]
+  oysterun service:uninstall [--stack production|all]
+  oysterun <module> <action> [options]
+
+Product modules:
+  auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills
+
+Chat transcript reads:
+  chat recent|messages|messages-around|search [--session-id <exact_id>]
+  A verified live Session can read any retained stopped Session, of any Agent,
+  without starting it. History names are unsupported; use an exact retained
+  Session ID (list them with: sessions history [--limit 1..100]).
+  chat messages --session-id <history_id> [--limit 20] [--next-batch <opaque>]
+  History page limits are 1..100; live messages retain --after-seq.
+  History read authority does not authorize send, loop, profile or lifecycle.
+
+Session tags:
+  sessions start|resume [--tags 'first,second' | --clear-tags]
+  sessions profile update [--tags 'first,second' | --clear-tags]
+  --clear-tags creates or saves an untagged Session; empty --tags is invalid.
+  Omitted start tags inside a Session copy the authenticated parent's name.
+
+First run:
+  If Host config is missing or incomplete, 'oysterun' enters setup.
+  Setup registers this Host with Oysterun Managed Tunnel; its Tunnel URL is the
+  Host address used by the web, the App, QR login, the CLI and Agents.
+
+Install contract:
+  npm install -g oysterun installs files only. It does not run setup or start
+  the Host service.
+`);
+}
+
+function printUninstallHelp() {
+  console.log(`Oysterun uninstall
+
+Usage:
+  oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
+  oysterun uninstall --stack production|all [options]
+
+Behavior:
+  - Stops/removes managed Oysterun service state where available.
+  - Preserves the config directory unless --confirm DELETE is supplied exactly.
+  - Does not delete the Default Browse Root or agent folders.
+  - Exact --confirm DELETE first retires this Host's Oysterun Cloud registration
+    (Host and Managed URL) with the Host's own credential; if Cloud cannot be
+    reached or rejects it, the uninstall continues and reports why.
+  - Exact --confirm DELETE also removes the same global CLI package that launched
+    this command using its matching Node/npm and explicit prefix.
+  - Without DELETE (including --keep-config), preserves config and CLI package.
+  - --keep-config and --confirm DELETE cannot be combined.
+  - --dry-run prints the selected services/config and exact CLI/npm/prefix plan.
+  - --stack all removes the production service, but only the selected
+    config directory and the launching CLI package.
+`);
+}
+
+function readConfiguredDefaultBrowsePath() {
+  try {
+    const configPath = getConfigPath();
+    if (!existsSync(configPath)) return "";
+    const raw = readRawConfigSource();
+    return typeof raw.default_browse_path === "string"
+      ? raw.default_browse_path.trim()
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+async function runUninstall(args = []) {
+  let options;
+  try {
+    options = parseUninstallArgs(args);
+  } catch (error) {
+    console.error(`oysterun uninstall: ${error.message}`);
+    console.error("Run 'oysterun uninstall --help' for usage.");
+    process.exitCode = 2;
+    return;
+  }
+
+  if (options.help) {
+    printUninstallHelp();
+    return;
+  }
+
+  const configPath = getConfigPath();
+  const configDir = getConfigDir();
+  const defaultBrowsePath = readConfiguredDefaultBrowsePath();
+  const deleteConfig = options.confirm === "DELETE";
+  if (deleteConfig) {
+    try {
+      const plan = preflightCompleteUninstall({
+        cliPath: fileURLToPath(import.meta.url), configDir,
+        stack: options.stack || process.env.OYSTERUN_RELEASE_STACK || "production",
+      });
+      console.log("Oysterun complete uninstall plan:");
+      console.log(`  Services: ${plan.services.map(t => `${t.name} (${t.label}, port ${t.port || "unconfigured"})`).join(", ")}`);
+      console.log(`  Config directory: delete ${plan.config}`);
+      console.log(`  CLI package: remove ${plan.root}`);
+      console.log(`  npm: ${plan.identity.node_path} ${plan.identity.npm_cli_path} uninstall ${plan.npmArgs.join(" ")} oysterun`);
+      console.log(`  Prefix: ${plan.prefix}; OS user: ${plan.user.name} (uid ${plan.user.uid})`);
+      console.log(`  Launchers: ${plan.launchers.length ? plan.launchers.map(l => l.removable ? `remove ${l.path}` : `${l.path} needs: sudo rm ${l.path}`).join("; ") : "none found"}`);
+      console.log(`  Kept: ${plan.kept.join("; ")}`);
+      const cloud = describeCloudRetirement({ hostConfig });
+      console.log(
+        cloud.status === "will_retire"
+          ? `  Cloud registration: retire Host ${cloud.host_id}${cloud.managed_endpoint ? ` (Managed URL ${cloud.managed_endpoint})` : ""} with this Host's credential, before the service stops`
+          : cloud.status === "already_retired"
+            ? "  Cloud registration: already retired"
+            : "  Cloud registration: none (this Host is not registered)"
+      );
+      // P423 item 8: only the Oysterun group in agy's global hooks file is removed.
+      console.log(`  agy hooks: remove the Oysterun group from ${agyHooksPath()} (other groups are kept)`);
+      console.log("  Default Browse Root and agent folders are never deleted by this command.");
+      if (options.dryRun) {
+        console.log("Dry run complete: no Cloud, service, config or CLI changes were made.");
+        return;
+      }
+      process.exitCode = (await executeCompleteUninstall(plan, {
+        retireCloud: () => retireHostCloudRegistration({ hostConfig }),
+      })).exitCode;
+      if (process.exitCode === 0) {
+        const hooks = removeOysterunAgyHooks();
+        console.log(`agy hooks: ${hooks.removed ? "Oysterun group removed" : `nothing removed (${hooks.reason})`}`);
+      }
+    } catch (error) {
+      console.error(`oysterun uninstall preflight: ${error.message}`);
+      console.error("No service, config or CLI changes were made.");
+      process.exitCode = 1;
+    }
+    return;
+  }
+  const serviceArgs = ["uninstall"];
+  if (options.stack) {
+    serviceArgs.push("--stack", options.stack);
+  }
+
+  console.log("Oysterun uninstall plan:");
+  console.log(`  Service cleanup: ${options.dryRun ? "dry-run" : "execute"}`);
+  console.log(
+    `  Config directory: ${
+      deleteConfig ? `delete ${configDir}` : `preserve ${configDir}`
+    }`
+  );
+  console.log(
+    `  Default Browse Root: preserve${
+      defaultBrowsePath ? ` ${defaultBrowsePath}` : ""
+    }`
+  );
+  console.log(`  Global CLI package: preserve ${repoRoot} (npm/prefix removal not requested)`);
+  console.log("");
+
+  if (!deleteConfig) {
+    console.log(
+      "Config deletion is skipped. Re-run with --confirm DELETE to delete the config directory."
+    );
+  }
+  console.log(
+    "Default Browse Root and agent folders are never deleted by this command; remove them manually only if intended."
+  );
+  console.log("To remove service, config and this installed CLI together, run: oysterun uninstall --confirm DELETE");
+
+  if (options.dryRun) {
+    console.log("Dry run complete: no service or config changes were made.");
+    return;
+  }
+
+  const result = spawnSync(releaseServiceScript, serviceArgs, {
+    cwd: repoRoot,
+    env: { ...process.env, OYSTERUN_BOOTSTRAP_NODE_BIN: process.execPath },
+    stdio: "inherit",
+  });
+  if (result.error) {
+    console.error(
+      `oysterun uninstall: failed to run service cleanup: ${result.error.message}`
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if ((result.status ?? 0) !== 0) {
+    process.exitCode = result.status ?? 1;
+    return;
+  }
+
+  console.log(`Preserved config directory: ${configDir}`);
+}
+
+function printConfiguredStatus(status) {
+  const config = status.raw;
+  const url = config.managed_endpoint || "(not registered)";
+  console.log("Oysterun Host is configured.");
+  console.log(`Config: ${status.configPath}`);
+  console.log(`Web:    ${url}/app/sessions`);
+  console.log("");
+  console.log("Common commands:");
+  console.log("  oysterun service:start");
+  console.log("  oysterun service:restart");
+  console.log("  oysterun service:restart --restore-sessions");
+  console.log("  oysterun service:logs");
+  console.log("  oysterun show-qr");
+  console.log("");
+  console.log("Service status:");
+  const result = spawnSync(releaseServiceScript, ["status"], {
+    cwd: repoRoot,
+    env: { ...process.env, OYSTERUN_BOOTSTRAP_NODE_BIN: process.execPath },
+    stdio: "inherit",
+  });
+  if (result.error) {
+    console.log(`  unavailable: ${result.error.message}`);
+  }
+}
+
+const args = process.argv.slice(2);
+const command = args[0] || "";
+const rest = args.slice(1);
+
+switch (command) {
+  case "":
+    {
+      const status = inspectConfig();
+      if (!status.configured) {
+        console.log("Oysterun Host setup is required.");
+        console.log(`Config: ${status.configPath}`);
+        console.log(`Missing: ${status.missing.join(", ")}`);
+        console.log("");
+        runSetup([]);
+        break;
+      }
+      printConfiguredStatus(status);
+    }
+    break;
+  case "setup":
+    runSetup(rest);
+    break;
+  case "onboard":
+    if (isHelpRequest(parseOnboardArgs, rest)) {
+      process.stdout.write(ONBOARD_USAGE);
+      break;
+    }
+    run(process.execPath, [onboardScript, ...rest], { setupInput: true });
+    break;
+  case "show-qr":
+    if (isHelpRequest(parseSetupArgs, rest)) {
+      process.stdout.write(SHOW_QR_USAGE);
+      break;
+    }
+    run(process.execPath, [setupScript, "--show-qr", ...rest]);
+    break;
+  case "uninstall":
+    await runUninstall(rest);
+    break;
+  case "help":
+  case "--help":
+  case "-h":
+    printHelp();
+    break;
+  case "version":
+  case "--version":
+  case "-v":
+    printVersion();
+    break;
+  default:
+    if (serviceCommands.has(command)) {
+      runService(serviceCommands.get(command), rest);
+      break;
+    }
+    if (PRODUCT_CLI_MODULES.has(command)) {
+      const exitCode = await runProductCli({
+        argv: args,
+        env: process.env,
+        stdout: process.stdout,
+        stderr: process.stderr,
+      });
+      // Pipe writes can still be pending here. Let Node drain stdout/stderr.
+      process.exitCode = exitCode;
+      break;
+    }
+    console.error(`oysterun: unknown command: ${command}`);
+    console.error("Run 'oysterun --help' for usage.");
+    process.exitCode = 2;
+}

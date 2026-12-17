@@ -1,0 +1,124 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Once an agent can complete a useful task on demand, Oysterun Scheduler can run that same task on a reliable cadence. This tutorial starts from a separate empty project, builds a Daily Project Health tool with natural language, schedules it for every morning, and verifies a real Test Run from end to end.</p>
+
+  <aside class="tutorial-result">
+    <strong>Verified result:</strong> the tutorial agent built and tested the health-report command, created a daily schedule without hand-editing scheduler files, completed a Codex Test Run with exit code 0, and regenerated <code>reports/latest.md</code>. The Runs and Run Log views both showed Pass.
+  </aside>
+
+  <section>
+    <h2 id="scheduler-what-you-will-build">What you will build</h2>
+    <p>The sample is an original <strong>Daily Project Health</strong> system. It counts project files and TODO or FIXME markers, runs the project's tests, and writes an honest Markdown summary to <code>reports/latest.md</code>. Oysterun Scheduler then asks the current successful Codex Session to regenerate and verify that report every day.</p>
+    <p>The project uses Node.js 22 built-in APIs only. It is created from scratch and does not download or inspect an Agent Store example.</p>
+    <ul class="checklist">
+      <li>A tested project-health command</li>
+      <li>A reusable Markdown report at <code>reports/latest.md</code></li>
+      <li>A daily Oysterun schedule linked to the current Codex setup</li>
+      <li>A verified Test Run, run history entry, terminal log, and updated report</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2 id="scheduler-before-you-start">Before you start</h2>
+    <p>You need a running Oysterun Host, a connected browser or phone, and a successful Codex sign-in. Create this tutorial as a new project, separate from the Website tutorial.</p>
+    <p>Start the Session with Oysterun Skills enabled. Do not manually create or edit <code>.oysterun/schedulers.json</code>; the Scheduler skill owns schedule creation, inspection, Test Runs, and protected disable or delete actions.</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-one-empty-project">1. Create a second empty project</h2>
+    <ol class="setup-steps">
+      <li>Open <strong>Explorer</strong> and select <strong>Add Folder</strong>.</li>
+      <li>Name the folder <code>daily-project-health</code>.</li>
+      <li>Open it and confirm that it contains no files.</li>
+      <li>Choose <strong>Start Session</strong>, select <strong>Codex</strong>, and enable <strong>Oysterun Skills</strong>.</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/empty-project.webp" width="1280" height="800" alt="Oysterun Explorer showing an empty Daily Project Health project">
+      <figcaption>The Scheduler tutorial begins in its own visibly empty project.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-two-prompt">2. Ask Codex to build the task and create its schedule</h2>
+    <p>Paste this instruction as a single message. Notice that the prompt separates schedule creation from execution: the agent must create the schedule but wait for you before running a Test Run.</p>
+    <pre><code>Start from this empty project and build an original Daily Project Health system.
+
+Do not clone, download, inspect, or copy any Agent Store or existing agent project. Build everything inside the current folder.
+
+Use Node.js 22 built-in APIs only. Create a tested project-health command that scans this project, runs its tests, counts files and TODO/FIXME markers, and writes an honest Markdown report to reports/latest.md.
+
+Then use the Oysterun Scheduler project skill to create one daily schedule at 09:00 Asia/Taipei using this current successful Codex Session setup. The scheduled task must regenerate and verify reports/latest.md.
+
+Do not manually create or edit .oysterun/schedulers.json, do not call Host APIs, and do not use Website, Mail, Telegram, or an interval loop. Create the schedule but do not Test Run it until I ask.</code></pre>
+    <figure class="article-media">
+      <img src="../assets/natural-language-prompt.webp" width="1280" height="800" alt="The complete Daily Project Health natural-language prompt in Oysterun chat">
+      <figcaption>The instruction defines both the repeatable job and the daily schedule, while keeping the first execution under your control.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-three-inspect">3. Inspect the saved schedule before it runs</h2>
+    <p>Wait for Codex to finish the project tests and schedule creation. Open <strong>Scheduler</strong> in Oysterun and find <strong>Daily Project Health</strong>. Confirm:</p>
+    <ul class="checklist">
+      <li>the schedule is enabled;</li>
+      <li>the task uses Codex and the intended project;</li>
+      <li>the displayed next run matches your intended local time;</li>
+      <li>the Runs view says <strong>No runs</strong>.</li>
+    </ul>
+    <figure class="article-media">
+      <img src="../assets/no-runs.webp" width="1280" height="800" alt="Oysterun Scheduler list before the first execution, with no runs recorded">
+      <figcaption>Creating a schedule does not need to execute it immediately. The verified walkthrough checks the zero-run state first.</figcaption>
+    </figure>
+    <aside class="time-note"><strong>Timezone check:</strong> the tutorial Host ran in UTC. The requested 09:00 Asia/Taipei execution was therefore verified as 01:00 UTC, the same moment in time. Your Host timezone may differ, so always confirm the displayed next run. For portable schedule files copied between Hosts, Oysterun normalizes timezone fields to the destination Host while preserving recurring wall-clock fields.</aside>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-four-test-run">4. Request one Test Run in natural language</h2>
+    <p>Return to the same Codex Session and send a second, bounded instruction:</p>
+    <pre><code>Run the saved schedule once as a Test Run. Wait for the terminal result, inspect the run history and run log through the Oysterun Scheduler skill, and confirm that reports/latest.md was updated. Do not change the schedule definition.</code></pre>
+    <figure class="article-media">
+      <img src="../assets/test-run-prompt.webp" width="1280" height="800" alt="A second natural-language instruction asking Codex to run and inspect one Scheduler Test Run">
+      <figcaption>Test Run is explicit. The instruction also asks the agent to inspect evidence without changing the saved schedule.</figcaption>
+    </figure>
+    <p>Wait until the agent reports a terminal result. A Test Run can take longer than the task's own script because the agent starts, performs, and verifies the scheduled work.</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-five-evidence">5. Check Runs, Run Log, and the generated report</h2>
+    <p>Open the schedule's action menu and inspect the same three surfaces used in the verification:</p>
+    <ol class="setup-steps">
+      <li><strong>Runs</strong> should contain a new entry marked <strong>Pass</strong>.</li>
+      <li><strong>Run Log</strong> should show the Codex terminal result and exit code 0.</li>
+      <li>Explorer should show an updated <code>reports/latest.md</code> with current test and scan results.</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/run-history-pass.webp" width="1280" height="800" alt="Oysterun Scheduler run history showing a successful Pass result">
+      <figcaption>The successful run is retained in schedule history.</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/run-log.webp" width="1280" height="800" alt="Oysterun Scheduler Run Log showing a successful Codex terminal result">
+      <figcaption>The Run Log provides terminal-level evidence rather than only a green status badge.</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/latest-report.webp" width="1280" height="800" alt="The regenerated Daily Project Health Markdown report preview in Oysterun Explorer">
+      <figcaption>The scheduled job's durable output is the regenerated Markdown report.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="scheduler-step-six-pause">6. Pause the tutorial schedule when you are finished</h2>
+    <p>If you do not want the tutorial to run every day, disable it after review. Ask the agent to preview the protected disable action, confirm the exact schedule, and then perform it; or use the Scheduler action menu. Disable preserves the definition and run evidence, while delete removes the schedule and should be reserved for intentional cleanup.</p>
+  </section>
+
+  <section>
+    <h2 id="scheduler-finish-checklist">Finish checklist</h2>
+    <ul class="checklist">
+      <li>The project started empty and no Agent Store example was copied.</li>
+      <li>The local task and its tests passed before scheduling.</li>
+      <li>The saved cadence and displayed next run match your intent.</li>
+      <li>The Test Run finished with Pass and exit code 0.</li>
+      <li>The Run Log and regenerated report confirm the actual work.</li>
+      <li>The tutorial schedule is disabled when no longer needed.</li>
+    </ul>
+    <p>You now have a recurring agent workflow whose code, schedule intent, execution history, terminal evidence, and durable report can all be reviewed from Oysterun.</p>
+  </section>
+</div>

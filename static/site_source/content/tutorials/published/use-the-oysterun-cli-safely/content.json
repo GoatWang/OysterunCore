@@ -1,0 +1,23 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "use-the-oysterun-cli-safely",
+  "content_type": "tutorial",
+  "content_id": "tutorial-use-the-oysterun-cli-safely",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "published",
+  "order": 17,
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "Oysterun CLI 指南",
+      "description": "從 CLI 說明找到受支援的操作，分辨唯讀查詢、一般變更與受保護變更，並正確使用 dry-run 與確認界線。"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "Oysterun CLI",
+      "description": "Find supported operations from CLI help, distinguish reads from ordinary and protected mutations, and use dry-run and confirmation boundaries correctly."
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

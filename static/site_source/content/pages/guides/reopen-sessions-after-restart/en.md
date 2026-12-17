@@ -1,0 +1,57 @@
+---
+title: Auto-restore Sessions after restart
+description: How do I restore previous Sessions and recover from Restoring or Restore failed states?
+section: guides
+group: your-host
+order: 9
+features: [session-restore]
+sources:
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
+  - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionsSurface.tsx
+  - host-service/server.mjs
+screens:
+  - { screen: "Host Preferences", section: "Session Workspace Restore", heading: "automatic-restore", order: 40 }
+  - { screen: "Host Preferences", section: "Session Workspace Restore", heading: "manual-restore", order: 40 }
+  - { screen: "Sidebar", section: "Stopped", heading: "restore-failed" }
+product_version: 1.6.0-beta.42
+updated: 2026-11-17
+---
+
+Bring back the **Sessions**—working conversations in project folders—that were open when the **Host** stopped. Oysterun reopens their provider conversations without replaying prompts or commands.
+
+## Turn automatic restore on or off {#automatic-restore}
+
+1. Choose **Host Preferences** under **OYSTERUN**; on a phone, open the top-left **>|** drawer first.
+2. Open **Session Workspace Restore**.
+3. Turn **Restore previous Sessions after restart** (the automatic-restore switch) on or off.
+4. Save Host Preferences.
+
+![Narrated walkthrough: turn on automatic restore](media/restore-toggle-en-narrated.mp4 "Narrated walkthrough: turn on automatic restore")
+
+When it is on, Oysterun starts restoring after the Host returns. You can still use the sidebar and open conversations while this happens. A row marked **Restoring…** is still starting; wait instead of starting a duplicate Session.
+
+## Restore manually {#manual-restore}
+
+1. In the same section, choose **Restore previous Sessions**. The button reads **Restoring...** while the request runs.
+2. Read the line below: it lists each previous Session and its result.
+
+![The automatic restore setting and Restore previous Sessions control.](media/restore-controls.webp "Use the switch for future restarts or Restore previous Sessions for a manual retry.")
+
+Success means the Session returns to **Running Sessions** with its conversation history. Work interrupted by the restart is not replayed; read the last completed reply before continuing.
+
+## If Restore failed appears {#restore-failed}
+
+**Restore failed** means Oysterun could not reopen that Session.
+
+1. Open the failed row: in the computer sidebar, expand **Stopped** and open the row; on a phone, open the top-left **>|** drawer first.
+2. Correct the reported problem (see the table).
+3. Open the failed row's **⋯** menu and choose **Resume Chat**.
+
+Success means the Session appears under **Running Sessions**.
+
+| Problem | Fix |
+|---|---|
+| Its project folder is missing | Put the folder back, or choose **New Session** under **OYSTERUN** to open **Session Setup**, then choose the folder again under **Start Folder**. The [first-Session steps](/getting-started/install/en/index.html#first-session) show this path. |
+| Its AI tool is missing or signed out | Follow [Install and sign in to one Provider](/getting-started/install/en/index.html#choose-provider) |
+
+Do not create a replacement Session until you have checked the failed row, or you may split the conversation history.

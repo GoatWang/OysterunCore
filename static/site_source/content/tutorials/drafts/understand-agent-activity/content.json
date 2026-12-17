@@ -1,0 +1,23 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "understand-agent-activity",
+  "content_type": "tutorial",
+  "content_id": "tutorial-understand-agent-activity",
+  "layout": "article",
+  "date": "2026-08-26",
+  "status": "draft",
+  "order": 10,
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何判讀 Oysterun Agent 正在工作或已經閒置",
+      "description": "從 Sessions 頁面實際送出一則安全訊息，分辨可用、占用、工作、完成與未知狀態，避免重複派工。"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to tell whether an Oysterun agent is working or idle",
+      "description": "Send one safe message from the Sessions page and distinguish available, occupied, working, terminal, and unknown states without duplicate work."
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

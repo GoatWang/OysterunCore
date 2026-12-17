@@ -1,0 +1,249 @@
+{
+ "info": {
+  "id": "ses_dfc239277ffebePOyXNBsp3eDy",
+  "projectID": "global",
+  "model": {
+   "id": "gpt-6-luna-fast",
+   "providerID": "openai",
+   "variant": "default"
+  },
+  "cost": 0,
+  "tokens": {
+   "input": 5953,
+   "output": 94,
+   "reasoning": 0,
+   "cache": {
+    "read": 17920,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1795361107338,
+   "updated": 1795361111787,
+   "busy": 1795361110704,
+   "idle": 1795361111790
+  },
+  "title": "",
+  "subpath": "../../../tmp/p644scratch/work",
+  "location": {
+   "directory": "/tmp/p644"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_203dc6d940015lLnCnxVsyRTiI",
+   "time": {
+    "created": 1795361107348
+   },
+   "type": "model-switched",
+   "model": {
+    "id": "gpt-6-luna-fast",
+    "providerID": "openai"
+   }
+  },
+  {
+   "id": "msg_203dc6d9c001mJePbG5YI6IQD9",
+   "time": {
+    "created": 1795361107374
+   },
+   "text": "",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_203dc6db8001Mj6fHEe6JdaDSN",
+   "time": {
+    "created": 1795361107387,
+    "firstToken": 1795361108922,
+    "streamed": 1795361109382,
+    "completed": 1795361109390
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "gpt-6-luna-fast",
+    "providerID": "openai",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_3b8572a27ddc40f8ae4cf8fdf4fe6724",
+     "name": "subagent",
+     "executed": false,
+     "native": {
+      "itemId": "fc_046d45115b71caa5016b030954e8f487d0b38de5300129a237"
+     },
+     "state": {
+      "status": "completed",
+      "input": {
+       "agent": "general",
+       "description": "",
+       "prompt": ""
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": ""
+       }
+      ],
+      "metadata": {
+       "sessionID": "ses_dfc238a8fffeNzTcC2fvuRQ2nK",
+       "status": "running",
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1795361108923,
+      "ran": 1795361109357,
+      "completed": 1795361109363
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "native": {
+    "responseId": "resp_046d45115b71caa5016b030954190087d0ac8091fef8b975d4",
+    "serviceTier": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 4973,
+    "output": 47,
+    "reasoning": 0,
+    "cache": {
+     "read": 2688,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_203dc7591001naNCvI9MZTMzWs",
+   "time": {
+    "created": 1795361109395,
+    "firstToken": 1795361110246,
+    "streamed": 1795361110616,
+    "completed": 1795361110629
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "gpt-6-luna-fast",
+    "providerID": "openai",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "",
+     "native": {
+      "itemId": "msg_046d45115b71caa5016b0309563e2087d08776e38e0a7013e6",
+      "phase": "final_answer"
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "files": []
+   },
+   "finish": "stop",
+   "native": {
+    "responseId": "resp_046d45115b71caa5016b030955b1c087d0a7f7727dc9830d3d",
+    "serviceTier": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 283,
+    "output": 27,
+    "reasoning": 0,
+    "cache": {
+     "read": 7552,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_203dc7a68001qLCNxeZWddtmPN",
+   "time": {
+    "created": 1795361110632
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_203dc757300128H2pp0LuKbtpV",
+   "metadata": {
+    "source": "subagent",
+    "childID": "ses_dfc238a8fffeNzTcC2fvuRQ2nK",
+    "agent": "General",
+    "state": "completed"
+   },
+   "time": {
+    "created": 1795361110705
+   },
+   "text": "",
+   "description": "",
+   "type": "synthetic"
+  },
+  {
+   "id": "msg_203dc7ab3001vwnWpG1zQZygDL",
+   "time": {
+    "created": 1795361110709,
+    "firstToken": 1795361111618,
+    "streamed": 1795361111774,
+    "completed": 1795361111787
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "gpt-6-luna-fast",
+    "providerID": "openai",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "",
+     "native": {
+      "itemId": "msg_046d45115b71caa5016b0309579b0887d0b304977741ad71e2",
+      "phase": "final_answer"
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "files": []
+   },
+   "finish": "stop",
+   "native": {
+    "responseId": "resp_046d45115b71caa5016b030956ee5487d09685a24268117fa9",
+    "serviceTier": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 232,
+    "output": 12,
+    "reasoning": 0,
+    "cache": {
+     "read": 7680,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_203dc7eee001xKj0UigDY9ChHk",
+   "time": {
+    "created": 1795361111790
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

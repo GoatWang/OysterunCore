@@ -1,0 +1,147 @@
+{
+  "schema": "oysterun.markdown_groups.v1",
+  "groups": [
+    {
+      "id": "screen",
+      "labels": {
+        "en": "Get to know the screen",
+        "zh": "熟悉畫面"
+      }
+    },
+    {
+      "id": "conversations",
+      "labels": {
+        "en": "Conversations and Agents",
+        "zh": "對話與 Agent"
+      }
+    },
+    {
+      "id": "automation",
+      "labels": {
+        "en": "Automation and reports",
+        "zh": "自動化與報告"
+      }
+    },
+    {
+      "id": "websites-files",
+      "labels": {
+        "en": "Websites and files",
+        "zh": "網站與檔案"
+      }
+    },
+    {
+      "id": "remote-access",
+      "labels": {
+        "en": "Remote access",
+        "zh": "遠端連線"
+      }
+    },
+    {
+      "id": "your-host",
+      "labels": {
+        "en": "Manage your Host",
+        "zh": "管理你的 Host"
+      }
+    },
+    {
+      "id": "troubleshooting",
+      "labels": {
+        "en": "Troubleshooting",
+        "zh": "疑難排解"
+      }
+    },
+    {
+      "id": "advanced",
+      "labels": {
+        "en": "Advanced",
+        "zh": "進階"
+      }
+    }
+  ],
+  "goals": [
+    {
+      "route": "/getting-started/install/:locale/index.html",
+      "labels": {
+        "en": "Install Oysterun",
+        "zh": "安裝 Oysterun"
+      }
+    },
+    {
+      "route": "/guides/get-to-know-oysterun-screen/:locale/index.html",
+      "labels": {
+        "en": "Get to know Oysterun",
+        "zh": "認識 Oysterun"
+      }
+    },
+    {
+      "route": "/guides/configure-session-files-and-settings/:locale/index.html",
+      "labels": {
+        "en": "Session folder and settings",
+        "zh": "Session 資料夾和設定"
+      }
+    },
+    {
+      "route": "/guides/choose-and-recover-a-provider/:locale/index.html",
+      "labels": {
+        "en": "Start a Session",
+        "zh": "開始一個 Session"
+      }
+    },
+    {
+      "route": "/guides/install-and-use-a-skill/:locale/index.html",
+      "labels": {
+        "en": "Oysterun Skills (websites, cross-Session chat, scheduler, Mail)",
+        "zh": "Oysterun Skill（架網頁、跨 Session 溝通、排程、Oysterun Mail）"
+      }
+    },
+    {
+      "route": "/guides/connect-phone-again/:locale/index.html",
+      "labels": {
+        "en": "iPhone / Android sign-in (QR code)",
+        "zh": "iPhone / Android 登入（QR code）"
+      }
+    },
+    {
+      "route": "/guides/check-connection/:locale/index.html",
+      "labels": {
+        "en": "Check Tunnel connection and custom address",
+        "zh": "查看 Tunnel 連線與自訂連線網址"
+      }
+    },
+    {
+      "route": "/guides/reopen-sessions-after-restart/:locale/index.html",
+      "labels": {
+        "en": "Auto-restore Sessions after restart",
+        "zh": "重啟電腦自動重建 Session"
+      }
+    },
+    {
+      "route": "/guides/update-and-restart/:locale/index.html",
+      "labels": {
+        "en": "Update and restart Oysterun",
+        "zh": "Oysterun 更新與重啟"
+      }
+    },
+    {
+      "route": "/guides/find-and-reference-a-message/:locale/index.html",
+      "labels": {
+        "en": "Find a change and hand it to another agent",
+        "zh": "找出改動的訊息，引用給另一個 Agent 修正"
+      }
+    },
+    {
+      "route": "/guides/schedule-a-daily-mail-report/:locale/index.html",
+      "labels": {
+        "en": "Schedule reports and Mail notifications",
+        "zh": "設定排程與 Mail 通知"
+      }
+    },
+    {
+      "route": "/guides/telegram-family-trip/:locale/index.html",
+      "labels": {
+        "en": "Let the family ask your home AI in a Telegram group",
+        "zh": "用 Telegram 群組，讓全家一起問家裡的 AI"
+      }
+    }
+  ]
+}

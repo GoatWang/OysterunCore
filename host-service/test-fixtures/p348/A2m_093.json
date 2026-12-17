@@ -1,0 +1,709 @@
+{
+ "source": "recorded claude-agent-acp 0.93.0 probe A2m_093 (20261017_background_completion_experiment)",
+ "bridge_version": "0.93.0",
+ "records": [
+  {
+   "t": 0.98,
+   "out": "session/prompt",
+   "id": 3,
+   "text": "Work only in the current directory. Start this exact shell command with the Bash tool and its run_in_background parameter set to true: `python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42`. Do not wait for it and do not poll or check it. When you are later notified that it finished, reply with the token BGA-REPORTED followed by the command's output. For now, reply only with: OK, started in the background. END-Q1"
+  },
+  {
+   "t": 0.98,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 1.03,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 3.52,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17540,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 3.52,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   }
+  },
+  {
+   "t": 4.6,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42"
+    },
+    "title": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42"
+   }
+  },
+  {
+   "t": 4.6,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42",
+     "description": "Run a 120-second sleep job in the background"
+    }
+   }
+  },
+  {
+   "t": 4.62,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42",
+     "description": "Run a 120-second sleep job in the background",
+     "run_in_background": true
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Run a 120-second sleep job in the background"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 4.64,
+   "in": "session/request_permission",
+   "id": 0,
+   "params": {
+    "toolCall": {
+     "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+     "name": "Bash",
+     "status": "pending",
+     "rawInput": {
+      "command": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42",
+      "description": "Run a 120-second sleep job in the background",
+      "run_in_background": true
+     },
+     "title": "python3 -c 'import time;time.sleep(120);print(time.time())' > a_end.txt; echo JOB-A-OUTPUT-42",
+     "kind": "execute",
+     "content": [
+      {
+       "type": "content",
+       "content": {
+        "type": "text",
+        "text": "Run a 120-second sleep job in the background"
+       }
+      }
+     ],
+     "locations": [
+      {
+       "path": "/private/tmp/bgc-20261017/work/A2m_093/a_end.txt"
+      }
+     ]
+    },
+    "options": [
+     {
+      "optionId": "allow-once",
+      "name": "Yes",
+      "kind": "allow_once"
+     },
+     {
+      "optionId": "allow-with-updates",
+      "name": "Yes, and allow access to A2m_093/ and similar commands",
+      "kind": "allow_always"
+     },
+     {
+      "optionId": "reject",
+      "name": "No",
+      "kind": "reject_once"
+     }
+    ]
+   }
+  },
+  {
+   "t": 4.65,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17678,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 4.7,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": [
+     {
+      "task_id": "b72owqq13",
+      "run_id": "0mvbwfmdn-f47b6a37",
+      "task_type": "local_bash",
+      "description": "Run a 120-second sleep job in the background"
+     }
+    ]
+   }
+  },
+  {
+   "t": 4.7,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "b72owqq13",
+    "run_id": "0mvbwfmdn-f47b6a37",
+    "tool_use_id": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "task_type": "local_bash",
+    "description": "Run a 120-second sleep job in the background",
+    "is_backgrounded": true
+   }
+  },
+  {
+   "t": 4.71,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "b72owqq13"
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 4.71,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Ws65CXha7FTDNHjwUsg37z",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command running in background with ID: b72owqq13. Output is being written to: /private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand running in background with ID: b72owqq13. Output is being written to: /private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 6.39,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 19856,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 6.39,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "OK, started in the background."
+    },
+    "messageId": "msg_011Cg7BVukanBLrGt7kZ7hzB"
+   }
+  },
+  {
+   "t": 6.39,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " END-Q1"
+    },
+    "messageId": "msg_011Cg7BVukanBLrGt7kZ7hzB"
+   }
+  },
+  {
+   "t": 6.4,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 19856,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.09860260000000001,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 6.4,
+   "in": "prompt_response",
+   "id": 3,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 4,
+     "outputTokens": 169,
+     "cachedReadTokens": 26131,
+     "cachedWriteTokens": 11230,
+     "totalTokens": 37534
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 37534,
+       "inputTokens": 4,
+       "cachedInputTokens": 26131,
+       "cachedWriteTokens": 11230,
+       "outputTokens": 169,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-haiku-5-5",
+        "token_count": {
+         "totalTokens": 1340,
+         "inputTokens": 1324,
+         "cachedInputTokens": 0,
+         "cachedWriteTokens": 0,
+         "outputTokens": 16,
+         "reasoningOutputTokens": 0
+        }
+       },
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 37534,
+         "inputTokens": 4,
+         "cachedInputTokens": 26131,
+         "cachedWriteTokens": 11230,
+         "outputTokens": 169,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  },
+  {
+   "t": 6.41,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Background Bash job test",
+    "updatedAt": "2026-10-17T04:31:08.718Z"
+   }
+  },
+  {
+   "t": 124.91,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": []
+   }
+  },
+  {
+   "t": 128.15,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20250,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 128.15,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Read"
+     }
+    },
+    "toolCallId": "toolu_01FuvtvWLpdhPS3k9Tn9PJ8f",
+    "sessionUpdate": "tool_call",
+    "name": "Read",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Read File",
+    "kind": "read",
+    "content": [],
+    "locations": []
+   }
+  },
+  {
+   "t": 128.97,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Read"
+     }
+    },
+    "toolCallId": "toolu_01FuvtvWLpdhPS3k9Tn9PJ8f",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "file_path": "/private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output"
+    },
+    "title": "Read /private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output",
+    "locations": [
+     {
+      "path": "/private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output",
+      "line": 1
+     }
+    ]
+   }
+  },
+  {
+   "t": 128.97,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20357,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 128.97,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20357,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0.01,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 128.98,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "type": "text",
+       "file": {
+        "filePath": "/private/tmp/claude-501/-private-tmp-bgc-20261017-work-A2m-093/0d868a7c-2e8e-4e16-960c-272a46a9b1a6/tasks/b72owqq13.output",
+        "content": "JOB-A-OUTPUT-42\n\n[exited with code 0]\n",
+        "numLines": 4,
+        "startLine": 1,
+        "totalLines": 4
+       }
+      },
+      "toolName": "Read"
+     }
+    },
+    "toolCallId": "toolu_01FuvtvWLpdhPS3k9Tn9PJ8f",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 128.99,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Read"
+     }
+    },
+    "toolCallId": "toolu_01FuvtvWLpdhPS3k9Tn9PJ8f",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "1\tJOB-A-OUTPUT-42\n2\t\n3\t[exited with code 0]\n4\t",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```\n1\tJOB-A-OUTPUT-42\n2\t\n3\t[exited with code 0]\n```"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 130.79,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20444,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 130.79,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "BGA-REPORT"
+    },
+    "messageId": "msg_011Cg7Bf4vjEYnPRP1YYcugS"
+   }
+  },
+  {
+   "t": 130.79,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ED JOB-A-O"
+    },
+    "messageId": "msg_011Cg7Bf4vjEYnPRP1YYcugS"
+   }
+  },
+  {
+   "t": 130.79,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "UTPUT-42"
+    },
+    "messageId": "msg_011Cg7Bf4vjEYnPRP1YYcugS"
+   }
+  },
+  {
+   "t": 130.8,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20444,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.12081920000000002,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task",
+      "runId": "0mvbwfmdn-f47b6a37"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 135.81,
+   "out": "session/prompt",
+   "id": 4,
+   "text": "What is 2+3? Reply with only the number, then the token END-Q2."
+  },
+  {
+   "t": 138.02,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20497,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 138.02,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "5 "
+    },
+    "messageId": "msg_011Cg7Bfa6uUHpV2qv1fzHBF"
+   }
+  },
+  {
+   "t": 138.1,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "END-Q2"
+    },
+    "messageId": "msg_011Cg7Bfa6uUHpV2qv1fzHBF"
+   }
+  },
+  {
+   "t": 138.1,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20504,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 138.12,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20504,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.132891,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 138.12,
+   "in": "prompt_response",
+   "id": 4,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 2,
+     "outputTokens": 9,
+     "cachedReadTokens": 20442,
+     "cachedWriteTokens": 51,
+     "totalTokens": 20504
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 20504,
+       "inputTokens": 2,
+       "cachedInputTokens": 20442,
+       "cachedWriteTokens": 51,
+       "outputTokens": 9,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 41506,
+         "inputTokens": 508,
+         "cachedInputTokens": 40859,
+         "cachedWriteTokens": 76,
+         "outputTokens": 63,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  }
+ ]
+}

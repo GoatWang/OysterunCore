@@ -1,0 +1,91 @@
+button.oysterun-arrow {
+  width: var(--oysterun-arrow-size,44px) !important;
+  min-width: var(--oysterun-arrow-size,44px) !important;
+  height: var(--oysterun-arrow-size,44px) !important;
+  min-height: 0 !important;
+  display:inline-flex; align-items:center; justify-content:center;
+  flex: none; border:0 !important; border-radius:14px !important; padding:0 !important;
+  color:#b96335 !important; background:rgba(39,28,18,.06) !important;
+  font:700 16px/1 'Avenir Next','Segoe UI Variable',sans-serif !important;
+}
+@media (max-width:599px),(max-height:479px) { button.oysterun-arrow { --oysterun-arrow-size:40px; } }
+input.oysterun-switch[type="checkbox"] {
+  appearance:none !important; position:relative; flex:0 0 44px !important; min-width:44px; width:44px !important; height:28px !important;
+  min-height:0 !important; padding:0 !important; border:1px solid rgba(60,46,28,.16);
+  border-radius:999px !important; background:rgba(60,46,28,.13) !important; cursor:pointer;
+}
+input.oysterun-switch[type="checkbox"]::after {
+  content:''; position:absolute; left:3px; top:3px; width:20px; height:20px;
+  border-radius:50%; background:#fffaf2; box-shadow:0 2px 5px rgba(39,28,18,.18);
+}
+input.oysterun-switch[type="checkbox"]:checked {background:rgba(185,99,53,.72) !important;border-color:rgba(185,99,53,.4);}
+input.oysterun-switch[type="checkbox"]:checked::after {transform:translateX(16px);}
+input.oysterun-switch:disabled {opacity:.68;}
+.oysterun-empty-state {display:grid;align-content:center;justify-items:center;gap:8px;min-height:280px;padding:32px;border:1px dashed rgba(62,47,31,.2);border-radius:18px;background:rgba(255,255,255,.48);text-align:center;line-height:1.6;}
+.oysterun-empty-state strong {font-size:16px;}
+.oysterun-empty-state > div {margin-top:4px;color:#66594d;}
+button.oysterun-more > span {color:inherit;font:700 14px/1 sans-serif;letter-spacing:1px;}
+button.oysterun-more > span::before,button.oysterun-more > span::after {content:none !important;}
+button.oysterun-save {background:linear-gradient(135deg,var(--accent,#b96335),var(--accent-strong,#8e451f)) !important;color:white !important;}
+button.oysterun-save:disabled {opacity:.45 !important;}
+
+.oysterun-confirmation .oysterun-overlay-actions button {
+  padding:12px 15px; border-radius:14px; font-weight:700;
+}
+.oysterun-confirmation .oysterun-overlay-actions .btn-danger {background:rgba(161,60,49,.9);color:#fff;}
+.oysterun-confirmation .oysterun-overlay-actions .btn-primary {background:linear-gradient(135deg,#b96335,#8e451f);color:#fff;}
+.oysterun-confirmation .oysterun-overlay-actions .btn-ghost {background:transparent;border:1px solid rgba(62,47,31,.16);color:#66594d;}
+
+.oysterun-name-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.oysterun-name-controls > input { min-width: 0; width: 100%; }
+.oysterun-name-controls > button.oysterun-generate-name {
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(62, 47, 31, .16);
+  border-radius: 12px;
+  background: #fffaf3;
+  color: #44362a;
+  font: 600 14px/1.25 'Avenir Next', 'Segoe UI Variable', sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* P818: Shared SVG chevron & unified select arrow across all surfaces */
+.oysterun-chevron {
+  display: inline-block;
+  flex: none;
+  color: var(--ink-soft, #7a6651);
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+.oysterun-chevron-inline {
+  transform: rotate(-90deg);
+}
+.oysterun-chevron-inline.is-expanded,
+details[open] > summary .oysterun-chevron-inline {
+  transform: rotate(0deg);
+  color: var(--ink, #271c12);
+}
+.oysterun-chevron-dropdown {
+  transform: rotate(0deg);
+}
+.oysterun-chevron-dropdown.is-expanded,
+details[open] > summary .oysterun-chevron-dropdown {
+  transform: rotate(180deg);
+  color: var(--ink, #271c12);
+}
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%237a6651' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px 16px;
+}

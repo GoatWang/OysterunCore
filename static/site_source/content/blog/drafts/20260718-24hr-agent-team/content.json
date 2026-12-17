@@ -1,0 +1,27 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "20260718-24hr-agent-team",
+  "content_type": "blog",
+  "content_id": "blog-20260718-24hr-agent-team",
+  "layout": "article",
+  "date": "2026-07-18",
+  "status": "draft",
+  "order": 0,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "《如何讓AI Agent工作超過24小時》",
+      "description": "先說，我不覺得每個人都要用到這個技能，但工程師有了這個mindset之後，會順利很多。",
+      "cover_alt": "長時間 Agent 工作流程的自動化與人工驗證分工示意"
+    }
+  }
+}

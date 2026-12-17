@@ -1,0 +1,4 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- P598: app_name, title_activity_main, package_name and custom_url_scheme come from app/build.gradle. -->
+</resources>

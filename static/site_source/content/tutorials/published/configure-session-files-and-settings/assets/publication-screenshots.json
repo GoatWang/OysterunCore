@@ -1,0 +1,100 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "de92fa755dfe7d1de2610e16ba410956e80fd9bf",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-10-16T08:16:08Z",
+  "required_checkpoints": [
+    "session-setup-confirmed",
+    "folder-picker-focused",
+    "session-profile-root"
+  ],
+  "screenshots": [
+    {
+      "id": "session-setup-confirmed",
+      "path": "assets/publication/session-setup-confirmed.webp",
+      "width": 1280,
+      "height": 796,
+      "sha256": "3fd0676fcd76e0dfe69d793bc7311e4ea0fd53f8291534c8c0608da8785a45a3",
+      "source_step": "configure-session-files-and-settings / open-session-setup + picker-save-cancel",
+      "checkpoints": [
+        "session-setup-confirmed"
+      ],
+      "source_evidence": {
+        "commit": "a11cdab6c04eb24acd9030aad8578c92c462e4aa",
+        "path": "static/site_source/content/tutorials/published/configure-session-files-and-settings/assets/publication/session-setup-confirmed.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "open-session-setup",
+          "alt": "Session Setup 依序顯示 Start Folder、Session Name（含 Generate name）、Session Tags、Notifications，以及已選擇的 Agent Runtime。",
+          "caption": "畫面截圖：新版 Session Setup 依序顯示 Start Folder、Session Name（附 Generate name）、Session Tags、Notifications，以及 Provider Runtime 的 Agent Runtime。"
+        },
+        "en": {
+          "after_heading": "open-session-setup",
+          "alt": "Session Setup showing Start Folder first, required Session Name with Generate name, Session Tags, Notifications, and the Agent Runtime dropdown.",
+          "caption": "Updated screenshot: Session Setup shows Start Folder first, then Session Name (with Generate name), Session Tags, Notifications, and Agent Runtime under Provider Runtime."
+        }
+      }
+    },
+    {
+      "id": "folder-picker-focused",
+      "path": "assets/publication/folder-picker-focused.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "9b555e2061523387d0650e8db4528046e0fac850114d8f035cd7aa898b453e9d",
+      "source_step": "configure-session-files-and-settings / picker-save-cancel",
+      "checkpoints": [
+        "folder-picker-focused"
+      ],
+      "source_evidence": {
+        "commit": "13aeeeb37b62951809d77fb16f5a80114b8997a2",
+        "path": "docs/routec/dev/evidence/p296_formal_host_url_screenshots_20261016/originals/folder-picker-focused.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "picker-save-cancel",
+          "alt": "Folder Picker 聚焦在空的任務資料夾，並顯示完整 breadcrumb、Go back 控制項與三角形 Use this folder 動作。",
+          "caption": "完整 breadcrumb 指出目前的任務資料夾；Go back 會取消，而三角形 Use this folder 動作會確認畫面上的資料夾。"
+        },
+        "en": {
+          "after_heading": "picker-save-cancel",
+          "alt": "Folder Picker focused on an empty task folder with the complete breadcrumb, Go back control, and triangular Use this folder action visible.",
+          "caption": "Visible checkpoint: the complete breadcrumb names the focused task folder; Go back cancels, while the triangular Use this folder action confirms the folder shown."
+        }
+      }
+    },
+    {
+      "id": "session-profile-root",
+      "path": "assets/publication/session-profile-root.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "d0f7d1fcbf06a46adc82db9a014045faa99611d0c00809aef4bc09c7ac1c5208",
+      "source_step": "configure-session-files-and-settings / start-and-verify",
+      "checkpoints": [
+        "session-profile-root"
+      ],
+      "source_evidence": {
+        "commit": "13aeeeb37b62951809d77fb16f5a80114b8997a2",
+        "path": "docs/routec/dev/evidence/p296_formal_host_url_screenshots_20261016/originals/session-profile-root.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "start-and-verify",
+          "alt": "同一個 Session 的 Session Profile 顯示完整 Working Directory 與完全一致的 Workspace Policy Root。",
+          "caption": "同一個 Session 把同一條完整任務路徑同時顯示為 Working Directory 與 Workspace Policy Root。"
+        },
+        "en": {
+          "after_heading": "start-and-verify",
+          "alt": "Session Profile showing the complete Working Directory and an identical Workspace Policy Root for the same Session.",
+          "caption": "Visible checkpoint: the same Session reports one complete task path as both its Working Directory and Workspace Policy Root."
+        }
+      }
+    }
+  ]
+}

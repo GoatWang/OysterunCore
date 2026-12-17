@@ -1,0 +1,116 @@
+<div data-oysterun-article-body lang="en">
+  <p class="article-lead">Use this guide when a Session has a long sequence of Tool activity or a single Tool result that is too large to display in full. You will identify which case you have, open the detail dialog to page through calls, and inspect what is available without rerunning commands that may change files or state.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> a long Tool run and one oversized Tool result are different limits. <strong>View details</strong> can group and page through many Tool invocations, but it does not make the full content of an individual oversized result available.
+  </aside>
+
+  <section aria-labelledby="before-you-start">
+    <h2 id="before-you-start">Before you start</h2>
+    <ul class="checklist">
+      <li>Your Oysterun Host is connected and you can open the relevant Session.</li>
+      <li>The Session contains a visible <strong>Tool Call</strong>, <strong>Tool Update</strong>, <strong>Tool Output</strong>, <strong>Tool Result</strong>, <strong>Tool Error</strong>, or grouped Tool row.</li>
+      <li>You know whether the original command could change files, accounts, services, or other external state. If it could, do not run it again merely to get a different display.</li>
+    </ul>
+    <p><strong>Starting screen:</strong> open the Session chat and scroll to the Tool row associated with the result you need to inspect.</p>
+  </section>
+
+  <section aria-labelledby="identify-case">
+    <h2 id="identify-case">1. Identify which large-result case you have</h2>
+    <table class="status-table">
+      <thead>
+        <tr><th>What you see</th><th>What it means</th><th>Supported reading path</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td data-label="What you see">One retained Tool row represents a long sequence of calls, updates, outputs, results, or failures</td>
+          <td data-label="What it means">This is a long multi-event Tool run. Later events can be grouped outside the main chat timeline.</td>
+          <td data-label="Supported path">Choose <strong>View details</strong>, then use the invocation pages.</td>
+        </tr>
+        <tr>
+          <td data-label="What you see">One Tool result shows only a summary, preview, or size-limit state</td>
+          <td data-label="What it means">That individual result is bounded. Its full content may be too large for Oysterun to display.</td>
+          <td data-label="Supported path">Read the available preview or detail. Do not expect long-run paging to reveal the rest of that one result.</td>
+        </tr>
+        <tr>
+          <td data-label="What you see">A normal historical Tool row has no <strong>View details</strong> action</td>
+          <td data-label="What it means">It may be an older single event with no supported continuation.</td>
+          <td data-label="Supported path">Use the content visible in the row and do not treat the missing action as evidence that the command failed.</td>
+        </tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>Do not infer success from length.</strong> A long run can end in a failed or incomplete invocation, and a short preview can belong to a successful result. Read the visible state and result for the selected invocation.</aside>
+  </section>
+
+  <section aria-labelledby="open-details">
+    <h2 id="open-details">2. Open the supported Tool detail view</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-row-view-details">
+      <img src="../assets/publication/tool-row-view-details.webp" width="1280" height="800" alt="Same Session Tool row with its title, preview, and View details action visible before the detail dialog opens." loading="lazy" decoding="async">
+      <figcaption>Before opening the detail dialog, the Tool row displays its title, preview, and <strong>View details</strong> button.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Find the first retained Tool row for the run you want to inspect.</li>
+      <li>Read its title and preview so that you do not open a neighboring result by mistake.</li>
+      <li>Choose <strong>View details</strong>.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> a detail dialog opens with a title such as <strong>Tool Usage</strong>, <strong>Tool Message Group</strong>, or <strong>Tool Output Batch</strong>. If the row has no <strong>View details</strong> action, stop at the visible row; there is no supported continuation to open from that event.</aside>
+  </section>
+
+  <section aria-labelledby="read-run">
+    <h2 id="read-run">3. Read a long Tool run one invocation at a time</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-detail-page-two">
+      <img src="../assets/publication/tool-detail-page-two.webp" width="1280" height="800" alt="Tool Usage on Page 2 of 2 showing invocation 11, its succeeded state, Call, Output, Result, Previous, and disabled Next." loading="lazy" decoding="async">
+      <figcaption>Page 2 shows invocation 11 with its state, available sections, and the <strong>Previous</strong> / <strong>Next</strong> paging controls.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Start with the selected <strong>Tool Invocation</strong>. Its state may be active, succeeded, failed, or incomplete.</li>
+      <li>Read the sections that are present: <strong>Call</strong>, <strong>Updates</strong>, <strong>Output</strong>, and <strong>Result</strong>. A section can be absent when that invocation did not produce that kind of event.</li>
+      <li>If the dialog shows page controls, use <span class="button-sequence" aria-label="Previous, page count, and Next controls"><span class="button-label">Previous</span><span class="button-label">Page N of M</span><span class="button-label">Next</span></span> to move through the run. Each page contains at most 10 logical invocations.</li>
+      <li>On each page, select the invocation whose content you need, then read its currently available sections.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> the page label changes when you move to another page, and the selected invocation's visible Call, Updates, Output, or Result belongs to that page. A disabled <strong>Previous</strong> or <strong>Next</strong> control means you are at that end of the available pages.</aside>
+  </section>
+
+  <section aria-labelledby="oversized-result">
+    <h2 id="oversized-result">4. Understand the boundary for one oversized result</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="oversized-result">
+      <img src="../assets/publication/oversized-result.webp" width="1280" height="800" alt="Oversized Tool detail showing a command that produces 2,100,000 bytes, bounded output, and the exact 1,051,424 bytes omitted marker." loading="lazy" decoding="async">
+      <figcaption>When a single result exceeds 1 MiB, the detail dialog marks the omitted byte count clearly (for example, <strong>1,051,424 bytes omitted</strong>).</figcaption>
+    </figure>
+
+    <p>Oysterun keeps Tool detail bounded so that one result cannot overwhelm the Session view. The collapsed row may contain only a summary or preview, and <strong>View details</strong> shows only the portion that is currently available for display.</p>
+    <aside class="limit-note">
+      <strong>1 MiB display boundary:</strong> when the selected <strong>Call</strong> or <strong>Output</strong> for one Tool invocation exceeds 1 MiB (1,048,576 bytes), Oysterun displays only the first 1 MiB in this detail view. The 2,100,000-byte fixture therefore marks exactly <strong>1,051,424 bytes omitted</strong>. Invocation paging does not reveal the omitted remainder, and this view does not provide a continuation or download for it.
+    </aside>
+    <p>Use the visible summary, preview, state, and bounded detail to decide what happened. Do not rely on a provider-local path or hidden storage location as a public recovery route.</p>
+  </section>
+
+  <section aria-labelledby="recover">
+    <h2 id="recover">5. Recover without repeating the Tool action</h2>
+    <ul class="checklist">
+      <li><strong>The wrong detail opened:</strong> choose <strong>Close</strong>, locate the intended Tool row, and choose its <strong>View details</strong> action.</li>
+      <li><strong>The detail is still loading:</strong> wait for the current request to settle. If it does not, close the dialog and reopen the same row once.</li>
+      <li><strong>The dialog reports an incomplete or older Tool Detail pipeline:</strong> close it, reopen the same Session once, and try the same row once. If the message remains, preserve the visible error and ask the person who manages the Host for help. Do not restart the Host yourself unless that person explicitly directs you to do so.</li>
+      <li><strong>The result is bounded by size:</strong> treat the missing remainder as unavailable in this view. If you need a future result to be readable here, ask for a smaller summary or clearly bounded chunks before running the task again.</li>
+      <li><strong>The original command might have side effects:</strong> do not rerun it just to obtain more detail. Confirm its visible final state first, then ask the Host manager or task owner how to proceed.</li>
+    </ul>
+    <aside class="safety-note"><strong>If details still fail to load:</strong> after reopening once, sending the same request again will not fix a missing detail view—keep the visible Tool row and error message for troubleshooting.</aside>
+  </section>
+
+  <section aria-labelledby="finish">
+    <h2 id="finish">6. Close the detail view and confirm your place</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="tool-row-after-close">
+      <img src="../assets/publication/tool-row-after-close.webp" width="1280" height="800" alt="Original Tool rows and FIXTURE READY completion remain visible in the same Session after Close, with no second Tool action." loading="lazy" decoding="async">
+      <figcaption>Choosing <strong>Close</strong> returns to the original chat timeline without running the Tool again.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Choose <strong>Close</strong>.</li>
+      <li>Confirm that you are back in the same Session and that the original Tool row is still visible.</li>
+      <li>Record the invocation state and the bounded information you actually read. Do not describe unseen content as recovered.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Finished:</strong> you have distinguished a long multi-event run from one oversized result, read every supported page or bounded section needed, and left the original Tool action unchanged.</aside>
+  </section>
+</div>

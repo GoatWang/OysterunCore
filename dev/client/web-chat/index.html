@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>Oysterun</title>
+    <meta name="name" content="Oysterun" />
+    <meta name="author" content="Ajay Bura" />
+    <meta
+      name="description"
+      content="A Matrix client where you can enjoy the conversation using simple, elegant and secure interface protected by e2ee with the power of open source."
+    />
+    <meta name="keywords" content="oysterun, matrix, matrix client, matrix.org" />
+
+    <meta property="og:title" content="Oysterun" />
+    <meta property="og:url" content="/app/sessions" />
+    <meta property="og:image" content="/static/favicons/oysterun_logo_v5.PNG" />
+    <meta
+      property="og:description"
+      content="A Matrix client where you can enjoy the conversation using simple, elegant and secure interface protected by e2ee with the power of open source."
+    />
+    <meta name="theme-color" content="#9b968d" />
+
+    <link
+      id="favicon-16"
+      rel="icon"
+      type="image/png"
+      sizes="1024x1024"
+      href="/static/favicons/oysterun_logo_v5.PNG"
+    />
+    <link
+      id="favicon-32"
+      rel="shortcut icon"
+      type="image/png"
+      sizes="1024x1024"
+      href="/static/favicons/oysterun_logo_v5.PNG"
+    />
+
+    <link rel="manifest" href="/app/chat-assets/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="Oysterun" />
+    <meta name="apple-mobile-web-app-title" content="Oysterun" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+    <link rel="apple-touch-icon" sizes="57x57" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="60x60" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="72x72" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="76x76" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="114x114" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="120x120" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="144x144" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="167x167" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/favicons/oysterun_logo_v5.PNG" />
+    <style>
+      html,
+      body,
+      #root {
+        min-height: 100%;
+      }
+
+      body {
+        margin: 0;
+        background: #9b968d;
+      }
+
+      .oysterun-web-chat-loading-shell {
+        box-sizing: border-box;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding: clamp(104px, 24vh, 240px) 18px 32px;
+        color: #2b241f;
+        background: #9b968d;
+        /* P681: the system font only, so the card never changes typeface when a web font arrives. */
+        font-family:
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+
+      .oysterun-web-chat-loading-card {
+        box-sizing: border-box;
+        width: min(520px, 100%);
+        min-height: 274px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 38px 34px;
+        border: 1px solid rgba(255, 255, 255, 0.68);
+        border-radius: 30px;
+        background: #fffaf5;
+        box-shadow: 0 24px 70px rgba(64, 48, 36, 0.22);
+        text-align: center;
+      }
+
+      .oysterun-web-chat-loading-mark {
+        width: 38px;
+        height: 38px;
+        border-radius: 999px;
+        border: 3px solid rgba(185, 116, 74, 0.2);
+        border-top-color: #b8744a;
+        animation: oysterun-original-transition-spin 900ms linear infinite;
+      }
+
+      .oysterun-web-chat-loading-eyebrow {
+        margin-top: 4px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: #f5d2bd;
+        color: #8d5638;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .oysterun-web-chat-loading-title {
+        margin: 0;
+        color: #2b241f;
+        font-size: 28px;
+        font-weight: 650;
+        line-height: 1.18;
+        letter-spacing: 0;
+      }
+
+      .oysterun-web-chat-loading-copy {
+        max-width: 30rem;
+        margin: 0;
+        color: #6d635b;
+        font-size: 15px;
+        line-height: 1.5;
+      }
+
+      .oysterun-web-chat-loading-reload {
+        margin-top: 18px;
+        padding: 10px 22px;
+        border: 0;
+        border-radius: 999px;
+        background: #2f2a26;
+        color: #fffdfa;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .oysterun-web-chat-loading-reload[hidden] {
+        display: none;
+      }
+
+      .oysterun-web-chat-loading-logout {
+        margin-left: 8px;
+        border: 1px solid #2f2a26;
+        background: transparent;
+        color: #2f2a26;
+      }
+
+      @keyframes oysterun-original-transition-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @media (max-width: 640px) {
+        .oysterun-web-chat-loading-shell {
+          padding-top: clamp(76px, 22vh, 150px);
+        }
+
+        .oysterun-web-chat-loading-card {
+          min-height: 252px;
+          padding: 32px 24px;
+        }
+      }
+    </style>
+  </head>
+  <body id="appBody">
+    <script>
+      // P509: the page shown before the app starts never waits without a limit, and never gives up on a slow load
+      // that is still working (Owner 2026-11-11: residential networks can be slow). After 10 s it says it is still
+      // loading; it shows "could not load" with Reload only after a real load error, or after 60 s without any
+      // progress (measured: p509/timing). Nothing is aborted: if the app arrives later it replaces this page.
+      (function watchOysterunPageLoad() {
+        const STILL_LOADING_MS = 10000;
+        const NO_PROGRESS_MS = 60000;
+        const startedAt = Date.now();
+        let lastProgressAt = startedAt;
+        let state = "loading";
+        // P681 (verify R1): the sign-in entry replaces this page before the app body has loaded. The watch keeps
+        // running until the body has loaded (done), remembers what it would show while no loading card is on the
+        // page, and shows it on the app body's loading card (OysterunPageLoadingCard watchPageLoad, attach).
+        let bodyLoaded = false;
+        let shown = null;
+        const shell = () => document.getElementById("oysterun-web-chat-pre-react-loading");
+        const show = (nextState, title, copy, reload) => {
+          state = nextState;
+          shown = [nextState, title, copy, reload];
+          const element = shell();
+          if (!element) return;
+          element.setAttribute("data-oysterun-loading-stage", nextState);
+          element.setAttribute("aria-busy", nextState === "failed" ? "false" : "true");
+          element.setAttribute("data-oysterun-loading-recovery-visible", reload ? "true" : "false");
+          element.querySelector(".oysterun-web-chat-loading-title").textContent = title;
+          element.querySelector(".oysterun-web-chat-loading-copy").textContent = copy;
+          element.querySelector(".oysterun-web-chat-loading-reload").hidden = !reload;
+          element.querySelector(".oysterun-web-chat-loading-logout").hidden = !(reload && appStartPage());
+        };
+        // P514 (Owner Q-2 B): in the App, a page that cannot load also offers the App's existing "Log out and open
+        // login" (logoutOysterunHost + redirectToOysterunCapacitorBootstrapAfterLogout), so the user can open another
+        // Host. The main script may be the part that failed, so this page repeats those steps itself.
+        // P598: the App's start page (getOysterunAppStartPageUrl), or "" outside the App.
+        const appStartPage = () => {
+          const capacitor = window.Capacitor;
+          if (!capacitor?.isNativePlatform?.()) return "";
+          const platform = capacitor.getPlatform?.();
+          if (platform === "ios") return "capacitor://localhost/index.html";
+          if (platform === "android") return "https://localhost/index.html";
+          return "";
+        };
+        const logOutAndOpenLogin = () => {
+          const token = (window.localStorage.getItem("oysterun_token") || "").trim();
+          // The Host may be unreachable here: wait at most 3 s for its logout answer, then open the App sign-in page.
+          const hostLogout = fetch("/auth/logout", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          }).catch(() => undefined);
+          Promise.race([hostLogout, new Promise((resolve) => window.setTimeout(resolve, 3000))]).then(() => {
+            try {
+              window.Capacitor?.Plugins?.OysterunDashboardAuth?.clear?.({ origin: window.location.origin })?.catch?.(
+                () => undefined
+              );
+            } catch {
+              // Native token clearing is best-effort; local logout continues.
+            }
+            window.localStorage.removeItem("oysterun_token");
+            window.location.replace(`${appStartPage()}?logged_out=1`);
+          });
+        };
+        let failure = "";
+        const fail = (reason) => {
+          if (state === "failed" || bodyLoaded) return;
+          failure = String(reason || "load_error");
+          show(
+            "failed",
+            "Oysterun could not load",
+            "Check your connection, then reload the page.",
+            true
+          );
+          shell()?.setAttribute("data-oysterun-loading-failure", String(reason || "load_error"));
+        };
+        // Corrections 1 and 2: after a failed main script, a page reload in the App's web view reused the failed
+        // result (WebKit) and failed again at once. Loading the script under a second address fixed that but left the
+        // app running from the copy, so the lazily loaded parts that import the main script by its normal address
+        // failed (Verifier 1 F2). Reload therefore first fetches the main script and its styles again at their normal
+        // addresses, bypassing the HTTP cache, and then reloads the page, which starts the complete app from those
+        // addresses. Normal loads do not do this, so the main script keeps its long-term caching.
+        const mainAssetUrls = () => {
+          // P681: the sign-in entry (auth-entry) and the app body (matrix-entry) are the main scripts.
+          const pattern = /\/assets\/(?:matrix|auth)-entry-[^/?#]+\.(?:js|css)(?:[?#]|$)/;
+          const fromLinks = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]')).map(
+            (element) => element.href
+          );
+          const fromTiming = (performance.getEntriesByType?.("resource") || []).map((resource) => resource.name);
+          return Array.from(
+            new Set(fromLinks.concat(fromTiming).filter((href) => pattern.test(href)).map((href) => href.split(/[?#]/)[0]))
+          );
+        };
+        const reload = () => {
+          const urls = failure === "no_progress" ? [] : mainAssetUrls();
+          if (!urls.length) {
+            window.location.reload();
+            return;
+          }
+          show("retrying", "Opening Oysterun...", "Loading sessions...", false);
+          shell()?.removeAttribute("data-oysterun-loading-failure");
+          failure = "";
+          lastProgressAt = Date.now();
+          Promise.all(urls.map((url) => fetch(url, { cache: "reload", credentials: "same-origin" }).catch(() => undefined))).then(
+            () => window.location.reload()
+          );
+        };
+        window.__oysterunPageLoad = {
+          progress() {
+            lastProgressAt = Date.now();
+          },
+          fail,
+          reload,
+          logOutAndOpenLogin,
+          // A loading card that appeared after this page was replaced shows the current state.
+          attach() {
+            if (!shown || !shell()) return;
+            show(...shown);
+            if (state === "failed") shell()?.setAttribute("data-oysterun-loading-failure", failure);
+          },
+          // The app body has loaded: nothing left to watch.
+          done() {
+            bodyLoaded = true;
+            window.clearInterval(timer);
+          },
+        };
+        window.addEventListener("vite:preloadError", () => fail("preload_error"));
+        const timer = window.setInterval(() => {
+          if (bodyLoaded || state === "failed") {
+            window.clearInterval(timer);
+            return;
+          }
+          const now = Date.now();
+          if (now - lastProgressAt >= NO_PROGRESS_MS) {
+            window.clearInterval(timer);
+            fail("no_progress");
+          } else if (state === "loading" && now - startedAt >= STILL_LOADING_MS) {
+            show(
+              "still_loading",
+              "Still opening Oysterun...",
+              "This is taking longer than usual. Oysterun keeps loading on a slow connection.",
+              false
+            );
+          }
+        }, 500);
+      })();
+    </script>
+    <script id="oysterun-scheduler-guard">
+      // P599 F0: React's scheduler draws network-driven updates through one MessageChannel message at a
+      // time. When that message is lost (suspected when iOS suspends the WebView), no later update is drawn
+      // until the page reloads. React prefers setImmediate, so this one is installed before React loads:
+      // each task runs on its message or on a 50 ms timer, whichever comes first. The timer count goes to
+      // the render check diagnostics (OysterunRenderWatchdog).
+      (function installOysterunSchedulerGuard() {
+        if (typeof window.setImmediate === "function" || typeof MessageChannel !== "function") return;
+        const BACKSTOP_MS = 50;
+        const channel = new MessageChannel();
+        const tasks = new Map();
+        let nextId = 1;
+        const guard = { backstops: 0 };
+        const run = (id, viaTimer) => {
+          const task = tasks.get(id);
+          if (!task) return;
+          tasks.delete(id);
+          window.clearTimeout(task.timer);
+          if (viaTimer) guard.backstops += 1;
+          task.callback();
+        };
+        channel.port1.onmessage = (event) => run(event.data, false);
+        window.setImmediate = (callback, ...args) => {
+          const id = nextId++;
+          tasks.set(id, {
+            callback: () => callback(...args),
+            timer: window.setTimeout(() => run(id, true), BACKSTOP_MS),
+          });
+          channel.port2.postMessage(id);
+          return id;
+        };
+        window.clearImmediate = (id) => {
+          const task = tasks.get(id);
+          if (!task) return;
+          tasks.delete(id);
+          window.clearTimeout(task.timer);
+        };
+        window.__oysterunSchedulerGuard = guard;
+      })();
+    </script>
+    <script>
+      window.global ||= window;
+      (function prepareOysterunAppHandoff() {
+        const currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.has("token") || currentUrl.searchParams.has("oysterun_token")) {
+          currentUrl.searchParams.delete("oysterun_token");
+          currentUrl.searchParams.delete("token");
+          window.history.replaceState(
+            window.history.state,
+            "",
+            `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
+          );
+        }
+        const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        if (params.has("oysterun_token")) {
+          params.delete("oysterun_token");
+          params.delete("oysterun_bootstrap");
+          params.delete("oysterun_auth_restore");
+        }
+        const handoffCode = params.get("oysterun_app_handoff");
+        if (!handoffCode) {
+          const cleanHash = params.toString() ? `#${params.toString()}` : "";
+          if (cleanHash !== window.location.hash) {
+            window.history.replaceState(
+              window.history.state,
+              "",
+              `${window.location.pathname}${window.location.search}${cleanHash}`
+            );
+          }
+          const storedToken = window.localStorage?.getItem("oysterun_token")?.trim() || "";
+          if (!storedToken) return;
+          const targetPath = `${window.location.pathname}${window.location.search}${cleanHash}`;
+          window.__oysterunDashboardCookieRestorePromise = fetch("/auth/app-handoff", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              Authorization: `Bearer ${storedToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ target_path: targetPath }),
+          })
+            .then(async (response) => {
+              if (!response.ok) throw new Error("Dashboard cookie handoff failed");
+              const payload = await response.json();
+              if (!payload || typeof payload.code !== "string" || !payload.code) {
+                throw new Error("Dashboard cookie handoff returned an invalid response");
+              }
+              if (window.localStorage?.getItem("oysterun_token")?.trim() !== storedToken) return;
+              const exchange = await fetch("/auth/app-handoff/exchange", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ code: payload.code }),
+              });
+              if (!exchange.ok) throw new Error("Dashboard cookie exchange failed");
+              const exchanged = await exchange.json();
+              if (
+                !exchanged ||
+                exchanged.token !== storedToken ||
+                window.localStorage?.getItem("oysterun_token")?.trim() !== storedToken
+              ) {
+                throw new Error("Dashboard cookie exchange returned an invalid response");
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+        params.delete("oysterun_app_handoff");
+        params.delete("oysterun_bootstrap");
+        params.delete("oysterun_auth_restore");
+        const cleanHash = params.toString() ? `#${params.toString()}` : "";
+        const cleanTarget = `${window.location.pathname}${window.location.search}${cleanHash}`;
+        window.history.replaceState(window.history.state, "", cleanTarget);
+        const sessionsEntry = ["/app", "/app/", "/app/sessions"].includes(currentUrl.pathname) && !currentUrl.search && !cleanHash;
+        let lastChat;
+        try {
+          if (sessionsEntry) lastChat = window.localStorage.getItem("oysterun.last_chat_session.v1");
+        } catch {
+          // The usual Sessions entry resolves the destination when storage is unavailable.
+        }
+        window.__oysterunAppHandoffPromise = fetch("/auth/app-handoff/exchange", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: handoffCode, ...(lastChat ? { last_chat_session_id: lastChat } : {}) }),
+        })
+          .then(async (response) => {
+            if (!response.ok) throw new Error("App login handoff failed");
+            const payload = await response.json();
+            if (!payload || typeof payload.token !== "string" || !payload.token) {
+              throw new Error("App login handoff returned an invalid response");
+            }
+            window.localStorage?.setItem("oysterun_token", payload.token);
+            window.__oysterunMatchesAppHandoff = (token) => token === payload.token;
+            if (lastChat && payload.last_chat_session_id === lastChat) {
+              window.history.replaceState(window.history.state, "", "/app/sessions/" + encodeURIComponent(lastChat) + "/chat");
+            }
+          })
+          .catch(() => {});
+      })();
+    </script>
+    <div id="root">
+      <div
+        id="oysterun-web-chat-pre-react-loading"
+        class="oysterun-web-chat-loading-shell"
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+        data-oysterun-unified-loading-surface="pre-react-web-chat"
+        data-oysterun-loading-contract="routec-unified-loading-v1"
+        data-oysterun-original-transition-contract="routec-original-transition-v1"
+        data-oysterun-original-transition-title="Opening Oysterun..."
+        data-oysterun-original-transition-copy="Loading sessions..."
+        data-oysterun-loading-title="Opening Oysterun..."
+        data-oysterun-loading-copy="Loading sessions..."
+        data-oysterun-loading-stage="document_shell"
+        data-oysterun-pre-react-loading="true"
+        data-oysterun-clean-session-loading-surface="pre-react-web-chat"
+        data-oysterun-blank-screen-prevention="true"
+        data-oysterun-loading-raw-secret-visible="false"
+        data-oysterun-loading-host-local-path-visible="false"
+        data-oysterun-loading-recovery-visible="false"
+        data-oysterun-react-removal-contract="createRoot-render-replaces-root-children"
+      >
+        <div class="oysterun-web-chat-loading-card">
+          <div class="oysterun-web-chat-loading-mark" aria-hidden="true"></div>
+          <div class="oysterun-web-chat-loading-eyebrow">Oysterun</div>
+          <h1 class="oysterun-web-chat-loading-title">Opening Oysterun...</h1>
+          <p class="oysterun-web-chat-loading-copy">Loading sessions...</p>
+          <button
+            type="button"
+            class="oysterun-web-chat-loading-reload"
+            data-oysterun-loading-reload="true"
+            onclick="window.__oysterunPageLoad ? window.__oysterunPageLoad.reload() : window.location.reload()"
+            hidden
+          >
+            Reload
+          </button>
+          <button
+            type="button"
+            class="oysterun-web-chat-loading-reload oysterun-web-chat-loading-logout"
+            data-oysterun-loading-logout="true"
+            onclick="window.__oysterunPageLoad?.logOutAndOpenLogin()"
+            hidden
+          >
+            Log out and open login
+          </button>
+        </div>
+      </div>
+    </div>
+    <div id="portalContainer"></div>
+    <script type="module">
+      const progress = () => window.__oysterunPageLoad?.progress();
+      window.__oysterunAppHandoffPromise?.then(progress);
+      Promise.all([
+        window.__oysterunAppHandoffPromise,
+        Promise.race([
+          window.__oysterunDashboardCookieRestorePromise,
+          new Promise((resolve) => window.setTimeout(resolve, 2000)),
+        ]),
+      ])
+        .then(progress)
+        .then(() => import("./src/index.tsx"))
+        .then(progress)
+        .catch((error) => window.__oysterunPageLoad?.fail(error?.name || "load_error"));
+    </script>
+  </body>
+</html>

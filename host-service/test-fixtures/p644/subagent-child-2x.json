@@ -1,0 +1,99 @@
+{
+ "info": {
+  "id": "ses_dfc238a8fffeNzTcC2fvuRQ2nK",
+  "parentID": "ses_dfc239277ffebePOyXNBsp3eDy",
+  "projectID": "global",
+  "agent": "general",
+  "model": {
+   "id": "gpt-6-luna-fast",
+   "providerID": "openai",
+   "variant": "default"
+  },
+  "cost": 0,
+  "tokens": {
+   "input": 6955,
+   "output": 7,
+   "reasoning": 0,
+   "cache": {
+    "read": 0,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1795361109361,
+   "updated": 1795361110691,
+   "busy": 1795361109364,
+   "idle": 1795361110700
+  },
+  "title": "",
+  "subpath": "../../../tmp/p644scratch/work",
+  "location": {
+   "directory": "/tmp/p644"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_203dc7572002DnKuRCqukNtePQ",
+   "time": {
+    "created": 1795361109366
+   },
+   "text": "",
+   "type": "user"
+  },
+  {
+   "id": "msg_203dc757900104UjKiyFm9ZUYs",
+   "time": {
+    "created": 1795361109370,
+    "firstToken": 1795361110618,
+    "streamed": 1795361110672,
+    "completed": 1795361110691
+   },
+   "type": "assistant",
+   "agent": "general",
+   "model": {
+    "id": "gpt-6-luna-fast",
+    "providerID": "openai",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "",
+     "native": {
+      "itemId": "msg_02676217a8d1e8a1016b0309569b0087d090908a366c7f86e1",
+      "phase": "final_answer"
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "files": []
+   },
+   "finish": "stop",
+   "native": {
+    "responseId": "resp_02676217a8d1e8a1016b030956264c87d09f6fa55e93814222",
+    "serviceTier": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 6955,
+    "output": 7,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_203dc7aac001ekHzmXGdL2DsGu",
+   "time": {
+    "created": 1795361110700
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

@@ -1,0 +1,173 @@
+<div data-oysterun-article-body lang="en">
+  <p class="article-lead">Use this guide when you need to inspect or operate Oysterun from a terminal. You will find the supported product modules, resolve the intended Host, distinguish read-only commands from commands that change state, and use the exact dry-run and confirmation boundary for protected mutations.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> a command is not safe merely because it lacks <strong>--confirm</strong>. Read commands only inspect state; ordinary mutations run as soon as their required inputs are accepted; protected mutations refuse without a bare <strong>--confirm</strong>. Use <strong>--dry-run</strong> to preview a protected mutation, and add <strong>--json</strong> to inspect the planned request.
+  </aside>
+
+  <section aria-labelledby="before-you-start">
+    <h2 id="before-you-start">Before you start</h2>
+    <ul class="checklist">
+      <li>Oysterun is installed on the machine where you will run the command.</li>
+      <li>You know which Oysterun Host the command is meant to reach.</li>
+      <li>You already have approved access for that Host, either from an authenticated operator terminal or the current live Session environment.</li>
+      <li>You have the exact Session, schedule, Loop, Mail, Website, or Agent identifier needed by the operation.</li>
+    </ul>
+    <p><strong>Starting screen:</strong> open a terminal on the machine that owns or can reach the intended Host. Do not begin by guessing an action name.</p>
+    <aside class="safety-note"><strong>Keep secrets out of the command line and evidence.</strong> Do not paste passwords, tokens, cookies, or private Host URLs into screenshots, shared shell history, or support messages.</aside>
+  </section>
+
+  <section aria-labelledby="find-commands">
+    <h2 id="find-commands">1. Find the supported product modules</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-supported-modules">
+      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Clean Host Terminal showing oysterun help, the command shape, and the current product-module list." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: <code>oysterun --help</code> shows the command shape and the current supported modules in a clean terminal.</figcaption>
+    </figure>
+
+    <p>Run the top-level help command:</p>
+    <pre><code>oysterun --help</code></pre>
+    <p>Under <strong>Product modules</strong>, the current CLI lists:</p>
+    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills</code></pre>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> the help output shows the command shape <code>oysterun &lt;module&gt; &lt;action&gt; [options]</code> and the product-module list above.</aside>
+    <aside class="boundary-note"><strong>Use only top-level help for discovery.</strong> Do not probe an unfamiliar action by running it: a valid action can execute immediately. Help also lists setup and service-maintenance commands; those are outside this product-operation tutorial and should be used only through the relevant Host maintenance guide.</aside>
+  </section>
+
+  <section aria-labelledby="target-host">
+    <h2 id="target-host">2. Resolve the target before doing anything else</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-target-read">
+      <img src="../assets/publication/cli-target-read.webp" width="1280" height="800" alt="Clean Host Terminal showing an explicit redacted Host read and a successful status envelope for the exact task target." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the redacted Host read returns <code>ok</code>, <code>sessions status</code>, and the intended exact Session in the result envelope.</figcaption>
+    </figure>
+
+    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Start with a read:</p>
+    <pre><code>oysterun sessions list --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <p>If you are using previously approved dashboard CLI access, you can check it without changing a Session:</p>
+    <pre><code>oysterun auth status --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <ol>
+      <li>Read the target and returned status.</li>
+      <li>Confirm that the listed Sessions belong to the intended Host.</li>
+      <li>Copy an exact identifier only from this trusted read result; do not guess from a display name.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> a successful read returns the intended Host's current information. If the target, authorization, or identity is unexpected, stop before any mutation.</aside>
+  </section>
+
+  <section aria-labelledby="safe-reads">
+    <h2 id="safe-reads">3. Recognize read-only operations</h2>
+    <p>These supported actions inspect current state without requesting a product mutation:</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>Module</th><th>Read-only actions</th><th>Typical result</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Module">auth</td><td data-label="Read actions"><code>status</code></td><td data-label="Result">Current dashboard CLI sign-in status</td></tr>
+        <tr><td data-label="Module">sessions</td><td data-label="Read actions"><code>list</code>, <code>history</code>, <code>status</code>, <code>url</code>, <code>profile get</code></td><td data-label="Result">Running or stopped Session identity, state, URL, or profile</td></tr>
+        <tr><td data-label="Module">chat</td><td data-label="Read actions"><code>recent</code>, <code>messages</code>, <code>messages-around</code>, <code>search</code>, <code>callback list</code>/<code>get</code>, <code>loop list</code></td><td data-label="Result">Bounded messages, context, search matches, callback status, or Loop definitions</td></tr>
+        <tr><td data-label="Module">scheduler</td><td data-label="Read actions"><code>list</code>, <code>get</code>, <code>runs</code>, <code>run-log</code></td><td data-label="Result">Schedules and their recorded run information</td></tr>
+        <tr><td data-label="Module">mail</td><td data-label="Read actions"><code>unread-count</code>, <code>list</code>, <code>get</code></td><td data-label="Result">Mail counts, lists, or one item</td></tr>
+        <tr><td data-label="Module">notifications</td><td data-label="Read actions"><code>status</code></td><td data-label="Result">Current notification readiness</td></tr>
+        <tr><td data-label="Module">website</td><td data-label="Read actions"><code>status</code>, <code>url</code>, <code>validate</code>, <code>access get</code></td><td data-label="Result">Website state, URL, validation, or access mode</td></tr>
+        <tr><td data-label="Module">telegram</td><td data-label="Read actions"><code>status</code>; <code>sessions telegram get</code></td><td data-label="Result">Telegram or per-Session Telegram state</td></tr>
+        <tr><td data-label="Module">usage</td><td data-label="Read actions"><code>tokens</code>, <code>limits</code>, <code>tunnel</code></td><td data-label="Result">Token statistics, AI plan limits, or tunnel traffic (read-only)</td></tr>
+        <tr><td data-label="Module">skills</td><td data-label="Read actions"><code>status</code></td><td data-label="Result">Managed Oysterun Skill status across folders and providers on this Host</td></tr>
+      </tbody>
+    </table>
+    <p>Add <strong>--json</strong> when you need the structured envelope. It includes <code>ok</code>, <code>command</code>, <code>contract</code>, <code>result</code>, and <code>error</code>.</p>
+  </section>
+
+  <section aria-labelledby="ordinary-mutations">
+    <h2 id="ordinary-mutations">4. Recognize mutations that do not wait for confirmation</h2>
+    <p>The following action families change product state when their required inputs and authorization are accepted. They are not made safe by the absence of a confirmation prompt:</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>Module</th><th>Actions that change state immediately</th><th>What can change</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Module">auth</td><td data-label="Mutation actions"><code>login</code>, <code>logout</code></td><td data-label="Effect">CLI sign-in state</td></tr>
+        <tr><td data-label="Module">sessions</td><td data-label="Mutation actions"><code>start</code>, <code>profile update</code>, <code>rename</code>, <code>resume</code>, <code>model set</code>/<code>cancel</code>, Telegram <code>enable</code>/<code>disable</code>/<code>update</code></td><td data-label="Effect">Sessions, mid-session model switching, or Session profile settings (note: pass <code>--provider xai</code> for Grok)</td></tr>
+        <tr><td data-label="Module">chat</td><td data-label="Mutation actions"><code>send</code>, <code>callback cancel</code>; Loop <code>create</code>, <code>update</code>, <code>enable</code>, <code>disable</code></td><td data-label="Effect">Messages, cancelling a pending callback, or Loop definitions/state</td></tr>
+        <tr><td data-label="Module">scheduler</td><td data-label="Mutation actions"><code>create</code>, <code>update</code>, <code>enable</code>, <code>test-run</code></td><td data-label="Effect">Schedules or a real test run</td></tr>
+        <tr><td data-label="Module">mail</td><td data-label="Mutation actions"><code>send</code>, <code>read</code>, <code>unread</code>, <code>archive</code>, <code>unarchive</code>, <code>update</code></td><td data-label="Effect">Mail delivery or item state</td></tr>
+        <tr><td data-label="Module">notifications</td><td data-label="Mutation actions"><code>send</code></td><td data-label="Effect">Notification delivery unless its documented dry run is used</td></tr>
+        <tr><td data-label="Module">website</td><td data-label="Mutation actions"><code>init</code>, <code>enable</code></td><td data-label="Effect">Website files or enabled state unless the action's documented dry run is used</td></tr>
+        <tr><td data-label="Module">skills</td><td data-label="Mutation actions"><code>update --all</code></td><td data-label="Effect">Updates eligible managed Oysterun Skill copies across the Host</td></tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>--dry-run is not a universal switch.</strong> Do not add it to an arbitrary mutation and assume the command is harmless. Use it only for an action documented to support it. For example, <code>chat send</code>, <code>sessions start</code>, and <code>scheduler test-run</code> are real actions, not dry-run probes.</aside>
+  </section>
+
+  <section aria-labelledby="protected-mutations">
+    <h2 id="protected-mutations">5. Preview and confirm protected mutations</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-protected-dry-run">
+      <img src="../assets/publication/cli-protected-dry-run.webp" width="1280" height="800" alt="Clean Host Terminal showing an exact Session restart dry run and the planned protected request." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the exact target is previewed with <code>dry_run: true</code> and <code>POST /session/restart</code>; no protected mutation runs.</figcaption>
+    </figure>
+
+    <p>These current operations have an enforced confirmation boundary:</p>
+    <table class="command-table">
+      <thead>
+        <tr><th>Area</th><th>Protected operations</th><th>Boundary</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Area">Sessions</td><td data-label="Operations"><code>sessions stop</code>, <code>sessions interrupt</code>, <code>sessions restart</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Chat</td><td data-label="Operations"><code>chat loop delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Scheduler</td><td data-label="Operations"><code>scheduler disable</code>, <code>scheduler delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Mail</td><td data-label="Operations"><code>mail delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Website</td><td data-label="Operations"><code>website access set</code>, <code>website disable</code>, <code>website password set</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+      </tbody>
+    </table>
+    <p>First preview the exact operation. Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>
+    <pre><code>oysterun sessions restart \
+  --host &lt;HOST_ORIGIN&gt; \
+  --session-id &lt;SESSION_ID&gt; \
+  --dry-run \
+  --json</code></pre>
+    <ol>
+      <li>Confirm that the result contains <code>dry_run: true</code>.</li>
+      <li>Recheck the explicit Host in the command you typed. In the redacted plan, verify the request method and path plus the exact target identifier.</li>
+      <li>If anything is wrong or unclear, stop. The dry run made no mutation.</li>
+      <li>Only when the mutation is explicitly authorized, rerun the same reviewed command with the bare <strong>--confirm</strong> flag instead of <strong>--dry-run</strong>. That second command performs the mutation.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> without either boundary, the CLI refuses with a message such as <q>sessions restart requires --confirm. Use --dry-run to preview without mutation.</q> A dry run returns <code>dry_run: true</code>; a confirmed run is a real state change.</aside>
+  </section>
+
+  <section aria-labelledby="read-output">
+    <h2 id="read-output">6. Read output without exposing private data</h2>
+    <ul class="checklist">
+      <li>Human-readable output is the default. Use <strong>--json</strong> when you need to verify the exact command/result envelope or a dry-run plan.</li>
+      <li>Normal output redacts secret-like fields, but Host origins, Session identifiers, message content, and filenames can still be private.</li>
+      <li>On success, verify <code>ok</code>, <code>command</code>, and the expected result. On failure, read <code>error</code> before changing the command.</li>
+      <li>Share only the smallest redacted excerpt needed for support. Never share an auth option or your complete environment.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="recover">
+    <h2 id="recover">7. Recover without turning a read into a mutation</h2>
+    <ul class="checklist">
+      <li><strong>Unknown command or action:</strong> stop and return to <code>oysterun --help</code>. Do not try nearby action names.</li>
+      <li><strong>Host origin is required or the wrong Host responds:</strong> stop, obtain the approved Host origin, and rerun a read with explicit <strong>--host</strong>.</li>
+      <li><strong>Authorization is required:</strong> use the approved sign-in path for that Host or the current live Session authority. Do not paste a broad token as a shortcut.</li>
+      <li><strong>The CLI requires --confirm:</strong> do not append it immediately. Run the same protected operation with <strong>--dry-run --json</strong>, review the plan, then request authorization if it is not already explicit.</li>
+      <li><strong>A target name is ambiguous:</strong> use a read command to obtain the exact identifier, then retry only the intended operation.</li>
+      <li><strong>A dry-run plan lacks <code>dry_run: true</code>:</strong> do not proceed to confirmation. Preserve the redacted output and check the current command guidance; never use an undocumented dry-run as a safety test.</li>
+    </ul>
+    <aside class="safety-note"><strong>Before making changes:</strong> double-check the target Session or resource ID before running any write command; if output looks unexpected, pause to check first and redact passwords or tokens before sharing logs.</aside>
+  </section>
+
+  <section aria-labelledby="finish">
+    <h2 id="finish">8. Finish with a safety check</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="cli-post-status">
+      <img src="../assets/publication/cli-post-status.webp" width="1280" height="800" alt="Clean Host Terminal showing a read-only post status for the same exact Session target." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: a final read-only status confirms the same exact Session remains active, alive, and ready after the dry run.</figcaption>
+    </figure>
+
+    <p><code>active</code>, <code>alive</code>, and <code>ready</code> are lifecycle and readiness fields. Alone, they do not prove that the provider is responding, typing, occupied, or making useful progress.</p>
+
+    <ol>
+      <li>Confirm the Host and exact target one final time.</li>
+      <li>Classify the command as a read, ordinary mutation, or protected mutation.</li>
+      <li>For a protected mutation, retain the dry-run result and the authority for the confirmed action.</li>
+      <li>After every ordinary or confirmed protected mutation, run the relevant read-only command against the same Host and exact target. After a dry run, use the post-read to verify that the planned change did not occur.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Finished:</strong> you found a supported operation, resolved its target, crossed no undocumented boundary, completed the required post-read, and can explain whether the CLI only read state, changed it immediately, or required explicit confirmation.</aside>
+  </section>
+</div>

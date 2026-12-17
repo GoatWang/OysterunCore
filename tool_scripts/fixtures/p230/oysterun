@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then printf 'oysterun p230-fixture\n'; exit 0; fi
+if [ "${1:-}" = "--help" ]; then
+  printf 'oysterun service:status\noysterun show-qr\n'
+  exit 0
+fi
+printf 'P230_INTERACTIVE_HANDOFF\n'

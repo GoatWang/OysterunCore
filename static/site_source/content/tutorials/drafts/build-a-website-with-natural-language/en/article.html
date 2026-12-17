@@ -1,0 +1,116 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">You do not need to begin with an Agent Store template. In this tutorial, we create a completely empty project, describe an original product in plain language, and let Codex build, test, validate, and enable a phone-first Oysterun Website.</p>
+
+  <aside class="tutorial-result">
+    <strong>Verified result:</strong> the tutorial agent created an AI Launch Radar from public Hacker News data, passed 8 tests, generated a report from 1,000 recent stories, validated the Website, and enabled it with <code>owner_only</code> access.
+  </aside>
+
+  <section>
+    <h2 id="website-what-you-will-build">What you will build</h2>
+    <p>The sample project is an original <strong>AI Launch Radar</strong>. A reusable Node.js report generator gathers public Hacker News data, ranks relevant launches, and writes a static Website designed for phones first.</p>
+    <p>The example is intentionally self-contained: it uses Node.js 22 built-in APIs, requires no API key, and does not copy or inspect either of the two systems in the Agent Store.</p>
+    <ul class="checklist">
+      <li>A tested data and report-generation command</li>
+      <li>A static Website that works on desktop and mobile</li>
+      <li>An Oysterun Website configuration validated before enablement</li>
+      <li>An owner-only Website URL opened from Oysterun's Web catalog</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2 id="website-before-you-start">Before you start</h2>
+    <p>You need a running Oysterun Host, a connected browser or phone, and a working Codex sign-in. If this is your first Session, complete the Oysterun getting-started tutorial first.</p>
+    <p>This walkthrough uses Codex with Oysterun Skills enabled. The Website switch is off when the Session begins; the agent will initialize, validate, and enable the Website through the Website skill.</p>
+  </section>
+
+  <section>
+    <h2 id="website-step-one-empty-project">1. Create a new empty project</h2>
+    <ol class="setup-steps">
+      <li>Open <strong>Explorer</strong> from Oysterun.</li>
+      <li>Select <strong>Add Folder</strong>.</li>
+      <li>Name the folder <code>ai-launch-radar-site</code> and open it.</li>
+      <li>Confirm that the project contains no files before you start the Session.</li>
+    </ol>
+    <p>Do not open or download an Agent Store example. The empty state is the point: the agent will derive the implementation from your brief.</p>
+    <figure class="article-media">
+      <img src="../assets/empty-project.webp" width="1280" height="800" alt="Oysterun Explorer showing the new AI Launch Radar folder with no files">
+      <figcaption>The project begins as a visibly empty folder.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-step-two-session">2. Start a Codex Session</h2>
+    <ol class="setup-steps">
+      <li>Choose <strong>Start Session</strong> from the empty project.</li>
+      <li>Select <strong>Codex</strong> and enable <strong>Oysterun Skills</strong>.</li>
+      <li>Choose your preferred model and reasoning level. The verified run used <code>gpt-5.6-sol</code> with high reasoning.</li>
+      <li>Start the Session and wait until the chat composer is ready.</li>
+    </ol>
+    <p>You do not need to enable Website in Session Setup. Asking the agent to use the Website skill keeps initialization, validation, access control, and enablement in the project workflow.</p>
+  </section>
+
+  <section>
+    <h2 id="website-step-three-prompt">3. Give the agent a complete natural-language brief</h2>
+    <p>Paste the following instruction as one message. It defines the outcome, data boundary, implementation constraints, Website access level, and the order of work.</p>
+    <pre><code>Start from this empty project and build an original AI Launch Radar Website.
+
+Do not clone, download, inspect, or copy any Agent Store or existing agent project. Build everything inside the current folder.
+
+Use public Hacker News data without API keys. Use Node.js 22 built-in APIs only. Create tests, a reusable report generator, and a phone-first static Website.
+
+Use the Oysterun Website project skill to initialize, validate, and enable the Website with owner_only access. Do not use a local web server, a local-file URL, a fixed IP, Scheduler, Mail, or Telegram.
+
+Before editing, show a short plan. Then implement, test, generate the current report, validate the Website, and report its Oysterun Website URL.</code></pre>
+    <figure class="article-media">
+      <img src="../assets/natural-language-prompt.webp" width="1280" height="800" alt="The complete AI Launch Radar natural-language brief ready in the Oysterun chat composer">
+      <figcaption>A detailed outcome-oriented brief is enough; you do not need to dictate the file tree.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-step-four-build">4. Let Codex plan, build, and verify</h2>
+    <p>Codex first presents a short plan, then creates the application and tests inside the project. Let the Session finish before opening the result. A healthy completion should report all of these separately:</p>
+    <ul class="checklist">
+      <li>the test result;</li>
+      <li>the current report-generation result;</li>
+      <li>the Website validation result;</li>
+      <li>the Website access level and URL.</li>
+    </ul>
+    <figure class="article-media">
+      <img src="../assets/build-complete.webp" width="1280" height="800" alt="Codex completion message reporting passed tests and a validated owner-only Website">
+      <figcaption>In the verified run, 8 tests passed and Website validation returned <code>website_valid</code>.</figcaption>
+    </figure>
+    <blockquote>If the agent reports a failed test or validation error, ask it to fix that exact failure and run the same check again. Do not treat a generated URL by itself as proof that the Website is valid.</blockquote>
+  </section>
+
+  <section>
+    <h2 id="website-step-five-open">5. Open the Website from the Web catalog</h2>
+    <ol class="setup-steps">
+      <li>Open <strong>Web</strong> in Oysterun.</li>
+      <li>Find <strong>AI Launch Radar</strong>.</li>
+      <li>Confirm the access badge says <strong>Owner only</strong>.</li>
+      <li>Open the Website and inspect the landing page and report view.</li>
+      <li>Resize the browser or open it on your phone to check the mobile layout.</li>
+    </ol>
+    <figure class="article-media">
+      <img src="../assets/web-catalog-owner-only.webp" width="1280" height="800" alt="Oysterun Web catalog showing AI Launch Radar with owner-only access">
+      <figcaption>The Web catalog exposes the enabled Website without a separate local server.</figcaption>
+    </figure>
+    <figure class="article-media">
+      <img src="../assets/website-result.webp" width="1280" height="800" alt="The completed AI Launch Radar Website showing current launch signals">
+      <figcaption>The final Website is generated from the project and opens in a browser-native tab.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2 id="website-finish-checklist">Finish checklist</h2>
+    <ul class="checklist">
+      <li>The project started empty and no Agent Store project was copied.</li>
+      <li>Tests passed before the Website was enabled.</li>
+      <li>Website validation succeeded.</li>
+      <li>The Web catalog shows the intended access level.</li>
+      <li>The landing page and report work on desktop and mobile.</li>
+    </ul>
+    <p>You now have a Website built from a natural-language product brief, with the implementation and Website configuration living together in one Oysterun project.</p>
+  </section>
+</div>

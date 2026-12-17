@@ -1,0 +1,91 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">A long Session can make one of your earlier messages hard to find. Oysterun provides a pair of message-neighbor controls that move between your messages in the current Session without opening another chat. This guide shows a round trip: record your source message, move to the previous one, and return to the exact message where you started.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> use the upward <strong>Previous Host Owner message</strong> control to move to an earlier message and the downward <strong>Next Host Owner message</strong> control to come back. <strong>Previous Page</strong> returns to the Sessions list; it is not an undo button for message focus.
+  </aside>
+
+  <section aria-labelledby="before-you-start">
+    <h2 id="before-you-start">1. Start from a message you can recognize</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="source-message">
+      <img src="../assets/publication/source-message.webp" width="1280" height="800" alt="Recognizable source message before moving through results." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: Recognizable source message before moving through results.</figcaption>
+    </figure>
+
+    <p>Before starting, make sure all of the following are true:</p>
+    <ul class="checklist">
+      <li>You are signed in and have opened the intended Session chat.</li>
+      <li>The composer is visible and the timeline contains at least two messages that you sent.</li>
+      <li>The two messages are close enough in the loaded history for Oysterun to find them.</li>
+    </ul>
+    <p><strong>Starting screen:</strong> the intended Session chat, with its header and composer visible. Choose one of your own messages as the source. If you want to use your latest message, select <strong>Jump to Latest</strong> once when it is visible.</p>
+    <ol>
+      <li>Read the source message you intend to return to. Remember a short, non-sensitive phrase from it so you can recognize the exact message later.</li>
+      <li>Scroll until that source message is near the visible center of the timeline, then wait for the timeline to settle. Oysterun uses the message near the visible center as the starting point when no message is already focused.</li>
+      <li>Confirm the Session name in the header. This is your room check throughout the trip.</li>
+      <li>Look at the lower-right edge of the timeline, above the composer, for two vertically stacked chevron buttons.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> the upward button is named <strong>Previous Host Owner message</strong>; the downward button is named <strong>Next Host Owner message</strong>. A mouse user can hover for the name, and assistive technology exposes the same name.</aside>
+  </section>
+
+  <section aria-labelledby="find-previous-message">
+    <h2 id="find-previous-message">2. Move to the previous message</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="previous-result">
+      <img src="../assets/publication/previous-result.webp" width="1280" height="800" alt="Previous-result control focused on the earlier message." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: Previous-result control focused on the earlier message.</figcaption>
+    </figure>
+
+    <ol>
+      <li>If the upward control says <strong>Loading Host Owner messages</strong> or is dimmed, wait. Do not select it repeatedly.</li>
+      <li>When <strong>Previous Host Owner message</strong> is enabled, select it once.</li>
+      <li>Wait for the timeline to move and settle on the earlier message.</li>
+      <li>Read the focused message and confirm it is the message you wanted to inspect.</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>Checkpoint:</strong> the earlier message is visible, the Session name has not changed, and the same composer remains available. The move stays inside the current Session.</aside>
+  </section>
+
+  <section aria-labelledby="return-to-source">
+    <h2 id="return-to-source">3. Return to the exact source message</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="returned-source">
+      <img src="../assets/publication/returned-source.webp" width="1280" height="800" alt="Return control restoring the exact source message." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: Return control restoring the exact source message.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Do not select <strong>Previous Page</strong>. That control leaves the chat for the Sessions list instead of returning message focus.</li>
+      <li>Find the downward control named <strong>Next Host Owner message</strong>.</li>
+      <li>When it is enabled, select it once and wait for the timeline to settle.</li>
+      <li>Match the visible message to the phrase you recorded at the start.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Round-trip result:</strong> the original source message is visible again, the Session header is unchanged, and the composer is still in the same chat.</aside>
+    <p>If your recorded source was at the live bottom but the exact message-neighbor return is unavailable, <strong>Jump to Latest</strong> is the safe way back to that live-bottom position. It does not return to an arbitrary older message.</p>
+  </section>
+
+  <section aria-labelledby="disabled-controls">
+    <h2 id="disabled-controls">4. Handle disabled or bounded controls</h2>
+    <p>A control may be unavailable while Oysterun is loading, when there is no matching message in that direction, or when the nearby search window does not contain a target. Its accessible name may say:</p>
+    <ul>
+      <li><strong>Already at first Host Owner message</strong> or <strong>Already at latest Host Owner message</strong>;</li>
+      <li><strong>No previous Host Owner message found</strong> or <strong>No next Host Owner message found</strong>; or</li>
+      <li><strong>No nearby previous Host Owner message found. Scroll closer or use search.</strong> The equivalent next-message wording can appear in the other direction.</li>
+    </ul>
+    <p>When a nearby search is exhausted, scroll toward the part of the conversation you want, let the timeline settle, and try the enabled control once. A disabled control does not mean the chat has no other messages anywhere; it means Oysterun does not currently have a safe target for that direction.</p>
+  </section>
+
+  <section aria-labelledby="safe-recovery">
+    <h2 id="safe-recovery">5. Recover without losing context</h2>
+    <table class="recovery-table">
+      <thead>
+        <tr><th>What you see</th><th>Safe action</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>The control is loading or dimmed</td><td>Wait for it to become enabled; do not click repeatedly.</td></tr>
+        <tr><td>You reached the wrong nearby message</td><td>Use the opposite enabled Host Owner message control once, then compare the source phrase.</td></tr>
+        <tr><td>You need the live bottom</td><td>Select <strong>Jump to Latest</strong> once.</td></tr>
+        <tr><td>The Session name changed or the sign-in screen appeared</td><td>Stop. Return to the Sessions list, reopen the intended Session, and restart from a recognizable source message.</td></tr>
+        <tr><td>You cannot recognize the original message</td><td>Stop rather than clicking through more messages. Re-establish a known source before continuing.</td></tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>Safe stop:</strong> message navigation should not require sending, editing, deleting, pinning, or copying a message. If an unexpected screen asks you to do any of those things, stop and return to the intended Session first.</aside>
+  </section>
+</div>

@@ -1,0 +1,111 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Oysterun 中的連結可能開啟檔案、資料夾、Oysterun Website、另一個 Oysterun 畫面，或外部網站。開啟位置由連結目標決定，不是由副檔名決定。本教學說明開啟每一類連結前應預期的結果，以及如何回到找到連結的 Session。</p>
+
+  <aside class="tutorial-result">
+    <strong>最短操作原則：</strong>本機檔案與資料夾連結會先只顯示目標的基本名稱，再進行開啟；其他支援的連結會直接開啟。在 Oysterun Host 瀏覽器中，不論桌面或手機網頁，目的地都依瀏覽器的分頁或視窗政策開啟，來源 Session 則保留在原本的 Oysterun 分頁。
+  </aside>
+
+  <section aria-labelledby="before-opening-zh">
+    <h2 id="before-opening-zh">1. 從能辨認的連結開始</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="source-links">
+      <img src="../assets/publication/source-links.webp" width="1280" height="800" alt="Session 訊息包含可辨認的 task-owned 連結目標。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：Session 訊息包含可辨認的 task-owned 連結目標。</figcaption>
+    </figure>
+
+    <p><strong>起始畫面：</strong>預定操作的 Session 聊天，標頭與輸入框都可見，而且訊息中有可見的連結標籤。</p>
+    <p>選取連結前：</p>
+    <ol>
+      <li>確認標頭中的 Session 名稱。</li>
+      <li>閱讀連結前後的句子。可見標籤與周圍訊息應該能說明你預期的目的地。</li>
+      <li>如果不認得寄件者、標籤或用途，就不要開啟連結。</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>檢查點：</strong>你知道之後要回到哪一個 Session 與來源訊息，而且可見的連結標籤符合你要完成的工作。</aside>
+  </section>
+
+  <section aria-labelledby="predict-destination-zh">
+    <h2 id="predict-destination-zh">2. 預測連結會在哪裡開啟</h2>
+    <table class="link-result-table">
+      <thead>
+        <tr><th>連結類型</th><th>Host 瀏覽器—桌面</th><th>Host 瀏覽器—手機網頁</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>既有本機檔案</td><td>在另一個瀏覽器分頁或視窗中開啟 <strong>File Preview</strong></td><td>在另一個瀏覽器分頁或視窗中開啟 <strong>File Preview</strong></td></tr>
+        <tr><td>既有本機資料夾</td><td>在另一個瀏覽器分頁或視窗中開啟 <strong>Explorer</strong></td><td>在另一個瀏覽器分頁或視窗中開啟 <strong>Explorer</strong></td></tr>
+        <tr><td><code>/sites/...</code> 下的 Oysterun Website</td><td>直接在另一個瀏覽器分頁或視窗中開啟 Website 頁面</td><td>直接在另一個瀏覽器分頁或視窗中開啟 Website 頁面</td></tr>
+        <tr><td><code>/app/...</code> 下的 Oysterun 畫面</td><td>在另一個瀏覽器分頁或視窗中開啟 Oysterun 畫面</td><td>在另一個瀏覽器分頁或視窗中開啟 Oysterun 畫面</td></tr>
+        <tr><td>外部 <code>http://</code> 或 <code>https://</code> 位址</td><td>依桌面瀏覽器的一般外部連結政策開啟</td><td>依手機瀏覽器的一般外部連結政策開啟</td></tr>
+      </tbody>
+    </table>
+    <p>本表說明目前的 Oysterun Host 網頁介面，不會用原生 app 控制項來預測桌面或手機瀏覽器的行為。</p>
+    <p>本機 <code>.html</code> 檔案仍然是檔案，會在 File Preview 中開啟。只有 <code>/sites/...</code> 下的 Oysterun Website 路徑會開啟成 Host 提供的 Website 頁面。</p>
+    <aside class="safety-note"><strong>不要用副檔名猜測：</strong><code>report.html</code> 可能是本機檔案，也可能是 Website 頁面；目的地由目標命名空間決定。</aside>
+  </section>
+
+  <section aria-labelledby="open-local-link-zh">
+    <h2 id="open-local-link-zh">3. 開啟本機檔案或資料夾前先檢查</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="local-link-confirmed">
+      <img src="../assets/publication/local-link-confirmed.webp" width="1280" height="800" alt="本機檔案連結已確認，且未暴露上層路徑。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：本機檔案連結已確認，且未暴露上層路徑。</figcaption>
+    </figure>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="file-preview-safe">
+      <img src="../assets/publication/file-preview-safe.webp" width="1280" height="800" alt="File Preview 顯示 task-owned 內容與可公開的暫存路徑。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：File Preview 顯示 task-owned 筆記與可公開的暫存路徑。</figcaption>
+    </figure>
+
+    <p>本機連結使用兩階段確認，因為即使只有檔名，也可能辨識出 Host 上的私人內容。對目前的 agent-relative 目標而言，可見連結可能一開始就已是基本名稱，例如 <code>tutorial-note.txt</code>。第一次選取只會確認或展開這個基本名稱，不會揭露上層資料夾或專案路徑。</p>
+    <ol>
+      <li>先選取本機檔案或資料夾連結一次。</li>
+      <li>閱讀已確認的基本名稱，並與周圍訊息及預期的檔案或資料夾名稱比較；不要期待畫面出現絕對路徑。</li>
+      <li>基本名稱與訊息足以辨認預定目標時，只選取展開後的連結一次。</li>
+      <li>確認檔案在另一個瀏覽器分頁或視窗的 <strong>File Preview</strong> 開啟，或資料夾在 <strong>Explorer</strong> 開啟。</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>檢查點：</strong>第一次選取後只保留安全的基本名稱，絕不顯示上層路徑。第二次選取只會交接一次到對應的 Oysterun 畫面；請等待目的地，不要再次選取連結而建立重複分頁。</aside>
+    <p>如果基本名稱不正確，或必須知道上層專案路徑才能分辨目標，請按下 <strong>Escape</strong>，或選取訊息中的空白位置將它收合。不要開啟該目標，並請提供者指出專案或提供更清楚的連結。</p>
+  </section>
+
+  <section aria-labelledby="open-web-link-zh">
+    <h2 id="open-web-link-zh">4. 開啟 Website、Oysterun 畫面與外部連結</h2>
+    <h3 id="open-website-link-zh">Oysterun Website 連結</h3>
+    <ol>
+      <li>選取可見的 Website 連結一次。</li>
+      <li>在桌面或手機的 Host 瀏覽器中，確認目的地直接開在另一個瀏覽器分頁或視窗，並顯示預期的 Website 位址。</li>
+      <li>等待該目的地；不要只是因為新分頁仍在載入，就再次選取來源連結。</li>
+    </ol>
+    <p>Website 不存在或格式錯誤時，可能顯示易懂的無法使用狀態或 <strong>404</strong> 頁面。這表示路徑已被安全處理，不代表系統能讓遺失的頁面出現。</p>
+
+    <h3 id="open-app-route-zh">Oysterun 畫面連結</h3>
+    <p>選取受信任的 <code>/app/...</code> 連結一次。在桌面或手機的 Host 瀏覽器中，它會在另一個瀏覽器分頁或視窗開啟 Oysterun 畫面。未知的 Oysterun 畫面仍由 Oysterun 處理，不會被猜測為本機檔案。</p>
+
+    <h3 id="open-external-link-zh">外部網站連結</h3>
+    <p>只有在信任寄件者與目的地時，才選取外部網站連結。桌面或手機瀏覽器會套用一般外部連結政策。如果出現未預期的憑證、登入、下載或安全性警告，請停止。</p>
+  </section>
+
+  <section aria-labelledby="return-to-session-zh">
+    <h2 id="return-to-session-zh">5. 回到來源 Session</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="returned-source-session">
+      <img src="../assets/publication/returned-source-session.webp" width="1280" height="800" alt="原本的 Session 已恢復，來源訊息與輸入框都可見。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：原本的 Session、來源訊息與輸入框再次顯示。</figcaption>
+    </figure>
+    <ul class="return-list">
+      <li><strong>桌面 Host 瀏覽器：</strong>關閉目的地分頁或視窗，或切回原本的 Oysterun 分頁。</li>
+      <li><strong>手機 Host 瀏覽器：</strong>使用瀏覽器的分頁切換器關閉目的地分頁，或選取原本的 Oysterun 分頁。如果瀏覽器政策重用了目前分頁，請使用瀏覽器的一般返回控制項一次。</li>
+      <li><strong>外部網站：</strong>使用桌面或手機瀏覽器的一般分頁、關閉或返回操作，再回到 Oysterun。</li>
+      <li><strong>復原：</strong>如果原本的分頁已不存在，請開啟 <strong>Sessions</strong>，再選取原本的 Session。</li>
+    </ul>
+    <aside class="tutorial-result"><strong>返回結果：</strong>原本的 Session 名稱與來源訊息再次顯示。開啟一個連結並返回，不需要送出或變更聊天訊息，而且只建立了一個目的地分頁。</aside>
+  </section>
+
+  <section aria-labelledby="unavailable-link-zh">
+    <h2 id="unavailable-link-zh">6. 連結無法使用時安全停止</h2>
+    <p>Oysterun 可以讓不支援的本機路徑保持純文字，或顯示無法使用狀態。這是安全結果，不代表應該繞過產品路徑。</p>
+    <ol>
+      <li>確認你選取的是預定的可見標籤。</li>
+      <li>如果是本機連結，將已確認的基本名稱與預期的檔案或資料夾名稱比較。需要上層專案路徑時，請收合連結並停止。</li>
+      <li>本機目標已移動時，請對方從目前位置提供新連結，或透過 Explorer 開啟你已知的資料夾。</li>
+      <li>Website 顯示 <strong>404</strong> 時，向提供者確認 Website 專案與頁面名稱。</li>
+      <li>目的地仍不明確時，關閉它並回到來源 Session。</li>
+    </ol>
+    <aside class="safety-note"><strong>安全停止：</strong>不要把本機路徑貼到瀏覽器網址列、變更副檔名、忽略未預期的安全性警告，或只是為了強制開啟無法使用的連結而輸入憑證。</aside>
+  </section>
+</div>

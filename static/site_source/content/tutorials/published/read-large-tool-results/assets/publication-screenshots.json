@@ -1,0 +1,130 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "c8ee312d35c7398ba128c9c7c485dfa5f491e937",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T03:29:02Z",
+  "required_checkpoints": [
+    "tool-row-view-details",
+    "tool-detail-page-two",
+    "oversized-result",
+    "tool-row-after-close"
+  ],
+  "screenshots": [
+    {
+      "id": "tool-row-view-details",
+      "path": "assets/publication/tool-row-view-details.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "f68bcb23ece80efd42ca17c6b48644a2e0220705a31f7c83490b851f724f75a6",
+      "source_step": "C-P02-S01 / open-details before open",
+      "checkpoints": [
+        "tool-row-view-details"
+      ],
+      "source_evidence": {
+        "commit": "96e15948f4039ef79384da6c41432d91912ea54a",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p02/construction/run_20260830_001/originals/C-P02-S01-select-tool-row-2026-08-30T03-16-03-479Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "open-details-zh",
+          "alt": "開啟詳細資料前，同一個 Session 中的 Tool 資料列標題、預覽與 View details 操作同時可見。",
+          "caption": "點開詳細資料前，可以看到 Tool 資料列標題、預覽與 View details 按鈕。"
+        },
+        "en": {
+          "after_heading": "open-details",
+          "alt": "Same Session Tool row with its title, preview, and View details action visible before the detail dialog opens.",
+          "caption": "Before opening the detail dialog, the Tool row displays its title, preview, and View details button."
+        }
+      }
+    },
+    {
+      "id": "tool-detail-page-two",
+      "path": "assets/publication/tool-detail-page-two.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "40b54c86c9a5db3d8b839782860f65fa83842b988c7aa06ec8af03a8650c2fed",
+      "source_step": "C-P02-S02 / read-run page 2",
+      "checkpoints": [
+        "tool-detail-page-two"
+      ],
+      "source_evidence": {
+        "commit": "96e15948f4039ef79384da6c41432d91912ea54a",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p02/construction/run_20260830_001/originals/C-P02-S02-read-run-page-two-2026-08-30T03-19-06-755Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "read-run-zh",
+          "alt": "Tool Usage 第 2 頁（共 2 頁）顯示第 11 次呼叫、成功狀態、Call、Output、Result、Previous 與停用的 Next。",
+          "caption": "第 2 頁會顯示第 11 次呼叫的狀態、可用區段，以及底部的 Previous／Next 分頁按鈕。"
+        },
+        "en": {
+          "after_heading": "read-run",
+          "alt": "Tool Usage on Page 2 of 2 showing invocation 11, its succeeded state, Call, Output, Result, Previous, and disabled Next.",
+          "caption": "Page 2 shows invocation 11 with its state, available sections, and the Previous / Next paging controls."
+        }
+      }
+    },
+    {
+      "id": "oversized-result",
+      "path": "assets/publication/oversized-result.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "6e8c42a109b8063eb6db710b495eb296cf07fa4b8d77d54decdaa2c1c933ab4a",
+      "source_step": "C-P02-S03 / oversized-result bounded detail",
+      "checkpoints": [
+        "oversized-result"
+      ],
+      "source_evidence": {
+        "commit": "96e15948f4039ef79384da6c41432d91912ea54a",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p02/construction/run_20260830_001/originals/C-P02-S03-oversized-result-clean-2026-08-30T03-28-30-331Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "oversized-result-zh",
+          "alt": "超大 Tool 詳細資料顯示一個會產生 2,100,000 bytes 的指令、有界輸出，以及精確的 1,051,424 bytes omitted 標記。",
+          "caption": "單一結果超過 1 MiB 時，詳細資料會清楚標示省略的位元組數（例如 1,051,424 bytes omitted）。"
+        },
+        "en": {
+          "after_heading": "oversized-result",
+          "alt": "Oversized Tool detail showing a command that produces 2,100,000 bytes, bounded output, and the exact 1,051,424 bytes omitted marker.",
+          "caption": "When a single result exceeds 1 MiB, the detail dialog marks the omitted byte count clearly (for example, 1,051,424 bytes omitted)."
+        }
+      }
+    },
+    {
+      "id": "tool-row-after-close",
+      "path": "assets/publication/tool-row-after-close.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "8f922c349ca3a7537bb2528003dfe0bbccd5da613c9af2ca75892f8c78a0286a",
+      "source_step": "C-P02-S04 / finish after Close",
+      "checkpoints": [
+        "tool-row-after-close"
+      ],
+      "source_evidence": {
+        "commit": "96e15948f4039ef79384da6c41432d91912ea54a",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p02/construction/run_20260830_001/originals/C-P02-S04-after-close-no-rerun-clean-2026-08-30T03-29-02-020Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "finish-zh",
+          "alt": "選擇 Close 後，同一個 Session 仍顯示原始 Tool 資料列與 FIXTURE READY 完成狀態，沒有第二次 Tool 操作。",
+          "caption": "按 Close 關閉詳細資料後，會回到原本的對話畫面，不會重新執行任何 Tool。"
+        },
+        "en": {
+          "after_heading": "finish",
+          "alt": "Original Tool rows and FIXTURE READY completion remain visible in the same Session after Close, with no second Tool action.",
+          "caption": "Choosing Close returns to the original chat timeline without running the Tool again."
+        }
+      }
+    }
+  ]
+}

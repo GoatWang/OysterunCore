@@ -1,0 +1,37 @@
+// One registry owns debug storage keys and the authenticated Preferences controls.
+const toggle = (key, description, impact, restart_needed = false) => ({ key, description, type: 'boolean', restart_needed, impact });
+export const DEBUG_PREFERENCES_MASTER_KEY = 'debug_preferences_panel_enabled';
+export const DEBUG_OPTIONS_REGISTRY = Object.freeze([
+  { ...toggle(DEBUG_PREFERENCES_MASTER_KEY, 'Debug options panel', 'Expose debug controls in Host Preferences.'), panel: false },
+  toggle('debug_fixture_provider_enabled', 'Fixture provider', 'Adds a fake provider for product tests.', true),
+  toggle('debug_telegram_mock_enabled', 'Fake Telegram transport', 'Uses the test Telegram transport; also requires the fixture provider switch. Never sends to Telegram.', true),
+  toggle('debug_large_tool_spillover_provider_enabled', 'Large tool fixture', 'Adds the large tool-output test provider.', true),
+  toggle('debug_p135_codex_replay_provider_enabled', 'Codex replay fixture', 'Adds the Codex replay test provider.', true),
+  toggle('debug_routec_structural_replay_provider_enabled', 'Structural replay fixture', 'Adds the Route C replay test provider.', true),
+  toggle('debug_show_capability_ui', 'Legacy capability UI flag', 'Retained compatibility flag; does not restrict Host-supported capabilities.'),
+  toggle('show_interface_style_in_session_setup_profile', 'Interface style controls', 'Shows interface style in Session Setup and Profile; reopen the page.'),
+  { key: 'debug_dashboard_session_ttl_hours', description: 'Dashboard login lifetime (hours)', type: 'number', restart_needed: false, impact: 'Authentication: changes the lifetime of newly issued dashboard logins. -1 uses the product default.', minimum: 1, sentinel: -1 },
+  { key: 'debug_routec_facade_token_ttl_ms', description: 'Chat token lifetime (milliseconds)', type: 'number', restart_needed: false, impact: 'Authentication: changes newly issued Chat token lifetime. -1 uses the product default.', minimum: 1, sentinel: -1 },
+  toggle('debug_host_artifact_writes_enabled', 'Host artifact writes', 'Writes additional diagnostic artifacts to Host storage.'),
+  toggle('debug_routec_facade_transcript_enabled', 'Facade transcript', 'Records additional Chat transport diagnostics in Host storage.'),
+  toggle('debug_routec_auth_loss_diagnostics_enabled', 'Authentication-loss diagnostics', 'Records authentication recovery diagnostics.'),
+  toggle('debug_routec_runtime_proof_artifacts_enabled', 'Runtime proof artifacts', 'Writes provider dispatch proof artifacts.'),
+  toggle('debug_routec_chat_liveness_diagnostics_enabled', 'Chat liveness diagnostics', 'Records Chat connectivity diagnostics; reload Chat.'),
+  toggle('debug_routec_host2_intake_diagnostics_enabled', 'Host intake diagnostics', 'Records Matrix intake diagnostics.'),
+  toggle('debug_routec_viewport_geometry_diagnostics_enabled', 'Viewport diagnostics', 'Records browser viewport diagnostics; reload Chat.'),
+  // P467: set in config.debug.json only; it has no Preferences control.
+  { ...toggle('debug_session_setup_provider_check_diagnostics_enabled', 'Session Setup provider check diagnostics', 'Records each Session Setup provider check request in the Host log; reload the page.'), panel: false },
+  toggle('debug_routec_internal_connectivity_status_bar_enabled', 'Tunnel status bar in Chat', 'Shows internal connection status in Chat; reopen or reload Chat.'),
+  toggle('debug_routec_tool_detail_source_ui_enabled', 'Tool detail source', 'Shows tool source diagnostics; reopen Chat.'),
+  toggle('debug_notification_diagnostics_ui_enabled', 'Notification diagnostics', 'Shows notification diagnostic controls.'),
+  toggle('debug_managed_tunnel_relay_only_enabled', 'Relay-only connectivity', 'Connectivity: forces Managed traffic through Relay instead of the peer path; reconnect clients.', true),
+  toggle('debug_apns_runtime_observability_enabled', 'APNs observability', 'Records notification runtime diagnostics.'),
+  toggle('debug_routec_facade_transcript_rotation_enabled', 'Rotate facade transcripts', 'Rotates diagnostic transcript files to limit retained storage.'),
+  { key: 'debug_routec_facade_transcript_max_bytes', description: 'Transcript file limit (bytes)', type: 'number', minimum: 1, restart_needed: false, impact: 'Maximum diagnostic transcript file size before rotation.' },
+  { key: 'debug_routec_facade_transcript_max_files', description: 'Transcript file count', type: 'number', minimum: 1, restart_needed: false, impact: 'Number of rotated diagnostic transcript files to retain.' },
+  toggle('debug_host_preferences_full_disk_access_block_enabled', 'Folder access block', 'Shows the macOS folder access block in Host Preferences.'),
+  toggle('debug_host_preferences_beta_update_enabled', 'Beta update controls', 'Allows beta release selection in Host Preferences; does not run an update.'),
+  { key: 'debug_cloud_backend_stage', description: 'Cloud backend stage', type: 'enum', options: ['prod', 'beta', 'dev'], restart_needed: true, impact: 'Connectivity: switches the Cloud backend selection. Existing registration must match the selected backend.' },
+  { key: 'allowed_path', description: 'Allowed-path debug controls', type: 'object', restart_needed: false, impact: 'Permissions: exposes path-policy debug controls in Setup/Profile. Existing stored paths remain unchanged.', fields: [{ key: 'debug_ui_enabled', description: 'Show allowed-path controls', type: 'boolean' }] },
+  { key: 'provider_permission', description: 'Provider permission controls', type: 'object', restart_needed: false, impact: 'Permissions: allows changing the fixed provider permission/approval policy, which can widen access. Reopen Setup/Profile.', fields: [{ key: 'debug_mode_dropdown_enable', description: 'Enable permission/approval dropdowns', type: 'boolean' }] },
+].map(entry => Object.freeze(entry)));

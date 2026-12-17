@@ -1,0 +1,3679 @@
+{
+  "schema_version": "oysterun.test_manifest.v1",
+  "tests": [
+    {
+      "path": "dev/client/connectivity/test-completed-message-neighbor-click.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/connectivity/test-p508-session-switch-deadline.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/notifications/test-browser-notification-capability.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-dashboard-generated-syntax.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p208-session-setup-folder-request.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p361c-restoring-not-in-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p400-post-stop-navigation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p401v2-tag-picker.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p401v3-tag-picker.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p421-entry-destination.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-p669-mark-unread-after-read-timeout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-r1025-f14-favicon.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-r1025-f17-recent-tap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-r1025-x-touchend-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-session-data-10s-burst.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-session-data-controller.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-data/test-session-sidebar-navigation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/session-profile/test-session-profile-detail-controller.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-app-chat-room-entry-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-app-safe-area-topbar.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-component-suite.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-notice-help-link.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-notice-no-overlap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-overlay-after-sign-in-again.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p048-voice-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p081-host-owner-url-focus-scroll-guard.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p095-native-text-shadow.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p095-voice-drafts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p095-voice-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p105-managed-media-callers.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p222-slate-detached-blur.mjs",
+      "tier": "manual",
+      "reason": "Needs a Chrome DevTools endpoint that does not start under the runner; the Chrome-sensitive assertion is kept, not weakened"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p223-before.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p223-components.mjs",
+      "tier": "manual",
+      "reason": "The real component still fails its clipboard-error assertion since the error moved out of the menu"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p224-components.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p224-voice-selection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p227-empty-bootstrap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-browse-topbar-equivalence.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-explorer-component.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-mail-env.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-markdown-boundaries.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-original-utility-equivalence.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-preview-return-integration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-session-date-formatter.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-standalone-env.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-tool-live-adapter.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p273-utility-consumers.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p274-notices.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p285-sync-status.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p286-native-continuity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p286-navigation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p286-preview-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p286-search-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p287-components.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p288-sidebar.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p289-chat-canonical-url.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p289-setup-chat-rail.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p289a-build.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p289c-candidate-checks.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p292-autocomplete.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p303-native-listing-store.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p303-voice-draft-paths.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p303-voice-notice-clear.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p305-same-document-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p311-search-focus-navigation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p317-telegram-reminder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p330-timeline-anchor-pagination.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p348-panel-env.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p350-browser-page-zoom.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p355-markdown-rendering.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p358-reading-position.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p363-media-config-recovery.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p372-open-chat-visit.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p374-retry-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p380-chat-mount-once.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p389-sync-loop-store-stall.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p390-send-failure.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p398-message-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p398-read-only-chat.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p399-shortcut-palette-component.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p399-shortcuts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p403-push-presentation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p408-warm-typing-state.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p415-terminal-input.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p415-terminal-links.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p418-pinned-inline-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p421-one-page-nav.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p429-sidebar-session-menu.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p430-session-setup-runtime-defaults.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p439-update-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p442-confirm-diagnostic-buttons.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p443-router-document-base.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p446-debug-connection-bar-chat-only.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p449-scheduler-created-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p449-shared-message-overlay.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p449-sitewide-message-boxes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p450-lifecycle-overlay.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p450-lifecycle-result.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p450-overlay-progress-indicator.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p451-terminal-history-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p457-message-site-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p458-device-policy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p46-recent-path-runtime.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p460-cookie-restore.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p460-mirror-input.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p460-mounted-terminal.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p460-terminal-connection-policy.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p461-session-switcher-error.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p462-timeline-keyboard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p463-chat-retire.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p464-notification-bar-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p465-mail-unread-badge.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p467-provider-check-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p473-draft-uploads.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p484-custom-address.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p485-cmdp-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p486-setup-background-default.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p487-reference-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p489-sidebar-keyboard-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p490-terminal-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p492-app-return.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p493-foreground-status-reads.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p496-palette-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p497-underscore-emphasis.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p499-escaped-markdown-send.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p500-composer-esc-wiring.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p502-host-written-turn.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p503-visible-message-menu.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p504-timeline-page-scroll.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p505-click-message-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p506-settings-sync.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p509-page-load-watch.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p510-composer-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p511-stale-cancel.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p512-host-page-return.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p522-cmd-arrow-press.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p525-backspace-stale-caret.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p526-page-header-heights.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p526-page-titles.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p527-name-click-no-mention.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p532-command-placeholder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p533-palette-function-pages.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p535-phone-drawer-full-height.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p536-refer-link-target.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p537-palette-account.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p538-scheduler-weekday.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p541-session-setup-picker.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p544-unsent-send.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p547-notification-not-now.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p550-loop-validation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p551-plan-limit-cards.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p560-autocomplete-undo.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p561-model-lists.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p562-real-presentation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p573-host-time.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p580-scheduler-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p581-explorer-memory.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p584-custom-address-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p585-scheduler-cron-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p587-mail-stopped-session-avatar.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p589-cancel-hidden-after-handoff.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p591-restore-failure-wording.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p594-tunnel-traffic-tab.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p598-android-back-key.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p598-android-capacitor-sync.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p613-desktop-same-page-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p614-search-result-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p618-terminal-long-press.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p619-chunk-reload.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p621-preview-download-share.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p623-ime-escape.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p624-agent-id-placeholder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p626-paste-uri-list.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p631-p620-app-site-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p632-duplicate-setup-source-change.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p635-native-window-focus.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p640-markdown-url-cjk-boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p640-url-cjk-boundary.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p642-cancel-media-message.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p642-canceled-label-persists.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p648-android-swipe-touch-action.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p651-md-preview-links.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p653-url-after-cjk.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p658-session-actions-touch-role.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p660-attachment-prompt-targets.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p661-beta-testflight-config.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p661-ios-push-environment.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p662-p663-chat-links.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p664-session-name-hint.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p665-menu-keyboard-ring.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p667-push-route-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p668-first-open-cards.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p668-plan-limit-cards.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p670-disk-card.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p671-first-page-terminal-preview.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p671-host-address-aliases.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p672-first-return-after-ime.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p674-browser-copy-link.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p677-composer-reveal.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p681-p509-watcher.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p684-browser-auth-check.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p684-cookie-only-retry.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p688-preview-links.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p690-website-error-view.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p695-mail-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p717-android-chat-status-rows.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p746-top-notices.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p752-site-worker-cleanup.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p767-composer-keyboard-handoff.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p772-failed-step-lead.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p779-iphone-terminal-single-menu.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p781-oysterun-limit-explanation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p782-qr-photo.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p783-chat-reading-position.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p786-single-top-notice-errors.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p788-phone-drawer-above-notices.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p791-http-secure-context.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p793-two-tab-sign-in.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p795-settings-disabled-placeholder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p796-file-scheme-links.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p797-app-upgrade-custom-origin.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p800-host-preferences-toc-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p804-markdown-link-inline-code.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p805-app-launch-flow.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p806-usage-provider-check-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p809-notification-copy-and-severity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p811-ios-upload-picker-and-video-preview.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p814-app-bind-host-oauth.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p816-notification-history-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p817-folder-sessions.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p818-unify-collapse-expand-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p826-lifecycle-overlay-portal-css.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p827-web-login-helpers.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p827-web-login-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-ow18-app-logout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-ow20-chat-visit-reopen.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-ow21-ow22-host-pages.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-ow27-ios-push.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1027-update-reminder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-md-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-p399-autocomplete-escape.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-p399-escape-components.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-p399-recheck-fixes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-p399-walk-fixes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-safari-ime-real.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1028-setup-prefs-walk-fixes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1109-list-code.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1109-message-menu-toggle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1109-stop-button-centre.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1109-walkfix-sidebar.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1120-w1-annotation-bridge-index.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-r1205-f3-safari-pill-reserve.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-routec-capacitor-bundle-parity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-search-group-header-phone.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-search-no-retry-after-superseded.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-search-page-theme.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-session-setup-provider-check-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-sync-position-reset.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-update-status-after-restore.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-w6a-pdf-page-height.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-w6bc-session-row-and-explorer-back.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-web-open-safari-blank.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/components/editor/autocomplete/AutocompleteMenu.escape.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/components/upload-card/UploadCard.component.test.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/features/room/CommandAutocomplete.component.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/features/room/routeCWebsitePopup.test.ts",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/hooks/useFileDrop.dom.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/app/utils/sessionPhotoReads.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunBackgroundWorkPanel.component.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunCompleteMessageNotification.runtime.test.ts",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.p751.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunLifecycleResultNotice.w9a.test.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunOverlay.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunReferenceComposer.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunShellNotice.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunShortcutPalette.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/OysterunSkillSlashCommand.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/explorer/ExplorerView.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/explorer/model.test.ts",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/modelSwitchText.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/p553-accessibility.test.ts",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.code-dom.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.pdf-dom.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.search-dom.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.session-search.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/PreviewSurface.test.css.ts",
+      "tier": "manual",
+      "reason": "not a test: CSS stand-in module that the landing runners test-component-suite.mjs and test-r1028-md-search.mjs substitute for PreviewSurface.css"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/model.test.ts",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/pdfSearch.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/react-custom-html-parser.test.css.ts",
+      "tier": "manual",
+      "reason": "not a test: CSS stand-in module that the landing runner test-component-suite.mjs substitutes for the parser's CSS import"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/preview/react-custom-html-parser.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/explorer/ExplorerSurfaces.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/loop/LoopSurface.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/mail/MailSurface.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/mail/mailAvatar.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/preview/standalonePreviewMarkdown.test.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/profile/ProfileModelSwitchFields.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/profile/ProfileSurface.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/settings/ManagedCustomAddress.component.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/settings/OysterunSkillsSection.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/settings/managedRelayUsageText.test.ts",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/standalone/BrowserSurface.siteFrame.dom.test.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/standalone/OriginalStandaloneChrome.component.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/standalone/StandaloneSurface.component.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
+      "path": "dev/client/web-chat/src/oysterun/surfaces/usage/MachineStats.component.test.tsx",
+      "tier": "manual",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone"
+    },
+    {
+      "path": "dev/client/web/test-p405-refresh-icon.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/adapters/test-only-mock-chat-adapter.mjs",
+      "tier": "manual",
+      "reason": "not a test: fixture provider adapter imported by landing tests such as host-service/test-p070-fixture-history-resume.mjs and loaded by host-boundary-test-support.mjs"
+    },
+    {
+      "path": "host-service/test-apns-push.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-beta8-live-completed-message-refresh.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-browser-root-demo-copy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-browser-root-project-authority.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-browser-root-project-index.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-browser-root-scheduler-registration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-claude-acp-message-replay.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-host-boundary-auth-capability.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): every carried-over failure was fixed. 2026-11-23: the P118 file preview download check failed after P598 A1 (8013f4bfb) moved the save into OysterunSaveFile; it now checks that path. No known failures"
+    },
+    {
+      "path": "host-service/test-host-boundary-config-migration.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-lifecycle-service.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-other.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-provider-session.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-routec-matrix.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-scheduler-loop.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-boundary-web-assets.mjs",
+      "tier": "manual",
+      "reason": "P455 split of test-host-boundary; manual tier (a large Host boundary suite, run explicitly). P565 (2026-11-14): no known failures; every carried-over failure was fixed (stale tests updated, one product regression fixed)"
+    },
+    {
+      "path": "host-service/test-host-telemetry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-initial-preflight-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-jwt-auth.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-link-annotations.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p007-matrix-sqlite-storage.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p015-structural-replay.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p017-cinny-raw-pagination-and-tool-sqlite.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p018-npm-native-install.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p019-tool-detail-pipeline-completeness.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p021-host-preferences-beta-update.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p024-capacitor-notification-chat-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p025-routec-sync-reentry-persistence.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p031-scheduler-browser-root-reconciliation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p033-provider-prompt-shortcuts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p034-scheduler-first-create.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-background-transport-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-browser-lifecycle-race.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-cloud-registration-idempotency.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-connectivity-load-chaos.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-connectivity-random-id.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-frp-agent.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-frp-credential-rotation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-logical-host-connection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-managed-tunnel-runtime-status.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-managed-tunnel-setup.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-webrtc-browser-interop.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-webrtc-host-dispatcher.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-webrtc-logical-transport.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p037-webrtc-signaling-service.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p039-provider-catalog-readiness.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p047-notification-recovery-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p052-dashboard-compression.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p055-session-lifecycle-snapshot.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p058-claude-acp-readiness.mjs",
+      "tier": "release"
+    },
+    {
+      "path": "host-service/test-p061-host-unavailable-presence.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p061-notification-feed-gate.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p064-history-resume-transport-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p066-matrix-bounded-query-authority.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p066-matrix-bounded-query-performance.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p066-matrix-concurrency-lanes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p066-matrix-old-binary-compatibility.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p066-matrix-stream-seq-offline-repair.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p070-fixture-history-resume-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p070-fixture-history-resume.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p071-browser-connection-status.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p071-dashboard-connection-feedback.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p072-transport-reconciliation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p072-watcher-reconciliation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p073-session-loop-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p075-host2-turn-started-idempotency.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p076-same-agent-folder-loop-reconciliation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p077-telegram-images.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p080-telegram-listener-ownership.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p081-host-owner-url-focus-scroll-guard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p082-traffic-reduction-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p083-managed-identity-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p085-provider-command-durability.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p090-host-update-transaction.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p090-node-npm-runtime-identity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p090-update-restart-runner.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p093-managed-healthy-lifecycle-preservation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p093-managed-promotion-retry-budget.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p093-managed-reconnect-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p093-managed-stage-fault-journeys.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p095-voice-input-durable-drafts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p098-codex-subagent-thread-ownership.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p105-managed-request-bulk-admission.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p105-managed-route-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p105-media-ui-callers.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p105-unified-managed-callers.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p109-persistent-connectivity-status-bar.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p110-update-restart-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p111-managed-ice-candidate-readiness.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p112-unified-host-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p117-automatic-host-update-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p118-exact-matrix-event-context.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p119-telegram-multi-chat-origin-routing.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-a2-setup-integrity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-a3-session-url-reverify.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-b2-node-diagnostics-reverify.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-c1-chat-website-repair.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-c3-managed-health-ready-qr.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-c4-managed-pending-denied.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p124-provider-integrity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p125-host-preferences-session-setup-sync.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p125-node-lifecycle-toolchain.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p125-registered-update-authority.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p125-runtime-model-effort-truth.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p125-setup-tty-cancel.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p126-first-setup-defaults.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p126-provider-refresh-approval-clarity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p130-website-canonical-url.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p133-cli-matrix-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p135-semantic-bridge-pacing.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p137-cloud-retry-decision.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p137-retry-policy-package.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p137-transport-usage-circuit-store.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p199-session-history-retention.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p201-desired-open-session-state.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p201-workspace-restore-process.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-authenticated-callback-integration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-callback-durable-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-callback-foundation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-g3-session-outbox-correction.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-g3-source-correction.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p203-semantic-ui-renderer.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p204-gate1-catalog-config.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p204-gate2-grok-acp-adapter.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p204-gate4-xai-setup-proof-regression.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p205-g1-uniform-capabilities.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p205-g2-capability-retirement.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p205-g3-g4-cli-attribution.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p205-r1-seven-confirmed-cores.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p206-completed-turn-navigation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p208-reasoning-effort-configuration-precedence.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p214-completed-session-unread.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p215-managed-stage-liveness.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p216-chat-header-session-switcher.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p217-item8-session-shell-integration.mjs",
+      "tier": "manual",
+      "reason": "Bundle harness repaired 2026-12-08 for the exports, style modules and desktop current-row rule added since P217; the rapid Session-switch scenario still needs updating for the P408 warm-client pool"
+    },
+    {
+      "path": "host-service/test-p217-responsive-session-shell.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p217-unread-favicon-grok-fix.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p218-notification-title.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-gap-paired.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-gap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-review-regressions.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-session-tags-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-session-tags.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p220-task-stack-uninstall.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p226-lifecycle-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p226-service-definition-migration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p231-cli-boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p232-storage-bootstrap-order.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p233-bootstrap-authority.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p233-continuity-runner.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p233-frp-isolation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p233-lifecycle-continuity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p234-integration-races.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p234-overlap-ownership.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p234-refresh.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p235-product-runtime-host-origin.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-ack-favicon.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-correlation-fast-path.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-fast-text-fixture.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-fixture-provider-context.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-host-data-routes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-host-request-delay-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-navigation-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-query-performance.mjs",
+      "reason": "Offline query-measurement evidence program with no pass/fail threshold; exceeds the 420 s runner limit; run on demand, not a release gate",
+      "tier": "manual"
+    },
+    {
+      "path": "host-service/test-p236-query-selectors.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p236-room-read-context.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p238-callback-completion-integration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p241-session-navigation-intent.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p242-session-collection-http-integration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p242-session-collection-integration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p242-session-collection-performance.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p242-session-collection-service.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p243-session-actions.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p244-session-reference-composer.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p245-shared-session-typing.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p248-desktop-chat-sidebar-preference.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p251-shared-session-category-header.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p252-matrix-timeline-completion-listener.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p254-loop-intent-reconciliation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p256-scheduler-run-timeout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p257-lan-chat-session-row-correction.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p259-chat-menu-failed-restore-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p261-missing-agent-folder-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p261-missing-agent-folder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-config-port.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-external-effect-direct.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-host-port.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-legacy-continuity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-onboard-lifecycle-status.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-onboard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-partial-ordinary-config.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-secure-input-file.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-staged-lifecycle-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p262-stopped-package.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p263-recovery-identity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p265-duplicate-setup.mjs",
+      "tier": "manual",
+      "reason": "Bundling the real row-action module starts unrelated browser-connection side effects; no source assertion was substituted"
+    },
+    {
+      "path": "host-service/test-p266-discovery-cleanup.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p267-legacy-compatibility.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p270-auth-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p270-native-classification.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p271-loop-edits.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p272-terminal-pagination-refresh.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p273-forward-loop-reason.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p273-forward-revision-contracts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p273-session-workspace.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p274-notice-css-cascade.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p280-p281-provider-repairs.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p282-history-transcript.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p285-connection-feedback.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p286-session-reference-links.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p289a-url-token-removal.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p289b-shared-react-base.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p296-formal-host-url.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p297-claude-unavailable-model-discovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p298-recovery-entries.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p299-cli-storage.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p299-installed-updater.mjs",
+      "reason": "Needs an explicit task tarball target; release coverage is Release Pre-Check steps 3 and 4a (npmjs_publish.md)",
+      "tier": "manual"
+    },
+    {
+      "path": "host-service/test-p299-storage-consumers.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p299-storage-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p299-storage-path-rejection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p299-update-handoff-closure.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p300-fixed-product-policy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p302-completion-name-binding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p308-dispatched-transport-decoding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p309-sessions-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p312-linux-stopped-service.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p316-claude-streamed-chunk-integrity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p317-telegram-start-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p318-unverified-runtime-routes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p319-restart-restore-outcome.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p326-restart-never-messaged-claude.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p326ext-chat-restart-never-messaged.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p326ext2-codex-never-messaged.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p327-claude-grant-all-bypass.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p328-session-branch-removed.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p329-claude-tool-call-input-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p329-claude-tool-call-input.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p330-sync-catchup-prev-batch.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p330-timeline-anchor-pagination.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p333-restart-entry-points.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p333-restart-keeps-model-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p334-codex-completed-turn-not-left-active.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p335-storage-migration-continuity-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p336-feed-heartbeat-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p336-feed-reconnect-liveness.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p336-unread-after-feed-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p337-help-never-executes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p338-update-migration-lease.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p339-claude-session-load-progress-timeout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p340-connector-rotation-no-restart.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p340-managed-url-probe.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p340-real-frp-rotation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p341-tunnel-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p342-message-link-same-page.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p343-telegram-folder-owner.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p346-plan-limits-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p346-plan-limits.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p346-provider-usage.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p346-statistics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p346-usage-store.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p348-claude-bridge-upgrade.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p348-claude-own-turns-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p348-claude-own-turns.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p348-claude-stop-panel.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p348-telegram-all-done.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p349-config-compatibility-snapshot.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p351-relay-tls-verification.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p355-markdown-rendering.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p356-debug-options-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p356-debug-options.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p358-reading-position.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p359-collection-binding-read-once-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p359-room-binding-read-once.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p360-claude-task-source-telegram.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p361-desired-open-restore.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p361-p204-no-default-home.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p361-restore-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p363-media-config-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p365-restore-log-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p365-stage-timings.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p366-provider-stdout-lines.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p367-stale-update-result.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p369-uninstall-retires-cloud.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p370-model-defaults.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p370-session-folders-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p371-identical-chat-send.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p373-telegram-owner-restore-process.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p373-telegram-owner-state.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p374-provider-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p376-callback-acceptance.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p377-cli-pipe-output.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p379-cli-session-alignment.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p379-session-folders-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p386-provider-avatars.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p387-reconnect-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p387-retained-state.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p388-handoff-order.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p389-sync-loop-probe.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p391-last-active-real-activity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p392-claude-open-turn.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p394-scheduler-window-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p394-scheduler-window.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p395-empty-session-target.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p398-cli-all-sessions-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p398-cross-session-search.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p398-focus-jump-holds.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p398-read-only-stopped-chat.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p401v3-label-store-rollback.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p403-agent-notification-feed.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p403-notification-click.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p403-startup-guard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p403-web-notification-rules.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p407-notification-sound.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p408-background-sync-gate.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p408-switch-requests.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p408-warm-session-clients.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p409-floating-composer-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p412-continuity-never-messaged.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p412-update-rollback-protection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p414-log-tail-self-copy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p415-host-terminal-stream.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p415-terminal-stream-logout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p417-composer-insertion-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p419-desktop-sidebar-bounds.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p423-agy-acp-provider.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p423-agy-scheduler-and-lists.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p423-agy-subagents.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p423-agy-tool-results-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p423-own-turn-anchor.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p424-logged-out-session-shell.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p425-provider-installation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p425-provider-state-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p426-cli-profile-target.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p427-usage-component.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p427-usage-model-breakdown.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p427-usage-store-migration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p428-jump-to-latest-reconcile.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p431-scheduler-grok-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p432-grok-model-selection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p434-explorer-open-file.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p435-quiet-end-open-tool.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p436-matrix-wal-mode.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p436-matrix-wal-recovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p437-dashboard-session-store.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p441-lifecycle-progress.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p444-update-memory.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p445-user-installed-claude.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p447-background-message-search-client.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p447-background-message-search-jobs.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p447-message-search-index.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p450-lifecycle-result.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p451-terminal-history.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p452-matrix-sqlite-missing-stop.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p452-production-isolation-guard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p452-tests-stay-in-temp-root.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p453-webrtc-candidate-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p454-lifecycle-time-limit.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p455-installed-provider-model-autobuild.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p455-npm-provider-discovery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p459-refresh-timeout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p459-stopped-count.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p46-at-path-boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p463-connection-diagnostics.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p463-connection-health.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p466-sidebar-activity.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p467-provider-check-diagnostics-host.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p467-provider-check-transport.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p473-upload-background-close.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p473-upload-on-select.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p475-terminal-command-feedback.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p482-page-lifecycle-chrome.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p482-refusal-observability.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p484-custom-managed-name.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p484-relay-frp-e2e.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p486-background-subagents-paths-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p486-opencode-provider.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p486-opencode-tool-results-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p488-phone-chat-swipe.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p491-stopped-session-token.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p492-send-source-log.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p493-resumed-session-readonly.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p494-linux-boot-autostart.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p494-stale-host-pid.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p494b-update-creates-boot-item.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p498-leftover-frpc.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p506-client-state-sync.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p507-codex-restore-oom.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p507-host-stop-not-oom.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p516-switch-model-live.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p517-live-session-history-row.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p518-profile-save-fields.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p524-self-exit-restore-failure.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p531-provider-check-memory.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p539-auth-expired-open-login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p539-followup-logout-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p541-agy-too-old-and-refresh-reason.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p542-header-phone-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p545-shutdown-repeated-signal.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p549-restored-draft-caret.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p550-loop-end-after-start.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p551-provider-check-interrupted.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p554-logout-host-unreachable.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p557-codex-run-summary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p557-scheduler-run-summary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p559-restart-deleted-folder.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p564-direct-usage-high-water.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p565-stale-session-defaults-migration.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p567-loop-tick-folder-availability.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p569-codex-failed-turn-after-mismatch.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p570-host-chat-time.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p572-codex-limit-turn-start-rejected.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p572-provider-limit-error-ends-turn.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p575-failed-outbox-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p577-phone-header-two-lines.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p579-shutdown-open-websockets.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p582-loop-next-run-honours-start-at.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p583-loops-resume-after-host-start.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p585-scheduler-cron.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p587-mail-session-sender.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p589-cancel-after-provider-handoff.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p591-oom-attributed-once.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p591-restart-reattach-candidates.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p591-stop-reason-wording.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p594-tunnel-traffic-browser.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p594-tunnel-traffic.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p598-android-app-origin.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p599-render-guard.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p602-machine-stats.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p606-mail-bulk.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p610-skill-fleet.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p610-skills-card-browser.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p611-usage-cli.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p616-monitoring-fixes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p630-agent-id-case.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p640-url-cjk-boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p643-opencode2-auth.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p644-opencode2-usage.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p647-claude-local-command-typing.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p647-scheduler-summary-command.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p647-slash-command-results.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p649-scheduler-partial-update.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p650-opencode-start-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p652-stale-host-pid-reuse.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p654-feed-resume.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p654-refused-read-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p654-sync-moves-off-retired-path.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p655-direct-long-poll-resume.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p656-credential-refresh-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p659-lifecycle-exits.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p659-node-identity-drift.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p659-service-definition-drift.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p662-p663-link-annotations.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p668-plan-limit-isolation.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p670-machine-disk.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p671-host-addresses.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p673-handoff-bootstrap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p673-site-caching.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p675-website-sessions.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p676-request-failed-probe.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p676-request-timeout-decision.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p676-restart-trigger-log.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p681-login-first.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p682-website-target.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p683-read-transport-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p688-preview-link-bridge.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p690-p630-stray-project.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p691-assistant-message-history-writes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p691-heartbeat-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p691-managed-route-not-healthy-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p691-provider-params-cache.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p697-relay-quota-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p699-d1-account-sync.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p699b-host-account-binding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p699c-cloud-token-login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p702-host-target-route.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p702-real-host-session-cli.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p707-qr-pairing.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p707-terminal-qr-custom-name.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p707-tunnel-ingress.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p708-intake-receipts.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p708-phone-receipt-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p711-photo-read-window.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p713-provider-notices-mail.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p713-provider-updates.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p715-agy-plan-limits.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p719-session-previews-worker.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p720-agy-hooks-host-neutral.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p723-loop-unavailable-no-rewrite.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p724-facade-internal-error.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p726-cli-listener-restart-window.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p727-setup-folder-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p728-setup-folder-name.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p741-provider-compat-list.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p742-loopback-delete-body.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p744-relay-sites-e2e.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p744-site-origin-browser.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p744-site-origin.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p744-site-port.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p749-stale-schedule-folder-writes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p751-dashboard-token-expiry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p754-chat-timeline-no-sideways-scroll.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p755-provider-update-in-place.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p758-session-user-path.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p759-auto-detection-follows-user-install.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p760-provider-records-trust.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p766-plan-limit-stale-refresh.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p769-provider-exit-at-start.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p772-recovery-prompt.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p772-restart-folder-check.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p772-update-precheck-trap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p773-provider-update-after-failed-restore.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p774-codex-legacy-config-keys.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p776-idle-connected-requests.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p783-chat-reading-position.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p784-foreground-return.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p785-lifecycle-notice-action.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p787-traffic-limit-increase.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p791-http-secure-context.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p792-site-direct-file-handoff.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p796-file-scheme-link-annotations.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p803-shared-site-footer.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p807-provider-update-unblocked.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p807-unified-updates-flow.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p808-host-preferences-restore-block.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p808-restore-matrix-binding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p809-folder-picker-config-return.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p809-user-error-translation-and-telegram-id.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p810-host-preferences-info-compression.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p812-host-preferences-provider-path-only.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p814-host-account-app-bind.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p816-notification-history-store.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p817-per-folder-session-history-retention.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p821-error-translator-and-host-accuracy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p824-mid-turn-partial-output-flush.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p825-frontend-error-state-fixes.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p827-host-web-account-login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p828-prune-expired-restore-failed.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p829-host-preferences-external-link-svg.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p86-cli-boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p87-product-skills.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p900-bootstrap-auth.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p900-managed-relogin.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1025-f10-jump-offset.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1025-f13-content-follow.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1025-f7-keyboard-close-viewport.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1027-ow21-host-page-connection.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1027-ow24-static-encoding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1027-ow5-feed-replay.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1028-header-banner-overlap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1028-md-search-layout.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1028-resume-missing-copy.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1028-resume-reason-fits.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1205-restart-resume-race.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-scheduler-acp-provider-runner.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-session-list-preview-performance.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-session-list-preview-service.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-telegram-bridge-turn-finalization.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-telegram-markdown-delivery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-telegram-poll-stop-in-flight.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-terminal-bash-wrapped-prompt.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-unified-tool-lifecycle-detail.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-voice-input-usage.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-voice-input.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p231-package-docs.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p262-credential-source-mode.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p262-missing-installer-predicates.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p262-root-secure-memory.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p262-root-secure-retry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p369-remote-connector-stop.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test-p445-npm-native-exclusion.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_host_storage_isolation.mjs",
+      "tier": "manual",
+      "reason": "not a test: the test-Host storage-isolation validator CLI (requires --artifact <test Host artifact>; also imported by tool_scripts/npm_artifact_host_target.mjs), named in docs/routec/dev/test_host_authority.md"
+    },
+    {
+      "path": "tool_scripts/test_manifest_ignored_paths.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_npm_artifact_host_target.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_npm_artifact_provider_availability.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_oysterun_npm_artifact.mjs",
+      "reason": "Run by Release Pre-Check step 3 with OYSTERUN_NPM_ARTIFACT_TARGET_FILE bound to a registered task Host; cannot run context-free",
+      "tier": "manual"
+    },
+    {
+      "path": "tool_scripts/test_oysteruncore_boundary.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p100_ad_guide_handoffs.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p100_markdown_site.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p132_static_site_contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p228_public_onboarding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p230_install_command_geometry.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p230_linux_installer.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p262_bash_arrays.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p262_reinstall_delivery.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p552_facade_socket_listeners.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p555_service_node_from_launcher.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p555_uninstall_leftovers.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p558_scheduler_timezone.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p571_uninstall_stopped_host_terminals.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p699d_public_safety_pages.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p827_static_site_login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_p833_website_telemetry_e2e.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_prepare_gate_order.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_previous_release_update.mjs",
+      "reason": "Run by Release Pre-Check step 4a on a task-owned VM with --task-root; cannot run context-free",
+      "tier": "manual"
+    },
+    {
+      "path": "tool_scripts/test_previous_release_update_binding.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_previous_release_update_exit.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_product_skill_schema.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_release_source_state.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_release_workflow_gates.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_static_site_content.mjs",
+      "tier": "landing"
+    }
+  ]
+}

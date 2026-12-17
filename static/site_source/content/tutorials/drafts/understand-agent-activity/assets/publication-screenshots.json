@@ -1,0 +1,100 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "81078682fbde35b219c7c5ca534de474e4804bd8",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T09:34:10Z",
+  "required_checkpoints": [
+    "session-available",
+    "turn-occupied",
+    "turn-terminal"
+  ],
+  "screenshots": [
+    {
+      "id": "session-available",
+      "path": "assets/publication/session-available.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "e96daf40c104fcf257e5cc7e18711e86c6f9fcc865ed3465fa783a5db42ecd84",
+      "source_step": "C-P01-S01 / open-chat",
+      "checkpoints": [
+        "session-available"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_verified_feature_bilingual_public_documentation_completion/engineer_c/v_c_p01_understand_agent_activity/run_20260827_001/product_desktop/08-after-start-session-desktop-2026-08-27T15-59-53-880Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "open-chat-zh",
+          "alt": "同一個 Session 的標題與完整輸入框，顯示在最新對話畫面中。",
+          "caption": "畫面 checkpoint：同一個 Session 的標題與完整輸入框顯示在最新對話畫面中，確認這個 Session 可以使用。"
+        },
+        "en": {
+          "after_heading": "open-chat",
+          "alt": "The same Session header and complete composer are visible in the latest conversation view.",
+          "caption": "Visible checkpoint: the same Session header and complete composer are visible in the latest conversation view, confirming that the Session is available."
+        }
+      }
+    },
+    {
+      "id": "turn-occupied",
+      "path": "assets/publication/turn-occupied.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "315ae74631c464247fd1564e5dcda149d329e725b6464e1a9c78d786d71d16e2",
+      "source_step": "C-P01-S02 / occupied-state",
+      "checkpoints": [
+        "turn-occupied"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_verified_feature_bilingual_public_documentation_completion/engineer_c/v_c_p01_understand_agent_activity/run_20260827_001/product_desktop/10-message-sent-occupied-desktop-2026-08-27T16-00-27-775Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "occupied-state-zh",
+          "alt": "同一個 Session 的完整桌面畫面，同時顯示一則安全測試請求與目前的 Codex 回應中指示器。",
+          "caption": "畫面 checkpoint：安全測試請求只出現一次，同一個 Session 內也同時看得到目前 provider 的回應中指示器。"
+        },
+        "en": {
+          "after_heading": "occupied-state",
+          "alt": "The same Session shows one safe test request and the current Codex responding indicator in a complete desktop frame.",
+          "caption": "Visible checkpoint: the safe test request appears exactly once while the current provider responding indicator is visible in the same Session."
+        }
+      }
+    },
+    {
+      "id": "turn-terminal",
+      "path": "assets/publication/turn-terminal.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "5f106a7ef8c6de503396c30f0dbdc2ee833f5a16f04c369d03bfe78f08102cd0",
+      "source_step": "C-P01-S03 / terminal-state",
+      "checkpoints": [
+        "turn-terminal"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_verified_feature_bilingual_public_documentation_completion/engineer_c/v_c_p01_understand_agent_activity/run_20260827_001/product_desktop/11-terminal-answer-desktop-2026-08-27T16-00-40-256Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "terminal-state-zh",
+          "alt": "同一個 Session 顯示單一原始請求與完整五項回答，而且沒有回應中指示器。",
+          "caption": "畫面 checkpoint：原始請求仍只有一則，完整回答已顯示，而且 provider 的回應中指示器已清除。"
+        },
+        "en": {
+          "after_heading": "terminal-state",
+          "alt": "The same Session shows the single original request and a complete five-item answer with no responding indicator.",
+          "caption": "Visible checkpoint: the original request remains singular, a complete answer is visible, and the provider responding indicator has cleared."
+        }
+      }
+    }
+  ]
+}

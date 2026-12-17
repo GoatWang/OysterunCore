@@ -1,0 +1,131 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Choose the agent runtime that should own a new Session, keep Oysterun dashboard access separate from provider login, and prove that the selected provider can answer now instead of treating an installed command or loaded model list as readiness.</p>
+
+  <aside class="tutorial-result">
+    <strong>Successful outcome:</strong> <strong>Session Setup</strong> shows the intended <strong>Agent Runtime</strong>, a current <strong>Model</strong> and <strong>Reasoning Effort</strong>; <strong>Start Session</strong> reaches Chat; and a short message receives a response from that Session. A refresh, skipped refresh, unavailable command, or login prompt is not itself a ready result.
+  </aside>
+
+  <section aria-labelledby="prepare-provider">
+    <h2 id="prepare-provider">1. Start from the intended Host and folder</h2>
+    <ul>
+      <li>Open the intended Oysterun Host and reach <strong>Sessions</strong>. Entering the Host dashboard password unlocks Oysterun only; it does not sign Claude, Codex, Grok, Antigravity, or OpenCode in.</li>
+      <li>Confirm that the intended Claude, Codex, Grok, Antigravity (<code>agy</code>), or OpenCode (<code>opencode</code>) command resolves for the same operating-system user that runs the Host. An installation owned only by another user does not make that runtime available here.</li>
+      <li>Know which <strong>Start Folder</strong> the new Session should use. Provider readiness is checked for the Session you are about to create, not for a different Host or folder.</li>
+    </ul>
+    <aside class="safety-note">
+      <strong>Keep secrets out of Oysterun content:</strong> never paste a provider token, login code, Host password, dashboard token, or private login URL into Chat, an AgentFolder file, a support report, or a screenshot. Enter provider credentials only in the provider's supported login flow.
+    </aside>
+  </section>
+
+  <section aria-labelledby="choose-runtime">
+    <h2 id="choose-runtime">2. Choose an Agent Runtime in Session Setup</h2>
+    <ol>
+      <li>Under <strong>OYSTERUN</strong> in the sidebar, choose <strong>New Session</strong>.</li>
+      <li>Pick the <strong>Start Folder</strong> first, then enter a unique <strong>Session Name</strong> (or use <strong>Generate name</strong> once the folder is selected).</li>
+      <li>In <strong>Provider Runtime</strong>, open the <strong>Agent Runtime</strong> dropdown and choose <strong>Claude</strong>, <strong>Codex</strong>, <strong>Grok</strong>, <strong>Antigravity</strong>, or <strong>OpenCode</strong>. Oysterun lists only runtimes whose saved command is currently available on this Host.</li>
+      <li>Read the visible <strong>Model</strong>, <strong>Reasoning Effort</strong>, and provider-specific fixed control before continuing. You can also adjust defaults in <a href="https://oysterun.com/guides/set-default-models/en/">Set the default model for each AI tool</a>, or switch models mid-conversation from the model chip in the chat header.</li>
+    </ol>
+
+    <div class="provider-grid">
+      <article class="provider-card claude-card">
+        <h3 id="claude-controls">Claude</h3>
+        <p>Labeled <strong>Claude</strong> in the UI, it uses <strong>Permission Mode</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> A grey fixed control is not an availability failure. Claude reasoning choices may include <code>auto</code>, which leaves the effort at the provider default.</p>
+      </article>
+      <article class="provider-card codex-card">
+        <h3 id="codex-controls">Codex</h3>
+        <p>Codex uses <strong>Approval Style</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> Codex has no <code>auto</code> reasoning choice. Oysterun displays the product label <code>max</code> when the selected Codex model supports native <code>xhigh</code>.</p>
+      </article>
+      <article class="provider-card grok-card">
+        <h3 id="grok-controls">Grok</h3>
+        <p>Its Model and Reasoning Effort choices come from structured provider metadata; if Oysterun reports that the official CLI is too old or cannot be verified, update the CLI as prompted.</p>
+      </article>
+      <article class="provider-card agy-card">
+        <h3 id="agy-controls">Antigravity (<code>agy</code>)</h3>
+        <p>Runs through your local <code>agy</code> CLI. If Oysterun reports an older CLI version, update <code>agy</code> as prompted and refresh the model list.</p>
+      </article>
+      <article class="provider-card opencode-card">
+        <h3 id="opencode-controls">OpenCode (<code>opencode</code>)</h3>
+        <p>Runs through your local <code>opencode</code> CLI. Available models follow the providers you have signed in to or configured in OpenCode.</p>
+      </article>
+    </div>
+
+    <p>If a saved default runtime is unavailable, Oysterun can temporarily select another available runtime for a fresh Session and says which saved provider is unavailable and which provider new Sessions will use. Treat the value currently selected in the <strong>Agent Runtime</strong> dropdown—not the old default—as the current choice. Switching providers is a deliberate new choice: recheck Model and Reasoning Effort before starting.</p>
+  </section>
+
+  <section aria-labelledby="refresh-catalog">
+    <h2 id="refresh-catalog">3. Refresh the selected catalog once when needed</h2>
+    <p>Oysterun maintains Host-owned provider catalogs in the background. Use the manual control when choices are empty, stale, or do not match what the selected provider now supports:</p>
+    <ol>
+      <li>Confirm the intended <strong>Agent Runtime</strong> is selected.</li>
+      <li>Next to <strong>Model</strong>, choose the ↻ button whose accessible label is <strong>Refresh provider models</strong>.</li>
+      <li>Wait for its terminal status. Success says that the selected provider's <strong>models and reasoning efforts refreshed</strong>, optionally with a model count.</li>
+      <li>Read <strong>Model</strong> and <strong>Reasoning Effort</strong> again. A removed value falls back to a value from the refreshed catalog; do not re-create a stale value by guessing.</li>
+    </ol>
+    <p><strong>Not success:</strong> <strong>refresh skipped</strong>, <strong>provider unavailable</strong>, or <strong>Could not refresh</strong> leaves readiness unresolved. Do not repeatedly press refresh or claim that the reasoning choices changed.</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-refresh-ready">
+      <img src="../assets/publication/provider-refresh-ready.webp" width="1280" height="800" alt="Session Setup showing the selected Claude provider, Model Opus 5.5, Reasoning Effort auto, the fixed Permission Mode, refresh control, and a successful model refresh status." loading="lazy" decoding="async">
+      <figcaption>Select Claude in Session Setup, choose your Model and Reasoning Effort, and confirm the model list is refreshed.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="prove-ready">
+    <h2 id="prove-ready">4. Prove runtime readiness with one Session</h2>
+    <ol>
+      <li>Confirm the intended <strong>Start Folder</strong>, a unique <strong>Session Name</strong>, and the selected <strong>Agent Runtime</strong> and <strong>Model</strong>.</li>
+      <li>Confirm <strong>Start Session</strong> is enabled and choose it once.</li>
+      <li>Let Oysterun complete its provider startup check. A fatal command/startup failure can stay visible in Session Setup, but a provider-login failure can appear only after Chat opens and you send the first message.</li>
+      <li>When Chat opens, send a short, non-sensitive message and wait for a normal response.</li>
+    </ol>
+    <p><strong>Confirm it is ready:</strong> once Chat opens and you get a normal reply to a short message, your Session and selected provider are ready to use.</p>
+    <aside class="safety-note">
+      <strong>If startup is slow:</strong> if you see <strong>Check Sessions</strong>, click it first to see whether the Session was already created before clicking <strong>Retry</strong>.
+    </aside>
+  </section>
+
+  <section aria-labelledby="recover-command">
+    <h2 id="recover-command">5. If a provider is missing or unavailable</h2>
+    <p>If your provider is missing from the <strong>Agent Runtime</strong> dropdown or status fails to load, click <strong>Retry</strong> once. If it still does not appear, check its command path in <strong>Host Preferences</strong>.</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-command-unavailable">
+      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Host Preferences showing Unavailable on this Host next to the Codex command path." loading="lazy" decoding="async">
+      <figcaption>Host Preferences shows whether each provider command is Available or Unavailable on this Host.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Under <strong>OYSTERUN</strong> in the sidebar, open <strong>Host Preferences</strong> (on a phone, open the top-left <strong>&gt;|</strong> drawer first).</li>
+      <li>Find the matching <strong>Claude</strong>, <strong>Codex</strong>, <strong>Grok</strong>, <strong>Antigravity</strong>, or <strong>OpenCode Runtime Defaults</strong> section.</li>
+      <li>Check the command field: leaving it blank disables that provider; a working path shows <strong>Available on this Host</strong>, while a missing binary shows <strong>Unavailable on this Host</strong>.</li>
+      <li>Install the provider CLI or update its executable path, click <strong>Save</strong>, and return to Session Setup.</li>
+    </ol>
+    <p>Only enter an executable name or file path here—never paste passwords, tokens, or login codes.</p>
+  </section>
+
+  <section aria-labelledby="recover-login">
+    <h2 id="recover-login">6. Sign in to your provider</h2>
+    <p>If Chat displays <strong>Provider login is required before this session can continue.</strong>, sign in to the provider CLI on your computer once:</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-login-required">
+      <img src="../assets/publication/provider-login-required.webp" width="1280" height="800" alt="Session chat showing the provider login prompt with Open Terminal and Restart session guidance." loading="lazy" decoding="async">
+      <figcaption>When a provider needs login, the chat shows the sign-in command and an Open Terminal link.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Open your computer terminal (or click <strong>Open Terminal</strong> in the prompt).</li>
+      <li>Run the sign-in command: Claude uses <code>claude /login</code>; Codex uses <code>codex /login</code>; Grok uses <code>grok login</code>; Antigravity signs in by running <code>agy</code>; OpenCode uses <code>opencode auth login</code>.</li>
+      <li>Complete the login flow in your browser or terminal.</li>
+      <li>Return to the Session and choose <strong>More Options</strong> (<code>⋮</code>) → <strong>Restart</strong>.</li>
+      <li>Send a short message and confirm you receive a normal reply.</li>
+    </ol>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-restart-menu">
+      <img src="../assets/publication/provider-restart-menu.webp" width="1280" height="800" alt="More Options menu showing the Restart action." loading="lazy" decoding="async">
+      <figcaption>After signing in, open <strong>More Options</strong> and click <strong>Restart</strong> to restart this Session.</figcaption>
+    </figure>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="provider-ready-after-restart">
+      <img src="../assets/publication/provider-ready-after-restart.webp" width="1280" height="800" alt="Session chat receiving a normal reply after restarting." loading="lazy" decoding="async">
+      <figcaption>Send a short message after restarting—once you receive a normal reply, the provider is ready to use.</figcaption>
+    </figure>
+  </section>
+</div>

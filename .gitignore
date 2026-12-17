@@ -1,0 +1,38 @@
+# Dependencies & build outputs
+node_modules/
+host-service/node_modules/
+dev/client/web-chat/node_modules/
+dev/client/web-chat/dist/
+dist/
+static/site/
+coverage/
+
+# Local Capacitor configs & private signing overrides
+dev/client/web-chat/capacitor.config.json
+dev/client/web-chat/ios/App/App/capacitor.config.json
+dev/client/web-chat/ios/App/App/public/
+dev/client/web-chat/ios/oysterun.local.xcconfig
+dev/client/web-chat/ios/exportOptions.app-store-connect.plist
+dev/client/web-chat/android/app/src/main/assets/capacitor.config.json
+dev/client/web-chat/android/app/src/main/assets/public/
+dev/client/web-chat/android/oysterun.local.properties
+dev/client/web-chat/android/app/google-services.json
+dev/client/web-chat/android/.gradle/
+dev/client/web-chat/android/build/
+dev/client/web-chat/android/app/build/
+
+# Environment, secrets & local state
+.env
+.env.*
+.secrets/
+.secrets.example/
+*.p8
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
+*.log
+*.db
+*.sqlite
+*.sqlite-*
+.DS_Store

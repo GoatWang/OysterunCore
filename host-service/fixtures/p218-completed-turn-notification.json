@@ -1,0 +1,11 @@
+{
+  "room_id": "!p218:oysterun.local",
+  "host_session_id": "p218-session",
+  "provider_turn_id": "p218-turn",
+  "output_event_id": "$p218-answer",
+  "completion_event_id": "$p218-complete",
+  "session_name": "Daily Platform Review",
+  "title": "Daily-Platform-Review",
+  "body": "P218 body stays unchanged.",
+  "route": "/app/sessions/p218-session/chat?focus_event_id=%24p218-answer"
+}

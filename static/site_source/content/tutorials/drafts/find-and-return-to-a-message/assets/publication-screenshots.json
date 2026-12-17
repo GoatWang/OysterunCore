@@ -1,0 +1,100 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "936b054ecc9d379f3bc50d797d8c113bf7b3033b",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-29T13:40:00Z",
+  "required_checkpoints": [
+    "source-message",
+    "previous-result",
+    "returned-source"
+  ],
+  "screenshots": [
+    {
+      "id": "source-message",
+      "path": "assets/publication/source-message.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "6f1524e828c6121d81b2acc2e9e06d5671b03a1df825347897692e1fca39e2ff",
+      "source_step": "find-and-return-to-a-message / before-you-start",
+      "checkpoints": [
+        "source-message"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p129_p128_residual_documentation_20260829/engineer_b/p129_b_p01_v1/08_source_center_desktop-2026-08-29T01-27-02-647Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "before-you-start-zh",
+          "alt": "移動結果前可辨認的來源訊息。",
+          "caption": "畫面 checkpoint：移動結果前可辨認的來源訊息。"
+        },
+        "en": {
+          "after_heading": "before-you-start",
+          "alt": "Recognizable source message before moving through results.",
+          "caption": "Visible checkpoint: Recognizable source message before moving through results."
+        }
+      }
+    },
+    {
+      "id": "previous-result",
+      "path": "assets/publication/previous-result.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "3e44ad00d4b3b43933e19fa3cfaddb327129101911e3e918cf7f953bab8f42ce",
+      "source_step": "find-and-return-to-a-message / find-previous-message",
+      "checkpoints": [
+        "previous-result"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p129_p128_residual_documentation_20260829/engineer_b/p129_b_p01_v1/09_previous_focused_desktop-2026-08-29T01-27-18-002Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "find-previous-message-zh",
+          "alt": "Previous-result 控制項聚焦較早的訊息。",
+          "caption": "畫面 checkpoint：Previous-result 控制項聚焦較早的訊息。"
+        },
+        "en": {
+          "after_heading": "find-previous-message",
+          "alt": "Previous-result control focused on the earlier message.",
+          "caption": "Visible checkpoint: Previous-result control focused on the earlier message."
+        }
+      }
+    },
+    {
+      "id": "returned-source",
+      "path": "assets/publication/returned-source.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "3b243c91dc087de0cd8473ebbb60835a36f4eea6f6447aa407280e4fd085658f",
+      "source_step": "find-and-return-to-a-message / return-to-source",
+      "checkpoints": [
+        "returned-source"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p129_p128_residual_documentation_20260829/engineer_b/p129_b_p01_v1/10_return_source_eta_desktop-2026-08-29T01-27-34-037Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "return-to-source-zh",
+          "alt": "返回控制項回到確切的來源訊息。",
+          "caption": "畫面 checkpoint：返回控制項回到確切的來源訊息。"
+        },
+        "en": {
+          "after_heading": "return-to-source",
+          "alt": "Return control restoring the exact source message.",
+          "caption": "Visible checkpoint: Return control restoring the exact source message."
+        }
+      }
+    }
+  ]
+}

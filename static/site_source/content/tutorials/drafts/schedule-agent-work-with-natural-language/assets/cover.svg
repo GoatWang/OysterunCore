@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+  <title id="title">Schedule recurring Oysterun agent work with natural language</title>
+  <desc id="desc">A natural-language instruction becomes a daily Oysterun schedule and a successful report run.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="1" stop-color="#2d1d55"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#60a5fa"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#background)"/>
+  <circle cx="1450" cy="130" r="300" fill="#6d4dd2" opacity="0.18"/>
+  <circle cx="160" cy="820" r="330" fill="#2563eb" opacity="0.14"/>
+  <rect x="120" y="155" width="560" height="580" rx="34" fill="#11182a" stroke="#3a4160" stroke-width="3"/>
+  <rect x="172" y="225" width="390" height="32" rx="16" fill="#303952"/>
+  <rect x="172" y="302" width="450" height="22" rx="11" fill="#242d44"/>
+  <rect x="172" y="342" width="405" height="22" rx="11" fill="#242d44"/>
+  <rect x="172" y="382" width="430" height="22" rx="11" fill="#242d44"/>
+  <rect x="172" y="455" width="198" height="52" rx="26" fill="url(#accent)"/>
+  <path d="M720 445h110" stroke="#a78bfa" stroke-width="12" stroke-linecap="round"/>
+  <path d="m805 405 42 40-42 40" fill="none" stroke="#a78bfa" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="890" y="165" width="590" height="560" rx="34" fill="#f8fafc"/>
+  <rect x="890" y="165" width="590" height="82" rx="34" fill="#ebe7fb"/>
+  <rect x="950" y="295" width="470" height="140" rx="22" fill="#ffffff" stroke="#d8d6e8" stroke-width="3"/>
+  <circle cx="1020" cy="365" r="34" fill="#e0f2fe"/>
+  <path d="M1020 346v20l14 9" fill="none" stroke="#2563eb" stroke-width="7" stroke-linecap="round"/>
+  <rect x="1080" y="330" width="250" height="24" rx="12" fill="#403861"/>
+  <rect x="1080" y="371" width="190" height="18" rx="9" fill="#b3aec9"/>
+  <rect x="950" y="475" width="470" height="170" rx="22" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="3"/>
+  <circle cx="1020" cy="560" r="34" fill="#22c55e"/>
+  <path d="m1003 560 12 12 24-28" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1080" y="523" width="188" height="25" rx="12" fill="#166534"/>
+  <rect x="1080" y="566" width="256" height="18" rx="9" fill="#75a98a"/>
+  <text x="120" y="106" fill="#b7addb" font-family="system-ui, sans-serif" font-size="28" letter-spacing="4">OYSTERUN TUTORIAL</text>
+  <text x="800" y="826" text-anchor="middle" fill="#f8f7ff" font-family="system-ui, sans-serif" font-size="56" font-weight="700">Natural language → Scheduler</text>
+</svg>

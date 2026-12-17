@@ -1,0 +1,727 @@
+{
+ "source": "recorded claude-agent-acp 0.93.0 probe AS_093 (20261017_background_completion_experiment)",
+ "bridge_version": "0.93.0",
+ "records": [
+  {
+   "t": 1.74,
+   "out": "session/prompt",
+   "id": 3,
+   "text": "Work only in the current directory. Launch exactly one subagent with the Agent tool and its run_in_background parameter set to true. The subagent must run this exact shell command with the Bash tool in the foreground (no run_in_background): `python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt` and then reply PONG-SUB. Do not wait for it and do not poll it. When you are later notified that the subagent finished, reply with the token SUB-REPORTED followed by the subagent's reply. For now, reply only with: OK, started in the background. END-Q1"
+  },
+  {
+   "t": 1.75,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 2.3,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  },
+  {
+   "t": 5.63,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 17945,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 5.63,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call",
+    "name": "Agent",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Task",
+    "kind": "think",
+    "content": []
+   }
+  },
+  {
+   "t": 5.96,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "description": "Run sleep command"
+    },
+    "title": "Run sleep command"
+   }
+  },
+  {
+   "t": 7.37,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "description": "Run sleep command",
+     "prompt": "Working directory: /private/tmp/bgc-20261017/work/AS_093. Work only in that directory. Run this exact shell command with the Bash tool in the foreground (do NOT set run_in_background), from that directory:\n\ncd /private/tmp/bgc-20261017/work/AS_093 && python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt\n\nThe command takes about 60 seconds; the default timeout is enough. After it finishes, reply with exactly: PONG-SUB"
+    }
+   }
+  },
+  {
+   "t": 7.51,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "description": "Run sleep command",
+     "prompt": "Working directory: /private/tmp/bgc-20261017/work/AS_093. Work only in that directory. Run this exact shell command with the Bash tool in the foreground (do NOT set run_in_background), from that directory:\n\ncd /private/tmp/bgc-20261017/work/AS_093 && python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt\n\nThe command takes about 60 seconds; the default timeout is enough. After it finishes, reply with exactly: PONG-SUB",
+     "run_in_background": true
+    }
+   }
+  },
+  {
+   "t": 7.71,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "description": "Run sleep command",
+     "prompt": "Working directory: /private/tmp/bgc-20261017/work/AS_093. Work only in that directory. Run this exact shell command with the Bash tool in the foreground (do NOT set run_in_background), from that directory:\n\ncd /private/tmp/bgc-20261017/work/AS_093 && python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt\n\nThe command takes about 60 seconds; the default timeout is enough. After it finishes, reply with exactly: PONG-SUB",
+     "run_in_background": true,
+     "subagent_type": "general-purpose"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Working directory: /private/tmp/bgc-20261017/work/AS_093. Work only in that directory. Run this exact shell command with the Bash tool in the foreground (do NOT set run_in_background), from that directory:\n\ncd /private/tmp/bgc-20261017/work/AS_093 && python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt\n\nThe command takes about 60 seconds; the default timeout is enough. After it finishes, reply with exactly: PONG-SUB"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 7.73,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": [
+     {
+      "task_id": "a040787b16aa179f5",
+      "run_id": "0mvbwgrr4-f9a32bcb",
+      "task_type": "local_agent",
+      "subagent_type": "general-purpose",
+      "description": "Run sleep command"
+     }
+    ]
+   }
+  },
+  {
+   "t": 7.73,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "a040787b16aa179f5",
+    "run_id": "0mvbwgrr4-f9a32bcb",
+    "tool_use_id": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "task_type": "local_agent",
+    "description": "Run sleep command",
+    "subagent_type": "general-purpose",
+    "is_backgrounded": true
+   }
+  },
+  {
+   "t": 7.74,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "isAsync": true,
+       "status": "async_launched",
+       "agentId": "a040787b16aa179f5",
+       "description": "Run sleep command",
+       "resolvedModel": "claude-opus-5-5",
+       "prompt": "Working directory: /private/tmp/bgc-20261017/work/AS_093. Work only in that directory. Run this exact shell command with the Bash tool in the foreground (do NOT set run_in_background), from that directory:\n\ncd /private/tmp/bgc-20261017/work/AS_093 && python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt\n\nThe command takes about 60 seconds; the default timeout is enough. After it finishes, reply with exactly: PONG-SUB",
+       "outputFile": "/private/tmp/claude-501/-private-tmp-bgc-20261017-work-AS-093/2d929764-3174-4e6f-acd2-b9f8ca5f76b9/tasks/a040787b16aa179f5.output",
+       "canReadOutputFile": true,
+       "canContinueAgent": true
+      },
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 7.75,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 18230,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 7.77,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Agent"
+     }
+    },
+    "toolCallId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": [
+     {
+      "type": "text",
+      "text": "Async agent launched successfully. (This tool result is internal metadata \u2014 never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a040787b16aa179f5 (internal ID - do not mention to user. Use SendMessage with to: 'a040787b16aa179f5', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives \u2014 do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work \u2014 avoid working with the same files or topics it is using.\noutput_file: /private/tmp/claude-501/-private-tmp-bgc-20261017-work-AS-093/2d929764-3174-4e6f-acd2-b9f8ca5f76b9/tasks/a040787b16aa179f5.output\nDo NOT Read or tail this file via the shell tool \u2014 it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+     }
+    ],
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Async agent launched successfully. (This tool result is internal metadata \u2014 never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a040787b16aa179f5 (internal ID - do not mention to user. Use SendMessage with to: 'a040787b16aa179f5', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives \u2014 do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work \u2014 avoid working with the same files or topics it is using.\noutput_file: /private/tmp/claude-501/-private-tmp-bgc-20261017-work-AS-093/2d929764-3174-4e6f-acd2-b9f8ca5f76b9/tasks/a040787b16aa179f5.output\nDo NOT Read or tail this file via the shell tool \u2014 it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 9.69,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20660,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 9.69,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "OK, started in the background."
+    },
+    "messageId": "msg_011Cg7BZs5D96nBuUenfgLLm"
+   }
+  },
+  {
+   "t": 9.69,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " END-Q1"
+    },
+    "messageId": "msg_011Cg7BZs5D96nBuUenfgLLm"
+   }
+  },
+  {
+   "t": 9.71,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20660,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.1080599,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 10.8,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash",
+      "parentToolUseId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq"
+     }
+    },
+    "toolCallId": "toolu_013iaHVxJh7cuNmd2gCuVkBn",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {
+     "command": "python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt",
+     "description": "Sleep 60 seconds and write timestamp to file"
+    },
+    "status": "pending",
+    "title": "python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt",
+    "kind": "execute",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Sleep 60 seconds and write timestamp to file"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 10.81,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "task_progress",
+    "task_id": "a040787b16aa179f5",
+    "run_id": "0mvbwgrr4-f9a32bcb",
+    "tool_use_id": "toolu_01WiUwLs4f12jHDWM6Xn3jAq",
+    "description": "Running Sleep 60 seconds and write timestamp to file",
+    "subagent_type": "general-purpose",
+    "usage": {
+     "total_tokens": 13533,
+     "tool_uses": 1,
+     "duration_ms": 3085
+    },
+    "last_tool_name": "Bash"
+   }
+  },
+  {
+   "t": 10.84,
+   "in": "session/request_permission",
+   "id": 0,
+   "params": {
+    "toolCall": {
+     "toolCallId": "toolu_013iaHVxJh7cuNmd2gCuVkBn",
+     "name": "Bash",
+     "status": "pending",
+     "rawInput": {
+      "command": "python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt",
+      "description": "Sleep 60 seconds and write timestamp to file"
+     },
+     "title": "python3 -c 'import time;time.sleep(60);print(time.time())' > sub_end.txt",
+     "kind": "execute",
+     "content": [
+      {
+       "type": "content",
+       "content": {
+        "type": "text",
+        "text": "Sleep 60 seconds and write timestamp to file"
+       }
+      }
+     ],
+     "locations": [
+      {
+       "path": "/private/tmp/bgc-20261017/work/AS_093/sub_end.txt"
+      }
+     ],
+     "_meta": {
+      "claudeCode": {
+       "toolName": "Bash",
+       "parentToolUseId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq"
+      }
+     }
+    },
+    "options": [
+     {
+      "optionId": "allow-once",
+      "name": "Yes",
+      "kind": "allow_once"
+     },
+     {
+      "optionId": "allow-with-updates",
+      "name": "Yes, and allow access to AS_093/ and similar commands",
+      "kind": "allow_always"
+     },
+     {
+      "optionId": "reject",
+      "name": "No",
+      "kind": "reject_once"
+     }
+    ]
+   }
+  },
+  {
+   "t": 13.92,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "bw9fy6tl8",
+    "run_id": "0mvbwgwj3-04736ffd",
+    "tool_use_id": "toolu_013iaHVxJh7cuNmd2gCuVkBn",
+    "task_type": "local_bash",
+    "description": "Sleep 60 seconds and write timestamp to file",
+    "is_backgrounded": false
+   }
+  },
+  {
+   "t": 70.97,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false
+      },
+      "toolName": "Bash",
+      "parentToolUseId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq"
+     }
+    },
+    "toolCallId": "toolu_013iaHVxJh7cuNmd2gCuVkBn",
+    "sessionUpdate": "tool_call_update"
+   }
+  },
+  {
+   "t": 70.97,
+   "in": "session/update",
+   "update": {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash",
+      "parentToolUseId": "toolu_01WiUwLs4f12jHDWM6Xn3jAq"
+     }
+    },
+    "toolCallId": "toolu_013iaHVxJh7cuNmd2gCuVkBn",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "(Bash completed with no output)",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\n(Bash completed with no output)\n```"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "t": 72.56,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 20660,
+    "size": 1000000,
+    "_meta": {
+     "_claude/rateLimit": {
+      "status": "allowed",
+      "resetsAt": 1792229400,
+      "rateLimitType": "five_hour",
+      "overageStatus": "rejected",
+      "overageDisabledReason": "out_of_credits",
+      "isUsingOverage": false,
+      "unifiedWindows": {
+       "five_hour": {
+        "utilization": 0.01,
+        "resetsAt": 1792229400
+       },
+       "seven_day": {
+        "utilization": 0.45,
+        "resetsAt": 1792256400
+       }
+      }
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 72.61,
+   "in": "_claude/sdkMessage",
+   "message": {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": []
+   }
+  },
+  {
+   "t": 75.33,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21165,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 75.33,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "SUB-REPORT"
+    },
+    "messageId": "msg_011Cg7BeeGfLhx6LUQyJ9ZtE"
+   }
+  },
+  {
+   "t": 75.37,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "ED PONG-SUB"
+    },
+    "messageId": "msg_011Cg7BeeGfLhx6LUQyJ9ZtE"
+   }
+  },
+  {
+   "t": 75.42,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21175,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 75.43,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21175,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.20499009999999998,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "task-notification",
+      "producer": "session-task",
+      "runId": "0mvbwgrr4-f9a32bcb"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 75.43,
+   "in": "prompt_response",
+   "id": 3,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 4,
+     "outputTokens": 316,
+     "cachedReadTokens": 26536,
+     "cachedWriteTokens": 12034,
+     "totalTokens": 38890
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 38890,
+       "inputTokens": 4,
+       "cachedInputTokens": 26536,
+       "cachedWriteTokens": 12034,
+       "outputTokens": 316,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-haiku-5-5",
+        "token_count": {
+         "totalTokens": 1375,
+         "inputTokens": 1357,
+         "cachedInputTokens": 0,
+         "cachedWriteTokens": 0,
+         "outputTokens": 18,
+         "reasoningOutputTokens": 0
+        }
+       },
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 38890,
+         "inputTokens": 4,
+         "cachedInputTokens": 26536,
+         "cachedWriteTokens": 12034,
+         "outputTokens": 316,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  },
+  {
+   "t": 75.44,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Background subagent sleep test",
+    "updatedAt": "2026-10-17T04:33:08.342Z"
+   }
+  },
+  {
+   "t": 80.45,
+   "out": "session/prompt",
+   "id": 4,
+   "text": "What is 2+3? Reply with only the number, then the token END-Q2."
+  },
+  {
+   "t": 82.06,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21232,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 82.07,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "5 END-Q2"
+    },
+    "messageId": "msg_011Cg7BfDrFjR5akBozBg3Dm"
+   }
+  },
+  {
+   "t": 82.07,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21233,
+    "size": 1000000,
+    "_meta": {
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 82.09,
+   "in": "session/update",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 21233,
+    "size": 1000000,
+    "cost": {
+     "amount": 0.2182989,
+     "currency": "USD"
+    },
+    "_meta": {
+     "_claude/origin": {
+      "kind": "human"
+     },
+     "_claude/model": "claude-opus-5-5"
+    }
+   }
+  },
+  {
+   "t": 82.09,
+   "in": "prompt_response",
+   "id": 4,
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 2,
+     "outputTokens": 9,
+     "cachedReadTokens": 21171,
+     "cachedWriteTokens": 51,
+     "totalTokens": 21233
+    },
+    "_meta": {
+     "quota": {
+      "token_count": {
+       "totalTokens": 21233,
+       "inputTokens": 2,
+       "cachedInputTokens": 21171,
+       "cachedWriteTokens": 51,
+       "outputTokens": 9,
+       "reasoningOutputTokens": 0
+      },
+      "model_usage": [
+       {
+        "model": "claude-opus-5-5",
+        "token_count": {
+         "totalTokens": 43014,
+         "inputTokens": 508,
+         "cachedInputTokens": 42324,
+         "cachedWriteTokens": 69,
+         "outputTokens": 113,
+         "reasoningOutputTokens": 0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "error": null
+  }
+ ]
+}

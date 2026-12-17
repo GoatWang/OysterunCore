@@ -1,0 +1,178 @@
+/* P450: the update / restart overlay content inside the shared P449 overlay. */
+.host-lifecycle-overlay {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.host-lifecycle-overlay p {
+  margin: 0;
+}
+
+.host-lifecycle-overlay-lead,
+.host-lifecycle-overlay-note {
+  color: var(--muted, #7a6553);
+  line-height: 1.5;
+}
+
+.host-lifecycle-overlay-versions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 0;
+}
+
+.host-lifecycle-overlay-versions dt {
+  font-weight: 700;
+}
+
+.host-lifecycle-overlay-versions dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.host-lifecycle-overlay .mono-path {
+  font-family: var(--font-mono, "JetBrains Mono", "SFMono-Regular", ui-monospace, monospace);
+}
+
+.host-lifecycle-overlay-problem {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid rgba(176, 60, 60, 0.35);
+  border-radius: 14px;
+  background: #f2cfcf;
+  color: #7a1414;
+  line-height: 1.45;
+}
+
+.host-lifecycle-overlay-countdown {
+  color: #8f3d14;
+  font-weight: 700;
+}
+
+@keyframes oysterun-auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Owner 2026-11-03 / P826: every step still in progress shows the Host's
+   progress spinner inside document.body Portal without relying on
+   .oysterun-shared-host-shell scoped styles or variables. */
+.host-lifecycle-overlay .host-update-progress-spinner {
+  display: inline-block;
+  box-sizing: border-box;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(185, 99, 53, 0.2);
+  border-top-color: var(--accent, #a65423);
+  border-radius: 999px;
+  animation: oysterun-auth-spin 900ms linear infinite;
+  vertical-align: -4px;
+}
+
+/* P441 / P826: Host-recorded update/restart stages use the segmented Usage
+   track palette globally so OysterunOverlay Portals mounted on document.body
+   render identically to in-shell previews. */
+.lifecycle-stage-progress {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 0 2px;
+  color: var(--ink, #2c2118);
+  text-align: left;
+}
+
+.lifecycle-stage-progress-headline {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink, #2c2118);
+}
+
+.lifecycle-stage-progress-track,
+.lifecycle-stage-progress-track.usage-track {
+  display: grid;
+  gap: 4px;
+  height: 7px;
+  margin: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.lifecycle-stage-progress-segment {
+  display: block;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(62, 47, 31, 0.08);
+}
+
+.lifecycle-stage-progress-segment-complete {
+  background: var(--accent, #a65423);
+}
+
+.lifecycle-stage-progress-segment-running {
+  background: color-mix(in srgb, var(--accent, #a65423) 48%, transparent);
+}
+
+.lifecycle-stage-progress-segment-failed {
+  background: var(--danger, #a44736);
+}
+
+.lifecycle-stage-progress-segment-pending {
+  background: rgba(62, 47, 31, 0.08);
+}
+
+.lifecycle-stage-progress-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lifecycle-stage-progress-step {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-soft, #7a6553);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.lifecycle-stage-progress-step-complete,
+.lifecycle-stage-progress-step-running {
+  color: var(--ink, #2c2118);
+}
+
+.lifecycle-stage-progress-step-running {
+  font-weight: 700;
+}
+
+.lifecycle-stage-progress-step-failed {
+  color: var(--danger, #a44736);
+  font-weight: 700;
+}
+
+.lifecycle-stage-progress-icon {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+}
+
+.lifecycle-stage-progress-icon .host-update-progress-spinner {
+  margin: 0;
+  vertical-align: middle;
+}
+
+.host-update-confirmation-progress:has(.lifecycle-stage-progress) {
+  display: block;
+}

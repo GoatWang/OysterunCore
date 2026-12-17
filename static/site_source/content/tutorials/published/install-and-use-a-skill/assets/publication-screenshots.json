@@ -1,0 +1,130 @@
+{
+  "schema": "oysterun.publication_screenshot_manifest.v1",
+  "source_product_revision": "67e4400b18e507c6c1196844da7b267edb268860",
+  "source_ui_compatibility": "pass",
+  "reviewed_at": "2026-08-30T08:04:20Z",
+  "required_checkpoints": [
+    "skill-state-menu",
+    "skill-update-result",
+    "skill-helper-draft",
+    "skill-read-only-result"
+  ],
+  "screenshots": [
+    {
+      "id": "skill-state-menu",
+      "path": "assets/publication/skill-state-menu.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "43633b7694760c27d92266e726c454a498731fbde1b47b23a0bca1c4cf349dfa",
+      "source_step": "C-P05-S01 / find-current-state",
+      "checkpoints": [
+        "skill-state-menu"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_verified_feature_bilingual_public_documentation_completion/engineer_c/v_c_p05_install_and_use_a_skill/run_20260828_002/screenshots/19-claude-refreshed-helpers-2026-08-27T19-01-30-809Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "find-current-state-zh",
+          "alt": "完整桌面輸入框選單顯示目前的 Oysterun 更新動作與產品 Skill 輔助項目。",
+          "caption": "目前 Session 選單同時顯示已安裝狀態的 /update_oysterun_skill 動作與 Oysterun 產品 Skill 輔助項目。"
+        },
+        "en": {
+          "after_heading": "find-current-state",
+          "alt": "Complete desktop composer menu showing the current Oysterun update action and product Skill helpers.",
+          "caption": "Visible checkpoint: the current Session menu shows the installed-state /update_oysterun_skill action together with the Oysterun product-Skill helpers."
+        }
+      }
+    },
+    {
+      "id": "skill-update-result",
+      "path": "assets/publication/skill-update-result.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "12cbabf34933f032f581aa758decd4347385689353036d8ef818a11b1d4aebe0",
+      "source_step": "C-P05-S02 / update-installed",
+      "checkpoints": [
+        "skill-update-result"
+      ],
+      "source_evidence": {
+        "commit": "84cecc437cb4e607beb915cbf26a96da988e8d26",
+        "path": "docs/routec/dev/evidence/p128_verified_feature_bilingual_public_documentation_completion/engineer_c/v_c_p05_install_and_use_a_skill/run_20260828_002/screenshots/18-claude-update-result-2026-08-27T19-01-15-394Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "update-installed-zh",
+          "alt": "同一 Session 時間軸顯示有意更新受管理 Skill 組後的終端結果。",
+          "caption": "對話時間軸會直接顯示 Skill 更新完成的結果。"
+        },
+        "en": {
+          "after_heading": "update-installed",
+          "alt": "Same Session timeline showing the terminal result of an intentional managed Skill update.",
+          "caption": "Visible checkpoint: this is the terminal timeline result of the Skill update action; it is not a menu label or a second update instruction."
+        }
+      }
+    },
+    {
+      "id": "skill-helper-draft",
+      "path": "assets/publication/skill-helper-draft.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "a7a09f90f04ebc45d7eb72042f6907f45234b7006b5ac6d5e4bc3c29a1cf6e86",
+      "source_step": "C-P05-S03 / choose-skill before Send",
+      "checkpoints": [
+        "skill-helper-draft"
+      ],
+      "source_evidence": {
+        "commit": "67e4400b18e507c6c1196844da7b267edb268860",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p05/construction/run_20260830_001/originals/C-P05-S03-provider-correct-read-only-draft-original-2026-08-30T08-01-56-975Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "choose-skill-zh",
+          "alt": "完整桌面輸入框草稿含 Codex sessions Skill 參照，以及傳送前的唯讀狀態與 URL 要求。",
+          "caption": "選取 /oysterun_sessions_skill 後插入適用於 Codex 的正確參照，而完整唯讀要求在傳送前仍是草稿。"
+        },
+        "en": {
+          "after_heading": "choose-skill",
+          "alt": "Complete desktop composer draft with the Codex sessions Skill reference and a read-only status and URL request before send.",
+          "caption": "Visible checkpoint: selecting /oysterun_sessions_skill inserted the provider-correct Codex reference, and the complete read-only request is still a draft before send."
+        }
+      }
+    },
+    {
+      "id": "skill-read-only-result",
+      "path": "assets/publication/skill-read-only-result.webp",
+      "width": 1280,
+      "height": 800,
+      "sha256": "9f3db6187d45eea63cd4d2dda531441578320368798f03b436dabb099e429400",
+      "source_step": "C-P05-S04 / use-skill terminal response",
+      "checkpoints": [
+        "skill-read-only-result"
+      ],
+      "source_evidence": {
+        "commit": "67e4400b18e507c6c1196844da7b267edb268860",
+        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_c/c_p05/construction/run_20260830_001/originals/C-P05-S04-current-session-status-url-clean-original-2026-08-30T08-04-20-314Z.png"
+      },
+      "privacy_review": "pass",
+      "current_ui_review": "pass",
+      "placements": {
+        "zh": {
+          "after_heading": "use-skill-zh",
+          "alt": "同一 Session 的終端 Codex 回覆顯示目前 Session 狀態與 URL，並說明沒有進行變更。",
+          "caption": "送出唯讀查詢後，AI 會直接回報目前狀態與網址，並確認 No changes made."
+        },
+        "en": {
+          "after_heading": "use-skill",
+          "alt": "Same Session terminal Codex response reporting the current Session status and URL and stating that no changes were made.",
+          "caption": "Visible checkpoint: after the exact read-only request was sent once, the same Session's terminal provider response reports its current status and URL and confirms No changes made."
+        }
+      }
+    }
+  ]
+}

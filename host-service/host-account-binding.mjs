@@ -1,0 +1,684 @@
+/**
+ * P699-B Host-side Oysterun Account binding helpers & Q10=A2 website sharing gate.
+ *
+ * Local cloud_identity.json stores ONLY non-secret summary fields:
+ *   bound_provider, bound_email_display, claimed_at, bound_user_id
+ * Never stores OAuth client secrets, access tokens, or refresh tokens.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import {
+  CLOUD_BACKEND_STAGE_QUERY_PARAM,
+  PRODUCT_CLOUD_BACKEND_STAGE,
+  clearAccountBindingSummary,
+  getDefaultHostDisplayName,
+  readAccountBindingSummary,
+  readCloudIdentity,
+  readConfig,
+  resolveCloudBackendStage,
+  resolveCloudBackendUrl,
+  writeAccountBindingSummary,
+} from "./config.mjs";
+
+export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE =
+  "account_required_for_website_sharing";
+export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_MESSAGE =
+  "Account binding is required to share websites with password or public access. Bind an Apple or Google account in Host Preferences → Account first.";
+export const APP_ACCOUNT_BIND_RETURN_URL = "oysterun://account-bind";
+
+function normalizeString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function buildCloudUrl(backendUrl, path, stage) {
+  const base = String(backendUrl || "").replace(/\/+$/, "");
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${base}${normalizedPath}`);
+  if (stage && stage !== PRODUCT_CLOUD_BACKEND_STAGE) {
+    url.searchParams.set(CLOUD_BACKEND_STAGE_QUERY_PARAM, stage);
+  }
+  return url.toString();
+}
+
+export function createHostAccountError(code, message, httpStatus = 400, extra = {}) {
+  const err = new Error(message);
+  err.code = code;
+  err.error_code = code;
+  err.httpStatus = httpStatus;
+  Object.assign(err, extra);
+  return err;
+}
+
+export function resolveHostAccountCloudContext({ config = readConfig(), cloudIdentity = readCloudIdentity() } = {}) {
+  const hostId = normalizeString(cloudIdentity?.host_id) || normalizeString(cloudIdentity?.device_id);
+  const deviceToken =
+    normalizeString(cloudIdentity?.host_credential) ||
+    normalizeString(cloudIdentity?.device_token);
+  const backendUrl = resolveCloudBackendUrl(config);
+  const stage = resolveCloudBackendStage(config);
+  return { hostId, deviceToken, backendUrl, stage };
+}
+
+function normalizeReturnOrigin(rawOrigin) {
+  const value = normalizeString(rawOrigin);
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function buildHostAccountReturnUrl({
+  returnOrigin = null,
+  returnUrl = null,
+  clientKind = null,
+  managedEndpoint = null,
+  localUrl = null,
+} = {}) {
+  const normalizedClientKind = normalizeString(clientKind)?.toLowerCase() || null;
+  const normalizedReturnUrl = normalizeString(returnUrl);
+  if (normalizedClientKind === "app" || normalizedReturnUrl === APP_ACCOUNT_BIND_RETURN_URL) {
+    if (normalizedReturnUrl && normalizedReturnUrl !== APP_ACCOUNT_BIND_RETURN_URL) {
+      throw createHostAccountError(
+        "invalid_return_url",
+        "Unsupported app return URL for Host account binding.",
+        400
+      );
+    }
+    return APP_ACCOUNT_BIND_RETURN_URL;
+  }
+  if (normalizedReturnUrl && /^oysterun:/i.test(normalizedReturnUrl)) {
+    throw createHostAccountError(
+      "invalid_return_url",
+      "Unsupported app return URL for Host account binding.",
+      400
+    );
+  }
+  const origin =
+    normalizeReturnOrigin(returnOrigin) ||
+    normalizeReturnOrigin(managedEndpoint) ||
+    normalizeReturnOrigin(localUrl);
+  if (!origin) return null;
+  return `${origin}/app/settings?account_bind_return=1`;
+}
+
+async function parseCloudJson(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { detail: text };
+  }
+}
+
+function extractCloudError(payload, fallbackMessage) {
+  const detail = payload?.detail;
+  if (detail && typeof detail === "object") {
+    return {
+      code: normalizeString(detail.error_code) || "cloud_request_failed",
+      message: normalizeString(detail.message) || fallbackMessage,
+      extra: detail,
+    };
+  }
+  if (typeof detail === "string" && detail.trim()) {
+    return { code: detail.trim(), message: detail.trim(), extra: {} };
+  }
+  return { code: "cloud_request_failed", message: fallbackMessage, extra: {} };
+}
+
+export async function startHostAccountBinding({
+  returnOrigin = null,
+  returnUrl = null,
+  clientKind = null,
+  managedEndpoint = null,
+  localUrl = null,
+  fetchFn = globalThis.fetch,
+} = {}) {
+  const config = readConfig();
+  const ctx = resolveHostAccountCloudContext({ config });
+  if (!ctx.hostId || !ctx.deviceToken) {
+    throw createHostAccountError(
+      "host_cloud_registration_required",
+      "This Host is not registered with Oysterun Cloud yet. Complete Cloud registration before binding an account.",
+      409
+    );
+  }
+  const resolvedReturnUrl = buildHostAccountReturnUrl({
+    returnOrigin,
+    returnUrl,
+    clientKind,
+    managedEndpoint: managedEndpoint || config.managed_endpoint,
+    localUrl,
+  });
+  const hostUrl = normalizeString(managedEndpoint || config.managed_endpoint || localUrl);
+  const hostDisplayName =
+    normalizeString(config.display_name) || getDefaultHostDisplayName();
+
+  let response;
+  try {
+    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/bind-code", ctx.stage), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ctx.deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        host_display_name: hostDisplayName,
+        host_url: hostUrl,
+        return_url: resolvedReturnUrl,
+      }),
+    });
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to start account binding: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected bind-code request (HTTP ${response.status}).`
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const loginUrl = normalizeString(payload.login_url);
+  if (!loginUrl) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud did not return a login URL for Host binding.",
+      502
+    );
+  }
+  return {
+    login_url: loginUrl,
+    host_id: normalizeString(payload.host_id) || ctx.hostId,
+    expires_at: normalizeString(payload.expires_at),
+    expires_in_seconds: Number(payload.expires_in_seconds) || 600,
+    return_url: resolvedReturnUrl,
+  };
+}
+
+export const HOST_ACCOUNT_SYNC_TIMEOUT_MS = 10_000;
+
+export async function syncHostAccountBinding({
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+} = {}) {
+  const ctx = resolveHostAccountCloudContext();
+  if (!ctx.hostId || !ctx.deviceToken) {
+    return readAccountBindingSummary();
+  }
+
+  let response;
+  try {
+    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/host-binding", ctx.stage), {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${ctx.deviceToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to sync account binding: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected host-binding sync (HTTP ${response.status}).`
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  if (payload.bound === true && payload.bound_user_id && payload.bound_provider) {
+    return writeAccountBindingSummary({
+      bound_provider: payload.bound_provider,
+      bound_email_display: payload.bound_email_display || null,
+      claimed_at: payload.claimed_at || null,
+      bound_user_id: payload.bound_user_id,
+    });
+  }
+  return clearAccountBindingSummary();
+}
+
+export async function unbindHostAccount({
+  fetchFn = globalThis.fetch,
+} = {}) {
+  const ctx = resolveHostAccountCloudContext();
+  if (!ctx.hostId || !ctx.deviceToken) {
+    const account = clearAccountBindingSummary();
+    return { status: "unbound", host_id: ctx.hostId, was_bound: false, account };
+  }
+
+  let response;
+  try {
+    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/unbind", ctx.stage), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ctx.deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ host_id: ctx.hostId }),
+    });
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to unbind this Host: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected unbind request (HTTP ${response.status}).`
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const account = clearAccountBindingSummary();
+  return {
+    status: "unbound",
+    host_id: normalizeString(payload.host_id) || ctx.hostId,
+    was_bound: payload.was_bound === true,
+    account,
+  };
+}
+
+export function isWebsiteSharingAccess(access) {
+  return access === "password" || access === "public";
+}
+
+export function assertAccountBoundForWebsiteAccess(access, identity = readCloudIdentity()) {
+  if (!isWebsiteSharingAccess(access)) return;
+  const summary = readAccountBindingSummary(identity);
+  if (!summary.bound) {
+    throw createHostAccountError(
+      ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
+      ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_MESSAGE,
+      403,
+      {
+        account_bound: false,
+        host_preferences_path: "/app/settings#host-preferences-account-section",
+      }
+    );
+  }
+}
+
+// P699 D1: an account deleted or unbound on the Cloud side (App, web, another
+// Host) must unbind this Host too. Syncs with Cloud; when the Host was bound and
+// Cloud now says unbound, the local summary is already cleared by
+// syncHostAccountBinding and onUnbound revokes account-sourced dashboard
+// sessions. A Cloud that cannot be reached or refuses keeps the local summary
+// and reports sync_error, so an offline or LAN-only Host keeps working.
+export async function refreshHostAccountBinding({
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+  onUnbound = () => {},
+} = {}) {
+  const before = readAccountBindingSummary();
+  try {
+    const account = await syncHostAccountBinding({ fetchFn, timeoutMs });
+    const unbound = before.bound === true && account.bound !== true;
+    if (unbound) onUnbound(account);
+    return { account, unbound, sync_error: null };
+  } catch (err) {
+    return {
+      account: before,
+      unbound: false,
+      sync_error: {
+        code: err?.code || "host_account_sync_failed",
+        message: err?.message || "Could not sync account binding.",
+      },
+    };
+  }
+}
+
+// ── P827 Web Account Login (Host-side helpers) ──────────────
+
+export const HOST_ACCOUNT_LOGIN_NONCE_COOKIE = "oysterun_account_login_nonce";
+export const HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS = 600;
+const SUPPORTED_ACCOUNT_PROVIDERS = new Set(["apple", "google"]);
+
+export function buildHostAccountLoginOptions({ cloudIdentity = readCloudIdentity() } = {}) {
+  const binding = readAccountBindingSummary(cloudIdentity);
+  const hostId = normalizeString(cloudIdentity?.host_id) || normalizeString(cloudIdentity?.device_id);
+  const deviceToken =
+    normalizeString(cloudIdentity?.host_credential) ||
+    normalizeString(cloudIdentity?.device_token);
+  const publicKey = normalizeString(cloudIdentity?.device_signing_public_key);
+  const provider =
+    binding.bound && SUPPORTED_ACCOUNT_PROVIDERS.has(binding.bound_provider)
+      ? binding.bound_provider
+      : null;
+  const available = Boolean(binding.bound && provider && hostId && deviceToken && publicKey);
+  // Strict zero-PII contract: NEVER return bound_email_display, bound_user_id, host_id, or credentials.
+  return {
+    account_login_available: available,
+    provider: available ? provider : null,
+  };
+}
+
+export function isLoopbackHostname(hostname) {
+  const normalized = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+export function isAllowedHostAccountLoginOrigin(rawOrigin) {
+  const normalized = normalizeReturnOrigin(rawOrigin);
+  if (!normalized) return false;
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (isLoopbackHostname(hostname)) {
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  }
+  if (parsed.protocol !== "https:") return false;
+  return hostname === "oysterun.com" || hostname.endsWith(".tunnel.oysterun.com");
+}
+
+function normalizeReturnPath(rawPath) {
+  const candidate = normalizeString(rawPath) || "/app/sessions";
+  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) {
+    return "/app/sessions";
+  }
+  try {
+    const parsed = new URL(candidate, "https://oysterun.invalid");
+    if (parsed.origin !== "https://oysterun.invalid") return "/app/sessions";
+    parsed.searchParams.delete("auto_account_login");
+    parsed.searchParams.delete("host_login_code");
+    parsed.searchParams.delete("account_login_error");
+    const search = parsed.searchParams.toString();
+    return `${parsed.pathname}${search ? `?${search}` : ""}`;
+  } catch {
+    return "/app/sessions";
+  }
+}
+
+export function validateHostWebLoginReturnUrl({
+  returnOrigin = null,
+  returnPath = "/app/sessions",
+  allowedEndpoints = [],
+} = {}) {
+  const origin = normalizeReturnOrigin(returnOrigin);
+  if (!origin || !isAllowedHostAccountLoginOrigin(origin)) {
+    throw createHostAccountError(
+      "invalid_return_url",
+      "This page origin is not eligible for Oysterun account sign-in.",
+      400
+    );
+  }
+  const parsedOrigin = new URL(origin);
+  if (!isLoopbackHostname(parsedOrigin.hostname)) {
+    const knownOrigins = new Set();
+    for (const entry of allowedEndpoints) {
+      const normalized = normalizeReturnOrigin(entry);
+      if (normalized) knownOrigins.add(normalized);
+    }
+    if (!knownOrigins.has(origin)) {
+      throw createHostAccountError(
+        "invalid_return_url",
+        "Return origin does not match this Host's managed address.",
+        400
+      );
+    }
+  }
+  const cleanPath = normalizeReturnPath(returnPath);
+  return `${origin}${cleanPath}`;
+}
+
+export function generateHostLoginNonce() {
+  const nonce = randomBytes(32).toString("base64url");
+  return { nonce, nonceHash: hashHostLoginNonce(nonce) };
+}
+
+export function hashHostLoginNonce(nonce) {
+  const value = normalizeString(nonce);
+  if (!value) return null;
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export function extractCookieValue(cookieHeader, name) {
+  if (typeof cookieHeader !== "string" || !cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      const value = part.slice(idx + 1).trim();
+      return value ? decodeURIComponent(value) : null;
+    }
+  }
+  return null;
+}
+
+export function buildHostLoginNonceCookie(nonce, { secure = false } = {}) {
+  const parts = [
+    `${HOST_ACCOUNT_LOGIN_NONCE_COOKIE}=${encodeURIComponent(nonce)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearHostLoginNonceCookie({ secure = false } = {}) {
+  const parts = [
+    `${HOST_ACCOUNT_LOGIN_NONCE_COOKIE}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0",
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export async function startHostAccountWebLogin({
+  returnOrigin = null,
+  returnPath = "/app/sessions",
+  allowedEndpoints = [],
+  config = readConfig(),
+  cloudIdentity = readCloudIdentity(),
+  fetchFn = globalThis.fetch,
+} = {}) {
+  const options = buildHostAccountLoginOptions({ cloudIdentity });
+  if (!options.account_login_available || !options.provider) {
+    throw createHostAccountError(
+      "account_login_unavailable",
+      "Account sign-in is not available on this Host.",
+      409
+    );
+  }
+  const ctx = resolveHostAccountCloudContext({ config, cloudIdentity });
+  if (!ctx.hostId || !ctx.deviceToken) {
+    throw createHostAccountError(
+      "host_cloud_registration_required",
+      "This Host is not registered with Oysterun Cloud.",
+      409
+    );
+  }
+  const returnUrl = validateHostWebLoginReturnUrl({
+    returnOrigin,
+    returnPath,
+    allowedEndpoints: [config.managed_endpoint, ...allowedEndpoints],
+  });
+  const { nonce, nonceHash } = generateHostLoginNonce();
+
+  let response;
+  try {
+    response = await fetchFn(
+      buildCloudUrl(ctx.backendUrl, "/v1/account/host-login-start", ctx.stage),
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ctx.deviceToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          return_url: returnUrl,
+          provider: options.provider,
+          client_nonce_hash: nonceHash,
+        }),
+      }
+    );
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to start account sign-in: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected account sign-in start (HTTP ${response.status}).`
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const loginUrl = normalizeString(payload.login_url);
+  if (!loginUrl) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud did not return a login URL.",
+      502
+    );
+  }
+  return {
+    login_url: loginUrl,
+    provider: options.provider,
+    expires_in_seconds: Number(payload.expires_in_seconds) || HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS,
+    nonce,
+    secureCookie: returnUrl.startsWith("https://"),
+  };
+}
+
+export async function exchangeHostAccountWebLoginCode({
+  code,
+  loginNonce,
+  config = readConfig(),
+  cloudIdentity = readCloudIdentity(),
+  fetchFn = globalThis.fetch,
+} = {}) {
+  const rawCode = normalizeString(code);
+  if (!rawCode) {
+    throw createHostAccountError(
+      "host_login_code_missing",
+      "Missing Host sign-in code.",
+      400
+    );
+  }
+  const nonceHash = hashHostLoginNonce(loginNonce);
+  if (!nonceHash) {
+    throw createHostAccountError(
+      "login_nonce_missing",
+      "Sign-in verification cookie is missing or expired. Please sign in again.",
+      403
+    );
+  }
+  const ctx = resolveHostAccountCloudContext({ config, cloudIdentity });
+  if (!ctx.hostId || !ctx.deviceToken) {
+    throw createHostAccountError(
+      "host_cloud_registration_required",
+      "This Host is not registered with Oysterun Cloud.",
+      409
+    );
+  }
+
+  let response;
+  try {
+    response = await fetchFn(
+      buildCloudUrl(ctx.backendUrl, "/v1/account/host-login-exchange", ctx.stage),
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ctx.deviceToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          code: rawCode,
+          client_nonce_hash: nonceHash,
+        }),
+      }
+    );
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to complete account sign-in: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected account sign-in exchange (HTTP ${response.status}).`
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const accessToken = normalizeString(payload.access_token);
+  if (!accessToken) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud did not return a Host access token.",
+      502
+    );
+  }
+  return {
+    access_token: accessToken,
+    host_id: normalizeString(payload.host_id) || ctx.hostId,
+    user_id: normalizeString(payload.user_id),
+    kid: normalizeString(payload.kid),
+    expires_in_seconds: Number(payload.expires_in_seconds) || 900,
+  };
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "tutorial",
+  "content_type": "tutorial",
+  "content_id": "tutorial-v2-executable-example",
+  "layout": "article",
+  "date": "2026-08-03",
+  "status": "draft",
+  "order": 10,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "V2 Tutorial 內容片段範例",
+      "description": "示範有順序的教學內容、檢查點與 renderer 產生的上一篇／下一篇導覽。",
+      "cover_alt": "以三個步驟卡片呈現的 Oysterun Tutorial 範例封面"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "V2 Tutorial fragment example",
+      "description": "An ordered tutorial example with checkpoints and renderer-owned previous/next navigation.",
+      "cover_alt": "Oysterun Tutorial example cover showing three ordered step cards"
+    }
+  }
+}

@@ -1,0 +1,269 @@
+.oysterun-overlay-backdrop {
+  position: fixed;
+  z-index: 300;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(39, 28, 18, 0.38);
+}
+
+.oysterun-overlay {
+  box-sizing: border-box;
+  display: grid;
+  gap: 20px;
+  width: min(100%, 460px);
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
+  padding: 28px;
+  border-radius: 28px;
+  background: #fffaf3;
+  box-shadow: 0 24px 70px rgba(39, 28, 18, 0.28);
+}
+
+.oysterun-overlay-content {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.oysterun-overlay-content > * {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+}
+
+.oysterun-overlay-content h2 {
+  font-size: 30px;
+  line-height: 1.12;
+}
+
+.oysterun-overlay-actions {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.oysterun-overlay-actions > button {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 18px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.oysterun-overlay-actions > button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.oysterun-overlay-actions .btn-danger {
+  background: #a13c31;
+  color: #fff;
+  border-color: transparent;
+}
+
+.oysterun-overlay-actions .btn-danger:hover:not(:disabled) {
+  background: #8a3128;
+}
+
+.oysterun-overlay-actions .btn-primary {
+  background: linear-gradient(135deg, #b96335, #8e451f);
+  color: #fff;
+  border-color: transparent;
+}
+
+.oysterun-overlay-actions .btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #a8562b, #7b3a19);
+}
+
+.oysterun-overlay-actions .btn-ghost {
+  background: transparent;
+  color: #5c4e41;
+  border: 1px solid rgba(62, 47, 31, 0.22);
+}
+
+.oysterun-overlay-actions .btn-ghost:hover:not(:disabled) {
+  background: rgba(62, 47, 31, 0.06);
+  border-color: rgba(62, 47, 31, 0.32);
+}
+
+@media (max-width: 720px) {
+  .oysterun-overlay {
+    padding: 22px;
+    border-radius: 24px;
+  }
+
+  .oysterun-overlay-content h2 {
+    font-size: 26px;
+  }
+
+  .oysterun-overlay-actions > button {
+    min-height: 40px;
+  }
+}
+
+/* P816: Sidebar Notification History modal (OysterunOverlay + P449 notice cards) */
+.oysterun-overlay.oysterun-notification-history-dialog {
+  width: min(560px, 100%);
+  max-height: min(520px, calc(100dvh - 36px));
+  padding: 0;
+  gap: 0;
+  border: 1px solid rgba(62, 47, 31, 0.22);
+  border-radius: 18px;
+  background: #f4efe6;
+  box-shadow: 0 22px 48px rgba(31, 22, 14, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.oysterun-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 12px 18px;
+  border-bottom: 1px solid #d8cec1;
+  background: #fbf7f0;
+  flex-shrink: 0;
+}
+
+.oysterun-overlay-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #271c12;
+}
+
+.oysterun-overlay-subtitle {
+  font-size: 12px;
+  color: #6e6255;
+  font-weight: 500;
+  margin-left: 6px;
+}
+
+.oysterun-overlay-close {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: #271c12;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.oysterun-overlay-close:hover {
+  background: rgba(39, 28, 18, 0.08);
+}
+
+.oysterun-overlay-close svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.oysterun-overlay-body {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.oysterun-notification-history-list {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.oysterun-notification-history-card {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 14px 13px;
+  border: 1px solid rgba(62, 47, 31, 0.16);
+  border-radius: 14px;
+  background: #fffaf2;
+  color: #271c12;
+  box-shadow: 0 2px 6px rgba(43, 27, 12, 0.06);
+  font-size: 13.5px;
+  line-height: 1.48;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.oysterun-notification-history-card.is-error {
+  background: #f6dcd8;
+  color: #5e1610;
+  border-color: rgba(161, 60, 49, 0.28);
+}
+
+.oysterun-notification-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.72;
+  margin-bottom: 4px;
+}
+
+.oysterun-notification-history-title {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 700;
+  margin-bottom: 2px;
+  line-height: 1.35;
+}
+
+.oysterun-notification-history-action-row {
+  margin-top: 9px;
+}
+
+.oysterun-notification-history-action-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(39, 28, 18, 0.22);
+  background: rgba(255, 255, 255, 0.6);
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.oysterun-notification-history-empty {
+  text-align: center;
+  padding: 42px 18px;
+  color: #6e6255;
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .oysterun-overlay.oysterun-notification-history-dialog {
+    border-radius: 16px;
+  }
+}

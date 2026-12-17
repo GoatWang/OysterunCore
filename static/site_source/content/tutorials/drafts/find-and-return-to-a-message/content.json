@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "find-and-return-to-a-message",
+  "content_type": "tutorial",
+  "content_id": "tutorial-find-and-return-to-a-message",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 10,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何在 Oysterun 找到訊息並回到原處",
+      "description": "使用上一則／下一則 Host Owner 訊息控制項，在同一個 Session 中找到目標訊息，再安全回到原本的訊息。",
+      "cover_alt": "兩張聊天訊息卡片以向上、向下與返回箭頭連接，表示在訊息之間移動並回到原處"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to find a message and return to where you started",
+      "description": "Use the previous and next Host Owner message controls to find a message in the same Session, then safely return to your original message.",
+      "cover_alt": "Two chat message cards connected by up, down, and return arrows to show moving between messages and returning"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

@@ -1,0 +1,38 @@
+[data-oysterun-article-body] {
+  --article-accent: #0f766e;
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+
+[data-oysterun-article-body] .article-result-card {
+  padding: 1rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 1rem;
+  background: #f8fafc;
+}
+
+[data-oysterun-article-body] .article-score-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+[data-oysterun-article-body] .article-score-grid {
+  stroke: #cbd5e1;
+}
+
+[data-oysterun-article-body] .article-score-bars rect {
+  fill: var(--article-accent);
+}
+
+[data-oysterun-article-body] table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+[data-oysterun-article-body] th,
+[data-oysterun-article-body] td {
+  padding: 0.55rem;
+  border: 1px solid #cbd5e1;
+  text-align: left;
+}

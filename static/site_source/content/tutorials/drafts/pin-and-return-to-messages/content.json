@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "pin-and-return-to-messages",
+  "content_type": "tutorial",
+  "content_id": "tutorial-pin-and-return-to-messages",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 18,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何釘選、聚焦並從訊息返回",
+      "description": "釘選可辨認的 Session 訊息、從 Pinned Messages 在原始上下文中開啟，並正確選擇 Jump to Latest 或 Previous Page。",
+      "cover_alt": "聊天訊息以圖釘保存，接著在原始上下文中聚焦並透過返回箭頭回到正確來源的示意圖"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to pin, focus, and return from a message",
+      "description": "Pin a recognizable Session message, open it in context from Pinned Messages, and choose Jump to Latest or Previous Page for the correct return.",
+      "cover_alt": "A chat message saved with a pin, focused in its original context, and connected by a back arrow to the correct source"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

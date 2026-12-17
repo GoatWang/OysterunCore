@@ -1,0 +1,7 @@
+{
+  "originalSource": "d991edc00",
+  "originalSearchSHA256": "4bc3edade10fdd57e605b084a3fbd6090830523d0bfab31ec731decaaa1a7033",
+  "fixtureBytes": 105,
+  "rendered": "\n        <div class=\"row file-preview-meta-row\">\n          <span class=\"pill\">file</span>\n          <span class=\"pill\">Markdown</span>\n          <span class=\"pill\">markdown</span>\n          <span class=\"pill\">105 B</span>\n          \n        </div>\n      <div class=\"markdown-doc rich-text\"><h1>P273 saved baseline</h1>\n<p>Alpha saved target.<br>\nalpha second target.</p>\n<p><a href=\"page.html\" target=\"_blank\" rel=\"noopener noreferrer\" data-bound-interactive-link=\"true\">Sibling</a></p>\n<p><a href=\"/app/explorer?path=%2FUsers%2Fexample%2FOysterunTestAgents%2Fp273-c-20261005%2Ffixture%2Fnested\" target=\"_blank\" rel=\"noopener noreferrer\" data-bound-interactive-link=\"true\">Folder</a></p>\n</div>",
+  "raw": "\n        <div class=\"row file-preview-meta-row\">\n          <span class=\"pill\">file</span>\n          <span class=\"pill\">Markdown</span>\n          <span class=\"pill\">markdown</span>\n          <span class=\"pill\">105 B</span>\n          \n        </div>\n      \n        <div class=\"preview-card file-preview-raw-card\">\n          <pre class=\"file-preview-raw\"># P273 saved baseline\n\nAlpha saved target.\nalpha second target.\n\n[Sibling](page.html)\n\n[Folder](nested/)\n</pre>\n          \n        </div>\n      "
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "schedule-agent-work-with-natural-language",
+  "content_type": "tutorial",
+  "content_id": "tutorial-natural-language-scheduler",
+  "layout": "article",
+  "date": "2026-08-05",
+  "status": "draft",
+  "order": 3,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "用自然語言排程 Oysterun Agent 的定期工作",
+      "description": "從空白專案建立每日專案健檢工具，再請 Codex 建立排程、執行 Test Run，並檢查 Runs、Run Log 與產出報告。",
+      "cover_alt": "從自然語言指令到 Oysterun Scheduler 成功執行的完整流程"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "Schedule recurring agent work in Oysterun with natural language",
+      "description": "Build a daily project-health tool from an empty project, then ask Codex to schedule it, run a Test Run, and inspect its history, log, and report.",
+      "cover_alt": "The complete path from a natural-language brief to a successful Oysterun Scheduler run"
+    }
+  }
+}

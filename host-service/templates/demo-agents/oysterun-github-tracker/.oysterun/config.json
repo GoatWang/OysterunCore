@@ -1,0 +1,15 @@
+{
+  "name": "oysterun-github-tracker",
+  "display_name": "Oysterun GitHub Tracker",
+  "interface_type": "coding",
+  "provider": "codex",
+  "model": "",
+  "web": {
+    "enabled": false
+  },
+  "metadata": {
+    "template": "oysterun-github-tracker",
+    "public_safe": true,
+    "sample_kind": "github_tracker"
+  }
+}

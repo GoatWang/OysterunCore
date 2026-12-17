@@ -1,0 +1,282 @@
+{
+  "schema": "oysterun.public_site.v1",
+  "public_origin": "https://oysterun.com",
+  "locales": {
+    "en": {
+      "html_lang": "en",
+      "label": "EN"
+    },
+    "zh": {
+      "html_lang": "zh-Hant",
+      "label": "繁中"
+    }
+  },
+  "locale_precedence": [
+    "manual",
+    "stored",
+    "browser",
+    "en"
+  ],
+  "navigation": [
+    {
+      "page_id": "getting-started",
+      "labels": {
+        "en": "Getting Started",
+        "zh": "開始使用"
+      }
+    },
+    {
+      "page_id": "guides",
+      "labels": {
+        "en": "Guides",
+        "zh": "使用指南"
+      }
+    },
+    {
+      "page_id": "tutorials",
+      "labels": {
+        "en": "Tutorials",
+        "zh": "教學"
+      }
+    },
+    {
+      "page_id": "faq",
+      "labels": {
+        "en": "FAQ",
+        "zh": "常見問題"
+      }
+    },
+    {
+      "page_id": "blog",
+      "labels": {
+        "en": "Blog",
+        "zh": "網誌"
+      }
+    }
+  ],
+  "pages": [
+    {
+      "page_id": "home",
+      "kind": "page",
+      "route": "/:locale/index.html",
+      "titles": {
+        "en": "Oysterun — Run Agents on your computer from anywhere",
+        "zh": "Oysterun — 隨時從手機操作電腦上的 Agent"
+      },
+      "descriptions": {
+        "en": "Run Codex, Claude Code, and other Agents on your own computer, continue from your phone, schedule work, and receive Mail reports.",
+        "zh": "讓 Codex、Claude Code 等 Agent 在你自己的電腦執行，並可從手機繼續、安排工作與接收 Mail 報告。"
+      }
+    },
+    {
+      "page_id": "overview",
+      "kind": "page",
+      "route": "/getting-started/how-oysterun-works/:locale/index.html",
+      "titles": {
+        "en": "How Oysterun works — Oysterun",
+        "zh": "Oysterun 怎麼運作 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Understand how Oysterun works, its architecture, installation path, and current features.",
+        "zh": "了解 Oysterun 的運作方式、架構、安裝路徑與目前功能。"
+      }
+    },
+    {
+      "page_id": "getting-started",
+      "kind": "page",
+      "route": "/getting-started/:locale/index.html",
+      "titles": {
+        "en": "Getting Started — Oysterun",
+        "zh": "開始使用 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Follow one current path from Host readiness to a useful Oysterun Session.",
+        "zh": "依照目前流程，從 Host 準備完成一路建立可用的 Oysterun Session。"
+      }
+    },
+    {
+      "page_id": "guides",
+      "kind": "markdown-index",
+      "route": "/guides/:locale/index.html",
+      "titles": {
+        "en": "Guides — Oysterun",
+        "zh": "使用指南 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Task-oriented Oysterun guides.",
+        "zh": "依任務整理的 Oysterun 使用指南。"
+      }
+    },
+    {
+      "page_id": "tutorials",
+      "kind": "markdown-index",
+      "route": "/tutorials/:locale/index.html",
+      "titles": {
+        "en": "Tutorials — Oysterun",
+        "zh": "教學 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Cross-feature Oysterun tutorials.",
+        "zh": "跨功能的 Oysterun 教學。"
+      }
+    },
+    {
+      "page_id": "docs",
+      "kind": "docs-index",
+      "route": "/docs/:locale/index.html",
+      "titles": {
+        "en": "Docs — Oysterun",
+        "zh": "文件 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Find Oysterun documentation by task, from Host setup and Sessions to recovery, CLI, and Skills.",
+        "zh": "依任務查找 Oysterun 文件，涵蓋 Host 設定、Session、復原、CLI 與 Skill。"
+      }
+    },
+    {
+      "page_id": "docs-article",
+      "kind": "docs-article",
+      "route": "/guides/:slug/:locale/index.html"
+    },
+    {
+      "page_id": "blog",
+      "kind": "blog-index",
+      "route": "/blog/:locale/index.html",
+      "titles": {
+        "en": "Blog — Oysterun",
+        "zh": "網誌 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Read bilingual product and engineering notes from Oysterun.",
+        "zh": "閱讀 Oysterun 的雙語產品與工程紀錄。"
+      }
+    },
+    {
+      "page_id": "blog-article",
+      "kind": "blog-article",
+      "route": "/blog/:slug/:locale/index.html"
+    },
+    {
+      "page_id": "faq",
+      "kind": "page",
+      "route": "/faq/:locale/index.html",
+      "titles": {
+        "en": "FAQ — Oysterun",
+        "zh": "常見問題 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Get concise answers and follow canonical Oysterun guidance.",
+        "zh": "取得簡明答案，並前往 Oysterun 的正式指引。"
+      }
+    },
+    {
+      "page_id": "privacy",
+      "kind": "page",
+      "route": "/privacy/:locale/index.html",
+      "titles": {
+        "en": "Privacy — Oysterun",
+        "zh": "隱私權 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Learn how Oysterun handles Host, account, pairing, notification, and public-site data.",
+        "zh": "了解 Oysterun 如何處理 Host、帳號、配對、通知與公開網站資料。"
+      }
+    },
+    {
+      "page_id": "account-deletion",
+      "kind": "page",
+      "route": "/account-deletion/:locale/index.html",
+      "titles": {
+        "en": "Delete your account — Oysterun",
+        "zh": "刪除帳號 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Delete your Oysterun account and see what is deleted and what stays on your computer.",
+        "zh": "刪除你的 Oysterun 帳號，並了解哪些資料會刪除、哪些會留在你的電腦上。"
+      }
+    },
+    {
+      "page_id": "report-abuse",
+      "kind": "page",
+      "route": "/report-abuse/:locale/index.html",
+      "titles": {
+        "en": "Report abuse — Oysterun",
+        "zh": "檢舉濫用 — Oysterun"
+      },
+      "descriptions": {
+        "en": "Report phishing, malware, or other abuse on an Oysterun Host address by email.",
+        "zh": "以 Email 檢舉 Oysterun Host 網址上的釣魚、惡意軟體或其他濫用。"
+      }
+    }
+  ],
+  "catalog": {
+    "all_docs": {
+      "en": "All Docs",
+      "zh": "所有文件"
+    },
+    "back_home": {
+      "en": "Back to Home",
+      "zh": "返回首頁"
+    },
+    "browse_docs": {
+      "en": "Browse Docs",
+      "zh": "瀏覽文件"
+    },
+    "docs_search": {
+      "en": "Search Docs",
+      "zh": "搜尋文件"
+    },
+    "footer_tagline": {
+      "en": "AI agents under your control.",
+      "zh": "讓 AI Agent 由你掌握。"
+    },
+    "github_label": {
+      "en": "Oysterun on GitHub",
+      "zh": "Oysterun 的 GitHub 專案"
+    },
+    "inspect_screenshot": {
+      "en": "Inspect full-size screenshot",
+      "zh": "檢視完整尺寸截圖"
+    },
+    "language_label": {
+      "en": "Language",
+      "zh": "語言"
+    },
+    "menu_label": {
+      "en": "Menu",
+      "zh": "選單"
+    },
+    "next": {
+      "en": "Next",
+      "zh": "下一篇"
+    },
+    "not_found_description": {
+      "en": "The requested page does not exist. Use a safe destination below.",
+      "zh": "找不到要求的頁面，請從下方安全連結繼續。"
+    },
+    "not_found_title": {
+      "en": "Page not found",
+      "zh": "找不到頁面"
+    },
+    "on_this_page": {
+      "en": "On this page",
+      "zh": "本頁內容"
+    },
+    "previous": {
+      "en": "Previous",
+      "zh": "上一篇"
+    },
+    "privacy": {
+      "en": "Privacy",
+      "zh": "隱私權"
+    },
+    "screenshot_inspector_region": {
+      "en": "Full-size screenshot inspection",
+      "zh": "完整尺寸截圖檢視區"
+    },
+    "skip_to_content": {
+      "en": "Skip to content",
+      "zh": "跳到主要內容"
+    }
+  }
+}

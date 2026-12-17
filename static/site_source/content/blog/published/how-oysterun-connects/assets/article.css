@@ -1,0 +1,113 @@
+[data-oysterun-article-body] .tunnel-callout {
+  background: #fbf8f3;
+  border-left: 4px solid #95532c;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 18px 0;
+  font-size: 0.95rem;
+}
+[data-oysterun-article-body] .tunnel-card {
+  background: #ffffff;
+  border: 1px solid #e2d8ca;
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin: 16px 0;
+}
+[data-oysterun-article-body] .tunnel-diagram-box {
+  background: #fbf8f3;
+  border: 1px solid #e2d8ca;
+  border-radius: 14px;
+  padding: 16px;
+  margin: 18px 0;
+  overflow-x: auto;
+}
+[data-oysterun-article-body] .tunnel-step-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  margin: 16px 0;
+}
+@media (min-width: 700px) {
+  [data-oysterun-article-body] .tunnel-step-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+[data-oysterun-article-body] .tunnel-step-card {
+  background: #ffffff;
+  border: 1px solid #e2d8ca;
+  border-radius: 12px;
+  padding: 15px 16px;
+}
+[data-oysterun-article-body] .tunnel-step-num {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f2e2d8;
+  color: #95532c;
+  margin-bottom: 6px;
+}
+[data-oysterun-article-body] .tunnel-badge-ok {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e7f3ec;
+  color: #1f6340;
+}
+[data-oysterun-article-body] .tunnel-badge-warn {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f7ecd8;
+  color: #7d4c17;
+}
+[data-oysterun-article-body] .tunnel-metric-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+[data-oysterun-article-body] .tunnel-metric {
+  background: #ffffff;
+  border: 1px solid #e2d8ca;
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+[data-oysterun-article-body] .tunnel-metric strong {
+  display: block;
+  font-size: 1.25rem;
+  color: #95532c;
+  margin-bottom: 4px;
+}
+[data-oysterun-article-body] .tunnel-table-scroll {
+  overflow-x: auto;
+  border: 1px solid #e2d8ca;
+  border-radius: 12px;
+  background: #ffffff;
+  margin: 16px 0;
+}
+[data-oysterun-article-body] .tunnel-table-scroll table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+[data-oysterun-article-body] .tunnel-table-scroll th,
+[data-oysterun-article-body] .tunnel-table-scroll td {
+  text-align: left;
+  vertical-align: top;
+  padding: 11px 13px;
+  border-bottom: 1px solid #e2d8ca;
+}
+[data-oysterun-article-body] .tunnel-table-scroll th {
+  background: #fbf8f3;
+  font-weight: 700;
+}
+[data-oysterun-article-body] .tunnel-table-scroll tr:last-child td {
+  border-bottom: none;
+}

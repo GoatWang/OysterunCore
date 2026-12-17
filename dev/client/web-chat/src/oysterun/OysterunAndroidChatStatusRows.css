@@ -1,0 +1,18 @@
+/* P717: in the Android App the WebView reaches the top of the screen, so the
+   Chat's status rows (reconnecting banner, debug connection row) start below
+   the system status bar and camera cutout. The first row reserves the system
+   inset once; the Chat header then follows the last row without a second
+   inset. With no row shown the header keeps its own inset (unchanged). */
+.oysterun-android-chat-status-rows:empty {
+  display: none;
+}
+.oysterun-android-chat-status-rows:not(:empty) {
+  margin-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  flex: 0 0 auto;
+}
+html:has(.oysterun-android-chat-status-rows:not(:empty)) header[data-oysterun-routec-chat-shell="true"] {
+  min-height: 3.375rem;
+  padding-top: 0;
+}

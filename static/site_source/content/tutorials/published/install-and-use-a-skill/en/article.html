@@ -1,0 +1,184 @@
+<div data-oysterun-article-body lang="en">
+  <p class="article-lead">Use this guide when you want an Oysterun Session (Claude, Codex, Grok, Antigravity, or OpenCode) to perform an Oysterun product task through an installed Skill. You will find the current Skill state, install or update the managed Oysterun set (including Host-wide updates in Host Preferences), verify it from visible UI, and use one Skill for a read-only task.</p>
+
+  <aside class="tutorial-result">
+    <strong>The short rule:</strong> install and update entries act immediately when selected; product-Skill helper entries only insert a reference into your draft. Always read the entry and the draft before deciding what happens next.
+  </aside>
+
+  <section aria-labelledby="skills-video-walkthrough">
+    <h2 id="skills-video-walkthrough">Video walkthrough: How to use the 5 core Oysterun Skills</h2>
+    <p>Type <code>/</code> in the composer to open every built-in Skill. Click any tab below—or press Play and let all 5 narrated clips auto-advance—to see <code>/oysterun_website_skill</code>, <code>/oysterun_session_chat_skill</code>, <code>/oysterun_scheduler_skill</code>, <code>/oysterun_mail_skill</code>, and <code>/loop</code> in action.</p>
+    <div class="step-player" data-step-player data-steps="[{&quot;label&quot;:&quot;1. /sites&quot;,&quot;video&quot;:&quot;../assets/skills-step1-en.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step1-en-poster.webp&quot;,&quot;caption&quot;:&quot;Step 1 (Type /sites → pick website skill): Have your agent publish a shareable website with an optional password and return the live link.&quot;},{&quot;label&quot;:&quot;2. /session_chat&quot;,&quot;video&quot;:&quot;../assets/skills-step2-en.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step2-en-poster.webp&quot;,&quot;caption&quot;:&quot;Step 2 (Type /session_chat → pick session chat skill): Message or delegate work to another Session and receive an automatic callback when done.&quot;},{&quot;label&quot;:&quot;3. /scheduler&quot;,&quot;video&quot;:&quot;../assets/skills-step3-en.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step3-en-poster.webp&quot;,&quot;caption&quot;:&quot;Step 3 (Type /scheduler → pick scheduler skill): Create a Host-level recurring schedule in one sentence—it keeps running even after you close the browser.&quot;},{&quot;label&quot;:&quot;4. /mail&quot;,&quot;video&quot;:&quot;../assets/skills-step4-en.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step4-en-poster.webp&quot;,&quot;caption&quot;:&quot;Step 4 (Type /mail → pick mail skill): Have your agent deliver formatted summaries straight to your Oysterun Mail inbox on desktop or phone.&quot;},{&quot;label&quot;:&quot;5. /loop&quot;,&quot;video&quot;:&quot;../assets/skills-step5-en.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step5-en-poster.webp&quot;,&quot;caption&quot;:&quot;Step 5 (Type /loop → select it): /loop repeats a check inside the current Session only, while /scheduler runs Host-wide on a clock.&quot;}]">
+      <div class="step-player-head">
+        <strong>Interactive narrated walkthrough (auto-plays next step)</strong>
+        <span class="step-player-count" data-step-count>1 / 5</span>
+      </div>
+      <div class="step-player-tabs" role="group">
+        <button type="button" class="step-player-tab is-active" data-step-idx="0" aria-pressed="true">1. /sites</button>
+        <button type="button" class="step-player-tab" data-step-idx="1" aria-pressed="false">2. /session_chat</button>
+        <button type="button" class="step-player-tab" data-step-idx="2" aria-pressed="false">3. /scheduler</button>
+        <button type="button" class="step-player-tab" data-step-idx="3" aria-pressed="false">4. /mail</button>
+        <button type="button" class="step-player-tab" data-step-idx="4" aria-pressed="false">5. /loop</button>
+      </div>
+      <div class="step-player-stage">
+        <video controls playsinline preload="metadata" poster="../assets/skills-step1-en-poster.webp" data-step-video>
+          <source src="../assets/skills-step1-en.mp4" type="video/mp4">
+        </video>
+      </div>
+      <p class="step-player-caption" data-step-caption>Step 1 (/oysterun_website_skill): Type / and pick the website skill to have your agent publish a shareable website with an optional password and return the live link.</p>
+      <div class="step-player-nav">
+        <button type="button" class="step-player-btn" data-step-prev disabled>← Previous</button>
+        <button type="button" class="step-player-btn step-player-btn--primary" data-step-next>Next step →</button>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="before-you-start">
+    <h2 id="before-you-start">Before you start</h2>
+    <ul class="checklist">
+      <li>You are signed in to Oysterun and have a live Session open.</li>
+      <li>The Session uses one of the five supported providers: <strong>Claude</strong>, <strong>Codex</strong>, <strong>Grok</strong>, <strong>Antigravity</strong>, or <strong>OpenCode</strong>.</li>
+      <li>In <strong>Session Setup</strong>, <strong>Install/Overwrite Oysterun Skills</strong> is usually checked by default to provision the Oysterun-managed Skill set automatically for new eligible Sessions. The visible menu state—not the Session's age—decides whether installation is needed.</li>
+      <li>The Session is using the folder where you want this Oysterun Skill set to be available.</li>
+      <li>No private credentials, local paths, or unrelated Session content will be included in screenshots or shared evidence.</li>
+    </ul>
+    <p><strong>Starting screen:</strong> the Chat view for the exact live Session you want the Skill to help. The message composer must be visible.</p>
+    <aside class="boundary-note"><strong>Scope:</strong> installation applies to this provider and Session folder. It does not sign the provider in, grant new Oysterun authority, change other Session folders, or prove that a later provider response used the correct Skill.</aside>
+  </section>
+
+  <section aria-labelledby="find-current-state">
+    <h2 id="find-current-state">1. Find the current Skill state</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-state-menu">
+      <img src="../assets/publication/skill-state-menu.webp" width="1280" height="800" alt="Complete desktop composer menu showing the current Oysterun update action and product Skill helpers." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the current Session menu shows the installed-state <strong>/update_oysterun_skill</strong> action together with the Oysterun product-Skill helpers.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Click the message composer.</li>
+      <li>Type <strong>/</strong> and wait for <strong>Commands and Prompts</strong>.</li>
+      <li>Read the entries under <strong>Oysterun</strong>. Do not select an install or update entry until you intend to perform it.</li>
+    </ol>
+    <p><strong>Expected ordinary state:</strong> a new eligible Session normally shows <strong>/update_oysterun_skill</strong> and the product-Skill helpers because the managed set was auto-provisioned. Do not assume a newly created Session must be missing the set; follow the state actually shown.</p>
+    <table class="state-table">
+      <thead>
+        <tr><th>Visible entry or status</th><th>Meaning</th><th>Next step</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Visible state"><code>/install_oysterun_skill</code></td><td data-label="Meaning">The eligible Oysterun set is actually missing.</td><td data-label="Next step">Use conditional step 2 only when this entry is visible.</td></tr>
+        <tr><td data-label="Visible state"><code>/update_oysterun_skill</code> and product-Skill helpers</td><td data-label="Meaning">The Oysterun-managed set is installed. This is the ordinary state for a new eligible Session.</td><td data-label="Next step">Skip step 2. Verify or use it; update only when intended.</td></tr>
+        <tr><td data-label="Visible state">Oysterun skill folder is not managed</td><td data-label="Meaning">An existing folder is not owned by Oysterun.</td><td data-label="Next step">Stop; Oysterun will not overwrite it.</td></tr>
+        <tr><td data-label="Visible state">Oysterun skills unavailable</td><td data-label="Meaning">This provider does not expose a supported Skill folder.</td><td data-label="Next step">Use one of the supported providers (Claude, Codex, Grok, Antigravity, or OpenCode).</td></tr>
+        <tr><td data-label="Visible state">Oysterun commands unavailable</td><td data-label="Meaning">The status check failed.</td><td data-label="Next step">Use the bounded recovery in step 8.</td></tr>
+      </tbody>
+    </table>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> the menu gives one unambiguous missing, installed, unmanaged, unsupported, or unavailable state for this Session.</aside>
+  </section>
+
+  <section aria-labelledby="install-missing">
+    <h2 id="install-missing">2. Install only when the menu shows a missing set</h2>
+    <p>This is a state-dependent recovery route, not the promised setup route for every fresh Session. Follow it only when the actual menu offers <strong>/install_oysterun_skill</strong>. If update and helper entries are already present, skip this step.</p>
+    <ol>
+      <li>Select <strong>/install_oysterun_skill</strong>.</li>
+      <li>The selection runs immediately as a local Oysterun action. It is not inserted as a draft and is not sent to Claude or Codex as an ordinary prompt.</li>
+      <li>Wait for the result in the timeline. A successful missing-set install says <q>Oysterun skills installed for this agent folder. Provider delivery suppressed.</q></li>
+      <li>Type <strong>/</strong> again. The menu should now offer <strong>/update_oysterun_skill</strong> and the product-Skill helpers.</li>
+    </ol>
+    <aside class="safety-note"><strong>Do not click twice.</strong> If no result appears, do not repeat the install merely because the menu closed. Wait for the timeline result, then use the recovery section.</aside>
+  </section>
+
+  <section aria-labelledby="update-installed">
+    <h2 id="update-installed">3. Update the managed set only when replacement is intentional</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-update-result">
+      <img src="../assets/publication/skill-update-result.webp" width="1280" height="800" alt="Same Session timeline showing the terminal result of an intentional managed Skill update." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: this is the terminal timeline result of the Skill update action; it is not a menu label or a second update instruction.</figcaption>
+    </figure>
+
+    <p>If the menu shows <strong>/update_oysterun_skill</strong> and the helpers, the managed set is already installed. Skip step 2. The current supported update path is the composer entry, and selecting it immediately replaces the managed set for this provider and Session folder:</p>
+    <ol>
+      <li>In the same Session composer, type <strong>/</strong> and wait for <strong>Commands and Prompts</strong>.</li>
+      <li>Confirm that <strong>/update_oysterun_skill</strong> is the visible installed-state action for the intended Session and folder.</li>
+      <li>Only when replacement is intentional, select <strong>/update_oysterun_skill</strong> once. The selection runs immediately as a local Oysterun action; it is not inserted as a draft and there is no second confirmation dialog.</li>
+      <li>Wait for the timeline result. A completed composer update says <q>Oysterun skills updated for this agent folder. Provider delivery suppressed.</q></li>
+      <li>Do not select the entry again merely because the menu closed. Reopen <strong>/</strong> only after the timeline result appears.</li>
+    </ol>
+    <aside class="boundary-note"><strong>Update across the whole Host:</strong> to check and update managed Skills across all project folders and all five providers at once, open <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> and choose <strong>Update all</strong> (or run <code>oysterun skills status</code> and <code>oysterun skills update --all</code>). To inspect one Session without updating, open <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> and read <strong>Provider Skill Set</strong>.</aside>
+  </section>
+
+  <section aria-labelledby="verify-installation">
+    <h2 id="verify-installation">4. Verify before asking the provider to use a Skill</h2>
+    <ol>
+      <li>Return to the same live Session and type <strong>/</strong>.</li>
+      <li>Wait for the status check to finish.</li>
+      <li>Confirm that <strong>/update_oysterun_skill</strong> and the product-Skill helper entries are present.</li>
+      <li>If you selected the update in step 3, require both its completed timeline result and this refreshed installed-state menu before treating the update as verified.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Checkpoint:</strong> a success message by itself is not the final proof. The refreshed menu must show the installed-state helpers for this exact Session.</aside>
+  </section>
+
+  <section aria-labelledby="choose-skill">
+    <h2 id="choose-skill">5. Choose the helper that matches the task</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-helper-draft">
+      <img src="../assets/publication/skill-helper-draft.webp" width="1280" height="800" alt="Complete desktop composer draft with the Codex sessions Skill reference and a read-only status and URL request before send." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: selecting <strong>/oysterun_sessions_skill</strong> inserted the provider-correct Codex reference, and the complete read-only request is still a draft before send.</figcaption>
+    </figure>
+
+    <table class="skill-table">
+      <thead>
+        <tr><th>Helper</th><th>Use it for</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Helper"><code>/oysterun_sessions_skill</code></td><td data-label="Use">Session lists, status, URLs, profiles, start, resume, rename, restart, interrupt, or stop</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_session_chat_skill</code></td><td data-label="Use">Session messages, search, sending, or in-Session Loops</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_scheduler_skill</code></td><td data-label="Use">Host schedules and their runs or logs, not in-Session Loops</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_mail_skill</code></td><td data-label="Use">Oysterun Mail</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_notifications_skill</code></td><td data-label="Use">Notification status or an explicitly authorized send</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_website_skill</code></td><td data-label="Use">Website status, setup, validation, URL, or access</td></tr>
+        <tr><td data-label="Helper"><code>/oysterun_telegram_skill</code></td><td data-label="Use">Telegram status or per-Session Telegram setup</td></tr>
+        <tr><td data-label="Helper"><code>/loop</code>, <code>/search</code></td><td data-label="Use">Quick composer shortcuts for creating an in-Session Loop or searching chat</td></tr>
+      </tbody>
+    </table>
+    <p>Pasting or typing <code>/oysterun_*_skill</code> directly into the composer expands automatically just like picking it from the <strong>/</strong> menu. The <code>oysterun-usage</code> module is installed with the Skill set, though it does not have its own <strong>/</strong> menu shortcut.</p>
+    <aside class="safety-note"><strong>Choose by the user's goal.</strong> A Host schedule and an in-Session Loop are different stores. A truthful empty schedule list does not prove that a Loop is absent.</aside>
+  </section>
+
+  <section aria-labelledby="use-skill">
+    <h2 id="use-skill">6. Use one Skill for a read-only task</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="skill-read-only-result">
+      <img src="../assets/publication/skill-read-only-result.webp" width="1280" height="800" alt="Same Session terminal Codex response reporting the current Session status and URL and stating that no changes were made." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: after the exact read-only request was sent once, the same Session's terminal provider response reports its current status and URL and confirms <strong>No changes made.</strong></figcaption>
+    </figure>
+    <ol>
+      <li>In the same composer, type <strong>/oysterun_sessions_skill</strong>.</li>
+      <li>Select the matching helper. Oysterun inserts the provider-correct Skill reference into the draft. This does not send or run anything.</li>
+      <li>After the inserted reference, add: <q>Show this current Session's status and URL. Do not change anything.</q></li>
+      <li>Review the complete draft, then select <strong>Send message</strong> once.</li>
+      <li>Wait for the provider's terminal response. Confirm that it reports the current Session's status and URL rather than a generic explanation or another Session.</li>
+    </ol>
+    <aside class="tutorial-result"><strong>Finished:</strong> the helper selected the eligible Skill, the provider returned the requested read-only product result, and the result matches the Session you started from.</aside>
+  </section>
+
+  <section aria-labelledby="provider-parity">
+    <h2 id="provider-parity">7. Keep behavior aligned across providers</h2>
+    <ul class="checklist">
+      <li>All five supported providers (Claude, Codex, Grok, Antigravity, OpenCode) expose the same 7 <code>/oysterun_*_skill</code> helper names (plus <code>/loop</code> and <code>/search</code>).</li>
+      <li>There is no separate capability-selection step in this journey. An eligible installed Oysterun set exposes its helpers by default, while every selected Skill still keeps its own safety and authorization rules.</li>
+      <li>Let the menu insert the provider-correct Skill reference. Do not copy a Skill path from one provider Session into another provider.</li>
+      <li>Changing the Session provider or Session folder changes the Skill-status target. Reopen <strong>/</strong> and check the new state instead of assuming the prior install applies.</li>
+      <li>Installation makes the Skill files available; the provider still has to follow the selected Skill and return the requested result.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="recover">
+    <h2 id="recover">8. Recover without forcing an overwrite or duplicate action</h2>
+    <ul class="checklist">
+      <li><strong>Loading Oysterun commands...</strong>: wait for it to settle. If it does not, reload the same Session once and reopen <strong>/</strong>.</li>
+      <li><strong>Oysterun commands unavailable</strong>: preserve the visible error, confirm the Session is still live, and retry the status check once.</li>
+      <li><strong>Oysterun skill folder is not managed</strong>: stop. Do not use update and do not delete the existing folder from this flow.</li>
+      <li><strong>Oysterun skills unavailable</strong>: stop this path and use a supported provider Session (Claude, Codex, Grok, Antigravity, or OpenCode) with the intended folder.</li>
+      <li><strong>Install or update failed</strong>: do not repeat blindly. Preserve the visible result and reopen <strong>Session Profile</strong> to read the current <strong>Provider Skill Set</strong> state.</li>
+      <li><strong>Installed, but helpers are absent</strong>: reopen the composer menu once after the status refresh. If they remain absent, stop with the visible status and do not claim verification.</li>
+      <li><strong>The provider returns the wrong task or route</strong>: do not treat installation as proof of Skill use. Repeat the exact helper and read-only request once; if the result is still wrong, preserve it and stop.</li>
+    </ul>
+    <aside class="safety-note"><strong>Troubleshooting tip:</strong> if a Skill does not appear in the menu or fails to install, check that the folder is writable and the provider supports Skills—keep the error message visible instead of clicking repeatedly or editing paths manually.</aside>
+  </section>
+</div>

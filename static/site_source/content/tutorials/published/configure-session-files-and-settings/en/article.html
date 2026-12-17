@@ -1,0 +1,126 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">Use Session Setup to choose a focused task root, keep the rest of your draft intact while you browse, and decide whether eligible settings apply only to this launch or are saved with the project.</p>
+
+  <aside class="tutorial-result">
+    <strong>Safe outcome:</strong> before you select <strong>Start Session</strong>, the visible <strong>Start Folder</strong> is the focused task folder you intended, the provider settings are still correct, and the config option matches whether you want future Sessions to reuse those settings. After launch, <strong>Working Directory</strong> and <strong>Workspace Policy Root</strong> both identify that same folder.
+  </aside>
+
+  <section aria-labelledby="prepare-folder">
+    <h2 id="prepare-folder">1. Prepare a focused task folder</h2>
+    <p>Start on the Oysterun <strong>Sessions</strong> page. You need access to the intended Host and an existing folder that the Host can read.</p>
+    <ol>
+      <li>Put only the files needed for this task in one focused folder.</li>
+      <li>Avoid selecting a disk root, your whole home folder, or a broad shared parent merely to make setup easier.</li>
+      <li>Confirm that the provider you intend to use is already available on this Host.</li>
+    </ol>
+    <aside class="safety-note">
+      <strong>Current folder-protection limit:</strong> <strong>Allowed Paths</strong> is intentionally unavailable and hidden in the normal product. A narrow Start Folder makes your intended working scope visible, but it is not a provider-independent security boundary. Continue to review provider permission requests and stop if they name an unexpected path.
+    </aside>
+  </section>
+
+  <section aria-labelledby="understand-precedence">
+    <h2 id="understand-precedence">2. Know which visible settings win</h2>
+    <p>A fresh Session Setup combines settings in this order:</p>
+    <ol class="precedence-list">
+      <li><strong>Host defaults</strong> seed a new form, including the default Browse Root and runtime.</li>
+      <li><strong>Project settings</strong> from the selected folder can supply shared Session defaults.</li>
+      <li><strong>Your current Session Setup choices</strong> are the launch-time values. Treat the values visible in the form as the draft you are about to use.</li>
+    </ol>
+    <p>Shared project settings belong in <code>.oysterun/config.json</code>. Passwords, tokens, and other private values do not belong there. A later runtime-only change in <strong>Session Profile</strong> affects the running Session unless you explicitly choose its update-config option.</p>
+  </section>
+
+  <section aria-labelledby="open-session-setup">
+    <h2 id="open-session-setup">3. Open Session Setup and review the draft</h2>
+    <ol>
+      <li>Under <strong>OYSTERUN</strong> in the sidebar, choose <strong>New Session</strong> (to reuse an existing setup, you can also choose <strong>Duplicate Setup</strong> from an existing Session's menu).</li>
+      <li>Confirm that the page title is <strong>Session Setup</strong>.</li>
+      <li>Review the fields in order: <strong>Start Folder</strong> (pick the folder first), <strong>Session Name</strong> (required and unique; <strong>Generate name</strong> becomes available once a folder is selected), <strong>Session Tags</strong>, <strong>Notifications</strong>, and <strong>Agent Runtime</strong> / <strong>Model</strong> and reasoning.</li>
+      <li>Change <strong>Agent Runtime</strong> or <strong>Model</strong> now if this Session needs values different from the displayed defaults.</li>
+    </ol>
+    <p><strong>Checkpoint:</strong> before opening the picker, you can confirm the exact Start Folder, Session Name, Agent Runtime, Model, and reasoning value shown in the draft.</p>
+
+    <figure class="tutorial-screenshot" data-publication-screenshot="session-setup-confirmed">
+      <img src="../assets/publication/session-setup-confirmed.webp" width="1280" height="796" alt="Session Setup showing Start Folder first, required Session Name with Generate name, Session Tags, Notifications, and the Agent Runtime dropdown." loading="lazy" decoding="async">
+      <figcaption>Updated screenshot: Session Setup shows Start Folder first, then Session Name (with Generate name), Session Tags, Notifications, and Agent Runtime under Provider Runtime.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="picker-save-cancel">
+    <h2 id="picker-save-cancel">4. Confirm or cancel a folder choice without losing the draft</h2>
+    <p>Browsing does not commit a folder. Use <strong>Go back</strong> to cancel and return to the same draft, or use the triangular <strong>Use this folder</strong> action beside the breadcrumb to confirm the folder currently shown.</p>
+    <figure class="tutorial-screenshot" data-publication-screenshot="folder-picker-focused">
+      <img src="../assets/publication/folder-picker-focused.webp" width="1280" height="800" alt="Folder Picker focused on an empty task folder with the complete breadcrumb, Go back control, and triangular Use this folder action visible." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the complete breadcrumb names the focused task folder; Go back cancels, while the triangular Use this folder action confirms the folder shown.</figcaption>
+    </figure>
+
+    <h3 id="picker-cancel">Cancel the picker</h3>
+    <ol>
+      <li>Use the <strong>Choose folder</strong> control beside <strong>Start Folder</strong>.</li>
+      <li>On <strong>Folder Picker</strong>, browse to another folder if you want to inspect it.</li>
+      <li>To cancel, use the top-bar <strong>Go back</strong> control without choosing <strong>Use this folder</strong>.</li>
+    </ol>
+    <p><strong>Cancel checkpoint:</strong> Session Setup returns with Start Folder, Session Name, Agent Runtime, Model, and reasoning unchanged. Folder Picker navigation alone does not commit a choice.</p>
+
+    <h3 id="picker-confirm">Confirm the intended folder</h3>
+    <ol>
+      <li>Open <strong>Choose folder</strong> again and navigate to the focused task folder.</li>
+      <li>Choose <strong>Use this folder</strong> for that exact folder.</li>
+      <li>Back on Session Setup, read the complete <strong>Start Folder</strong> value rather than relying on the last folder name alone.</li>
+      <li>Confirm the required <strong>Session Name</strong> (or select <strong>Generate name</strong>), then recheck <strong>Agent Runtime</strong>, <strong>Model</strong>, and reasoning.</li>
+    </ol>
+    <p><strong>Confirm checkpoint:</strong> Start Folder now shows the intended folder. <strong>Use this folder</strong> updates the Session Setup draft; it does not start a Session or write project settings by itself.</p>
+  </section>
+
+  <section aria-labelledby="choose-persistence">
+    <h2 id="choose-persistence">5. Decide whether the settings are saved</h2>
+    <p>Session Setup has one launch action, <strong>Start Session</strong>. Before using it, read the config checkbox label because its meaning depends on whether the selected folder already has a shared config file. The checkbox label describes what checking it will do.</p>
+    <div class="choice-grid">
+      <article>
+        <h3 id="existing-config">The folder already has <code>.oysterun/config.json</code></h3>
+        <ul>
+          <li>Check <strong>Update .oysterun/config.json</strong> to save eligible shared values for later Sessions.</li>
+          <li>Leave it unchecked to use the visible choices for this launch without changing the existing shared config file.</li>
+        </ul>
+      </article>
+      <article>
+        <h3 id="new-config">The folder has no shared config file</h3>
+        <ul>
+          <li>The label becomes <strong>Do not create .oysterun/config.json</strong>.</li>
+          <li>Leave it unchecked for the normal behavior: create the shared config when the Session starts.</li>
+          <li>Check it when you want this launch to leave the shared config absent.</li>
+        </ul>
+      </article>
+    </div>
+    <p>If you want to cancel the entire setup, leave Session Setup without choosing <strong>Start Session</strong>. A folder choice in the draft is not a durable save.</p>
+  </section>
+
+  <section aria-labelledby="start-and-verify">
+    <h2 id="start-and-verify">6. Start once and verify the selected root</h2>
+    <ol>
+      <li>Review the complete Start Folder and config option one final time.</li>
+      <li>Choose <strong>Start Session</strong>.</li>
+      <li>On desktop or phone, when the Session chat opens, use the top-bar <strong>More Options</strong> control (vertical ellipsis), then choose <strong>Session Profile</strong>.</li>
+      <li>Confirm that <strong>Working Directory</strong> is the complete Start Folder you selected.</li>
+      <li>In <strong>Workspace Policy</strong>, confirm that <strong>Root</strong> shows the same complete folder.</li>
+    </ol>
+    <figure class="tutorial-screenshot" data-publication-screenshot="session-profile-root">
+      <img src="../assets/publication/session-profile-root.webp" width="1280" height="800" alt="Session Profile showing the complete Working Directory and an identical Workspace Policy Root for the same Session." loading="lazy" decoding="async">
+      <figcaption>Visible checkpoint: the same Session reports one complete task path as both its Working Directory and Workspace Policy Root.</figcaption>
+    </figure>
+    <aside class="tutorial-result">
+      <strong>Final checkpoint:</strong> the running Session reports the intended folder as both Working Directory and Workspace Policy Root, and you know whether its eligible shared settings were launch-only, updated, newly created, or deliberately left absent.
+    </aside>
+  </section>
+
+  <section aria-labelledby="recover-safely">
+    <h2 id="recover-safely">Recover safely and know when to stop</h2>
+    <ul class="recovery-list">
+      <li><strong>The picker cannot open the folder:</strong> return to Sessions, confirm the Host can read the folder, and choose another focused folder you own.</li>
+      <li><strong>Cancel changed the draft:</strong> do not launch. Return to Sessions, open a fresh New Session, and repeat the cancel check; the current product is expected to preserve the draft.</li>
+      <li><strong>The config option is not the mode you intended:</strong> correct it before Start Session. Do not hand-edit runtime files as the primary recovery.</li>
+      <li><strong>Session Profile shows a different Root:</strong> do not perform file operations. Stop using that Session and create a new one with the intended Start Folder.</li>
+      <li><strong>An Allowed Paths control appears:</strong> do not rely on it as active folder protection. It is a diagnostic-only surface in the current product.</li>
+    </ul>
+    <p><strong>Before you start:</strong> double-check the folder path, provider selection, and config save toggle before clicking <strong>Start Session</strong>.</p>
+  </section>
+</div>

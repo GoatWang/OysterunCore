@@ -1,0 +1,542 @@
+/* P415 Host Terminal page, inside the shared utility surface (variables, topbar, panel). */
+.oysterun-terminal-surface {
+  height: var(--terminal-visible-height, 100dvh);
+}
+.oysterun-terminal-surface .utility-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 14px 18px 18px;
+}
+.oysterun-terminal-surface .terminal-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 14px 16px 16px;
+}
+.oysterun-terminal-surface .terminal-tab-row {
+  display: flex;
+  align-items: flex-end;
+  height: 42px;
+  padding: 0 4px;
+}
+.oysterun-terminal-surface .terminal-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.oysterun-terminal-surface .terminal-tabs::-webkit-scrollbar { display: none; }
+.oysterun-terminal-surface .terminal-tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 210px;
+  min-width: 92px;
+  height: 36px;
+  align-items: center;
+  border-radius: 12px 12px 0 0;
+  color: #5b4c3d;
+}
+.oysterun-terminal-surface .terminal-tab + .terminal-tab:not(.active)::before {
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: -2px;
+  width: 1px;
+  background: rgba(62, 47, 31, 0.18);
+  content: '';
+}
+.oysterun-terminal-surface .terminal-tab.active {
+  height: 40px;
+  background: #171c22;
+  color: #eef2f5;
+}
+.oysterun-terminal-surface .terminal-tab-open {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 14px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.oysterun-terminal-surface .terminal-tab-open span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oysterun-terminal-surface .terminal-running-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4cb782;
+}
+.oysterun-terminal-surface .terminal-tab-close,
+.oysterun-terminal-surface .terminal-tab-add {
+  display: grid;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 22px;
+}
+.oysterun-terminal-surface .terminal-tab-close:hover { background: rgba(255, 255, 255, 0.14); }
+.oysterun-terminal-surface .terminal-tab-add { color: var(--ink-soft); }
+.oysterun-terminal-surface .terminal-tab-add[aria-disabled='true'] { opacity: 0.35; }
+.oysterun-terminal-surface .terminal-sized-by { padding: 4px 10px 6px; }
+.oysterun-terminal-surface .terminal-empty,
+.oysterun-terminal-surface .terminal-connect-failure {
+  display: grid;
+  flex: 1 1 auto;
+  min-height: 220px;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  border-radius: 18px;
+  background: #171c22;
+  color: #eef2f5;
+}
+.oysterun-terminal-surface .terminal-empty .btn-soft,
+.oysterun-terminal-surface .terminal-connect-failure .btn-soft { padding: 10px 16px; border-radius: 12px; }
+.oysterun-terminal-surface .terminal-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.oysterun-terminal-surface .terminal-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.oysterun-terminal-surface .terminal-title h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+.oysterun-terminal-surface .badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  background: rgba(40, 119, 86, 0.12);
+  color: var(--green);
+}
+.oysterun-terminal-surface .badge.idle {
+  background: rgba(62, 47, 31, 0.08);
+  color: var(--ink-soft);
+}
+.oysterun-terminal-surface .badge.warning {
+  background: rgba(139, 97, 31, 0.12);
+  color: #8b611f;
+}
+.oysterun-terminal-surface .badge.red {
+  background: rgba(161, 60, 49, 0.12);
+  color: #a13c31;
+}
+.oysterun-terminal-surface .terminal-sized-by {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.oysterun-terminal-surface .terminal-meta {
+  flex: 1 1 260px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.oysterun-terminal-surface .terminal-cwd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'JetBrains Mono', SFMono-Regular, monospace;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.oysterun-terminal-surface .terminal-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.oysterun-terminal-surface .terminal-panel {
+  position: relative;
+}
+
+.oysterun-terminal-surface .terminal-list {
+  position: absolute;
+  z-index: 12;
+  top: 76px;
+  right: 18px;
+  width: min(520px, calc(100% - 36px));
+  max-height: min(520px, calc(100dvh - 150px));
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--border-color, #d7dbe0);
+  border-radius: 14px;
+  background: var(--panel-background, #fff);
+  box-shadow: 0 18px 46px rgb(0 0 0 / 18%);
+}
+
+.oysterun-terminal-surface .terminal-list h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.oysterun-terminal-surface .terminal-list-row {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-color, #e3e6e8);
+}
+
+.oysterun-terminal-surface .terminal-list-main,
+.oysterun-terminal-surface .terminal-list-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.oysterun-terminal-surface .terminal-list-main {
+  min-width: 0;
+  flex-direction: column;
+}
+
+.oysterun-terminal-surface .terminal-list-main > span,
+.oysterun-terminal-surface .terminal-list-main small {
+  overflow: hidden;
+  color: var(--muted-text, #5d6670);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oysterun-terminal-surface .terminal-list-main .badge {
+  align-self: flex-start;
+}
+
+.oysterun-terminal-surface .terminal-list-actions {
+  align-items: flex-end;
+}
+
+@media (max-width: 520px) {
+  .oysterun-terminal-surface .terminal-list {
+    top: 112px;
+    right: 10px;
+    width: calc(100% - 20px);
+    max-height: calc(100dvh - 190px);
+  }
+
+  .oysterun-terminal-surface .terminal-list-row {
+    flex-direction: column;
+  }
+
+  .oysterun-terminal-surface .terminal-list-actions {
+    justify-content: flex-end;
+  }
+}
+.oysterun-terminal-surface .terminal-actions button {
+  border-radius: 12px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.oysterun-terminal-surface .btn-soft {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.oysterun-terminal-surface .btn-danger {
+  background: rgba(161, 60, 49, 0.9);
+  color: #fff;
+}
+.oysterun-terminal-surface .terminal-error {
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: rgba(161, 60, 49, 0.1);
+  color: #a13c31;
+}
+/* The inset lives on the card: xterm.js's fit add-on measures the screen element's full box,
+   so padding there would yield rows and columns that do not fit (the last row was cut off). */
+.oysterun-terminal-surface .terminal-card {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  border-radius: 0 0 18px 18px;
+  overflow: hidden;
+  background: #171c22;
+  padding: 10px 6px 6px 12px;
+}
+.oysterun-terminal-surface .terminal-card[hidden] { display: none; }
+@media (max-width: 599px) {
+  .oysterun-terminal-surface .terminal-tab { flex: 0 0 auto; min-width: 0; max-width: 118px; }
+  .oysterun-terminal-surface .terminal-tab:not(.active) .terminal-tab-close { display: none; }
+  .oysterun-terminal-surface .terminal-tab.active { max-width: 150px; }
+  .oysterun-terminal-surface .terminal-tab-open { padding: 0 10px; font-size: 13.5px; }
+}
+.oysterun-terminal-surface .terminal-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.oysterun-terminal-surface .terminal-screen .xterm {
+  height: 100%;
+}
+/* xterm.js paints its viewport black outside the theme's grid; match the card. */
+.oysterun-terminal-surface .terminal-screen .xterm .xterm-viewport {
+  background-color: #171c22 !important;
+}
+/* iOS does not zoom the page when the hidden input is focused at 16 px. */
+.oysterun-terminal-surface .terminal-screen .xterm-helper-textarea {
+  font-size: 16px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-screen,
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-rows {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+/* xterm's DOM renderer holds real text, but its rows ignore touches by default. */
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-rows {
+  pointer-events: auto;
+}
+/* While typing, the hidden input covers the screen so a long press on it gets
+   iOS's own Paste. It stays invisible; xterm takes the paste event from it. */
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-helpers:focus-within {
+  inset: 0;
+  z-index: 20;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-helper-textarea:focus:not(.terminal-input-composing) {
+  top: 0 !important;
+  left: 0 !important;
+  width: 133.34% !important;
+  height: 133.34% !important;
+  z-index: 20 !important;
+  /* WebKit shows no edit menu on a field with opacity 0: the text is transparent instead. */
+  opacity: 1 !important;
+  pointer-events: auto;
+  transform: scale(0.75);
+  transform-origin: 0 0;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  font-family: "JetBrains Mono", SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+  overflow: hidden;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  /* Almost invisible, not transparent: WebKit shows no edit menu with a fully transparent caret. */
+  caret-color: rgba(232, 160, 110, 0.02);
+  background: transparent;
+  outline: none;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-helper-textarea::selection {
+  background: transparent;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-screen .xterm-helper-textarea.terminal-input-selected:focus {
+  caret-color: #e8a06e;
+}
+.oysterun-terminal-surface .terminal-url-selection {
+  position: absolute;
+  z-index: 3;
+  background: rgba(232, 160, 110, 0.35);
+  pointer-events: none;
+}
+.oysterun-terminal-surface .terminal-arrow-cue {
+  position: absolute;
+  z-index: 4;
+  width: 70px;
+  height: 70px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  background: rgba(243, 239, 231, 0.94);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  pointer-events: none;
+  animation: terminal-arrow-cue-in 120ms ease-out;
+}
+.oysterun-terminal-surface .terminal-arrow-cue svg {
+  position: absolute;
+  inset: -1px;
+  overflow: visible;
+}
+.oysterun-terminal-surface .terminal-arrow-cue-leaving {
+  opacity: 0;
+  transition: opacity 150ms ease-in;
+}
+.oysterun-terminal-surface .terminal-arrow-cue circle.cue-ink {
+  fill: var(--ink);
+}
+.oysterun-terminal-surface .terminal-arrow-cue circle.cue-dim {
+  fill: rgba(39, 28, 18, 0.3);
+}
+.oysterun-terminal-surface .terminal-arrow-cue .cue-arrow {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.oysterun-terminal-surface .terminal-arrow-cue .cue-arrow.cue-ink {
+  stroke: var(--ink);
+}
+.oysterun-terminal-surface .terminal-arrow-cue .cue-arrow.cue-dim {
+  stroke: rgba(39, 28, 18, 0.3);
+}
+/* Each arrow sent re-mounts the lit arrow, so it pulses once per step. */
+.oysterun-terminal-surface .terminal-arrow-cue .cue-arrow.cue-active {
+  stroke: var(--accent);
+  stroke-width: 2.8;
+  animation: terminal-arrow-cue-step 100ms ease-out;
+}
+@keyframes terminal-arrow-cue-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes terminal-arrow-cue-step {
+  50% {
+    transform: scale(1.3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oysterun-terminal-surface .terminal-arrow-cue,
+  .oysterun-terminal-surface .terminal-arrow-cue .cue-arrow.cue-active {
+    animation: none;
+  }
+  .oysterun-terminal-surface .terminal-arrow-cue-leaving {
+    transition: none;
+  }
+}
+.oysterun-terminal-surface .terminal-keys-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+.oysterun-terminal-surface .terminal-keys {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 2px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.oysterun-terminal-surface .terminal-keys::-webkit-scrollbar {
+  display: none;
+}
+/* The right edge fades while more keys are hidden. */
+.oysterun-terminal-surface .terminal-keys-wrap::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(to right, rgba(255, 252, 247, 0), rgba(255, 252, 247, 1));
+}
+.oysterun-terminal-surface .terminal-keys-wrap.terminal-keys-end::after {
+  display: none;
+}
+/* Owner Q3: keys take the width of their label, never narrower than a touch target. */
+.oysterun-terminal-surface .terminal-key {
+  flex: 0 0 auto;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 11px;
+  border-radius: 12px;
+  background: rgba(39, 28, 18, 0.07);
+  color: var(--accent-strong);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.oysterun-terminal-surface .terminal-key.terminal-key-on {
+  background: var(--accent-strong);
+  color: #fff;
+}
+.oysterun-terminal-surface .terminal-key-sep {
+  flex: 0 0 1px;
+  margin: 6px 2px;
+  background: rgba(62, 47, 31, 0.18);
+}
+
+/* Phone: two header rows (title + status; folder + actions). */
+.oysterun-terminal-surface.terminal-touch .utility-content {
+  padding: 8px 8px 8px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-panel {
+  padding: 10px 10px 8px;
+  gap: 8px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-title h2 {
+  font-size: 17px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-meta {
+  flex-basis: 100%;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-actions button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-card {
+  padding: 6px 2px 2px 6px;
+}
+
+/* Phone: the eight first-view keys (Esc Tab Ctrl ^C ↑ ↓ ← →) fit a 375-pt screen; widths still follow
+   the labels and nothing overflows (Owner Q3: keys need not be equal size). */
+.oysterun-terminal-surface.terminal-touch .terminal-keys {
+  gap: 4px;
+}
+.oysterun-terminal-surface.terminal-touch .terminal-key {
+  min-width: 34px;
+  padding: 0 7px;
+  font-size: 14px;
+}
+
+/* Keyboard open: page header and connection strip step aside for the terminal and keys. */
+.oysterun-terminal-surface.terminal-keyboard-open .utility-topbar,
+.oysterun-terminal-surface.terminal-keyboard-open .oysterun-session-connection,
+.oysterun-terminal-surface.terminal-keyboard-open .oysterun-session-notification,
+.oysterun-terminal-surface.terminal-keyboard-open .terminal-meta {
+  display: none;
+}
+/* Same side padding as with the keyboard closed, so only the row count changes (no re-wrap). */
+.oysterun-terminal-surface.terminal-keyboard-open .utility-content {
+  padding: 4px 8px calc(4px + var(--terminal-safari-bar, 0px));
+}
+/* P598 item 10: the Android App draws the page under the status bar and the hidden header carried its
+   padding, so the terminal keeps it when the keyboard is open. */
+.oysterun-terminal-surface.terminal-android-app.terminal-keyboard-open .utility-content {
+  padding-top: calc(4px + var(--safe-area-top, 0px));
+}
+.oysterun-terminal-surface.terminal-keyboard-open .terminal-panel {
+  padding: 6px 10px 4px;
+  gap: 6px;
+}

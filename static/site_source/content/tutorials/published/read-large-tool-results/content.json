@@ -1,0 +1,23 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "read-large-tool-results",
+  "content_type": "tutorial",
+  "content_id": "tutorial-read-large-tool-results",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "published",
+  "order": 12,
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何閱讀 Oysterun 的大型 Tool 結果",
+      "description": "分辨長串 Tool 活動與單一超大結果，使用 View details、分頁和有界內容安全地閱讀目前可用資訊。"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to read large Oysterun Tool results",
+      "description": "Distinguish a long Tool run from one oversized result, then use View details, paging, and bounded content to read what is currently available."
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

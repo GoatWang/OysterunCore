@@ -1,0 +1,22 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "how-oysterun-connects",
+  "content_type": "blog",
+  "content_id": "blog-how-oysterun-connects",
+  "layout": "article",
+  "date": "2026-12-14",
+  "status": "published",
+  "order": 1,
+  "languages": {
+    "en": {
+      "path": "en/article.html",
+      "title": "Under the Hood of Oysterun Managed Tunnel: Bootstrap, STUN, TURN, The Seamless Switch, and How It Differs from ngrok & Tailscale",
+      "description": "How Oysterun's three-path transport works under the hood, how we built seamless Relay-to-Direct WebRTC promotion inside a Persistent App Shell, and how it compares to ngrok and Tailscale."
+    },
+    "zh": {
+      "path": "zh/article.html",
+      "title": "深入拆解 Oysterun Managed Tunnel：Bootstrap、STUN、TURN、無縫切換實作，以及與 ngrok、Tailscale 的本質差異",
+      "description": "深入解析 Oysterun 三條連線路徑的技術原理、無縫升級點對點直連（The Switch）與單頁殼層實作，以及與 ngrok 和 Tailscale 的完整對照。"
+    }
+  }
+}

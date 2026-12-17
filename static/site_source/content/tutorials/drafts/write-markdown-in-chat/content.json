@@ -1,0 +1,34 @@
+{
+  "schema": "oysterun.static_content_bundle.v2",
+  "slug": "write-markdown-in-chat",
+  "content_type": "tutorial",
+  "content_id": "tutorial-write-markdown-in-chat",
+  "layout": "article",
+  "date": "2026-08-27",
+  "status": "draft",
+  "order": 14,
+  "cover_image": {
+    "path": "assets/cover.svg",
+    "width": 1600,
+    "height": 900,
+    "focal_point": {
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "languages": {
+    "zh": {
+      "path": "zh/article.html",
+      "title": "如何在聊天中撰寫與檢查 Markdown",
+      "description": "在 Session 中建立標題、清單、強調、行內程式碼與程式碼區塊，檢查顯示結果，並安全修正非預期格式。",
+      "cover_alt": "聊天訊息中的 Markdown 符號轉換為清楚標題、清單與程式碼區塊的示意圖"
+    },
+    "en": {
+      "path": "en/article.html",
+      "title": "How to write and inspect Markdown in chat",
+      "description": "Create headings, lists, emphasis, inline code, and code blocks in a Session, inspect the visible result, and safely correct unexpected formatting.",
+      "cover_alt": "Markdown marks in a chat message becoming a clear heading, list, and code block"
+    }
+  },
+  "publication_screenshot_manifest": "assets/publication-screenshots.json"
+}

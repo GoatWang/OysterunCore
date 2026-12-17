@@ -1,0 +1,2 @@
+#!/bin/sh
+if [ "${1:-}" = "-p" ]; then printf '22\n'; else printf 'v22.0.0\n'; fi

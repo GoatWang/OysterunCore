@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+if [ "${P230_FAKE_NPM_FAIL:-}" = "1" ] && [ "${1:-}" = "install" ]; then
+  printf 'injected npm failure\n' >&2
+  exit 73
+fi
+if [ "${1:-}" = "config" ]; then exit 0; fi
+if [ "${1:-}" = "install" ]; then
+  mkdir -p "$HOME/.local/npm/bin"
+  cp /usr/local/lib/p230-fixtures/oysterun "$HOME/.local/npm/bin/oysterun"
+  chmod 755 "$HOME/.local/npm/bin/oysterun"
+  exit 0
+fi
+printf '10.0.0\n'

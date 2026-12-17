@@ -1,0 +1,102 @@
+<div data-oysterun-article-body>
+  <p class="article-lead">聊天延遲時，即使 Oysterun 已在重試，已傳送訊息或新輸出仍可能較晚出現。請使用畫面上的同步橫幅辨認狀態、保持原始工作不變，並完成一次有界復原，再判斷 Session 是否需要協助。</p>
+
+  <aside class="tutorial-result">
+    <strong>最短操作原則：</strong>不要重送。顯示 <strong>Reconnecting...</strong> 時先等待；如果 <strong>Connection Lost. Still retrying.</strong> 持續顯示，請確認 Oysterun 可以連線、回到同一個 Session，並在五分鐘界限後停止。
+  </aside>
+
+  <section aria-labelledby="recognize-sync-state-zh">
+    <h2 id="recognize-sync-state-zh">1. 辨認畫面上的同步狀態</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="reconnecting">
+      <img src="../assets/publication/reconnecting.webp" width="1280" height="800" alt="task-owned Session 顯示精確的 Reconnecting... 橫幅，原始訊息、結果與輸入框仍同時可見。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：<strong>Reconnecting...</strong> 顯示在同一個 Session 中，且沒有遮住原始訊息、結果或輸入框。</figcaption>
+    </figure>
+
+    <p><strong>起始畫面：</strong>預定操作的 Session 聊天，其名稱與時間軸可見。輸入框可能是空白，也可能保留未傳送草稿。</p>
+    <ol>
+      <li>確認標頭中的 Session 名稱。</li>
+      <li>記下最後一則可見訊息或結果。如果已傳送訊息，請記下一小段非私人詞句。</li>
+      <li>查看聊天上方是否有橫幅。</li>
+    </ol>
+    <table class="state-table">
+      <thead>
+        <tr><th>可見狀態</th><th>在本復原流程中的意義</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>沒有同步橫幅</td><td>聊天已準備完成或正常同步中。只有初始載入或 Agent 仍在工作，本身不代表同步延遲警告。</td></tr>
+        <tr><td><strong>Reconnecting...</strong></td><td>聊天正在復原。保持頁面開啟並等待。</td></tr>
+        <tr><td><strong>Connection Lost. Still retrying.</strong></td><td>復原狀態已持續一段時間，需要執行下方的有界連線檢查。</td></tr>
+      </tbody>
+    </table>
+    <aside class="safety-note"><strong>保護原始工作：</strong>目前狀態尚未確定時，不要再次傳送相同要求、啟動替代 Session，或捨棄未傳送的草稿。</aside>
+  </section>
+
+  <section aria-labelledby="wait-for-reconnecting-zh">
+    <h2 id="wait-for-reconnecting-zh">2. 讓一般重新連線完成</h2>
+    <ol>
+      <li>如果顯示 <strong>Reconnecting...</strong>，請保持同一個聊天開啟。</li>
+      <li>等待，不要重新載入、清除資料或傳送另一則訊息。</li>
+      <li>觀察橫幅是否消失。</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>檢查點：</strong>橫幅消失後，畫面上仍是相同的 Session 名稱與時間軸。繼續進行步驟 5 的復原檢查，不要先重送。</aside>
+    <p>如果橫幅變成 <strong>Connection Lost. Still retrying.</strong>，請繼續檢查 Oysterun 是否可以連線。</p>
+  </section>
+
+  <section aria-labelledby="confirm-reachability-zh">
+    <h2 id="confirm-reachability-zh">3. 確認 Oysterun 可以連線</h2>
+    <p>使用另一個桌面分頁，或回到 app 主畫面，但不要捨棄受影響的聊天。</p>
+    <ol>
+      <li>開啟一般 Oysterun 儀表板或主畫面。</li>
+      <li>尋找 <strong>Sessions</strong> 清單或一般登入畫面。</li>
+      <li>如果顯示 <strong>Sessions</strong>，記下受影響的 Session 名稱，再回到該聊天。</li>
+      <li>如果顯示登入畫面，請透過該一般畫面登入、開啟 <strong>Sessions</strong>，再重新開啟同一個 Session。</li>
+    </ol>
+    <aside class="tutorial-checkpoint"><strong>檢查點：</strong><strong>Sessions</strong> 或一般登入畫面證明 Oysterun 畫面可以連線，而且你回到同名 Session，沒有建立另一個 Session。</aside>
+    <p>如果 Sessions 清單與登入畫面都無法載入，請停止這個聊天同步流程。目前可見問題是範圍更大的連線問題；保留證據並尋求協助，不要重新啟動任何項目。</p>
+  </section>
+
+  <section aria-labelledby="bounded-wait-zh">
+    <h2 id="bounded-wait-zh">4. 讓同一個聊天進行一次有界復原</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="connection-lost">
+      <img src="../assets/publication/connection-lost.webp" width="1280" height="800" alt="同一個 task-owned Session 顯示精確的 Connection Lost. Still retrying. 橫幅，原始訊息、結果與輸入框保持不變。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：<strong>Connection Lost. Still retrying.</strong> 持續顯示在同一個 Session 與未變更的訊息內容上方。</figcaption>
+    </figure>
+
+    <ol>
+      <li>確認可以連線後，保持受影響的 Session 聊天開啟。</li>
+      <li>讓 Oysterun 繼續自動重試。</li>
+      <li>等待 <strong>Connection Lost. Still retrying.</strong> 消失，但不要超過五分鐘。</li>
+    </ol>
+    <p>在這段時間內，不要使用 <strong>Clear Cache and Reload</strong>、清除瀏覽器儲存空間、重新啟動 Host，或建立替代 Session。這些動作可能移除有用內容，也無法證明原始訊息是否已被接受。</p>
+  </section>
+
+  <section aria-labelledby="confirm-recovered-chat-zh">
+    <h2 id="confirm-recovered-chat-zh">5. 進行更多工作前確認已復原</h2>
+    <figure class="tutorial-screenshot" data-publication-screenshot="recovered">
+      <img src="../assets/publication/recovered.webp" width="1280" height="800" alt="同一個 task-owned Session 已復原：同步橫幅消失、原始訊息只出現一次，而且最新結果仍可見。" loading="lazy" decoding="async">
+      <figcaption>畫面 checkpoint：同一個 Session 的橫幅已消失，單次原始訊息與最新結果仍可見。</figcaption>
+    </figure>
+
+    <ol>
+      <li>確認同步橫幅已消失。</li>
+      <li>如果顯示 <strong>Jump to Latest</strong>，選取一次並等待。</li>
+      <li>如果之前已傳送訊息，尋找剛才記下的原始訊息詞句。</li>
+      <li>檢查最新輸出，以及任何可見的工作中或停止狀態。</li>
+    </ol>
+    <aside class="tutorial-result"><strong>復原結果：</strong>相同的 Session 可見、不再顯示同步橫幅，而且原始訊息最多只出現一次。現在可以判斷要從既有結果繼續，或只傳送一次尚未送出的草稿。</aside>
+    <p>沒有同步橫幅但仍缺少回應，可能表示目前工作仍在執行。請等待可見活動或終止結果，不要重複傳送要求。</p>
+  </section>
+
+  <section aria-labelledby="stop-and-escalate-zh">
+    <h2 id="stop-and-escalate-zh">6. 到達界限後安全停止</h2>
+    <p>如果可以連線的同一個 Session 在五分鐘後仍顯示 <strong>Connection Lost. Still retrying.</strong>，請停止等待，並只記錄非機密證據：</p>
+    <ul class="evidence-list">
+      <li>用來證明可以連線的可見 <strong>Sessions</strong> 清單或一般登入畫面；</li>
+      <li>受影響的 Session 名稱；</li>
+      <li>同步橫幅的完整文字，以及確認可以連線後持續顯示的時間；</li>
+      <li>系統是否要求登入，以及登入是否完成；</li>
+      <li>最新訊息、較早內容，或工作中／停止狀態是否仍可見。</li>
+    </ul>
+    <aside class="safety-note"><strong>安全停止：</strong>不要包含密碼、token、cookie、私人網址或私人訊息文字。不要只是為了隱藏警告而清除儲存空間、重新啟動 Host、啟動另一個 Session，或重送要求。</aside>
+  </section>
+</div>

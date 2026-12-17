@@ -1,0 +1,9 @@
+{
+  "schema": "oysterun.markdown_groups.v1",
+  "groups": [
+    { "id": "basics", "labels": { "en": "Basics", "zh": "基礎" } },
+    { "id": "tasks", "labels": { "en": "Tasks", "zh": "任務" } },
+    { "id": "workflows", "labels": { "en": "Workflows", "zh": "工作流程" } },
+    { "id": "technical", "labels": { "en": "Technical", "zh": "技術" } }
+  ]
+}

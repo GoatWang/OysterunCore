@@ -1,0 +1,116 @@
+{
+  "schema": "oysterun.public_host_install.v1",
+  "minimum_node_major": 20,
+  "recommended_node_major": 22,
+  "install_command": "npm install -g oysterun@latest --prefer-online",
+  "linux_installer_url": "https://oysterun.com/install.sh",
+  "linux_installer_command": "curl -fsSL https://oysterun.com/install.sh | bash",
+  "universal_installer_url": "https://oysterun.com/install.sh",
+  "universal_installer_command": "curl -fsSL https://oysterun.com/install.sh | bash",
+  "version_command": "oysterun --version",
+  "first_run_command": "oysterun",
+  "setup_command": "oysterun setup",
+  "status_command": "oysterun service:status",
+  "qr_command": "oysterun show-qr",
+  "app_store_url": "https://apps.apple.com/tw/app/oysterun/id6762069229",
+  "getting_started_routes": {
+    "en": "/getting-started/en/index.html#install-oysterun-host",
+    "zh": "/getting-started/zh/index.html#install-oysterun-host"
+  },
+  "platforms": {
+    "macos": {
+      "identity": "current macOS user",
+      "expected_prefix": "$HOME/.local/npm",
+      "blocks": [
+        {
+          "id": "check-runtime",
+          "commands": [
+            "whoami",
+            "echo \"$HOME\"",
+            "node --version",
+            "npm --version"
+          ]
+        },
+        {
+          "id": "configure-prefix",
+          "commands": [
+            "unset NPM_CONFIG_PREFIX npm_config_prefix",
+            "mkdir -p \"$HOME/.local/npm\"",
+            "npm config set prefix \"$HOME/.local/npm\" --location=user",
+            "grep -qxF 'export PATH=\"$HOME/.local/npm/bin:$PATH\"' \"$HOME/.zprofile\" || printf '\\nexport PATH=\"$HOME/.local/npm/bin:$PATH\"\\n' >> \"$HOME/.zprofile\"",
+            "export PATH=\"$HOME/.local/npm/bin:$PATH\"",
+            "hash -r",
+            "npm config get prefix"
+          ]
+        },
+        {
+          "id": "install-host",
+          "commands": [
+            "npm install -g oysterun@latest --prefer-online",
+            "command -v oysterun",
+            "oysterun --version",
+            "oysterun"
+          ]
+        },
+        {
+          "id": "confirm-host",
+          "commands": [
+            "oysterun service:status",
+            "oysterun show-qr"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "identity": "current user; sudo retains its origin user; direct-root uses oysterun",
+      "expected_home": "$HOME (direct-root: /home/oysterun)",
+      "expected_prefix": "$HOME/.local/npm",
+      "blocks": [
+        {
+          "id": "check-runtime",
+          "commands": [
+            "whoami",
+            "echo \"$HOME\"",
+            "node --version",
+            "npm --version"
+          ]
+        },
+        {
+          "id": "repair-runtime",
+          "commands": [
+            "test -x \"$HOME/.local/share/oysterun/runtime/current/bin/node\"",
+            "\"$HOME/.local/share/oysterun/runtime/current/bin/node\" --version"
+          ]
+        },
+        {
+          "id": "configure-prefix",
+          "commands": [
+            "unset NPM_CONFIG_PREFIX npm_config_prefix",
+            "mkdir -p \"$HOME/.local/npm\"",
+            "npm config set prefix \"$HOME/.local/npm\" --location=user",
+            "grep -qxF 'export PATH=\"$HOME/.local/npm/bin:$PATH\"' \"$HOME/.profile\" || printf '\\nexport PATH=\"$HOME/.local/npm/bin:$PATH\"\\n' >> \"$HOME/.profile\"",
+            "export PATH=\"$HOME/.local/npm/bin:$PATH\"",
+            "hash -r",
+            "npm config get prefix"
+          ]
+        },
+        {
+          "id": "install-host",
+          "commands": [
+            "npm install -g oysterun@latest --prefer-online",
+            "command -v oysterun",
+            "oysterun --version",
+            "oysterun"
+          ]
+        },
+        {
+          "id": "confirm-host",
+          "commands": [
+            "oysterun service:status",
+            "oysterun show-qr"
+          ]
+        }
+      ]
+    }
+  }
+}
