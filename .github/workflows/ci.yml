@@ -59,8 +59,8 @@ jobs:
       - name: Build static website
         run: npm run site:build
 
-      - name: Install Playwright Chromium for static-site browser tests
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright browsers for static-site tests
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Run static-site test suite
         run: npm run site:test
