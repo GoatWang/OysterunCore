@@ -14,16 +14,16 @@ jobs:
   boundary-build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      OYSTERUN_CONFIG_DIR: ${{ runner.temp }}/oysterun-ci-config
-      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: ${{ runner.temp }}/oysterun-ci-matrix/homeserver.sqlite
-      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: ${{ runner.temp }}/oysterun-ci-matrix/media
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Prepare isolated CI state directories
-        run: mkdir -p "$OYSTERUN_CONFIG_DIR" "${{ runner.temp }}/oysterun-ci-matrix"
+        run: |
+          mkdir -p "${{ runner.temp }}/oysterun-ci-config" "${{ runner.temp }}/oysterun-ci-matrix/media"
+          echo "OYSTERUN_CONFIG_DIR=${{ runner.temp }}/oysterun-ci-config" >> "$GITHUB_ENV"
+          echo "OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH=${{ runner.temp }}/oysterun-ci-matrix/homeserver.sqlite" >> "$GITHUB_ENV"
+          echo "OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT=${{ runner.temp }}/oysterun-ci-matrix/media" >> "$GITHUB_ENV"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
