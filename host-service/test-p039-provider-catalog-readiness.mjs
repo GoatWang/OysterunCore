@@ -1,7 +1,8 @@
 // P452: the production-isolation guard runs before any Host module is imported.
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -93,30 +94,38 @@ assert.match(providerAuth, /timeout:\s*PROVIDER_AUTH_STATUS_TIMEOUT_MS/);
 assert.match(providerAuth, /killSignal:\s*"SIGTERM"/);
 
 let capturedAuthStatusInvocation = null;
-const authManager = new ProviderAuthManager({
-  getCurrentConfig: () => ({
-    claude_command: "claude",
-    codex_command: "codex",
-  }),
-  execFileFn: async (command, args, options) => {
-    capturedAuthStatusInvocation = { command, args, options };
-    return {
-      stdout: JSON.stringify({
-        loggedIn: false,
-        authMethod: "test",
-        apiProvider: "test",
-      }),
-      stderr: "",
-    };
-  },
-});
-const loggedOutStatus = await authManager.getStatus("claude");
-assert.equal(loggedOutStatus.state, "required");
-assert.equal(loggedOutStatus.canStartLogin, false);
-assert.match(loggedOutStatus.message, /claude \/login in Host Terminal/);
-assert.match(capturedAuthStatusInvocation.command, /\/claude$/);
-assert.deepEqual(capturedAuthStatusInvocation.args, ["auth", "status"]);
-assert.equal(capturedAuthStatusInvocation.options.timeout, 5_000);
-assert.equal(capturedAuthStatusInvocation.options.killSignal, "SIGTERM");
+const fakeBinDir = mkdtempSync(join(tmpdir(), "oysterun-p039-stub-"));
+const fakeClaudeBin = join(fakeBinDir, "claude");
+writeFileSync(fakeClaudeBin, "#!/bin/sh\nexit 0\n", "utf8");
+chmodSync(fakeClaudeBin, 0o755);
+try {
+  const authManager = new ProviderAuthManager({
+    getCurrentConfig: () => ({
+      claude_command: fakeClaudeBin,
+      codex_command: "codex",
+    }),
+    execFileFn: async (command, args, options) => {
+      capturedAuthStatusInvocation = { command, args, options };
+      return {
+        stdout: JSON.stringify({
+          loggedIn: false,
+          authMethod: "test",
+          apiProvider: "test",
+        }),
+        stderr: "",
+      };
+    },
+  });
+  const loggedOutStatus = await authManager.getStatus("claude");
+  assert.equal(loggedOutStatus.state, "required");
+  assert.equal(loggedOutStatus.canStartLogin, false);
+  assert.match(loggedOutStatus.message, /claude \/login in Host Terminal/);
+  assert.match(capturedAuthStatusInvocation.command, /\/claude$/);
+  assert.deepEqual(capturedAuthStatusInvocation.args, ["auth", "status"]);
+  assert.equal(capturedAuthStatusInvocation.options.timeout, 5_000);
+  assert.equal(capturedAuthStatusInvocation.options.killSignal, "SIGTERM");
+} finally {
+  rmSync(fakeBinDir, { recursive: true, force: true });
+}
 
 console.log("P039 provider catalog readiness contracts passed.");

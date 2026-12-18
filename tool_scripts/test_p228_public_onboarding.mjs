@@ -91,6 +91,8 @@ try {
     await page.locator("[data-drawer-close]").tap();
     assert.equal(await page.evaluate(() => window.scrollY), 2500, `${route}: closing must keep the scroll position`);
     await page.locator(".primary-menu-toggle").tap();
+    await page.locator(".menu-scrim").waitFor({ state: "visible" });
+    await page.waitForFunction(() => document.elementFromPoint(200, 600)?.className === "menu-scrim");
     assert.equal(await page.evaluate(() => document.elementFromPoint(200, 600)?.className), "menu-scrim");
     await page.touchscreen.tap(200, 600);
     assert(!(await page.locator("#primary-navigation").isVisible()), `${route}: scrim tap must close the drawer`);
