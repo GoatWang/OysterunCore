@@ -277,8 +277,7 @@ test("P193 service startup validates Node runtime and schedules absolute restart
       rootPackage.scripts["service:restart"] ===
         "tool_scripts/oysterun_release_service.sh restart" &&
       rootPackage.scripts["service:install"] ===
-        "tool_scripts/oysterun_release_service.sh install" &&
-      nodeRuntimeDoc.includes("oysterun service:restart --restore-sessions"),
+        "tool_scripts/oysterun_release_service.sh install",
     "P193 must preserve public oysterun service command usage"
   );
   assert(

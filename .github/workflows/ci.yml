@@ -70,19 +70,28 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
+            const ts = require("./dev/client/web-chat/node_modules/typescript");
             const manifest = JSON.parse(fs.readFileSync("tool_scripts/test_manifest.json", "utf8"));
             const landing = manifest.tests.filter((t) => t.tier === "landing");
             const missing = [];
+            let checkedImports = 0;
             for (const entry of landing) {
               if (!fs.existsSync(entry.path)) { missing.push(`${entry.path}: missing file`); continue; }
               if (!/\.(?:m?js|tsx?)$/.test(entry.path)) continue;
               const src = fs.readFileSync(entry.path, "utf8");
-              for (const m of src.matchAll(/(?:import|export)\s+(?:[^"'\'']*?\s+from\s+)?["'\''](\.\.?\/[^"'\'']+)["'\'']/g)) {
-                const rel = m[1];
+              const kind = entry.path.endsWith(".tsx") ? ts.ScriptKind.TSX : entry.path.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+              const sf = ts.createSourceFile(entry.path, src, ts.ScriptTarget.Latest, false, kind);
+              for (const stmt of sf.statements) {
+                if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
+                if (!stmt.moduleSpecifier || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+                const raw = stmt.moduleSpecifier.text;
+                if (!raw.startsWith("./") && !raw.startsWith("../")) continue;
+                const rel = raw.split("?")[0].split("#")[0];
+                checkedImports += 1;
                 const base = path.resolve(path.dirname(entry.path), rel);
                 const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.mjs`, `${base}.js`, path.join(base, "index.ts"), path.join(base, "index.tsx"), path.join(base, "index.mjs")];
                 if (!candidates.some((c) => fs.existsSync(c))) {
-                  missing.push(`${entry.path} -> ${rel}`);
+                  missing.push(`${entry.path} -> ${raw}`);
                 }
               }
             }
@@ -90,7 +99,7 @@ jobs:
               console.error("Broken static imports in landing tests:\n" + missing.join("\n"));
               process.exit(1);
             }
-            console.log(`Static import gate passed across ${landing.length} landing tests.`);
+            console.log(`Static import gate passed across ${landing.length} landing tests (${checkedImports} static relative imports verified).`);
           '
           node tool_scripts/test-p231-package-docs.mjs
           node tool_scripts/test-p445-npm-native-exclusion.mjs
