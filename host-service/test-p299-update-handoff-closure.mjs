@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { checkHandoffClosure, UPDATE_HANDOFF_ENTRIES } from "../tool_scripts/check_update_handoff_closure.mjs";
 import { HOST_STORAGE_FAMILIES } from "./storage-layout.mjs";
 import { compatibilityPointer, compatibilityRender } from "./lifecycle-compatibility.mjs";
 import { RUNTIME_IDENTITY_STORAGE_PATH, renderServiceDefinition } from "./service-definition-migration.mjs";
@@ -27,30 +26,7 @@ function bundle(configDir = "/opt/task/config") {
   };
 }
 
-test("P299 update handoff entries import node: built-ins only (no module an old updater may hold)", () => {
-  const report = checkHandoffClosure(REPO_ROOT);
-  assert.deepEqual(report.entries.map((e) => e.entry), [...UPDATE_HANDOFF_ENTRIES]);
-  for (const entry of report.entries) {
-    assert.deepEqual(entry.relative_edges, [], `${entry.entry} has relative imports: ${JSON.stringify(entry.relative_edges)}`);
-    assert.deepEqual(entry.modules, [entry.entry]);
-  }
-  assert.equal(report.ok, true);
-});
-
-test("P299 the checker reports a relative import and a missing old export as a hazard", () => {
-  const root = mkdtempSync(join(tmpdir(), "p299-handoff-checker-"));
-  try {
-    const write = (base, rel, text) => { mkdirSync(dirname(join(base, rel)), { recursive: true }); writeFileSync(join(base, rel), text); };
-    write(join(root, "new"), "host-service/service-definition-migration.mjs", 'import { syncStorageDirectory } from "./atomic-file.mjs";\nexport const x = 1;\n');
-    write(join(root, "new"), "host-service/atomic-file.mjs", "export function syncStorageDirectory() {}\n");
-    write(join(root, "old"), "host-service/atomic-file.mjs", "export function writeAtomicJsonFile() {}\n");
-    const report = checkHandoffClosure(join(root, "new"), [join(root, "old")]);
-    assert.equal(report.ok, false);
-    assert.deepEqual(report.entries[0].old_package_hazards.map((h) => h.missing_exports), [["syncStorageDirectory"]]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+// P801/P840 T1: check_update_handoff_closure.mjs lives in private GoatWang/Oysterun and is tested there against OYSTERUN_CORE_REPO.
 
 test("P299 inlined handoff constants stay equal to their single sources", () => {
   assert.equal(RUNTIME_IDENTITY_STORAGE_PATH, HOST_STORAGE_FAMILIES["node-npm-runtime-identity.json"]);

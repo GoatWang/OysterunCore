@@ -136,7 +136,7 @@ try {
   assert.match(gzipResponse.headers.get("cache-control") || "", /no-store/);
   await gzipResponse.arrayBuffer();
 
-  const staticResponse = await fetch(`${baseUrl}/static/site/index.html`, {
+  const staticResponse = await fetch(`${baseUrl}/static/favicons/favilcon_lowpoly.svg`, {
     headers: { "Accept-Encoding": "br, gzip" },
   });
   assert.equal(staticResponse.status, 200);

@@ -11,22 +11,19 @@ import { fileURLToPath } from "node:url";
 import { build as buildStaticSite } from "./build_static_site.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const committedSite = path.join(repoRoot, "static", "site");
+const builtSite = path.join(repoRoot, "static", "site");
 const LOCALES = ["en", "zh"];
 
 const output = await fs.mkdtemp(path.join(os.tmpdir(), "oysterun-p699d-site-"));
 try {
-  await fs.mkdir(path.join(output, "assets"), { recursive: true });
-  await fs.copyFile(path.join(repoRoot, "static/site/assets/site.css"), path.join(output, "assets/site.css"));
-  await fs.copyFile(path.join(repoRoot, "static/site/assets/oysterun_logo_v5.PNG"), path.join(output, "assets/oysterun_logo_v5.PNG"));
   await buildStaticSite({ repoRoot, siteRoot: output });
 
   const read = (root, relative) => fs.readFile(path.join(root, ...relative.split("/")), "utf8");
 
-  // The committed static/site matches a fresh build for every page this phase owns.
+  // The built static/site matches a fresh build for every page this phase owns (static/site/ is gitignored).
   for (const page of ["account-deletion", "report-abuse", "privacy"]) {
     for (const file of ["index.html", ...LOCALES.flatMap((locale) => [`${locale}/index.html`, `${locale}/index.md`])]) {
-      assert.equal(await read(committedSite, `${page}/${file}`), await read(output, `${page}/${file}`), `static/site/${page}/${file} is not rebuilt`);
+      assert.equal(await read(builtSite, `${page}/${file}`), await read(output, `${page}/${file}`), `static/site/${page}/${file} is not rebuilt (run npm run site:build)`);
     }
   }
 

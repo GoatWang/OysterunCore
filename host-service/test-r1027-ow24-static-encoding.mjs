@@ -243,12 +243,12 @@ test("Host serves web-chat assets with correct encoding headers and byte-identic
     const again = await get(baseUrl, `/app/chat-assets/assets/${largestHashedJs}`, "br");
     assert.deepEqual(brotliDecompressSync(again.body), raw);
 
-    const staticPage = await get(baseUrl, "/static/site/index.html", "br, gzip");
+    const staticPage = await get(baseUrl, "/static/favicons/favilcon_lowpoly.svg", "br, gzip");
     assert.equal(staticPage.response.headers["content-encoding"], "br");
     assert.match(staticPage.response.headers.vary || "", /accept-encoding/i);
     assert.deepEqual(
       brotliDecompressSync(staticPage.body),
-      readFileSync(join(repoRoot, "static/site/index.html"))
+      readFileSync(join(repoRoot, "static/favicons/favilcon_lowpoly.svg"))
     );
 
     // Same size and mtime, different bytes: only the content-hashed file is

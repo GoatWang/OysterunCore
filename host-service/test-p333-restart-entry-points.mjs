@@ -1,6 +1,5 @@
 // P333: execute every current JavaScript Restart entry point and observe its
-// real request body. The retired iOS target has no current runtime harness, so
-// its protected request-shape assertion remains until Device Hub owns a seam.
+// real request body (the retired SwiftUI dev/client/phone-app target was removed in P801/P840 T7).
 // P452: the production-isolation guard runs before any Host module is imported.
 import "./production-isolation-test-guard.mjs";
 import { FETCH_ROUTE } from "./cli-test-route.mjs";
@@ -182,13 +181,6 @@ test("P333 web-chat Restart executes with only session_id", async () => {
   const { client, calls } = loadWebChatHostClient();
   await client.restartOysterunHostSession();
   assert.deepEqual(plain(calls), [{ path: "/session/restart", method: "POST", body: { session_id: "p333-session" } }]);
-});
-
-test("P333 retired iOS Restart source keeps the protected request shape", () => {
-  const source = readFileSync(join(repoRoot, "dev/client/phone-app/OysterunPhoneApp/Networking/HostAPIClient.swift"), "utf8");
-  assert.match(source, /func restartSession\(sessionID: String\)[\s\S]*?path: "\/session\/restart",[\s\S]*?body: HostSessionControlRequest\(sessionID: sessionID\)/);
-  const struct = source.slice(source.indexOf("private struct HostSessionControlRequest"));
-  assert.match(struct, /^private struct HostSessionControlRequest: Encodable \{\s*let sessionID: String\s*enum CodingKeys: String, CodingKey \{\s*case sessionID = "session_id"\s*\}\s*\}/);
 });
 
 test("P333 CLI sessions restart executes with only an explicit session_id", async () => {

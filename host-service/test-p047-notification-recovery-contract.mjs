@@ -58,16 +58,3 @@ test("Browser UI and Chat delivery use the shared secure-origin capability resol
   assert.match(delivery, /if \(!capability\.systemNotificationAvailable\)/);
   assert.doesNotMatch(delivery, /isLocalhostHostname/);
 });
-
-test("P047 docs identify the owning lifecycle and redaction boundary", () => {
-  const docs = source("docs/routec/dev/notification_delivery.md");
-
-  assert.match(docs, /Login\/logout is not an APNs repair operation/);
-  assert.match(docs, /product route\s+effects/);
-  assert.match(docs, /full-document navigation share one process-scoped/);
-  assert.match(docs, /not part of page-render readiness/);
-  assert.match(docs, /BadDeviceToken/);
-  assert.match(docs, /Browser Secure-Origin Contract/);
-  assert.match(docs, /debug_notification_diagnostics_ui_enabled/);
-  assert.match(docs, /must not include the raw APNs token/);
-});

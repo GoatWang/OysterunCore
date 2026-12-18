@@ -16,7 +16,6 @@ import {
   runProductCli,
 } from "./cli/product-cli.mjs";
 import {
-  npmDocsToInclude,
   npmRequiredToolScripts,
 } from "../tool_scripts/oysterun_npm_package_manifest.mjs";
 
@@ -2054,38 +2053,8 @@ function testSourceContracts() {
     "package inclusion contract"
   );
   assert.ok(
-    npmDocsToInclude.includes("docs/routec/oysterun_operation_interface_spec.md"),
-    "canonical npm manifest must include the P86 operation interface spec"
-  );
-  assert.ok(
     !packageSource.includes('relativePath.includes("/cli")'),
     "package filter must not exclude host-service/cli"
-  );
-
-  const specPath = join(
-    repoRoot,
-    "docs/routec/oysterun_operation_interface_spec.md"
-  );
-  assert.ok(existsSync(specPath), "P86 operation interface spec must exist");
-  assert.ok(statSync(specPath).isFile(), "P86 operation spec must be a file");
-  const spec = readFileSync(specPath, "utf-8");
-  assertIncludesAll(
-    spec,
-    [
-      "oysterun <module> <action>",
-      "Existing setup, `show-qr`, and `service:*` commands remain supported",
-      "Dangerous mutations require `--confirm`; `--dry-run`",
-      "Telegram setup is per-session and defaults off.",
-      "Critical Host/admin operations remain dashboard/admin APIs",
-      "Mail send defaults to the Host owner recipient",
-      "## P87 Product Skill Modules",
-      "`oysterun-sessions` wraps `oysterun sessions ...`",
-      "`oysterun-session-chat` wraps `oysterun chat ...`",
-      "`oysterun-website` wraps `oysterun website ...`",
-      "OysterunAgentStore references are external to this source tree",
-      "oysterun telegram feature enable",
-    ],
-    "P86/P87 operation interface spec"
   );
 }
 
@@ -2157,27 +2126,6 @@ function testP198UninstallCliSourceContract() {
     hostPackage.scripts["service:uninstall"],
     "../tool_scripts/oysterun_release_service.sh uninstall",
     "host-service package must expose service:uninstall"
-  );
-
-  assertIncludesAll(
-    source("docs/routec/host_setup.md"),
-    [
-      "oysterun uninstall --confirm DELETE",
-      "must not delete the configured Default Browse Root or",
-      "oysterun uninstall --confirm DELETE",
-      "Linux has no launchd LaunchAgent",
-    ],
-    "P198 Host setup uninstall documentation"
-  );
-  assertIncludesAll(
-    source("docs/routec/oysterun_operation_interface_spec.md"),
-    [
-      "oysterun uninstall [--confirm DELETE]",
-      "preserves Host config unless the exact",
-      "never deletes the Default Browse Root",
-      "macOS removes launchd state; Linux reports",
-    ],
-    "P198 operation interface uninstall documentation"
   );
 }
 

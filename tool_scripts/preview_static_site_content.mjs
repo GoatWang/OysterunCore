@@ -9,7 +9,6 @@ import {
   SHELL_VERSION,
   buildCollection,
   buildShellPages,
-  copyDirectoryExact,
   escapeHtml,
   fileManifest,
   inspectBundleIdentity,
@@ -22,6 +21,7 @@ import {
   siteHref,
   validateBundle
 } from "./static_site_content_v2.mjs";
+import { copyTrackedStaticSiteAssets } from "./build_static_site.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_PREVIEW_ROOT = path.join(DEFAULT_REPO_ROOT, "dist", "static-site-preview");
@@ -182,7 +182,7 @@ export async function preview({
   const config = contentConfig(bundle.contentType);
   await fs.rm(previewRoot, { recursive: true, force: true });
   await fs.mkdir(previewRoot, { recursive: true });
-  await copyDirectoryExact(path.join(repoRoot, "static", "site", "assets"), path.join(previewRoot, "assets"));
+  await copyTrackedStaticSiteAssets({ repoRoot, assetsTarget: path.join(previewRoot, "assets") });
   await buildShellPages({ repoRoot, siteRoot: previewRoot, basePrefix: normalizedBasePrefix, robots: "noindex,nofollow" });
   await buildPublishedCollections({ repoRoot, siteRoot: previewRoot, basePrefix: normalizedBasePrefix, shellSha256 });
   const exactTarget = path.join(previewRoot, "content", config.sourceName, "drafts", bundle.slug);
@@ -190,7 +190,7 @@ export async function preview({
 
   const projectionRoot = path.join(previewRoot, "projection");
   const projectionBasePrefix = `${normalizedBasePrefix}/projection`;
-  await copyDirectoryExact(path.join(repoRoot, "static", "site", "assets"), path.join(projectionRoot, "assets"));
+  await copyTrackedStaticSiteAssets({ repoRoot, assetsTarget: path.join(projectionRoot, "assets") });
   await buildShellPages({ repoRoot, siteRoot: projectionRoot, basePrefix: projectionBasePrefix, robots: "noindex,nofollow" });
   const projected = await buildPublishedCollections({ repoRoot, siteRoot: projectionRoot, basePrefix: projectionBasePrefix, projectionBundle: bundle, shellSha256 });
   const language = bundle.languages.has("en") ? "en" : [...bundle.languages.keys()][0];

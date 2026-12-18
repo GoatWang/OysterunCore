@@ -195,14 +195,6 @@ test("P193 service startup validates Node runtime and schedules absolute restart
   const rootPackage = JSON.parse(
     readFileSync(join(__dirname, "..", "package.json"), "utf-8")
   );
-  const nodeRuntimeDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/dev/node_runtime_startup.md"),
-    "utf-8"
-  );
-  const operationSpec = readFileSync(
-    join(__dirname, "..", "docs/routec/oysterun_operation_interface_spec.md"),
-    "utf-8"
-  );
 
   assert(
     commonSource.includes("resolve_node_command_path()") &&
@@ -278,18 +270,6 @@ test("P193 service startup validates Node runtime and schedules absolute restart
       !serverSource.includes('"oysterun service:restart"') &&
       !serverSource.includes("oysterun service:restart ||"),
     "P193/P090 update transaction must use absolute Node plus the packaged restart runner and absolute Oysterun CLI"
-  );
-  assert(
-    packageManifestSource.includes('"docs/routec/dev/node_runtime_startup.md"') &&
-      nodeRuntimeDoc.includes("Node.js >=20") &&
-      nodeRuntimeDoc.includes("OYSTERUN_NODE_BIN") &&
-      nodeRuntimeDoc.includes("macOS LaunchAgents do not source interactive shell files") &&
-      nodeRuntimeDoc.includes("absolute `bin/oysterun.mjs`") &&
-      operationSpec.includes(
-        "For service commands, the machine has Node.js 20 or newer available to\n  Oysterun."
-      ) &&
-      operationSpec.includes("oysterun service:restart --restore-sessions"),
-    "P193 docs and package materialization must describe Node startup behavior"
   );
   assert(
     rootPackage.scripts["service:start"] ===

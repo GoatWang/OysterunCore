@@ -774,6 +774,28 @@ async function verifyP132RepositoryBuildAndSharedShell() {
   assert.equal(release.drafts_emitted, 0);
 }
 
+async function verifyR2StrayFileCleanBuild() {
+  await withTempRoot(async (root) => {
+    const cleanDir = path.join(root, "clean-site");
+    const dirtyDir = path.join(root, "dirty-site");
+    await buildSite({ repoRoot: REPO_ROOT, siteRoot: cleanDir });
+
+    await fs.mkdir(path.join(dirtyDir, "stale-old-route"), { recursive: true });
+    await fs.writeFile(path.join(dirtyDir, ".DS_Store"), "junk-ds-store");
+    await fs.writeFile(path.join(dirtyDir, "stale-old-route", "index.html"), "<html>stale</html>");
+    await fs.writeFile(path.join(dirtyDir, "stray-untracked-file.txt"), "must-not-survive");
+
+    await buildSite({ repoRoot: REPO_ROOT, siteRoot: dirtyDir });
+
+    assert.equal(await pathExists(path.join(dirtyDir, ".DS_Store")), false, "R2: stray .DS_Store must be purged");
+    assert.equal(await pathExists(path.join(dirtyDir, "stale-old-route")), false, "R2: stray stale-old-route must be purged");
+    assert.equal(await pathExists(path.join(dirtyDir, "stray-untracked-file.txt")), false, "R2: stray file must be purged");
+    const [cleanManifest, dirtyManifest] = await Promise.all([fileManifest(cleanDir), fileManifest(dirtyDir)]);
+    assert.deepEqual(dirtyManifest, cleanManifest, "R2: rebuilt dirty siteRoot must match clean build byte-for-byte");
+    await verifyStaticSiteRelease({ siteRoot: dirtyDir });
+  });
+}
+
 async function main() {
   await verifyCanonicalDraftsAndMigration();
   await verifyExecutableExamplesAndInit();
@@ -783,6 +805,7 @@ async function main() {
   await verifyBuildOrderingDraftsAndDeterminism();
   await verifyPreviewImportAndRemove();
   await verifyP132RepositoryBuildAndSharedShell();
+  await verifyR2StrayFileCleanBuild();
   console.log("Static site V2 shared-shell content checks passed.");
 }
 

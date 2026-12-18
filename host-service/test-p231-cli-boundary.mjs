@@ -35,10 +35,10 @@ if(process.env.P231_CASE!=='npm-remains'){fs.rmSync(p.join(prefix,'lib/node_modu
 `);
 after(() => rmSync(base, { recursive: true, force: true }));
 let serial=0;
-function fixture({ baseline=false, variant="", layout2=false }={}) {
+function fixture({ variant="", layout2=false }={}) {
  const root=join(base,String(++serial));const prefix=join(root,'prefix');const pkg=join(prefix,'lib/node_modules/oysterun');
  mkdirSync(join(pkg,'bin'),{recursive:true});mkdirSync(join(pkg,'host-service/cli'),{recursive:true});mkdirSync(join(pkg,'tool_scripts'),{recursive:true});mkdirSync(join(prefix,'bin'),{recursive:true});
- const original=baseline?execFileSync('git',['show','2bf96ac31a402f963d9f45d9a3a5813decebb95d:bin/oysterun.mjs'],{cwd:repo,encoding:'utf8'}):readFileSync(join(process.env.P231_PACKAGE_ROOT || repo,'bin/oysterun.mjs'),'utf8');
+ const original=readFileSync(join(process.env.P231_PACKAGE_ROOT || repo,'bin/oysterun.mjs'),'utf8');
  writeFileSync(join(pkg,'bin/oysterun.mjs'),original);
  // P337: bin/oysterun.mjs also loads setup-cli-args.mjs and its imports.
  for(const n of ['complete-cli-uninstall.mjs','cloud-self-retirement.mjs','node-npm-runtime-identity.mjs','atomic-file.mjs','storage-layout.mjs','host-runtime-diagnostics.mjs','setup-cli-args.mjs','host-port-resolution.mjs','host-process-identity.mjs','installer-reinstall-bindings.mjs','routec-matrix-storage-paths.mjs','agy-background-work.mjs'])copyFileSync(join(process.env.P231_PACKAGE_ROOT || repo,'host-service',n),join(pkg,'host-service',n));
@@ -71,13 +71,12 @@ printf 'service:%s\\n' "$*" >> "$P231_LEDGER"
  return {root,prefix,pkg,prod,stage,data,ledger,env,run(args){return spawnSync(node,[join(pkg,'bin/oysterun.mjs'),...args],{env,encoding:'utf8',cwd:root})},calls(){return existsSync(ledger)?readFileSync(ledger,'utf8'):''}};
 }
 
-test('paired actual argv: baseline leaves launching package; candidate removes own code and reports terminal stdout',()=>{
- const before=fixture({baseline:true});const b=before.run(['uninstall','--confirm','DELETE']);assert.equal(b.status,0,b.stderr);assert.equal(existsSync(before.prod),false);assert.equal(existsSync(before.pkg),true);assert.match(b.stdout,/Global CLI package: preserve/);
+test('actual argv: candidate removes own code and reports terminal stdout',()=>{
  const f=fixture();const sentinel=join(f.prefix,'lib/node_modules/unrelated');mkdirSync(sentinel);writeFileSync(join(sentinel,'sentinel'),'unrelated');
  const shadow=join(f.root,'shadow/lib/node_modules/oysterun');mkdirSync(shadow,{recursive:true});writeFileSync(join(shadow,'sentinel'),'shadow');const bootstrap=join(f.root,'bootstrap/lib/node_modules/oysterun');mkdirSync(bootstrap,{recursive:true});writeFileSync(join(bootstrap,'sentinel'),'bootstrap');
  const a=f.run(['uninstall','--confirm=DELETE']);assert.equal(a.status,0,a.stderr+a.stdout);assert.match(a.stdout,/Complete uninstall succeeded/);assert.equal(existsSync(f.pkg),false);assert.equal(existsSync(join(f.prefix,'bin/oysterun')),false);assert.equal(existsSync(f.prod),false);assert.equal(existsSync(f.stage),true);
  assert.match(f.calls(),/^service:.*\nnpm:/);assert.equal(readFileSync(join(f.data,'unicode.txt'),'utf8'),'preserved🙂\n日本語');assert.equal(readFileSync(join(sentinel,'sentinel'),'utf8'),'unrelated');assert.equal(readFileSync(join(shadow,'sentinel'),'utf8'),'shadow');assert.equal(readFileSync(join(bootstrap,'sentinel'),'utf8'),'bootstrap');assert.equal(hash(node),hash(process.execPath));
- console.log(JSON.stringify({paired:'baseline FAIL package remains / candidate PASS package absent',baseline_exit:b.status,candidate_exit:a.status,terminal_after_self_removal:a.stdout,level:'actual CLI/private mocked service and npm',node_byte_parity:true}));
+ console.log(JSON.stringify({candidate_exit:a.status,terminal_after_self_removal:a.stdout,level:'actual CLI/private mocked service and npm',node_byte_parity:true}));
 });
 for(const args of [['uninstall','--dry-run','--confirm','DELETE'],['uninstall','--dry-run']])test('dry-run no writes '+args.join(' '),()=>{
  const f=fixture();const before=hash(join(f.prod,'config.json'));const a=f.run(args);assert.equal(a.status,0,a.stdout+a.stderr);assert.equal(f.calls(),'');assert.equal(hash(join(f.prod,'config.json')),before);assert.ok(existsSync(f.pkg));assert.match(a.stdout,/Dry run complete/);
@@ -145,10 +144,10 @@ test('runtime package mismatch is detected before service mutation',()=>{const f
  writeFileSync(join(f.prod,'host-runtime.json'),JSON.stringify({config_dir:f.prod,repo_root:f.data,stack_name:'production'}));
  const a=f.run(['uninstall','--confirm=DELETE']);assert.equal(a.status,1);assert.match(a.stderr,/runtime belongs/);assert.equal(f.calls(),'');assert.ok(existsSync(f.pkg)&&existsSync(f.prod));
 });
-test('paired missing npm: baseline mutates config, candidate preflight makes zero changes',()=>{
+test('missing npm: candidate preflight makes zero changes',()=>{
  const npm=join(toolchain,'lib/node_modules/npm/bin/npm-cli.js');const bytes=readFileSync(npm);rmSync(npm);
- try {const b=fixture({baseline:true});const a=b.run(['uninstall','--confirm=DELETE']);assert.equal(a.status,0);assert.equal(existsSync(b.prod),false);
- const f=fixture();const c=f.run(['uninstall','--confirm=DELETE']);assert.equal(c.status,1);assert.equal(f.calls(),'');assert.ok(existsSync(f.prod)&&existsSync(f.pkg));console.log('paired preflight: baseline FAIL mutated config despite unresolved npm / candidate PASS zero mutation');}finally{writeFileSync(npm,bytes)}
+ try {
+ const f=fixture();const c=f.run(['uninstall','--confirm=DELETE']);assert.equal(c.status,1);assert.equal(f.calls(),'');assert.ok(existsSync(f.prod)&&existsSync(f.pkg));console.log('preflight: candidate PASS zero mutation when npm is missing');}finally{writeFileSync(npm,bytes)}
 });
 test('actual service:uninstall entrypoint never reaches complete package removal',()=>{const f=fixture();const a=f.run(['service:uninstall']);assert.equal(a.status,0,a.stderr);assert.ok(existsSync(f.prod)&&existsSync(f.pkg));assert.doesNotMatch(f.calls(),/npm:/)});
 

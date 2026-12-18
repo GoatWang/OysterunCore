@@ -109,51 +109,94 @@ async function writeRedirectPages({ siteRoot, contract }) {
   return map.length;
 }
 
-export async function build({ repoRoot = DEFAULT_REPO_ROOT, siteRoot = DEFAULT_SITE_ROOT } = {}) {
-  await validateCrossCollectionIdentity(repoRoot);
-  const contract = await readP132PublicSiteContract({ repoRoot });
-  for (const relative of ["assets", "content", "tutorial", "404", "docs", "guides", "tutorials", "reference", "blog", "en", "zh", "overview", "getting-started", "faq", "privacy", "account-deletion", "report-abuse", "login", "bed", "find", "report", "mom", "index.html", "llms.txt", "sitemap.xml", "robots.txt"]) {
-    await fs.rm(path.join(siteRoot, ...relative.split("/")), { recursive: true, force: true });
-  }
-  const assetsTarget = path.join(siteRoot, "assets");
+export async function copyTrackedStaticSiteAssets({ repoRoot = DEFAULT_REPO_ROOT, assetsTarget }) {
+  await fs.rm(assetsTarget, { recursive: true, force: true });
   await fs.mkdir(assetsTarget, { recursive: true });
   await fs.copyFile(path.join(repoRoot, "static", "site_source", "assets", "site.css"), path.join(assetsTarget, "site.css"));
   await fs.copyFile(path.join(repoRoot, "static", "oysterun_logo_v5.PNG"), path.join(assetsTarget, "oysterun_logo_v5.PNG"));
-  const shell = await buildShellPages({ repoRoot, siteRoot, siteContract: contract });
+  await fs.copyFile(path.join(repoRoot, "static", "oysterun-social-preview.png"), path.join(assetsTarget, "oysterun-social-preview.png"));
   const homeMediaSource = path.join(repoRoot, "static", "site_source", "pages", "home", "media");
-  const homeMediaTarget = path.join(siteRoot, "assets", "home");
-  await fs.rm(homeMediaTarget, { recursive: true, force: true });
+  const homeMediaTarget = path.join(assetsTarget, "home");
   await fs.cp(homeMediaSource, homeMediaTarget, { recursive: true });
+}
+
+function assertSafeSiteRoot(repoRoot, siteRoot) {
+  const resolvedRepo = path.resolve(repoRoot);
+  const resolvedSite = path.resolve(siteRoot);
+  if (!resolvedSite || resolvedSite === path.parse(resolvedSite).root) {
+    throw new Error(`Refusing to wipe filesystem root as siteRoot: ${resolvedSite}`);
+  }
+  if (resolvedSite === resolvedRepo || resolvedRepo.startsWith(`${resolvedSite}${path.sep}`)) {
+    throw new Error(`Refusing to wipe repoRoot or its ancestor as siteRoot: ${resolvedSite}`);
+  }
+  return resolvedSite;
+}
+
+export async function build({ repoRoot = DEFAULT_REPO_ROOT, siteRoot = DEFAULT_SITE_ROOT } = {}) {
+  await validateCrossCollectionIdentity(repoRoot);
+  const contract = await readP132PublicSiteContract({ repoRoot });
+  const resolvedSiteRoot = assertSafeSiteRoot(repoRoot, siteRoot);
+  // P840 R2: wipe the entire output root so no stale/untracked stray files can survive into the build.
+  await fs.rm(resolvedSiteRoot, { recursive: true, force: true });
+  await fs.mkdir(resolvedSiteRoot, { recursive: true });
+  const assetsTarget = path.join(resolvedSiteRoot, "assets");
+  await copyTrackedStaticSiteAssets({ repoRoot, assetsTarget });
+  const shell = await buildShellPages({ repoRoot, siteRoot: resolvedSiteRoot, siteContract: contract });
   const docs = await buildTutorials({
     sourceRoot: path.join(repoRoot, "static", "site_source", "content", "tutorials", "published"),
-    outputRoot: path.join(siteRoot, "guides"),
+    outputRoot: path.join(resolvedSiteRoot, "guides"),
     siteContract: contract,
     repoRoot
   });
   const blog = await buildBlog({
     sourceRoot: path.join(repoRoot, "static", "site_source", "content", "blog", "published"),
-    outputRoot: path.join(siteRoot, "blog"),
+    outputRoot: path.join(resolvedSiteRoot, "blog"),
     siteContract: contract,
     repoRoot
   });
   const pages = await buildPublishedPageInventory(contract);
-  const discovery = await writeDiscoveryArtifacts({ contract, pages, siteRoot: path.resolve(siteRoot) });
-  const markdown = await buildMarkdownPages({ repoRoot, siteRoot, siteContract: contract });
-  await mergeMarkdownDiscovery({ siteRoot, siteContract: contract, result: markdown });
-  const redirects = await writeRedirectPages({ siteRoot, contract });
+  const discovery = await writeDiscoveryArtifacts({ contract, pages, siteRoot: resolvedSiteRoot });
+  const markdown = await buildMarkdownPages({ repoRoot, siteRoot: resolvedSiteRoot, siteContract: contract });
+  await mergeMarkdownDiscovery({ siteRoot: resolvedSiteRoot, siteContract: contract, result: markdown });
+  const redirects = await writeRedirectPages({ siteRoot: resolvedSiteRoot, contract });
   const installerSource = path.join(repoRoot, "static", "site_source", "downloads", "install.sh");
-  const installerTarget = path.join(siteRoot, "install.sh");
+  const installerTarget = path.join(resolvedSiteRoot, "install.sh");
   await fs.copyFile(installerSource, installerTarget);
   await fs.chmod(installerTarget, 0o755);
-  const socialPreviewTarget = path.join(siteRoot, "assets", "oysterun-social-preview.png");
-  await fs.mkdir(path.dirname(socialPreviewTarget), { recursive: true });
-  await fs.copyFile(path.join(repoRoot, "static", "oysterun-social-preview.png"), socialPreviewTarget);
   return { shell, docs, blog, markdown, discovery, redirects };
 }
 
+function parseArgs(argv) {
+  const options = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--site-root") {
+      if (index + 1 >= argv.length || !argv[index + 1] || argv[index + 1].startsWith("--")) {
+        throw new Error("--site-root requires a directory path");
+      }
+      options.siteRoot = argv[++index];
+    } else if (arg === "--repo-root") {
+      if (index + 1 >= argv.length || !argv[index + 1] || argv[index + 1].startsWith("--")) {
+        throw new Error("--repo-root requires a directory path");
+      }
+      options.repoRoot = argv[++index];
+    } else if (arg === "--help" || arg === "-h") {
+      options.help = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
 if (process.argv[1] === SCRIPT_PATH) {
-  build().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    console.log("Usage: node tool_scripts/build_static_site.mjs [--site-root <dir>] [--repo-root <dir>]");
+  } else {
+    build(options).catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  }
 }

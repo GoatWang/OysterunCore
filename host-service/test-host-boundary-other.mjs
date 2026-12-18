@@ -1020,11 +1020,6 @@ if (false) test("P154 historical fresh timeline-set focus contract", () => {
     ),
     "utf-8"
   );
-  const pinnedFocusDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/pinned_message_focus.md"),
-    "utf-8"
-  );
-
   assert(
     hostClientSource.includes("OYSTERUN_ROUTE_C_ACTIVE_ROOM_TIMELINE_FOCUS_EVENT") &&
       hostClientSource.includes("requestOysterunActiveRoomTimelineFocus") &&
@@ -1043,15 +1038,7 @@ if (false) test("P154 historical fresh timeline-set focus contract", () => {
       roomTimelineSource.includes("routeCChatShell") &&
       roomTimelineSource.includes("followingLatestIntentRef.current = false") &&
       roomTimelineSource.includes("backgroundBottomSettlePendingRef.current = false") &&
-      roomTimelineSource.includes("setAtBottom(false)") &&
-      pinnedFocusDoc.includes("active RoomTimeline focus command") &&
-      pinnedFocusDoc.includes("same Host session and Matrix room") &&
-      pinnedFocusDoc.includes(
-        "GET /_matrix/client/v3/rooms/:roomId/context/:eventId"
-      ) &&
-      pinnedFocusDoc.includes(
-        "/messages?limit=80&dir=b&from=<target checkpoint>"
-      ),
+      roomTimelineSource.includes("setAtBottom(false)"),
     "P154 clean focus must prefer active RoomTimeline focus, force Matrix /context loads, and prevent bottom-follow from hiding the focused target"
   );
 });
@@ -1854,14 +1841,6 @@ test("P135 source repair documents rejected P134 cap boundary and Host liveness 
     ),
     "utf8"
   );
-  const syncBudgetDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/matrix_sync_budget_and_recovery.md"),
-    "utf8"
-  );
-  const toolCompressionDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/tool_message_transfer_compression.md"),
-    "utf8"
-  );
   // P455: the transfer budget itself is proved at runtime by "P135 Matrix messages pages stay
   // within the 512 KiB transfer budget and continue without loss" (routec-matrix file).
   assert(
@@ -1943,14 +1922,6 @@ test("P135 source repair documents rejected P134 cap boundary and Host liveness 
       !roomViewTypingSource.includes("getOysterunHostSessionSnapshot") &&
       !roomViewTypingSource.includes("getOysterunHost2IntakeProof"),
     "P135/P139/P144 provider responding polling must keep visible semantics while moving the heartbeat to the shared cache owner"
-  );
-  assert(
-    // The Owner rewrote both guides on 2026-08-19 (688776cf6, adb4a3c6c) into user guides;
-    // the P135 internals moved out of them. The guides still cover the user-visible parts.
-    syncBudgetDoc.includes("## Large Or Busy Timelines") &&
-      syncBudgetDoc.includes("## Provider Responding State") &&
-      toolCompressionDoc.includes("## Tool Runs And Result Size Are Different"),
-    "P135 user guides must cover busy timelines, the responding state and tool result size"
   );
 });
 

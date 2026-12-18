@@ -18,12 +18,96 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const contract = JSON.parse(
-  readFileSync(join(repoRoot, "telemetry", "v2", "contract.json"), "utf8")
-);
-const fixtures = JSON.parse(
-  readFileSync(join(repoRoot, "telemetry", "v2", "fixtures.json"), "utf8")
-);
+// P840 T3: Public-safe Telemetry v2 Host contract expectations (private telemetry/v2/contract.json
+// parity is separately verified in private GoatWang/Oysterun against OYSTERUN_CORE_REPO).
+const contract = Object.freeze({
+  schema_version: 2,
+  uuid5_namespace: "7a4f9c2e-8b3d-4e5a-9f1c-2d3e4f5a6b7c",
+  golden_uuid5: Object.freeze({
+    telemetry_id: "11111111-2222-4333-8444-555555555555",
+    report_date: "2026-12-15",
+    expected_event_uuid: "979132f1-e628-5e88-8d9f-656ce07d7def",
+  }),
+  max_bound: 10000000,
+  host_daily_max_body_bytes: 8192,
+  host_daily_required_keys: Object.freeze([
+    "schema_version",
+    "telemetry_id",
+    "event_uuid",
+    "report_date",
+    "app_version",
+    "platform",
+    "arch",
+    "node_major",
+    "host_active_today",
+    "counters",
+    "feature_usage",
+  ]),
+  counter_keys: Object.freeze([
+    "session_started_count",
+    "session_resumed_count",
+    "session_restarted_count",
+    "session_stopped_count",
+    "session_interrupted_count",
+    "user_message_sent_count",
+    "scheduler_message_sent_count",
+    "provider_turn_completed_count",
+    "provider_auth_required_count",
+    "provider_start_failed_count",
+    "tool_call_count",
+    "tool_result_count",
+    "scheduler_schedule_created_count",
+    "scheduler_schedule_updated_count",
+    "scheduler_schedule_deleted_count",
+    "host_schedule_run_count",
+    "host_schedule_run_success_count",
+    "host_schedule_run_failed_count",
+    "loop_run_count",
+    "loop_run_success_count",
+    "loop_run_failed_count",
+    "scheduler_test_run_count",
+    "scheduler_test_run_success_count",
+    "scheduler_test_run_failed_count",
+    "notification_send_requested_count",
+    "notification_send_cloud_accepted_count",
+    "notification_send_failed_count",
+    "notification_bootstrap_created_count",
+    "mail_created_count",
+    "mail_read_count",
+    "mail_archived_count",
+    "mail_deleted_count",
+    "website_init_count",
+    "website_access_changed_count",
+    "website_password_set_count",
+    "terminal_opened_count",
+    "terminal_input_sent_count",
+    "file_explorer_opened_count",
+    "folder_created_count",
+    "demo_agent_created_count",
+    "file_preview_count",
+    "html_preview_count",
+  ]),
+  feature_usage_keys: Object.freeze([
+    "new_session",
+    "explorer",
+    "full_text_search",
+    "scheduler",
+    "mail",
+    "web",
+    "host_preferences",
+    "terminal",
+    "usage",
+    "sessions",
+    "chat",
+    "loop",
+    "voice_input",
+    "file_preview",
+    "html_preview",
+    "agent_profile",
+    "telegram_settings",
+    "notifications_settings",
+  ]),
+});
 
 const tempRoot = mkdtempSync(join(tmpdir(), "oysterun-p832-telemetry-v2-"));
 process.env.OYSTERUN_CONFIG_DIR = join(tempRoot, "host-config");
