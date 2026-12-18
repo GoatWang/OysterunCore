@@ -735,6 +735,10 @@
         border-color: #b96335;
       }
 
+      .my-host-card.is-disabled:hover {
+        border-color: rgba(39, 28, 18, 0.16);
+      }
+
       .my-host-open-area {
         appearance: none;
         width: 100%;
@@ -796,6 +800,18 @@
       .host-status-dot.is-offline {
         color: #6c5d4e;
         background: rgba(39, 28, 18, 0.07);
+      }
+
+      .host-status-dot.is-suspended {
+        color: #a12c2c;
+        background: #fdecec;
+      }
+
+      .my-host-offline-note {
+        padding: 0 14px 10px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #6c5d4e;
       }
 
       .my-host-url {
@@ -2812,13 +2828,27 @@
 
             const suspended = host.suspension === 'host_abuse_suspended';
             const online = host.online === true;
+            const primaryUrl = String(host.custom_url || host.permanent_url || '').trim();
+            const hasUrl = Boolean(primaryUrl);
+            const canOpen = !suspended && online && hasUrl;
+            const hostState = suspended
+              ? 'suspended'
+              : canOpen
+                ? 'online'
+                : !online
+                  ? 'offline'
+                  : 'unavailable';
+            card.dataset.hostState = hostState;
+            if (!canOpen) {
+              card.classList.add('is-disabled');
+            }
 
             const openBtn = document.createElement('button');
             openBtn.type = 'button';
             openBtn.className = 'my-host-open-area';
             openBtn.dataset.hostAction = 'open';
             openBtn.dataset.hostId = host.host_id;
-            openBtn.disabled = suspended;
+            openBtn.disabled = !canOpen;
 
             const meta = document.createElement('span');
             meta.className = 'my-host-meta';
@@ -2829,25 +2859,46 @@
             nameEl.className = 'my-host-name';
             nameEl.textContent = host.display_name || host.host_id;
             const statusDot = document.createElement('span');
-            statusDot.className = `host-status-dot${online ? '' : ' is-offline'}`;
+            statusDot.className = `host-status-dot${
+              suspended ? ' is-suspended' : online ? '' : ' is-offline'
+            }`;
             statusDot.textContent = suspended ? 'Suspended' : online ? 'Online' : 'Offline';
             nameRow.append(nameEl, statusDot);
 
             const urlEl = document.createElement('span');
             urlEl.className = 'my-host-url';
-            urlEl.textContent = (host.custom_url || host.permanent_url || '').replace(/^https?:\/\//, '');
+            urlEl.textContent = primaryUrl.replace(/^https?:\/\//, '');
             meta.append(nameRow, urlEl);
 
             const goEl = document.createElement('span');
-            goEl.className = `my-host-go${suspended ? ' is-muted' : ''}`;
-            goEl.textContent = suspended ? 'Suspended' : 'Open →';
+            if (suspended) {
+              goEl.className = 'my-host-go is-muted';
+              goEl.textContent = 'Suspended';
+            } else if (canOpen) {
+              goEl.className = 'my-host-go';
+              goEl.textContent = 'Open →';
+            } else {
+              goEl.className = 'my-host-go is-muted';
+              goEl.hidden = true;
+            }
 
             openBtn.append(meta, goEl);
             openBtn.addEventListener('click', () => {
+              if (!canOpen) return;
               void openHostFromMyHosts(host, accountSession);
             });
 
             card.append(openBtn);
+            if (!canOpen) {
+              const noteEl = document.createElement('div');
+              noteEl.className = 'my-host-offline-note';
+              noteEl.textContent = suspended
+                ? 'This Host is suspended and cannot accept passwordless account sign-in.'
+                : !online
+                  ? 'Host is currently offline. Start Oysterun on this computer, or use URL & Password below.'
+                  : 'Host address is not available yet. Refresh or use URL & Password below.';
+              card.append(noteEl);
+            }
             myHostsList.append(card);
           }
         }
@@ -2883,7 +2934,19 @@
             if (!response.ok) {
               throw new Error(data?.detail?.message || data?.detail || 'Could not load bound Hosts.');
             }
-            const hosts = Array.isArray(data.hosts) ? data.hosts : [];
+            if (!data || !Array.isArray(data.hosts)) {
+              if (myHostsAccountMeta) {
+                myHostsAccountMeta.textContent = `Signed in with ${providerLabel} · Could not load Hosts`;
+              }
+              if (myHostsRefreshBtn) myHostsRefreshBtn.hidden = false;
+              if (myHostsUsePasswordBtn) myHostsUsePasswordBtn.hidden = false;
+              setStatus(
+                'Could not load your bound Hosts (unexpected response from Oysterun Cloud). Try refreshing.',
+                'error'
+              );
+              return;
+            }
+            const hosts = data.hosts;
             const maxHosts = Number(data.max_hosts_per_account) || 5;
             renderMyHostsList(hosts, accountSession, maxHosts);
             if (options.manual) {

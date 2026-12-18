@@ -512,3 +512,144 @@ test('P839 handleAccountCallbackUrl: web runtime strips unsolicited query params
   assert.equal(app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length, 0);
   assert.equal(app.w.location.search, '');
 });
+
+test('P841 Owner 2A parity: online Host enables Open; offline, missing-URL, and online+suspended Hosts disable Open with non-green suspended dot', async (t) => {
+  const session = {
+    session_token: 'tok-p841',
+    user_id: 'usr-p841',
+    provider: 'apple',
+    email_display: 'owner@example.com',
+  };
+  const hostsPayload = [
+    {
+      host_id: 'h-online',
+      display_name: 'Studio Mac',
+      permanent_url: 'https://h-online.tunnel.oysterun.com',
+      online: true,
+      suspension: null,
+    },
+    {
+      host_id: 'h-offline',
+      display_name: 'Sleeping Laptop',
+      permanent_url: 'https://h-offline.tunnel.oysterun.com',
+      online: false,
+      suspension: null,
+    },
+    {
+      host_id: 'h-nourl',
+      display_name: 'Unprovisioned Host',
+      permanent_url: '',
+      custom_url: null,
+      online: true,
+      suspension: null,
+    },
+    {
+      host_id: 'h-susp-online',
+      display_name: 'Suspended Box',
+      permanent_url: 'https://h-susp.tunnel.oysterun.com',
+      online: true,
+      suspension: 'host_abuse_suspended',
+    },
+  ];
+  const app = mountBootstrap({
+    platform: 'ios',
+    native: true,
+    session,
+    responder: (url) => {
+      if (url.pathname === '/v1/account/hosts') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ hosts: hostsPayload, bound_hosts_count: hostsPayload.length, max_hosts_per_account: 5 }),
+        };
+      }
+      if (url.pathname.endsWith('/access-token')) {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({ detail: 'token endpoint reached' }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  const cardFor = (id) => app.el('my-hosts-list').querySelector(`.my-host-card[data-host-id="${id}"]`);
+
+  // 1. Online with URL: clickable Open -> triggers access-token fetch
+  const onlineCard = cardFor('h-online');
+  const onlineBtn = onlineCard.querySelector('[data-host-action="open"]');
+  assert.equal(onlineCard.dataset.hostState, 'online');
+  assert.equal(onlineBtn.disabled, false);
+  assert.equal(onlineCard.querySelector('.my-host-go').hidden, false);
+  assert.equal(onlineCard.querySelector('.my-host-go').textContent, 'Open →');
+  assert.equal(onlineCard.querySelector('.host-status-dot').className, 'host-status-dot');
+
+  // 2. Offline Host: disabled Open, Open -> hidden, clear offline note, click fires zero access-token requests
+  const offlineCard = cardFor('h-offline');
+  const offlineBtn = offlineCard.querySelector('[data-host-action="open"]');
+  assert.equal(offlineCard.dataset.hostState, 'offline');
+  assert.equal(offlineBtn.disabled, true);
+  assert.equal(offlineCard.querySelector('.my-host-go').hidden, true);
+  assert.equal(offlineCard.querySelector('.host-status-dot').classList.contains('is-offline'), true);
+  assert.match(offlineCard.querySelector('.my-host-offline-note').textContent, /currently offline/i);
+
+  // 3. Missing URL even when online=true: disabled Open, Open -> hidden, clear unavailable note
+  const noUrlCard = cardFor('h-nourl');
+  const noUrlBtn = noUrlCard.querySelector('[data-host-action="open"]');
+  assert.equal(noUrlCard.dataset.hostState, 'unavailable');
+  assert.equal(noUrlBtn.disabled, true);
+  assert.equal(noUrlCard.querySelector('.my-host-go').hidden, true);
+  assert.match(noUrlCard.querySelector('.my-host-offline-note').textContent, /address is not available/i);
+
+  // 4. online && suspended: disabled Open AND non-green suspended dot (is-suspended, NOT green default)
+  const suspCard = cardFor('h-susp-online');
+  const suspBtn = suspCard.querySelector('[data-host-action="open"]');
+  const suspDot = suspCard.querySelector('.host-status-dot');
+  assert.equal(suspCard.dataset.hostState, 'suspended');
+  assert.equal(suspBtn.disabled, true);
+  assert.equal(suspDot.textContent, 'Suspended');
+  assert.equal(suspDot.classList.contains('is-suspended'), true);
+  assert.equal(suspDot.className, 'host-status-dot is-suspended');
+
+  // Clicking disabled cards must not fire any /access-token request
+  offlineBtn.click();
+  noUrlBtn.click();
+  suspBtn.click();
+  await flush();
+  assert.equal(app.fetches.filter((f) => f.url.includes('/access-token')).length, 0);
+
+  // Clicking online card DOES initiate /access-token request
+  onlineBtn.click();
+  await flush();
+  assert.equal(app.fetches.filter((f) => f.url.includes('/v1/account/hosts/h-online/access-token')).length, 1);
+});
+
+test('P841 malformed non-array hosts payload shows failure notice instead of masquerading as 0 bound hosts', async (t) => {
+  const session = {
+    session_token: 'tok-p841-bad',
+    user_id: 'usr-p841-bad',
+    provider: 'google',
+    email_display: 'owner@example.com',
+  };
+  const app = mountBootstrap({
+    platform: 'android',
+    native: true,
+    session,
+    responder: () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ hosts: null, max_hosts_per_account: 5 }),
+    }),
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  assert.equal(app.el('my-hosts-empty').hidden, true, 'must NOT masquerade as 0-Host empty state');
+  assert.equal(app.el('p449-notice-slot').hidden, false);
+  assert.equal(app.el('p449-notice-box').classList.contains('is-error'), true);
+  assert.match(app.el('status').textContent, /unexpected response/i);
+  assert.equal(app.el('my-hosts-refresh-btn').hidden, false);
+});
