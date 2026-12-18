@@ -156,19 +156,22 @@ test('the parity check finds Android drift only with --platform android', () => 
   assert.match(r.stderr, /--platform must be ios or android/);
 });
 
-test('a production Android sync keeps the empty-default rule', () => {
-  const f = fixture();
-  const r = f.sync(['--stack', 'task', '--app-id', 'com.example.oysteruncore']);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /production Oysterun requires --empty-default/);
-  assert.equal(existsSync(f.ledger), false);
+test('a production Android sync keeps the empty-default rule for all non-.dev bundle IDs', () => {
+  for (const appId of ['com.example.oysteruncore', 'com.acme.oysterun', 'com.acme.oysterun.beta']) {
+    const f = fixture();
+    const r = f.sync(['--stack', 'task', '--app-id', appId]);
+    assert.notEqual(r.status, 0, `${appId} must require --empty-default`);
+    assert.match(r.stderr, /production Oysterun requires --empty-default/);
+    assert.equal(existsSync(f.ledger), false);
+  }
 });
 
 test('the Android Gradle build runs the same parity check and reads the ignored identity file', () => {
   const gradle = readFileSync(join(source, 'dev/client/web-chat/android/app/build.gradle'), 'utf8');
   assert.match(gradle, /rootProject\.file\('oysterun\.local\.properties'\)/);
   assert.match(gradle, /check-routec-capacitor-bundle-parity\.mjs" --platform android/);
-  assert.match(gradle, /oysterunAppId == 'com\.example\.oysteruncore' \? ' --require-empty-default'/);
+  assert.match(gradle, /!oysterunAppId\.toLowerCase\(Locale\.ROOT\)\.endsWith\('\.dev'\)/);
+  assert.match(gradle, /--require-empty-default/);
   assert.match(
     gradle,
     /tasks\.named\('preBuild'\) \{ dependsOn 'verifyOysterunCapacitorBundleParity' \}/

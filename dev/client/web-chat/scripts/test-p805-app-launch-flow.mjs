@@ -10,6 +10,7 @@ const chatDir = join(here, '..');
 const bootstrapHtml = readFileSync(join(chatDir, 'capacitor-bootstrap/index.html'), 'utf8');
 const navigationJs = readFileSync(join(chatDir, 'capacitor-bootstrap/oysterun-capacitor-bootstrap-navigation.js'), 'utf8');
 const ACCOUNT_SESSION_KEY = 'oysterun.account.session.v1';
+const ACCOUNT_PENDING_INTENT_KEY = 'oysterun.account.pending_auth_intent.v1';
 
 async function flush(n = 25) {
   for (let i = 0; i < n; i += 1) await Promise.resolve();
@@ -19,6 +20,7 @@ function mountBootstrap({
   platform = 'android',
   native = true,
   session = null,
+  pendingAuthIntent = null,
   savedTargets = null,
   query = '',
   responder = null,
@@ -32,6 +34,8 @@ function mountBootstrap({
   const fetches = [];
   let backListener = null;
   let appStateListener = null;
+  let appUrlOpenListener = null;
+  let browserCloseCalls = 0;
   let minimizeCalls = 0;
 
   // JSDOM has no layout engine: treat any element not hidden/inert as having a non-empty rect.
@@ -52,12 +56,15 @@ function mountBootstrap({
     Plugins: {
       Browser: {
         open: async ({ url }) => openedUrls.push(url),
-        close: async () => undefined,
+        close: async () => {
+          browserCloseCalls += 1;
+        },
       },
       App: {
         addListener: async (name, cb) => {
           if (name === 'backButton') backListener = cb;
           if (name === 'appStateChange') appStateListener = cb;
+          if (name === 'appUrlOpen') appUrlOpenListener = cb;
           return { remove() {} };
         },
         minimizeApp: async () => {
@@ -81,6 +88,9 @@ function mountBootstrap({
   if (session) {
     w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(session));
   }
+  if (pendingAuthIntent) {
+    w.localStorage.setItem(ACCOUNT_PENDING_INTENT_KEY, JSON.stringify(pendingAuthIntent));
+  }
   if (savedTargets) {
     w.localStorage.setItem('oysterun.stage1.host_target.v1', JSON.stringify(savedTargets));
   }
@@ -97,6 +107,8 @@ function mountBootstrap({
     fetches,
     triggerBack: () => backListener && backListener(),
     triggerForeground: () => appStateListener && appStateListener({ isActive: true }),
+    triggerAppUrlOpen: (url) => appUrlOpenListener && appUrlOpenListener({ url }),
+    getBrowserCloseCalls: () => browserCloseCalls,
     getMinimizeCalls: () => minimizeCalls,
   };
 }
@@ -356,4 +368,147 @@ test('P805 + P751: ?logged_out=1&reason=inactivity_expired surfaces 30-day inact
   await flush();
   assert.equal(app.el('account-entry-card').hidden, false);
   assert.equal(app.el('connect-form').hidden, true);
+});
+
+test('P839 handleAccountCallbackUrl: valid native signin and delete callbacks succeed with matching pending intent and consume intent', async (t) => {
+  // 1. Valid OAuth sign-in flow: click Apple sign-in -> records pending auth_signin -> oysterun://auth/callback?code=... succeeds
+  const app = mountBootstrap({
+    platform: 'ios',
+    native: true,
+    session: null,
+    responder: (url, init) => {
+      if (url.pathname === '/v1/account/exchange') {
+        const body = JSON.parse(init.body);
+        assert.equal(body.code, 'valid-code-p839');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            session_token: 'tok-new-p839',
+            user_id: 'usr-p839',
+            provider: 'apple',
+            email_display: 'owner@example.com',
+            expires_at: new Date(Date.now() + 86400_000).toISOString(),
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  app.el('signin-apple-btn').click();
+  await flush();
+  const recorded = JSON.parse(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY));
+  assert.equal(recorded.intent, 'auth_signin');
+
+  app.triggerAppUrlOpen('oysterun://auth/callback?code=valid-code-p839');
+  await flush();
+  assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, 'tok-new-p839');
+  assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY), null);
+  assert.equal(app.getBrowserCloseCalls(), 1);
+
+  // Replaying the same callback after intent consumption is silently ignored (no second exchange)
+  const exchangeCountBeforeReplay = app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length;
+  app.triggerAppUrlOpen('oysterun://auth/callback?code=replayed-code');
+  await flush();
+  assert.equal(
+    app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length,
+    exchangeCountBeforeReplay
+  );
+
+  // 2. Valid account deletion flow: confirm delete -> records pending auth_delete -> oysterun://auth/deleted?status=deleted succeeds
+  app.el('my-hosts-delete-account-btn').click();
+  await flush();
+  app.el('account-delete-confirm-btn').click();
+  await flush();
+  assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY)).intent, 'auth_delete');
+
+  app.triggerAppUrlOpen('oysterun://auth/deleted?status=deleted');
+  await flush();
+  assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null);
+  assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY), null);
+  assert.match(app.el('status').textContent, /Account permanently deleted/);
+  assert.equal(app.getBrowserCloseCalls(), 2);
+});
+
+test('P839 handleAccountCallbackUrl: forged schemes/hosts/paths, missing intent, mismatched intent, and expired intent are silently ignored', async (t) => {
+  const existingSession = {
+    session_token: 'tok-keep-me',
+    user_id: 'usr-1',
+    provider: 'google',
+    email_display: 'owner@example.com',
+  };
+  const app = mountBootstrap({
+    platform: 'ios',
+    native: true,
+    session: existingSession,
+    responder: () => ({ ok: true, status: 200, json: async () => ({ hosts: [], max_hosts_per_account: 5 }) }),
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  const initialNoticeHidden = app.el('p449-notice-slot').hidden;
+  const initialStatus = app.el('status').textContent;
+
+  // Forged URLs and unsolicited callbacks with no pending intent
+  for (const url of [
+    'oysterun://other?status=deleted',
+    'oysterun://evil/callback?code=abc',
+    'oysterun://auth/deleted?status=deleted',
+    'oysterun://auth/callback?code=abc',
+    'oysterun://auth/callback?status=error&message=Fake+Phishing+Error',
+    'https://evil.example/callback?code=abc',
+  ]) {
+    app.triggerAppUrlOpen(url);
+    await flush();
+  }
+
+  // Expired pending intent must also be rejected and cleared
+  app.w.localStorage.setItem(
+    ACCOUNT_PENDING_INTENT_KEY,
+    JSON.stringify({ intent: 'auth_signin', created_at: Date.now() - 20 * 60_000, expires_at: Date.now() - 1000 })
+  );
+  app.triggerAppUrlOpen('oysterun://auth/callback?code=expired-intent-code');
+  await flush();
+  assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY), null);
+
+  // Pending auth_signin must NOT allow status=deleted on /callback or /deleted
+  app.w.localStorage.setItem(
+    ACCOUNT_PENDING_INTENT_KEY,
+    JSON.stringify({ intent: 'auth_signin', created_at: Date.now(), expires_at: Date.now() + 60_000 })
+  );
+  app.triggerAppUrlOpen('oysterun://auth/callback?status=deleted');
+  app.triggerAppUrlOpen('oysterun://auth/deleted?status=deleted');
+  await flush();
+
+  // Existing session untouched, zero exchange calls, zero fake error banners, zero browser closes
+  assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, 'tok-keep-me');
+  assert.equal(app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length, 0);
+  assert.equal(app.el('p449-notice-slot').hidden, initialNoticeHidden);
+  assert.equal(app.el('status').textContent, initialStatus);
+  assert.equal(app.getBrowserCloseCalls(), 0);
+});
+
+test('P839 handleAccountCallbackUrl: web runtime strips unsolicited query params when pending intent is absent', async (t) => {
+  const existingSession = {
+    session_token: 'tok-web-keep',
+    user_id: 'usr-web',
+    provider: 'google',
+    email_display: 'owner@example.com',
+  };
+  const app = mountBootstrap({
+    platform: 'web',
+    native: false,
+    session: existingSession,
+    query: '?status=deleted&code=injected',
+    responder: () => ({ ok: true, status: 200, json: async () => ({ hosts: [], max_hosts_per_account: 5 }) }),
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, 'tok-web-keep');
+  assert.equal(app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length, 0);
+  assert.equal(app.w.location.search, '');
 });

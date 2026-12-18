@@ -207,7 +207,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "set -euo pipefail\nREPO_ROOT=\"$(cd \"${SRCROOT}/../../../../..\" && pwd)\"\nsource \"${REPO_ROOT}/tool_scripts/oysterun_service_common.sh\"\nNODE_BIN=\"$(require_node_runtime \"Capacitor bundle parity Xcode build phase\")\"\nif [[ \"${PRODUCT_BUNDLE_IDENTIFIER}\" == \"com.example.oysteruncore\" || \"${CONFIGURATION}\" == \"Release\" || \"${CONFIGURATION}\" == \"Release Beta\" ]]; then\n  \"${NODE_BIN}\" \"${REPO_ROOT}/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs\" --require-empty-default\nelse\n  \"${NODE_BIN}\" \"${REPO_ROOT}/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs\"\nfi\n";
+			shellScript = "set -euo pipefail\nREPO_ROOT=\"$(cd \"${SRCROOT}/../../../../..\" && pwd)\"\nsource \"${REPO_ROOT}/tool_scripts/oysterun_service_common.sh\"\nNODE_BIN=\"$(require_node_runtime \"Capacitor bundle parity Xcode build phase\")\"\nPRODUCT_BUNDLE_LOWER=\"$(printf '%s' \"${PRODUCT_BUNDLE_IDENTIFIER}\" | tr '[:upper:]' '[:lower:]')\"\nif [[ \"${PRODUCT_BUNDLE_LOWER}\" != *.dev || \"${CONFIGURATION}\" == \"Release\" || \"${CONFIGURATION}\" == \"Release Beta\" ]]; then\n  \"${NODE_BIN}\" \"${REPO_ROOT}/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs\" --require-empty-default\nelse\n  \"${NODE_BIN}\" \"${REPO_ROOT}/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs\"\nfi\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */

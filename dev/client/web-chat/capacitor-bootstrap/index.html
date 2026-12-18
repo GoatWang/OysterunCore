@@ -1350,6 +1350,8 @@
         const accountDeleteCancelBtn = document.getElementById('account-delete-cancel-btn');
         const ACCOUNT_SESSION_STORAGE_KEY = 'oysterun.account.session.v1';
         const ACCOUNT_ACTIVE_HOST_KEY = 'oysterun.account.active_host.v1';
+        const ACCOUNT_PENDING_AUTH_INTENT_KEY = 'oysterun.account.pending_auth_intent.v1';
+        const ACCOUNT_PENDING_AUTH_INTENT_TTL_MS = 15 * 60 * 1000;
         const ACCOUNT_CLOUD_ORIGIN = (
           config.cloudBackendUrl || 'https://api.oysterun.com'
         ).replace(/\/+$/, '');
@@ -2498,13 +2500,97 @@
           window.location.assign(targetUrl);
         }
 
+        function writePendingAccountAuthIntent(intent) {
+          try {
+            if (intent === 'auth_signin' || intent === 'auth_delete') {
+              const now = Date.now();
+              window.localStorage.setItem(
+                ACCOUNT_PENDING_AUTH_INTENT_KEY,
+                JSON.stringify({
+                  intent,
+                  created_at: now,
+                  expires_at: now + ACCOUNT_PENDING_AUTH_INTENT_TTL_MS,
+                })
+              );
+            } else {
+              window.localStorage.removeItem(ACCOUNT_PENDING_AUTH_INTENT_KEY);
+            }
+          } catch {
+            // Ignore storage write failures.
+          }
+        }
+
+        function readPendingAccountAuthIntent() {
+          try {
+            const raw = window.localStorage.getItem(ACCOUNT_PENDING_AUTH_INTENT_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (
+              !parsed ||
+              (parsed.intent !== 'auth_signin' && parsed.intent !== 'auth_delete') ||
+              typeof parsed.expires_at !== 'number' ||
+              !Number.isFinite(parsed.expires_at) ||
+              Date.now() > parsed.expires_at
+            ) {
+              window.localStorage.removeItem(ACCOUNT_PENDING_AUTH_INTENT_KEY);
+              return null;
+            }
+            return parsed;
+          } catch {
+            try {
+              window.localStorage.removeItem(ACCOUNT_PENDING_AUTH_INTENT_KEY);
+            } catch {
+              // Ignore cleanup failures.
+            }
+            return null;
+          }
+        }
+
+        function stripAccountCallbackQueryParams(rawUrl) {
+          try {
+            const cleaned = new URL(rawUrl);
+            for (const key of ['code', 'provider', 'status', 'error', 'error_description', 'message', 'unbound_hosts']) {
+              cleaned.searchParams.delete(key);
+            }
+            window.history.replaceState({}, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
+          } catch {
+            // Ignore history cleanup failures.
+          }
+        }
+
+        function classifyAccountCallbackUrl(parsed) {
+          const statusParam = parsed.searchParams.get('status');
+          const code = parsed.searchParams.get('code');
+          if (isCapacitorNativeRuntime()) {
+            if (parsed.protocol !== 'oysterun:' || parsed.hostname.toLowerCase() !== 'auth') {
+              return null;
+            }
+            if (parsed.pathname === '/callback') return 'auth_signin';
+            if (parsed.pathname === '/deleted') return 'auth_delete';
+            return null;
+          }
+          if (
+            parsed.origin !== window.location.origin ||
+            parsed.pathname !== window.location.pathname
+          ) {
+            return null;
+          }
+          if (statusParam === 'deleted') return 'auth_delete';
+          if (code || statusParam === 'cancelled' || statusParam === 'error' || parsed.searchParams.get('error')) {
+            return 'auth_signin';
+          }
+          return null;
+        }
+
         async function startAccountAuthFlow(intent) {
+          writePendingAccountAuthIntent(intent === 'delete' ? 'auth_delete' : 'auth_signin');
           const returnTo = getAccountAuthReturnUrl(intent);
           const url = `${ACCOUNT_CLOUD_ORIGIN}/account/login?intent=${encodeURIComponent(intent)}&return_to=${encodeURIComponent(returnTo)}`;
           await openAccountBrowserUrl(url);
         }
 
         async function startOAuthProviderFlow(provider) {
+          writePendingAccountAuthIntent('auth_signin');
           const returnTo = getAccountAuthReturnUrl('login');
           const url = `${ACCOUNT_CLOUD_ORIGIN}/account/oauth/${encodeURIComponent(provider)}/start?intent=login&return_to=${encodeURIComponent(returnTo)}`;
           await openAccountBrowserUrl(url);
@@ -2540,6 +2626,17 @@
           } catch {
             return false;
           }
+          const callbackKind = classifyAccountCallbackUrl(parsed);
+          if (!callbackKind) {
+            return false;
+          }
+          const pendingIntent = readPendingAccountAuthIntent();
+          if (!pendingIntent || pendingIntent.intent !== callbackKind) {
+            if (!isCapacitorNativeRuntime() && rawUrl === window.location.href) {
+              stripAccountCallbackQueryParams(window.location.href);
+            }
+            return false;
+          }
           const closeNativeBrowser = () => {
             if (isCapacitorNativeRuntime()) {
               window.Capacitor?.Plugins?.Browser?.close?.().catch(() => undefined);
@@ -2547,7 +2644,8 @@
           };
           const code = parsed.searchParams.get('code');
           const statusParam = parsed.searchParams.get('status');
-          if (statusParam === 'deleted') {
+          if (callbackKind === 'auth_delete' && statusParam === 'deleted') {
+            writePendingAccountAuthIntent(null);
             closeNativeBrowser();
             writeAccountSession(null);
             manualEntryOrigin = 'none';
@@ -2558,23 +2656,30 @@
             return true;
           }
           if (statusParam === 'cancelled') {
+            writePendingAccountAuthIntent(null);
             closeNativeBrowser();
             setConnectSurfaceVisible(true);
-            setStatus('Account sign-in was cancelled.');
+            setStatus(
+              callbackKind === 'auth_delete'
+                ? 'Account deletion was cancelled.'
+                : 'Account sign-in was cancelled.'
+            );
             return true;
           }
           if (statusParam === 'error' || parsed.searchParams.get('error')) {
+            writePendingAccountAuthIntent(null);
             closeNativeBrowser();
             const errorMessage =
               parsed.searchParams.get('message') ||
               parsed.searchParams.get('error_description') ||
               parsed.searchParams.get('error') ||
-              'Account sign-in failed.';
+              (callbackKind === 'auth_delete' ? 'Account deletion failed.' : 'Account sign-in failed.');
             setConnectSurfaceVisible(true);
             setStatus(errorMessage, 'error');
             return true;
           }
-          if (code) {
+          if (callbackKind === 'auth_signin' && code) {
+            writePendingAccountAuthIntent(null);
             try {
               setStatus('Completing account sign-in...');
               await exchangeAccountLoginCode(code);
@@ -3878,16 +3983,7 @@
           renderSavedHosts();
           const handledAuthCallback = await handleAccountCallbackUrl(window.location.href);
           if (handledAuthCallback) {
-            try {
-              const cleaned = new URL(window.location.href);
-              cleaned.searchParams.delete('code');
-              cleaned.searchParams.delete('provider');
-              cleaned.searchParams.delete('status');
-              cleaned.searchParams.delete('unbound_hosts');
-              window.history.replaceState({}, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
-            } catch {
-              // Ignore history cleanup failures.
-            }
+            stripAccountCallbackQueryParams(window.location.href);
             return;
           }
           await startCapacitorBootstrapNavigation();

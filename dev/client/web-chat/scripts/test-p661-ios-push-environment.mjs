@@ -69,7 +69,7 @@ const nativeStubPlugin = {
 
 const built = await esbuild.build({
   stdin: {
-    contents: `export { resolveOysterunIOSPushRegistrationIdentity, registerOysterunPushToken } from '${src}oysterun/OysterunHostClient.ts';`,
+    contents: `export { resolveOysterunIOSPushRegistrationIdentity, registerOysterunPushToken, getOysterunIOSAPNsEnvironmentForBundleId, resolveOysterunIOSAppAttestTeamId, normalizeOysterunAppleTeamId } from '${src}oysterun/OysterunHostClient.ts';`,
     resolveDir: webChat,
     loader: 'ts',
   },
@@ -93,9 +93,14 @@ const storage = () => {
 };
 
 const cloudRegisters = [];
+const installationRegisters = [];
 const nativeCalls = [];
 // Each case sets the bundle and what the native OysterunAppBuild plugin does.
-globalThis.__p661 = { bundleId: 'com.example.oysteruncore.beta', buildPlugin: null };
+globalThis.__p661 = {
+  bundleId: 'com.example.oysteruncore.beta',
+  buildPlugin: null,
+  hasCachedIdentity: true,
+};
 const windowStub = {
   location: new URL('https://host.example.test/app/'),
   localStorage: storage(),
@@ -108,11 +113,14 @@ const windowStub = {
   Capacitor: {
     Plugins: {
       OysterunAppAttest: {
-        attest: async () => {
-          throw new Error('the test App already has a Cloud installation identity');
-        },
+        attest: async ({ challenge }) => ({
+          app_attest_key_id: `key-for-${challenge}`,
+          attestation_object: 'ZmFrZS1hdHRlc3RhdGlvbg==',
+        }),
         loadIdentity: async () => ({
-          identity: JSON.stringify({ installation_id: 'inst-p661', installation_credential: 'cred-p661' }),
+          identity: globalThis.__p661.hasCachedIdentity
+            ? JSON.stringify({ installation_id: 'inst-p661', installation_credential: 'cred-p661' })
+            : null,
         }),
         saveIdentity: async () => ({}),
       },
@@ -142,6 +150,13 @@ const fakeFetch = async (input, init = {}) => {
   const url = new URL(String(input), windowStub.location.href);
   const json = (body) =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  if (url.pathname.endsWith('/api/app-installations/challenge')) {
+    return json({ challenge_id: 'chal-p839', challenge: 'challenge-p839' });
+  }
+  if (url.pathname.endsWith('/api/app-installations/register')) {
+    installationRegisters.push(JSON.parse(init.body));
+    return json({ installation_id: 'inst-p839', installation_credential: 'cred-p839' });
+  }
   if (url.pathname.endsWith('/api/push/register')) {
     cloudRegisters.push(JSON.parse(init.body));
     return json({ status: 'registered' });
@@ -168,10 +183,12 @@ const client = await import(
   `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
 );
 
-const useBuild = ({ bundleId, buildPlugin }) => {
+const useBuild = ({ bundleId, buildPlugin, hasCachedIdentity = true }) => {
   globalThis.__p661.bundleId = bundleId;
   globalThis.__p661.buildPlugin = buildPlugin;
+  globalThis.__p661.hasCachedIdentity = hasCachedIdentity;
   nativeCalls.length = 0;
+  installationRegisters.length = 0;
 };
 
 test('new TestFlight OysterunCoreBeta reports production from the native build', async () => {
@@ -230,5 +247,60 @@ test('the Cloud push registration sends the environment the build reports', asyn
     assert.equal(cloudRegisters[0].host_id, 'host-p661');
     assert.equal(cloudRegisters[0].topic, 'com.example.oysteruncore.beta');
     assert.equal(cloudRegisters[0].environment, environment);
+  }
+});
+
+test('P839 generic pre-P661 APNs fallback maps non-.dev/.beta bundle IDs to production', async () => {
+  for (const [bundleId, environment] of [
+    ['com.example.oysteruncore', 'production'],
+    ['com.acme.oysterun.app', 'production'],
+    ['  com.acme.oysterun.app  ', 'production'],
+    ['com.acme.oysterun.app.beta', 'sandbox'],
+    ['com.acme.oysterun.app.BETA', 'sandbox'],
+    ['com.acme.oysterun.app.dev', 'sandbox'],
+    ['com.acme.oysterun.app.DEV', 'sandbox'],
+    ['', 'sandbox'],
+  ]) {
+    assert.equal(client.getOysterunIOSAPNsEnvironmentForBundleId(bundleId), environment);
+  }
+  useBuild({ bundleId: 'com.acme.oysterun.app', buildPlugin: null });
+  assert.deepEqual(await client.resolveOysterunIOSPushRegistrationIdentity(), {
+    topic: 'com.acme.oysterun.app',
+    environment: 'production',
+  });
+});
+
+test('P839 App Attest registration sends native teamId when valid and omits team_id (never TEAMID1234) otherwise', async () => {
+  // 1. Native build reports a real 10-char Apple Team ID
+  useBuild({
+    bundleId: 'com.acme.oysterun.app',
+    buildPlugin: async () => ({ apsEnvironment: 'production', teamId: 'AB12CD34EF' }),
+    hasCachedIdentity: false,
+  });
+  await client.registerOysterunPushToken({ apns_token: 'b'.repeat(64), permission_state: 'authorized' });
+  assert.equal(installationRegisters.length, 1);
+  assert.equal(installationRegisters[0].team_id, 'AB12CD34EF');
+  assert.equal(installationRegisters[0].bundle_id, 'com.acme.oysterun.app');
+
+  // 2. Pre-P661 App without OysterunAppBuild plugin omits team_id completely
+  useBuild({
+    bundleId: 'com.acme.oysterun.app',
+    buildPlugin: null,
+    hasCachedIdentity: false,
+  });
+  await client.registerOysterunPushToken({ apns_token: 'c'.repeat(64), permission_state: 'authorized' });
+  assert.equal(installationRegisters.length, 1);
+  assert.equal('team_id' in installationRegisters[0], false);
+
+  // 3. Placeholder TEAMID1234 or unresolved Xcode macro is never sent
+  for (const invalidTeamId of ['TEAMID1234', '$(OYSTERUN_DEVELOPMENT_TEAM)', '', 'short']) {
+    useBuild({
+      bundleId: 'com.acme.oysterun.app',
+      buildPlugin: async () => ({ apsEnvironment: 'production', teamId: invalidTeamId }),
+      hasCachedIdentity: false,
+    });
+    await client.registerOysterunPushToken({ apns_token: 'd'.repeat(64), permission_state: 'authorized' });
+    assert.equal(installationRegisters.length, 1);
+    assert.equal('team_id' in installationRegisters[0], false);
   }
 });

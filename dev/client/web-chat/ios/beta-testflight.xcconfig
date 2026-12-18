@@ -3,3 +3,5 @@
 #include "beta.xcconfig"
 OYSTERUN_APS_ENVIRONMENT = production
 OYSTERUN_APP_ATTEST_ENVIRONMENT = production
+#include? "oysterun.sync.xcconfig"
+#include? "oysterun.local.xcconfig"

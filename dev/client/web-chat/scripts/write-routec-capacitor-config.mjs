@@ -49,7 +49,8 @@ function hasExplicitHostTargetEnv() {
 function resolveBootstrapHostDefaults(runtimeBootstrap) {
   const mode = process.env.OYSTERUN_CAPACITOR_BOOTSTRAP_MODE?.trim() || 'empty-default';
   if (!['empty-default', 'development-host'].includes(mode)) throw new Error('Unknown Capacitor bootstrap mode.');
-  if ((mode !== 'empty-default' || !runtimeBootstrap) && resolveRouteCCapacitorAppIdentity().appId === 'com.example.oysteruncore') {
+  const normalizedAppId = resolveRouteCCapacitorAppIdentity().appId.trim().toLowerCase();
+  if ((mode !== 'empty-default' || !runtimeBootstrap) && !normalizedAppId.endsWith('.dev')) {
     throw new Error('Production Oysterun builds require empty-default bootstrap mode.');
   }
   if (!runtimeBootstrap || mode === 'development-host') {
