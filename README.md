@@ -72,8 +72,11 @@ provisioning profiles, or production bundle IDs.
 
 - **iOS:** Copy `dev/client/web-chat/ios/oysterun.local.xcconfig.example` to
   `dev/client/web-chat/ios/oysterun.local.xcconfig` (gitignored) and set your
-  own `OYSTERUN_CAPACITOR_APP_ID`, `OYSTERUN_CAPACITOR_APP_NAME`, and
-  `OYSTERUN_DEVELOPMENT_TEAM` before running `tool_scripts/sync_routec_capacitor_ios.sh`.
+  own `OYSTERUN_DEVELOPMENT_TEAM`. Running `tool_scripts/sync_routec_capacitor_ios.sh`
+  writes synced `OYSTERUN_CAPACITOR_APP_ID` / `OYSTERUN_CAPACITOR_APP_NAME` to
+  `dev/client/web-chat/ios/oysterun.sync.xcconfig` (gitignored) without
+  overwriting `oysterun.local.xcconfig`. All four iOS xcconfig files (`debug`,
+  `beta`, `beta-testflight`, `release`) include both local files via `#include?`.
 - **Android:** Copy `dev/client/web-chat/android/oysterun.local.properties.example`
   to `dev/client/web-chat/android/oysterun.local.properties` (gitignored) and
   set `OYSTERUN_CAPACITOR_APP_ID` and `OYSTERUN_CAPACITOR_APP_NAME` before

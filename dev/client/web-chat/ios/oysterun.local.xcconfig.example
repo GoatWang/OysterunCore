@@ -1,2 +1,7 @@
-OYSTERUN_CAPACITOR_APP_ID = com.example.oysteruncore.dev
-OYSTERUN_CAPACITOR_APP_NAME = OysterunCoreDev
+// Local developer / release signing overrides (gitignored; copy to oysterun.local.xcconfig).
+// tool_scripts/sync_routec_capacitor_ios.sh writes oysterun.sync.xcconfig for synced
+// OYSTERUN_CAPACITOR_APP_ID / OYSTERUN_CAPACITOR_APP_NAME and never overwrites this file.
+OYSTERUN_DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+// Optional explicit overrides (normally supplied by sync_routec_capacitor_ios.sh via oysterun.sync.xcconfig):
+// OYSTERUN_CAPACITOR_APP_ID = com.example.oysteruncore.dev
+// OYSTERUN_CAPACITOR_APP_NAME = OysterunCoreDev

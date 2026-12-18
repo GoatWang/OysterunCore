@@ -219,7 +219,7 @@ if [[ "${EMPTY_DEFAULT}" -eq 1 ]]; then
     echo "[oysterun-capacitor] error: --empty-default cannot select a Host or direct mode" >&2
     exit 1
   fi
-elif [[ "${CAPACITOR_APP_ID}" == "com.example.oysteruncore" ]]; then
+elif [[ -n "${CAPACITOR_APP_ID}" ]] && [[ "$(printf '%s' "${CAPACITOR_APP_ID}" | tr '[:upper:]' '[:lower:]')" != *.dev ]]; then
   echo "[oysterun-capacitor] error: production Oysterun requires --empty-default" >&2
   exit 1
 elif [[ -z "${STACK_NAME}" ]]; then
@@ -355,9 +355,10 @@ if [[ "${RUNTIME_BOOTSTRAP}" -ne 1 && "${GENERATED_RUNTIME_BOOTSTRAP}" -eq 1 ]];
   exit 1
 fi
 
-# The native project reads the App identity from an ignored local file: an xcconfig for iOS, a Gradle
-# properties file for Android (P598, android/app/build.gradle).
-IDENTITY_FILE="${ROUTEC_WEB_CHAT_DIR}/ios/oysterun.local.xcconfig"
+# The native project reads the synced App identity from an ignored file:
+# ios/oysterun.sync.xcconfig for iOS (leaving ios/oysterun.local.xcconfig untouched for local
+# signing overrides like OYSTERUN_DEVELOPMENT_TEAM) and android/oysterun.local.properties for Android.
+IDENTITY_FILE="${ROUTEC_WEB_CHAT_DIR}/ios/oysterun.sync.xcconfig"
 if [[ "${CAPACITOR_PLATFORM}" == "android" ]]; then
   IDENTITY_FILE="${ROUTEC_WEB_CHAT_DIR}/android/oysterun.local.properties"
 fi

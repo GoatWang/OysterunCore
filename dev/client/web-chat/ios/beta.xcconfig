@@ -3,3 +3,5 @@ OYSTERUN_CAPACITOR_APP_ID = com.example.oysteruncore.beta
 OYSTERUN_CAPACITOR_APP_NAME = OysterunCoreBeta
 OYSTERUN_APS_ENVIRONMENT = development
 OYSTERUN_APP_ATTEST_ENVIRONMENT = development
+#include? "oysterun.sync.xcconfig"
+#include? "oysterun.local.xcconfig"

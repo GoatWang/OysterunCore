@@ -3452,7 +3452,6 @@ type OysterunAppAttestPlugin = {
 };
 
 const OYSTERUN_CLOUD_INSTALLATION_IDENTITY_KEY_PREFIX = 'oysterun-cloud-installation-identity-v1';
-const OYSTERUN_CLOUD_DEV_TEAM_ID = 'TEAMID1234';
 const OYSTERUN_CLOUD_FALLBACK_BUNDLE_ID = 'com.example.oysteruncore.dev';
 
 function normalizeOysterunCloudBundleId(bundleId?: string | null): string | null {
@@ -3460,15 +3459,40 @@ function normalizeOysterunCloudBundleId(bundleId?: string | null): string | null
   return normalized || null;
 }
 
-// Native builds before P661 have no OysterunAppBuild plugin; each of those
-// bundles was signed for exactly this one APNs environment.
-function getOysterunIOSAPNsEnvironmentForBundleId(bundleId: string): 'sandbox' | 'production' {
-  return bundleId === 'com.example.oysteruncore' ? 'production' : 'sandbox';
+// P839: normalize an Apple Developer Team ID reported by the native build;
+// reject empty values, unresolved Xcode variables, and public placeholders.
+export function normalizeOysterunAppleTeamId(teamId?: string | null): string | null {
+  const normalized = String(teamId || '')
+    .trim()
+    .replace(/\.$/, '')
+    .toUpperCase();
+  if (!normalized || normalized.includes('$(') || normalized === 'TEAMID1234') {
+    return null;
+  }
+  return /^[A-Z0-9]{10}$/.test(normalized) ? normalized : null;
 }
 
-// P661: the build reports the APNs environment it was signed for, because
-// OysterunCoreBeta exists both as an Xcode development and a TestFlight build.
-async function getOysterunNativeAPNsEnvironment(): Promise<'sandbox' | 'production' | null> {
+// Native builds before P661 have no OysterunAppBuild plugin; any .dev/.beta
+// bundle ID maps to sandbox APNs while other non-empty production bundle IDs
+// map to production APNs (without hardcoding private bundle IDs).
+export function getOysterunIOSAPNsEnvironmentForBundleId(
+  bundleId: string
+): 'sandbox' | 'production' {
+  const normalized = String(bundleId || '')
+    .trim()
+    .toLowerCase();
+  if (!normalized || normalized.endsWith('.dev') || normalized.endsWith('.beta')) {
+    return 'sandbox';
+  }
+  return 'production';
+}
+
+type OysterunNativeAppBuildInfo = {
+  apsEnvironment?: string;
+  teamId?: string | null;
+};
+
+async function getOysterunNativeAppBuildInfo(): Promise<OysterunNativeAppBuildInfo | null> {
   const capacitor = window.Capacitor;
   if (
     !capacitor ||
@@ -3478,12 +3502,33 @@ async function getOysterunNativeAPNsEnvironment(): Promise<'sandbox' | 'producti
   ) {
     return null;
   }
-  const info = (await capacitor.nativePromise('OysterunAppBuild', 'getBuildInfo', {})) as {
-    apsEnvironment?: string;
-  };
+  return (await capacitor.nativePromise(
+    'OysterunAppBuild',
+    'getBuildInfo',
+    {}
+  )) as OysterunNativeAppBuildInfo;
+}
+
+// P661: the build reports the APNs environment it was signed for, because
+// OysterunCoreBeta exists both as an Xcode development and a TestFlight build.
+async function getOysterunNativeAPNsEnvironment(): Promise<'sandbox' | 'production' | null> {
+  const info = await getOysterunNativeAppBuildInfo();
+  if (!info) return null;
   if (info.apsEnvironment === 'production') return 'production';
   if (info.apsEnvironment === 'development') return 'sandbox';
   throw new Error(`Unexpected native APNs environment: ${String(info.apsEnvironment)}`);
+}
+
+// P839: read the signed Apple Team ID reported by the native build when available;
+// pre-P661 Apps (or builds without a valid non-placeholder Team ID) return null so
+// registration omits team_id and Cloud verifies against settings.app_attest_team_id.
+export async function resolveOysterunIOSAppAttestTeamId(): Promise<string | null> {
+  try {
+    const info = await getOysterunNativeAppBuildInfo();
+    return normalizeOysterunAppleTeamId(info?.teamId);
+  } catch {
+    return null;
+  }
 }
 
 async function resolveOysterunIOSAPNsEnvironment(bundleId: string): Promise<'sandbox' | 'production'> {
@@ -3774,21 +3819,25 @@ async function ensureOysterunCloudInstallationIdentity({
     throw new Error('Apple App Attest plugin is not available in this app build.');
   }
   const appAttest = await appAttestPlugin.attest({ challenge: challenge.challenge });
+  const nativeTeamId = await resolveOysterunIOSAppAttestTeamId();
+  const registerBody: Record<string, unknown> = {
+    challenge_id: challenge.challenge_id,
+    challenge: challenge.challenge,
+    platform: 'ios',
+    bundle_id: bundleId,
+    app_attest_key_id: appAttest.app_attest_key_id,
+    attestation_object: appAttest.attestation_object,
+  };
+  if (nativeTeamId) {
+    registerBody.team_id = nativeTeamId;
+  }
   const identity = await cloudJson<OysterunCloudInstallationIdentity>(
     cloudApiUrl,
     cloudApiStage,
     '/api/app-installations/register',
     {
       method: 'POST',
-      body: JSON.stringify({
-        challenge_id: challenge.challenge_id,
-        challenge: challenge.challenge,
-        platform: 'ios',
-        team_id: OYSTERUN_CLOUD_DEV_TEAM_ID,
-        bundle_id: bundleId,
-        app_attest_key_id: appAttest.app_attest_key_id,
-        attestation_object: appAttest.attestation_object,
-      }),
+      body: JSON.stringify(registerBody),
     }
   );
   const savedNative = await saveOysterunCloudInstallationIdentityToNative(

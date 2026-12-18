@@ -43,6 +43,7 @@ test("boundary guard fails closed on forbidden paths", () => {
       "dev/client/phone-app/Oysterun.xcodeproj/project.pbxproj",
       "dev/client/web-chat/ios/exportOptions.app-store-connect.plist",
       "dev/client/web-chat/ios/oysterun.local.xcconfig",
+      "dev/client/web-chat/ios/oysterun.sync.xcconfig",
       "dev/client/web-chat/android/oysterun.local.properties",
       "dev/client/web-chat/capacitor.config.json",
     ];

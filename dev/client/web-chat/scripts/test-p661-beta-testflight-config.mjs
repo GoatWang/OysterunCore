@@ -54,3 +54,21 @@ test('the App reports its signed APNs environment to the web layer', () => {
 test('the Release Beta build phase requires the Host-free bundle', () => {
   assert.match(pbxproj, /\\"\$\{CONFIGURATION\}\\" == \\"Release Beta\\" \]\]; then\\n {2}\\"\$\{NODE_BIN\}\\" [^\n]*--require-empty-default/);
 });
+
+test('P839 Release xcconfig uses production APNs/App Attest and all 4 xcconfigs include sync + local overrides', () => {
+  assert.equal(appTargetConfigurationBase('Release'), 'release.xcconfig');
+  const releaseSettings = xcconfigSettings('release.xcconfig');
+  assert.equal(releaseSettings.OYSTERUN_APS_ENVIRONMENT, 'production');
+  assert.equal(releaseSettings.OYSTERUN_APP_ATTEST_ENVIRONMENT, 'production');
+  for (const name of ['debug.xcconfig', 'beta.xcconfig', 'beta-testflight.xcconfig', 'release.xcconfig']) {
+    const content = read(name);
+    assert.match(content, /^#include\? "oysterun\.sync\.xcconfig"$/m, `${name} must include oysterun.sync.xcconfig`);
+    assert.match(content, /^#include\? "oysterun\.local\.xcconfig"$/m, `${name} must include oysterun.local.xcconfig`);
+  }
+  assert.match(read('oysterun.local.xcconfig.example'), /^OYSTERUN_DEVELOPMENT_TEAM\s*=/m);
+  assert.match(
+    read('App/App/Info.plist'),
+    /<key>OysterunAppTeamId<\/key>\s*<string>\$\(OYSTERUN_DEVELOPMENT_TEAM\)<\/string>/
+  );
+  assert.match(read('App/App/OysterunAppAttestPlugin.swift'), /payload\["teamId"\] = teamId/);
+});

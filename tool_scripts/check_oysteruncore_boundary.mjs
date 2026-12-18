@@ -55,6 +55,7 @@ export const FORBIDDEN_EXACT_PATHS = Object.freeze([
   "dev/client/web-chat/ios/App/App/capacitor.config.json",
   "dev/client/web-chat/android/app/src/main/assets/capacitor.config.json",
   "dev/client/web-chat/ios/oysterun.local.xcconfig",
+  "dev/client/web-chat/ios/oysterun.sync.xcconfig",
   "dev/client/web-chat/android/oysterun.local.properties",
   "dev/client/web-chat/ios/exportOptions.app-store-connect.plist",
   "dev/client/web-chat/README.routec-capacitor-ios.md",
@@ -66,6 +67,7 @@ export const FORBIDDEN_BASENAMES = Object.freeze([
   "GEMINI.md",
   "exportOptions.app-store-connect.plist",
   "oysterun.local.xcconfig",
+  "oysterun.sync.xcconfig",
   "oysterun.local.properties",
   "capacitor.config.json",
 ]);

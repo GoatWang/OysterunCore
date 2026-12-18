@@ -333,9 +333,9 @@ private enum DashboardAuthPluginError: LocalizedError {
     }
 }
 
-/// P661: the APNs environment this build was signed for (Info.plist
-/// `OysterunAPSEnvironment`, from the xcconfig). OysterunCoreBeta has both an
-/// Xcode development build and a TestFlight production build.
+/// P661/P839: the APNs environment (`OysterunAPSEnvironment`) and signing Team ID
+/// (`OysterunAppTeamId` / `AppIdentifierPrefix` / embedded provisioning profile)
+/// this build was signed with. No private Team ID is hardcoded in public source.
 @objc(OysterunAppBuildPlugin)
 public class OysterunAppBuildPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "OysterunAppBuildPlugin"
@@ -350,6 +350,61 @@ public class OysterunAppBuildPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("OysterunAPSEnvironment is missing or invalid in Info.plist.")
             return
         }
-        call.resolve(["apsEnvironment": environment])
+        var payload: [String: Any] = ["apsEnvironment": environment]
+        if let teamId = Self.resolveSignedTeamId() {
+            payload["teamId"] = teamId
+        }
+        call.resolve(payload)
+    }
+
+    static func normalizeTeamId(_ rawValue: String?) -> String? {
+        guard var candidate = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !candidate.isEmpty else {
+            return nil
+        }
+        if candidate.hasSuffix(".") {
+            candidate.removeLast()
+        }
+        let normalized = candidate.uppercased()
+        if normalized.contains("$(") || normalized == "TEAMID1234" || normalized.count != 10 {
+            return nil
+        }
+        guard normalized.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func resolveSignedTeamId() -> String? {
+        if let injected = normalizeTeamId(Bundle.main.object(forInfoDictionaryKey: "OysterunAppTeamId") as? String) {
+            return injected
+        }
+        if let prefix = normalizeTeamId(Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String) {
+            return prefix
+        }
+        if let provisionUrl = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let rawData = try? Data(contentsOf: provisionUrl),
+           let plist = extractEmbeddedProvisioningPlist(rawData) {
+            if let teamIds = plist["TeamIdentifier"] as? [String],
+               let first = teamIds.compactMap(normalizeTeamId).first {
+                return first
+            }
+            if let prefixes = plist["ApplicationIdentifierPrefix"] as? [String],
+               let first = prefixes.compactMap(normalizeTeamId).first {
+                return first
+            }
+        }
+        return nil
+    }
+
+    private static func extractEmbeddedProvisioningPlist(_ data: Data) -> [String: Any]? {
+        let startMarker = Data("<plist".utf8)
+        let endMarker = Data("</plist>".utf8)
+        guard let start = data.range(of: startMarker)?.lowerBound,
+              let end = data.range(of: endMarker, in: start..<data.endIndex)?.upperBound else {
+            return nil
+        }
+        let plistData = data.subdata(in: start..<end)
+        return (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any]
     }
 }

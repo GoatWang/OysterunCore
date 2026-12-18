@@ -59,7 +59,12 @@ test('explicit development preserves ordered task selection and origin-only has 
   r = f.run({ OYSTERUN_CAPACITOR_BOOTSTRAP_MODE: 'development-host', OYSTERUN_CAPACITOR_HOST_ORIGIN: 'https://task.invalid' }); assert.equal(r.status, 0, r.stderr); assert.equal(f.defaults().defaultHostDisplayName, '');
 });
 test('production identity rejects development policy before config writes', () => {
-  const f = fixture(); const r = f.run({ OYSTERUN_CAPACITOR_BOOTSTRAP_MODE: 'development-host', OYSTERUN_CAPACITOR_HOST_CONFIG: f.config, OYSTERUN_CAPACITOR_APP_ID: 'com.example.oysteruncore' }); assert.notEqual(r.status, 0); assert.equal(existsSync(join(f.chat, 'capacitor.config.json')), false);
+  for (const appId of ['com.example.oysteruncore', 'com.acme.oysterun', 'com.acme.oysterun.beta']) {
+    const f = fixture();
+    const r = f.run({ OYSTERUN_CAPACITOR_BOOTSTRAP_MODE: 'development-host', OYSTERUN_CAPACITOR_HOST_CONFIG: f.config, OYSTERUN_CAPACITOR_APP_ID: appId });
+    assert.notEqual(r.status, 0, `${appId} must reject development-host`);
+    assert.equal(existsSync(join(f.chat, 'capacitor.config.json')), false);
+  }
 });
 test('production identity rejects direct generator mode before config writes', () => {
   const f=fixture();const r=f.run({OYSTERUN_CAPACITOR_RUNTIME_BOOTSTRAP:'0',OYSTERUN_CAPACITOR_HOST_CONFIG:f.config,OYSTERUN_CAPACITOR_APP_ID:'com.example.oysteruncore'});assert.notEqual(r.status,0);assert.equal(existsSync(join(f.chat,'capacitor.config.json')),false);
@@ -133,7 +138,7 @@ test('fresh connection surface exposes actual install action and native/browser 
     const action=w.document.getElementById('install-host-button');assert.ok(action);action.click();await Promise.resolve();assert.equal(opened.length,2);assert.equal(native?opened[1].url:opened[1][0],helpUrl);d.window.close(); }
 });
 test('saved target wins over empty bundle without record rewrite', async () => { const saved=JSON.stringify([{direct_host_url:'https://task.invalid',display_name:'Task'}]);const {d,w}=dom({saved});for(let i=0;i<15;i++)await Promise.resolve();assert.equal(w.document.getElementById('host-url').value,'https://task.invalid');assert.equal(w.localStorage.getItem('oysterun.stage1.host_target.v1'),saved);d.window.close(); });
-for (const [configuration, id, success] of [['Debug','com.example.oysteruncore',false],['Release','com.example.oysteruncore.dev',false],['Debug','com.example.oysteruncore.dev',true]]) test(`actual Xcode phase ${configuration}/${id} enforces native policy independent of generated dev marker`, () => {
+for (const [configuration, id, success] of [['Debug','com.example.oysteruncore',false],['Debug','com.acme.oysterun',false],['Debug','com.acme.oysterun.beta',false],['Release','com.example.oysteruncore.dev',false],['Release Beta','com.example.oysteruncore.dev',false],['Debug','com.example.oysteruncore.dev',true]]) test(`actual Xcode phase ${configuration}/${id} enforces native policy independent of generated dev marker`, () => {
   const f=policyFixture({bootstrapMode:'development-host',defaultHostOrigin:'https://task.invalid'});
   const chat=resolve(f.generatedDir,'../../../..');const dir=resolve(chat,'../../..');
   writeFileSync(join(dir,'tool_scripts/oysterun_service_common.sh'),`require_node_runtime(){ echo ${JSON.stringify(process.execPath)}; }\n`);
@@ -142,4 +147,17 @@ for (const [configuration, id, success] of [['Debug','com.example.oysteruncore',
   const env=Object.fromEntries(['HOME','PATH','TMPDIR'].map(k=>[k,process.env[k]]));
   const result=spawnSync('/bin/bash',['-c',shell],{env:{...env,SRCROOT:join(chat,'ios/App'),CONFIGURATION:configuration,PRODUCT_BUNDLE_IDENTIFIER:id},encoding:'utf8'});
   assert.equal(result.status===0,success,result.stdout+result.stderr);
+});
+
+test('P839 iOS sync writes oysterun.sync.xcconfig without overwriting local signing overrides in oysterun.local.xcconfig', () => {
+  const f = wrapperFixture();
+  const localSigningPath = join(f.chat, 'ios/oysterun.local.xcconfig');
+  const localSigningContent = '// Local signing\nOYSTERUN_DEVELOPMENT_TEAM = AB12CD34EF\n';
+  writeFileSync(localSigningPath, localSigningContent);
+  const r = f.runWrapper(['--empty-default', '--app-id', 'com.acme.oysterun', '--app-name', 'Oysterun']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(localSigningPath, 'utf8'), localSigningContent);
+  const synced = readFileSync(join(f.chat, 'ios/oysterun.sync.xcconfig'), 'utf8');
+  assert.match(synced, /OYSTERUN_CAPACITOR_APP_ID = com\.acme\.oysterun/);
+  assert.match(synced, /OYSTERUN_CAPACITOR_APP_NAME = Oysterun/);
 });

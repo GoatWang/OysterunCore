@@ -105,7 +105,9 @@ apply from: 'capacitor.build.gradle'
 // canonical capacitor-bootstrap bundle, and the production identity must be Host-free.
 def oysterunRepoRoot = rootProject.file('../../../..').canonicalPath
 tasks.register('verifyOysterunCapacitorBundleParity', Exec) {
-    def emptyDefault = oysterunAppId == 'com.example.oysteruncore' ? ' --require-empty-default' : ''
+    def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ROOT).contains('release') }
+    def isNonDevAppId = !oysterunAppId.toLowerCase(Locale.ROOT).endsWith('.dev')
+    def emptyDefault = (isReleaseTask || isNonDevAppId) ? ' --require-empty-default' : ''
     commandLine 'bash', '-c', 'set -euo pipefail; source "$1/tool_scripts/oysterun_service_common.sh"; ' +
         'NODE_BIN="$(require_node_runtime "Capacitor bundle parity Gradle build")"; ' +
         '"$NODE_BIN" "$1/dev/client/web-chat/scripts/check-routec-capacitor-bundle-parity.mjs" --platform android' +
