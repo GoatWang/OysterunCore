@@ -32,6 +32,6 @@ updated: 2026-12-17
 <details>
 <summary>更多說明</summary>
 
-若儲存失敗，保持原本開關狀態，記下畫面上的錯誤文字和 Oysterun 版本，再到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報；不要附密碼或登入權杖。
+若儲存失敗，保持原本開關狀態，並優先使用側邊欄的 **Report a Bug**（Bug 圖示）或請 Agent 協助起草，直接將可見錯誤回報給 Oysterun Cloud（見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)）；切勿附上密碼或登入權杖。
 
 </details>

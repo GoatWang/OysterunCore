@@ -54,7 +54,7 @@ updated: 2026-12-12
 ## 檢查連線診斷資訊 {#check-diagnostics}
 
 1. 打開 **Connection Diagnostics**，再選 **Refresh**。畫面會顯示目前使用的連線路徑和狀態。
-2. 若需要尋求協助，選 **Copy Debug Info**，先檢查內容並移除私人資訊再分享。
+2. 只要能開啟 Oysterun，請優先點側邊欄 **Report a Bug**（Bug 圖示）或請 Agent 協助起草，直接附上自動去敏診斷送給 Oysterun Cloud（見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)）；若處於無法連上 Cloud 的離線情境，仍可選 **Copy Debug Info**，先檢查內容並移除私人資訊再分享。
 
 絕對不要分享密碼、登入權杖或登入 QR code 的內容。
 

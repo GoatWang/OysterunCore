@@ -15,11 +15,15 @@ type Props = {
   open: boolean;
   title: string;
   subtitle?: string;
+  headerBadge?: React.ReactNode;
+  headerAction?: React.ReactNode;
+  footer?: React.ReactNode;
   children: React.ReactNode;
   actions?: OysterunOverlayAction[];
   labelledBy?: string;
   testId?: string;
   dialogClassName?: string;
+  backdropClassName?: string;
   onClose?: () => void;
   closeLabel?: string;
 };
@@ -33,18 +37,22 @@ export function OysterunOverlay({
   open,
   title,
   subtitle,
+  headerBadge,
+  headerAction,
+  footer,
   children,
   actions = [],
   labelledBy = 'oysterun-overlay-title',
   testId = 'oysterun-overlay',
   dialogClassName = '',
+  backdropClassName = '',
   onClose,
   closeLabel = 'Close',
 }: Props) {
   if (!open) return null;
   const overlay = (
     <div
-      className="oysterun-overlay-backdrop"
+      className={`oysterun-overlay-backdrop ${backdropClassName}`.trim()}
       data-testid={`${testId}-backdrop`}
       onClick={
         onClose
@@ -64,22 +72,29 @@ export function OysterunOverlay({
         {onClose ? (
           <>
             <div className="oysterun-overlay-header">
-              <h2 id={labelledBy}>
-                {title}
-                {subtitle ? <span className="oysterun-overlay-subtitle">{subtitle}</span> : null}
-              </h2>
-              <button
-                type="button"
-                className="oysterun-overlay-close"
-                aria-label={closeLabel}
-                onClick={onClose}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6L6 18" />
-                </svg>
-              </button>
+              <div className="oysterun-overlay-title-group">
+                <h2 id={labelledBy}>
+                  {title}
+                  {subtitle ? <span className="oysterun-overlay-subtitle">{subtitle}</span> : null}
+                </h2>
+                {headerBadge}
+              </div>
+              <div className="oysterun-overlay-header-controls">
+                {headerAction}
+                <button
+                  type="button"
+                  className="oysterun-overlay-close"
+                  aria-label={closeLabel}
+                  onClick={onClose}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </div>
             </div>
             <div className="oysterun-overlay-body">{children}</div>
+            {footer ? <div className="oysterun-overlay-footer">{footer}</div> : null}
           </>
         ) : (
           <div className="oysterun-overlay-content">

@@ -207,6 +207,21 @@ export const HeadingBellActive = style({
   background: 'rgba(149, 83, 44, 0.14)',
   color: '#95532c',
 });
+export const HeadingBugButton = style({
+  position: 'relative',
+});
+export const HeadingBugDraftDot = style({
+  position: 'absolute',
+  top: 8,
+  right: 4,
+  width: 8,
+  height: 8,
+  borderRadius: '50%',
+  background: '#b96335',
+  border: '1.5px solid #f2ebe1',
+  pointerEvents: 'none',
+  boxSizing: 'border-box',
+});
 export const HeadingClose = style({
   width: 36,
   minWidth: 36,

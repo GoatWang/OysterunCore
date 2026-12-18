@@ -1794,6 +1794,7 @@ async function testP003SkillConfigRefreshContracts() {
 function testSourceContracts() {
   assert.deepEqual([...PRODUCT_CLI_MODULES].sort(), [
     "auth",
+    "bug-report",
     "chat",
     "mail",
     "notifications",

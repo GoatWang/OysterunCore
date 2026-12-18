@@ -134,10 +134,11 @@
         <tr><td data-label="輔助項目"><code>/oysterun_notifications_skill</code></td><td data-label="用途">通知狀態，或已明確授權的傳送</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_website_skill</code></td><td data-label="用途">Website 狀態、設定、驗證、URL 或存取</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_telegram_skill</code></td><td data-label="用途">Telegram 狀態或每個 Session 的 Telegram 設定</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_bug_report_skill</code></td><td data-label="用途">讀取或協作起草 App 內 Bug 回報、附上截圖或去敏日誌，並彈窗交由使用者審閱送出（永不自動送出）</td></tr>
         <tr><td data-label="輔助項目"><code>/loop</code>、<code>/search</code></td><td data-label="用途">在聊天輸入框快速建立循環任務（Loop）或搜尋訊息</td></tr>
       </tbody>
     </table>
-    <p>除了從 <strong>/</strong> 選單點選外，直接把 <code>/oysterun_*_skill</code> 貼進聊天輸入框也會自動展開為對應的 Skill 參照。<code>oysterun-usage</code> 模組會隨 Skill 組一併安裝，但不提供獨立的 <strong>/</strong> 選單捷徑。</p>
+    <p>除了從 <strong>/</strong> 選單點選外，直接把 <code>/oysterun_*_skill</code> 貼進聊天輸入框也會自動展開為對應的 Skill 參照。<code>oysterun-usage</code> 與 <code>oysterun-bug-report</code> 模組皆會隨 Skill 組一併安裝。搭配 <code>oysterun-bug-report</code>，你可以先從側邊欄 Bug 圖示附截圖存草稿，再請 Agent 讀取草稿補上重現步驟與去敏日誌並彈窗讓你審閱送出（詳見<a href="/guides/report-a-bug/zh/index.html">在 Oysterun App 內回報 Bug</a>）。</p>
     <aside class="safety-note"><strong>依使用者目標選擇。</strong>Host schedule 與 Session 內 Loop 是不同的儲存區。真實的空白 schedule 清單不能證明 Loop 不存在。</aside>
   </section>
 

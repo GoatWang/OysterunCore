@@ -251,7 +251,7 @@ Usage:
   oysterun <module> <action> [options]
 
 Product modules:
-  auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills
+  auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills, bug-report
 
 Chat transcript reads:
   chat recent|messages|messages-around|search [--session-id <exact_id>]

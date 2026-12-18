@@ -947,6 +947,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p835-bug-report-ui.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
       "tier": "landing"
     },
@@ -3428,6 +3432,10 @@
     },
     {
       "path": "host-service/test-p829-host-preferences-external-link-svg.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p835-bug-report-host-and-cli.mjs",
       "tier": "landing"
     },
     {

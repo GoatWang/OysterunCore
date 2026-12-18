@@ -15,6 +15,7 @@ import { sha256Hex } from '../../../connectivity/sha256.mjs';
 import {
   configureManagedHostTicketProvider,
   getManagedHostConnectionStatus,
+  managedBlobDownload,
   managedBlobUpload,
   managedHostFetch,
   subscribeManagedHostConnectionStatus,
@@ -2924,6 +2925,30 @@ const oysterunSessionCollectionFeed = createHostNotificationFeedController({
       emitOysterunHostSettingsChange(settingsChange);
       return;
     }
+    if (Array.isArray(changeKinds)) {
+      const bugEventKind = changeKinds.find(
+        (k) =>
+          k === 'bug_report.draft_ready' ||
+          k === 'bug_report.draft_cleared' ||
+          k === 'bug_report.submitted'
+      );
+      if (bugEventKind) {
+        const record = payload as Record<string, unknown>;
+        const event: OysterunBugReportDraftEvent = {
+          kind: bugEventKind,
+          open: record.open === true,
+          has_draft: record.has_draft === true,
+          draft_source: record.draft_source === 'agent' ? 'agent' : record.draft_source === 'manual' ? 'manual' : null,
+          drafted_by_session_name:
+            typeof record.drafted_by_session_name === 'string' ? record.drafted_by_session_name : null,
+          report_id: typeof record.report_id === 'string' ? record.report_id : null,
+        };
+        for (const listener of oysterunBugReportDraftListeners) {
+          listener(event);
+        }
+        return;
+      }
+    }
     void reconcileOysterunSessionCollection()
       .then(() => invalidateOysterunSessionDecoration())
       .catch(() => undefined);
@@ -2934,6 +2959,220 @@ const oysterunSessionCollectionFeed = createHostNotificationFeedController({
 export function subscribeOysterunSessionCollectionChange(listener: () => void): () => void {
   oysterunSessionCollectionChangeListeners.add(listener);
   return () => oysterunSessionCollectionChangeListeners.delete(listener);
+}
+
+export type OysterunBugReportAttachment = {
+  upload_id: string;
+  filename: string;
+  mime_type: string;
+  kind: 'image' | 'video' | 'text';
+  size_bytes: number;
+  sha256: string;
+  uploaded_by: 'user' | 'agent';
+  created_at: string;
+};
+
+export type OysterunBugReportDraft = {
+  title: string;
+  affected_surface: string;
+  what_happened: string;
+  steps_to_reproduce: string;
+  expected_behavior: string;
+  contact_email: string;
+  environment_notes: string;
+  include_diagnostics: boolean;
+  attachments: OysterunBugReportAttachment[];
+  source: 'manual' | 'agent';
+  drafted_by_session_name: string | null;
+  drafted_by_session_id: string | null;
+  updated_at: string;
+};
+
+export type OysterunBugReportDraftEvent = {
+  kind: 'bug_report.draft_ready' | 'bug_report.draft_cleared' | 'bug_report.submitted';
+  open: boolean;
+  has_draft: boolean;
+  draft_source: 'manual' | 'agent' | null;
+  drafted_by_session_name: string | null;
+  report_id: string | null;
+};
+
+const oysterunBugReportDraftListeners = new Set<(event: OysterunBugReportDraftEvent) => void>();
+
+export function subscribeOysterunBugReportDraftEvent(
+  listener: (event: OysterunBugReportDraftEvent) => void
+): () => void {
+  oysterunBugReportDraftListeners.add(listener);
+  return () => oysterunBugReportDraftListeners.delete(listener);
+}
+
+export async function fetchOysterunBugReportDraft(): Promise<OysterunBugReportDraft | null> {
+  const response = await requestOysterunSessionSurface<{ draft?: OysterunBugReportDraft | null }>(
+    '/bug-reports/draft',
+    { method: 'GET' }
+  );
+  return response?.draft ?? null;
+}
+
+export async function saveOysterunBugReportDraft(
+  payload: Partial<Omit<OysterunBugReportDraft, 'attachments' | 'updated_at'>> & {
+    attachments?: string[];
+    replace?: boolean;
+  }
+): Promise<OysterunBugReportDraft | null> {
+  const response = await requestOysterunSessionSurface<{ draft?: OysterunBugReportDraft | null }>(
+    '/bug-reports/draft',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+  return response?.draft ?? null;
+}
+
+export async function clearOysterunBugReportDraft(): Promise<{ cleared: boolean; removed_attachments: number }> {
+  const response = await requestOysterunSessionSurface<{ cleared?: boolean; removed_attachments?: number }>(
+    '/bug-reports/draft',
+    { method: 'DELETE' }
+  );
+  return {
+    cleared: Boolean(response?.cleared),
+    removed_attachments: Number(response?.removed_attachments || 0),
+  };
+}
+
+export async function uploadOysterunBugReportFile(
+  file: File,
+  options: {
+    onProgress?: (progress: { loaded: number; total: number }) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<OysterunBugReportAttachment> {
+  const path = '/bug-reports/uploads';
+  const form = new FormData();
+  form.append('filename', file.name || 'attachment');
+  form.append('file', file, file.name || 'attachment');
+  const headers = new Headers({
+    'X-Oysterun-RouteC': 'foundation',
+  });
+  const token = getOysterunDashboardTokenForHostRequest(path);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await managedBlobUpload(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: form,
+    onProgress: options.onProgress ?? null,
+    signal: options.signal,
+  });
+  throwIfOysterunTrafficLimit(response, path);
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch (parseError) {
+    if (isAbortException(parseError)) throw parseError;
+    payload = {};
+  }
+  if (!response.ok) {
+    const error = buildHostRequestError(response.status, path, 'POST', payload);
+    announceRejectedHostRequest(error);
+    throw error;
+  }
+  return payload.upload as OysterunBugReportAttachment;
+}
+
+export async function deleteOysterunBugReportUpload(
+  uploadId: string
+): Promise<{ deleted: boolean; draft: OysterunBugReportDraft | null }> {
+  const response = await requestOysterunSessionSurface<{
+    deleted?: boolean;
+    draft?: OysterunBugReportDraft | null;
+  }>(`/bug-reports/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' });
+  return {
+    deleted: Boolean(response?.deleted),
+    draft: response?.draft ?? null,
+  };
+}
+
+export async function fetchOysterunBugReportUploadBlob(uploadId: string): Promise<Blob> {
+  const path = `/bug-reports/uploads/${encodeURIComponent(uploadId)}/content`;
+  const headers = new Headers({
+    'X-Oysterun-RouteC': 'foundation',
+  });
+  const token = getOysterunDashboardTokenForHostRequest(path);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await managedBlobDownload(path, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
+  throwIfOysterunTrafficLimit(response, path);
+  if (!response.ok) {
+    let payload: unknown = {};
+    try {
+      payload = await response.json();
+    } catch {
+      payload = {};
+    }
+    const error = buildHostRequestError(response.status, path, 'GET', payload);
+    announceRejectedHostRequest(error);
+    throw error;
+  }
+  return response.blob();
+}
+
+export async function fetchOysterunBugReportDiagnosticsPreview(params: {
+  surface: string;
+  viewport: string;
+  platform: string;
+  sidebar_state: string;
+  connectivity_path?: string;
+}): Promise<{ diagnostics: Record<string, unknown>; size_bytes: number }> {
+  const search = new URLSearchParams({
+    surface: params.surface,
+    viewport: params.viewport,
+    platform: params.platform,
+    sidebar_state: params.sidebar_state,
+  });
+  if (params.connectivity_path) search.set('connectivity_path', params.connectivity_path);
+  const response = await requestOysterunSessionSurface<{
+    diagnostics: Record<string, unknown>;
+    size_bytes: number;
+  }>(`/bug-reports/diagnostics-preview?${search.toString()}`, { method: 'GET' });
+  return {
+    diagnostics: response?.diagnostics || {},
+    size_bytes: Number(response?.size_bytes || 0),
+  };
+}
+
+export async function submitOysterunBugReport(payload: {
+  title: string;
+  affected_surface: string;
+  what_happened: string;
+  steps_to_reproduce: string;
+  expected_behavior: string;
+  contact_email: string;
+  environment_notes?: string;
+  include_diagnostics: boolean;
+  attachments: string[];
+  source: 'manual' | 'agent';
+  connectivity_path?: string;
+  client_diagnostics?: {
+    surface: string;
+    viewport: string;
+    platform: string;
+    sidebar_state: string;
+  };
+}): Promise<{ report_id: string; reference_id: string; created_at: string }> {
+  const response = await requestOysterunSessionSurface<{
+    report_id: string;
+    reference_id: string;
+    created_at: string;
+  }>('/bug-reports/submit', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return response;
 }
 // P336: like the Chat Mail feed and the Dashboard feeds, reopen on Managed
 // Host recovery.

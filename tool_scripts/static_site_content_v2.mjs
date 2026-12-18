@@ -103,6 +103,8 @@ const KNOWN_SITE_NAVIGATION_PATHS = new Set([
   "/getting-started/install/zh/index.html",
   "/guides/en/index.html",
   "/guides/zh/index.html",
+  "/guides/report-a-bug/en/index.html",
+  "/guides/report-a-bug/zh/index.html",
   "/tutorials/en/index.html",
   "/tutorials/zh/index.html",
   "/blog",

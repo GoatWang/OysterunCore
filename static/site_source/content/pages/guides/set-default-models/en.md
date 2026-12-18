@@ -55,6 +55,6 @@ If the list is empty or a newly installed model is missing:
 
 To install or sign in, follow [Install and sign in to one Provider](/getting-started/install/en/index.html#choose-provider).
 
-If refresh still fails, report the visible error and Oysterun version in [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues), without passwords or login tokens.
+If refresh still fails, open the sidebar **Report a Bug** icon (or ask an Agent to draft a bug report) to submit the visible error directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). Never include passwords or login tokens.
 
 </details>

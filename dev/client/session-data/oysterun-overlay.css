@@ -142,6 +142,28 @@
   flex-shrink: 0;
 }
 
+.oysterun-overlay-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.oysterun-overlay-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.oysterun-overlay-footer {
+  flex-shrink: 0;
+  border-top: 1px solid #d8cec1;
+  background: #fbf7f0;
+}
+
 .oysterun-overlay-header h2 {
   margin: 0;
   font-size: 16px;

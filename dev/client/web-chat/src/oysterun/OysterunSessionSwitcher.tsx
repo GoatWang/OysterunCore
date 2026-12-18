@@ -37,12 +37,14 @@ import {
 import {
   getOysterunCleanSessionSurfaceFromPathname,
   getOysterunHostSessionChatPathForSession,
+  fetchOysterunBugReportDraft,
   getOysterunHostSessionIdFromPathname,
   isOysterunCleanSessionAppPath,
   markOysterunSessionStopJump,
   oysterunHostPageErrorText,
   refreshOysterunSessionDecoration,
   refreshOysterunSessionMetadata,
+  subscribeOysterunBugReportDraftEvent,
   subscribeOysterunSessionData,
   type OysterunSessionDataView,
   type OysterunSessionSwitcherRow,
@@ -111,6 +113,7 @@ import { REFRESH_ICON_PATH } from '../../../icons/refresh-icon.mjs';
 import { OysterunShortcutController } from './OysterunShortcutController';
 import { OysterunShortcutReference } from './OysterunShortcutReference';
 import { OysterunNotificationHistoryModal } from './OysterunNotificationHistoryModal';
+import { OysterunBugReportModal } from './OysterunBugReportModal';
 import { recordOysterunNotificationHistory } from './OysterunNotificationHistory';
 import { oysterunHostActionErrorText } from './oysterunUserError';
 import {
@@ -511,6 +514,34 @@ export function OysterunSessionShellProvider({
   const [functionBlockExpanded, setFunctionBlockExpanded] = useOysterunFunctionBlockExpanded();
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [notificationHistoryOpen, setNotificationHistoryOpen] = useState(false);
+  const [bugReportOpen, setBugReportOpen] = useState(false);
+  const [hasBugReportDraft, setHasBugReportDraft] = useState(false);
+  const [bugReportSyncVersion, setBugReportSyncVersion] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchOysterunBugReportDraft()
+      .then((draft) => {
+        if (!cancelled) setHasBugReportDraft(Boolean(draft));
+      })
+      .catch(() => undefined);
+    const unsubscribe = subscribeOysterunBugReportDraftEvent((event) => {
+      if (event.kind === 'bug_report.draft_ready') {
+        setHasBugReportDraft(event.has_draft);
+        setBugReportSyncVersion((v) => v + 1);
+        if (event.open && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          setBugReportOpen(true);
+        }
+      } else if (event.kind === 'bug_report.draft_cleared' || event.kind === 'bug_report.submitted') {
+        setHasBugReportDraft(false);
+        setBugReportSyncVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
   const [openPreference, setOpen] = useState(() =>
     desktop ? readDesktopChatSidebarPreference(window) : false
   );
@@ -1660,6 +1691,14 @@ export function OysterunSessionShellProvider({
         open={notificationHistoryOpen}
         onClose={() => setNotificationHistoryOpen(false)}
       />
+      <OysterunBugReportModal
+        open={bugReportOpen}
+        syncVersion={bugReportSyncVersion}
+        sidebarOpen={open}
+        phone={phone}
+        onClose={() => setBugReportOpen(false)}
+        onDraftPresenceChange={setHasBugReportDraft}
+      />
       {/* P788 (Owner 2026-12-10 A): while the phone drawer is open the page-top notices sit behind it; they are
           not removed, dismissed or re-timed, and return on top when it closes (session-notice.css). */}
       <div
@@ -1771,6 +1810,35 @@ export function OysterunSessionShellProvider({
                     </span>
                   )}
                 </div>
+                <button
+                  type="button"
+                  className={classNames(
+                    css.TitleControl,
+                    css.HeadingRefresh,
+                    css.HeadingBugButton,
+                    bugReportOpen && css.HeadingBellActive
+                  )}
+                  onClick={() => setBugReportOpen((current) => !current)}
+                  aria-label="Report a Bug"
+                  title="Report a Bug"
+                  aria-expanded={bugReportOpen}
+                  data-testid="oysterun-sidebar-bug-report"
+                  data-has-draft={hasBugReportDraft ? 'true' : 'false'}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M8 6.5a4 4 0 0 1 8 0" />
+                    <path d="M9.5 4.2L8 2.5M14.5 4.2L16 2.5" />
+                    <rect x="7" y="7" width="10" height="12" rx="5" />
+                    <path d="M12 7v12M7 11H4M7 15H4M17 11h3M17 15h3M8 8.5L5.5 7M16 8.5L18.5 7M8 17.5L5.5 19M16 17.5L18.5 19" />
+                  </svg>
+                  {hasBugReportDraft && (
+                    <span
+                      className={css.HeadingBugDraftDot}
+                      data-testid="oysterun-sidebar-bug-draft-dot"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
                 <button
                   type="button"
                   className={classNames(

@@ -233,6 +233,7 @@ const PRODUCT_SKILL_NAMES = Object.freeze([
   "oysterun-website",
   "oysterun-telegram",
   "oysterun-usage",
+  "oysterun-bug-report",
 ]);
 const PRODUCT_SKILL_NAME_SET = new Set(PRODUCT_SKILL_NAMES);
 const __dirname = dirname(fileURLToPath(import.meta.url));
