@@ -17,13 +17,112 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 });
 const globals = globalThis as Record<string, unknown>;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
-const mockFetch = async () =>
-  new Response(JSON.stringify({ status: 'ok', draft: null }), {
+const uploadRequests: Array<{ method: string; url: string }> = [];
+let uploadCounter = 0;
+
+class MockXMLHttpRequest {
+  method = 'GET';
+  url = '';
+  status = 0;
+  statusText = '';
+  responseText = '';
+  response = '';
+  responseType = '';
+  withCredentials = false;
+  upload = {
+    onprogress: null as ((ev: { lengthComputable: boolean; loaded: number; total: number }) => void) | null,
+    addEventListener: () => undefined,
+  };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  onreadystatechange: (() => void) | null = null;
+  private listeners = new Map<string, Array<() => void>>();
+
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = url;
+  }
+  setRequestHeader() {}
+  getAllResponseHeaders() {
+    return 'content-type: application/json\r\n';
+  }
+  getResponseHeader(name: string) {
+    return name.toLowerCase() === 'content-type' ? 'application/json' : null;
+  }
+  addEventListener(type: string, fn: () => void) {
+    const list = this.listeners.get(type) || [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  abort() {
+    this.onabort?.();
+    for (const fn of this.listeners.get('abort') || []) fn();
+  }
+  send() {
+    if (this.url.includes('/bug-reports/uploads')) {
+      uploadRequests.push({ method: this.method, url: this.url });
+      uploadCounter += 1;
+      const id = `mock-upload-${uploadCounter}`;
+      this.status = 201;
+      this.statusText = 'Created';
+      this.responseText = JSON.stringify({
+        status: 'bug_report_upload_saved',
+        upload: {
+          upload_id: id,
+          filename: `file-${uploadCounter}.png`,
+          mime_type: 'image/png',
+          kind: 'image',
+          size_bytes: 20 * 1024 * 1024,
+          uploaded_by: 'user',
+          uploaded_at: new Date().toISOString(),
+        },
+      });
+      this.response = this.responseText;
+    } else {
+      this.status = 200;
+      this.statusText = 'OK';
+      this.responseText = JSON.stringify({ status: 'ok', draft: null });
+      this.response = this.responseText;
+    }
+    queueMicrotask(() => {
+      this.onload?.();
+      for (const fn of this.listeners.get('load') || []) fn();
+    });
+  }
+}
+
+const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const method = (init?.method || 'GET').toUpperCase();
+  if (url.includes('/bug-reports/uploads') && method === 'POST') {
+    uploadRequests.push({ method, url });
+    uploadCounter += 1;
+    return new Response(
+      JSON.stringify({
+        status: 'bug_report_upload_saved',
+        upload: {
+          upload_id: `mock-upload-${uploadCounter}`,
+          filename: `file-${uploadCounter}.png`,
+          mime_type: 'image/png',
+          kind: 'image',
+          size_bytes: 20 * 1024 * 1024,
+          uploaded_by: 'user',
+          uploaded_at: new Date().toISOString(),
+        },
+      }),
+      { status: 201, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  return new Response(JSON.stringify({ status: 'ok', draft: null }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   });
+};
 (dom.window as unknown as Record<string, unknown>).fetch = mockFetch;
+(dom.window as unknown as Record<string, unknown>).XMLHttpRequest = MockXMLHttpRequest;
 globals.fetch = mockFetch;
+globals.XMLHttpRequest = MockXMLHttpRequest;
 globals.window = dom.window;
 globals.document = dom.window.document;
 Object.defineProperty(globalThis, 'navigator', {
@@ -95,6 +194,34 @@ await check('3. OysterunBugReportModal matches confirmed mock (no Save Draft, no
   // Stacked preview overlay sits above modal backdrop and mobile footer stacks cleanly at <=520px
   assert.match(modalCss, /\.oysterun-overlay-backdrop\.oysterun-bug-preview-backdrop[\s\S]*z-index:\s*320/);
   assert.match(modalCss, /@media \(max-width: 520px\)[\s\S]*\.oysterun-bug-footer[\s\S]*flex-direction:\s*column/);
+
+  // Checkbox explicitly overrides global index.css appearance:none reset for Chromium & WebKit/Safari
+  assert.match(
+    modalCss,
+    /\.oysterun-bug-diag-toggle input\[type='checkbox'\][\s\S]*-webkit-appearance:\s*auto;[\s\S]*appearance:\s*auto;[\s\S]*border:\s*revert;[\s\S]*background:\s*revert;[\s\S]*accent-color:\s*#a65226;/
+  );
+
+  // Action buttons explicitly center labels (overriding global button display:block / text-align:inherit)
+  for (const selector of [
+    '\\.oysterun-bug-submit-btn',
+    '\\.oysterun-bug-back-btn',
+    '\\.oysterun-bug-clear-btn',
+    '\\.oysterun-bug-add-btn',
+    '\\.oysterun-bug-error-btn',
+  ]) {
+    assert.match(
+      modalCss,
+      new RegExp(`${selector}\\s*\\{[^}]*display:\\s*inline-flex;[^}]*align-items:\\s*center;[^}]*justify-content:\\s*center;[^}]*text-align:\\s*center;`)
+    );
+  }
+  assert.match(
+    modalCss,
+    /@media \(max-width: 520px\)[\s\S]*\.oysterun-bug-submit-btn\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*center;[^}]*text-align:\s*center;[^}]*width:\s*100%;/
+  );
+  assert.match(
+    modalCss,
+    /@media \(max-width: 520px\)[\s\S]*\.oysterun-bug-back-btn\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*center;[^}]*text-align:\s*center;[^}]*width:\s*100%;/
+  );
 });
 
 await check('4. Render OysterunBugReportModal in JSDOM: blank Contact email, disabled Clear when empty, single Submit button in footer', async () => {
@@ -136,6 +263,67 @@ await check('4. Render OysterunBugReportModal in JSDOM: blank Contact email, dis
   const diagRow = document.body.querySelector('[data-testid="oysterun-bug-diagnostics-row"]');
   assert.ok(diagRow, 'diagnostics-summary.json clickable row rendered when checked by default');
   assert.match(diagRow.textContent || '', /Click to preview/);
+
+  await act(async () => {
+    root.unmount();
+  });
+  mount.remove();
+});
+
+await check('5. Multi-file batch select > 50 MiB (20 + 20 + 11 MiB) rejects 3rd file client-side without firing 3rd upload', async () => {
+  const React = (await import('react')).default;
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+  const { OysterunBugReportModal } = await import('../src/oysterun/OysterunBugReportModal');
+
+  uploadRequests.length = 0;
+  const mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const root = createRoot(mount);
+
+  await act(async () => {
+    root.render(
+      React.createElement(OysterunBugReportModal, {
+        open: true,
+        syncVersion: 0,
+        sidebarOpen: true,
+        phone: false,
+        onClose: () => undefined,
+        onDraftPresenceChange: () => undefined,
+      })
+    );
+  });
+
+  const makeMockFile = (name: string, sizeBytes: number): File => {
+    const file = new File(['x'], name, { type: 'image/png' });
+    Object.defineProperty(file, 'size', { value: sizeBytes, configurable: true });
+    return file;
+  };
+
+  const fileInput = document.body.querySelector<HTMLInputElement>('input[type="file"]');
+  assert.ok(fileInput, 'Hidden file input present');
+
+  const batch = [
+    makeMockFile('part1.png', 20 * 1024 * 1024),
+    makeMockFile('part2.png', 20 * 1024 * 1024),
+    makeMockFile('part3.png', 11 * 1024 * 1024),
+  ];
+  Object.defineProperty(fileInput, 'files', { value: batch, configurable: true });
+
+  await act(async () => {
+    fileInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  assert.equal(
+    uploadRequests.length,
+    2,
+    `Expected strictly 2 upload POSTs (20+20=40 MiB <= 50 MiB) and 3rd (11 MiB -> 51 MiB) blocked client-side; got ${uploadRequests.length}`
+  );
+  const errorRows = [...document.body.querySelectorAll('.oysterun-bug-file-row.is-error')];
+  assert.equal(errorRows.length, 1, '3rd oversized-total file renders inline error row');
+  assert.match(errorRows[0].textContent || '', /part3\.png/);
+  assert.match(errorRows[0].textContent || '', /50 MiB report limit/);
 
   await act(async () => {
     root.unmount();

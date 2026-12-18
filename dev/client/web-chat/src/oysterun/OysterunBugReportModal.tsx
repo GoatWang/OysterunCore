@@ -396,7 +396,7 @@ export function OysterunBugReportModal({
   }, [open, preview, closePreview, handleSilentClose]);
 
   const startFileUpload = useCallback(
-    (file: File, existingLocalId?: string) => {
+    (file: File, existingLocalId?: string, reservedBytes?: number): boolean => {
       const localId = existingLocalId || `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const filename = file.name || 'attachment';
 
@@ -413,7 +413,7 @@ export function OysterunBugReportModal({
         setRows((prev) =>
           existingLocalId ? prev.map((r) => (r.localId === localId ? row : r)) : [...prev, row]
         );
-        return;
+        return false;
       }
       if (file.size > MAX_FILE_BYTES) {
         const row: UploadRow = {
@@ -427,15 +427,18 @@ export function OysterunBugReportModal({
         setRows((prev) =>
           existingLocalId ? prev.map((r) => (r.localId === localId ? row : r)) : [...prev, row]
         );
-        return;
+        return false;
       }
 
-      const currentBytes = rows.reduce((sum, r) => {
-        if (r.localId === localId) return sum;
-        if (r.status === 'uploaded') return sum + r.attachment.size_bytes;
-        if (r.status === 'uploading') return sum + r.totalBytes;
-        return sum;
-      }, 0);
+      const currentBytes =
+        typeof reservedBytes === 'number'
+          ? reservedBytes
+          : rows.reduce((sum, r) => {
+              if (r.localId === localId) return sum;
+              if (r.status === 'uploaded') return sum + r.attachment.size_bytes;
+              if (r.status === 'uploading') return sum + r.totalBytes;
+              return sum;
+            }, 0);
       if (currentBytes + file.size > MAX_TOTAL_BYTES) {
         const row: UploadRow = {
           localId,
@@ -448,7 +451,11 @@ export function OysterunBugReportModal({
         setRows((prev) =>
           existingLocalId ? prev.map((r) => (r.localId === localId ? row : r)) : [...prev, row]
         );
-        return;
+        showOysterunShellNotice('Total attachments cannot exceed the 50 MiB report limit.', {
+          error: true,
+          dedupeKey: 'bug-report-max-total-bytes',
+        });
+        return false;
       }
 
       const controller = new AbortController();
@@ -507,6 +514,7 @@ export function OysterunBugReportModal({
             )
           );
         });
+      return true;
     },
     [rows]
   );
@@ -529,9 +537,19 @@ export function OysterunBugReportModal({
           dedupeKey: 'bug-report-max-files',
         });
       }
-      files.slice(0, availableSlots).forEach((file) => startFileUpload(file));
+      let runningBytes = rows.reduce((sum, r) => {
+        if (r.status === 'uploaded') return sum + r.attachment.size_bytes;
+        if (r.status === 'uploading') return sum + r.totalBytes;
+        return sum;
+      }, 0);
+      for (const file of files.slice(0, availableSlots)) {
+        const accepted = startFileUpload(file, undefined, runningBytes);
+        if (accepted) {
+          runningBytes += file.size;
+        }
+      }
     },
-    [rows.length, startFileUpload]
+    [rows, startFileUpload]
   );
 
   const handleRemoveRow = useCallback((row: UploadRow) => {

@@ -31,6 +31,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   min-height: 32px;
   padding: 0 12px;
   border-radius: 10px;
@@ -202,6 +203,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   gap: 5px;
   min-height: 34px;
   padding: 0 12px;
@@ -446,6 +448,10 @@
 }
 
 .oysterun-bug-error-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   min-height: 28px;
   padding: 0 10px;
   border-radius: 8px;
@@ -466,9 +472,15 @@
 }
 
 .oysterun-bug-diag-toggle input[type='checkbox'] {
+  -webkit-appearance: auto;
+  -moz-appearance: auto;
+  appearance: auto;
   width: 18px;
   height: 18px;
   margin: 2px 0 0;
+  padding: 0;
+  border: revert;
+  background: revert;
   accent-color: #a65226;
   flex-shrink: 0;
   cursor: pointer;
@@ -509,6 +521,10 @@
 }
 
 .oysterun-bug-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   min-height: 40px;
   padding: 0 20px;
   border-radius: 12px;
@@ -591,6 +607,10 @@
 }
 
 .oysterun-bug-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   min-height: 38px;
   padding: 0 16px;
   border-radius: 11px;
@@ -629,6 +649,10 @@
   }
 
   .oysterun-bug-submit-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
     width: 100%;
     min-height: 44px;
   }
@@ -638,6 +662,10 @@
   }
 
   .oysterun-bug-back-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
     width: 100%;
     min-height: 44px;
   }
