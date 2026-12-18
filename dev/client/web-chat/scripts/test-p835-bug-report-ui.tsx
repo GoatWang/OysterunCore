@@ -18,6 +18,10 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 const globals = globalThis as Record<string, unknown>;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 const uploadRequests: Array<{ method: string; url: string }> = [];
+const draftPutBodies: Array<Record<string, unknown>> = [];
+let draftGetCount = 0;
+let deferredDraftGetQueue: Array<(res: Response) => void> = [];
+let holdNextDraftGet = false;
 let uploadCounter = 0;
 
 class MockXMLHttpRequest {
@@ -112,6 +116,46 @@ const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         },
       }),
       { status: 201, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  if (url.includes('/bug-reports/draft') && method === 'GET') {
+    draftGetCount += 1;
+    if (holdNextDraftGet) {
+      holdNextDraftGet = false;
+      return await new Promise<Response>((resolveResponse) => {
+        deferredDraftGetQueue.push(resolveResponse);
+      });
+    }
+    return new Response(JSON.stringify({ status: 'ok', draft: null }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  if (url.includes('/bug-reports/draft') && method === 'PUT') {
+    const bodyText = typeof init?.body === 'string' ? init.body : '';
+    const parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+    draftPutBodies.push(parsed);
+    return new Response(
+      JSON.stringify({
+        status: 'bug_report_draft_saved',
+        draft: {
+          ...parsed,
+          source: 'manual',
+          attachments: [],
+          updated_at: new Date().toISOString(),
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  if (url.includes('/bug-reports/diagnostics-preview')) {
+    return new Response(
+      JSON.stringify({
+        status: 'ok',
+        diagnostics: { schema: 'oysterun.bug_diagnostics.v1' },
+        size_bytes: 128,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
   }
   return new Response(JSON.stringify({ status: 'ok', draft: null }), {
@@ -324,6 +368,158 @@ await check('5. Multi-file batch select > 50 MiB (20 + 20 + 11 MiB) rejects 3rd 
   assert.equal(errorRows.length, 1, '3rd oversized-total file renders inline error row');
   assert.match(errorRows[0].textContent || '', /part3\.png/);
   assert.match(errorRows[0].textContent || '', /50 MiB report limit/);
+
+  await act(async () => {
+    root.unmount();
+  });
+  mount.remove();
+});
+
+const setInputValue = (el: HTMLInputElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set;
+  assert.ok(setter, 'HTMLInputElement value setter');
+  setter.call(el, value);
+  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+};
+
+const setSelectValue = (el: HTMLSelectElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')?.set;
+  assert.ok(setter, 'HTMLSelectElement value setter');
+  setter.call(el, value);
+  el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+};
+
+await check('6. Slow initial GET /bug-reports/draft (null) race preserves early user Title & Surface and triggers auto-save', async () => {
+  const React = (await import('react')).default;
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+  const { OysterunBugReportModal } = await import('../src/oysterun/OysterunBugReportModal');
+
+  draftPutBodies.length = 0;
+  deferredDraftGetQueue = [];
+  holdNextDraftGet = true;
+
+  const mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const root = createRoot(mount);
+
+  await act(async () => {
+    root.render(
+      React.createElement(OysterunBugReportModal, {
+        open: true,
+        syncVersion: 0,
+        sidebarOpen: true,
+        phone: false,
+        onClose: () => undefined,
+        onDraftPresenceChange: () => undefined,
+      })
+    );
+  });
+
+  assert.equal(deferredDraftGetQueue.length, 1, 'Initial GET /bug-reports/draft must be in flight');
+
+  const titleInput = document.body.querySelector<HTMLInputElement>('[data-testid="oysterun-bug-title"]');
+  const surfaceSelect = document.body.querySelector<HTMLSelectElement>('[data-testid="oysterun-bug-surface"]');
+  assert.ok(titleInput && surfaceSelect, 'Title input & Surface select present');
+
+  // User types Title and changes Affected surface BEFORE remote GET resolves
+  await act(async () => {
+    setInputValue(titleInput, 'Typed before remote GET resolved');
+    setSelectValue(surfaceSelect, 'Explorer / Preview');
+  });
+
+  assert.equal(titleInput.value, 'Typed before remote GET resolved');
+  assert.equal(surfaceSelect.value, 'Explorer / Preview');
+
+  // Now resolve the slow remote GET with draft: null
+  await act(async () => {
+    const resolver = deferredDraftGetQueue.shift();
+    assert.ok(resolver, 'Pending GET resolver present');
+    resolver(
+      new Response(JSON.stringify({ status: 'ok', draft: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  // Values MUST NOT be wiped back to "" / "Chat"
+  assert.equal(titleInput.value, 'Typed before remote GET resolved', 'Title preserved after late null GET');
+  assert.equal(surfaceSelect.value, 'Explorer / Preview', 'Affected surface preserved after late null GET');
+
+  // Debounced auto-save (450 ms) must fire PUT /bug-reports/draft with the early-typed values
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 550));
+  });
+
+  assert.ok(draftPutBodies.length >= 1, 'Auto-save PUT /bug-reports/draft fired after hydration');
+  const lastPut = draftPutBodies[draftPutBodies.length - 1];
+  assert.equal(lastPut.title, 'Typed before remote GET resolved');
+  assert.equal(lastPut.affected_surface, 'Explorer / Preview');
+
+  await act(async () => {
+    root.unmount();
+  });
+  mount.remove();
+});
+
+await check('7. Toggling sidebarOpen / phone props while open does NOT re-fetch draft or clobber unsaved Title', async () => {
+  const React = (await import('react')).default;
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+  const { OysterunBugReportModal } = await import('../src/oysterun/OysterunBugReportModal');
+
+  draftGetCount = 0;
+  draftPutBodies.length = 0;
+  holdNextDraftGet = false;
+
+  const mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const root = createRoot(mount);
+
+  await act(async () => {
+    root.render(
+      React.createElement(OysterunBugReportModal, {
+        open: true,
+        syncVersion: 0,
+        sidebarOpen: true,
+        phone: false,
+        onClose: () => undefined,
+        onDraftPresenceChange: () => undefined,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  assert.equal(draftGetCount, 1, 'Initial open triggers exactly one GET /bug-reports/draft');
+
+  const titleInput = document.body.querySelector<HTMLInputElement>('[data-testid="oysterun-bug-title"]');
+  assert.ok(titleInput, 'Title input present');
+
+  await act(async () => {
+    setInputValue(titleInput, 'Unsaved edit during viewport resize');
+  });
+  assert.equal(titleInput.value, 'Unsaved edit during viewport resize');
+
+  // Toggle sidebarOpen & phone props (and pass a fresh inline callback like parent re-renders do)
+  await act(async () => {
+    root.render(
+      React.createElement(OysterunBugReportModal, {
+        open: true,
+        syncVersion: 0,
+        sidebarOpen: false,
+        phone: true,
+        onClose: () => undefined,
+        onDraftPresenceChange: () => undefined,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  assert.equal(draftGetCount, 1, 'Toggling sidebarOpen/phone must NOT re-call GET /bug-reports/draft');
+  assert.equal(titleInput.value, 'Unsaved edit during viewport resize', 'Unsaved Title preserved across sidebar/phone change');
 
   await act(async () => {
     root.unmount();

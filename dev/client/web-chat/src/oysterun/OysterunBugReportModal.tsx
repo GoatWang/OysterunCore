@@ -160,10 +160,19 @@ export function OysterunBugReportModal({
   const [diagnosticsSizeBytes, setDiagnosticsSizeBytes] = useState<number>(0);
   const [diagnosticsJsonText, setDiagnosticsJsonText] = useState<string>('');
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [hydrationTick, setHydrationTick] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const lastHydratedSyncVersionRef = useRef(syncVersion);
+  const userEditedSinceOpenRef = useRef(false);
+  const userEditedFieldsRef = useRef<Set<string>>(new Set());
+  const markUserEdited = useCallback((field?: string) => {
+    userEditedSinceOpenRef.current = true;
+    if (field) userEditedFieldsRef.current.add(field);
+  }, []);
   const latestPayloadRef = useRef<{
     title: string;
     affected_surface: string;
@@ -177,7 +186,8 @@ export function OysterunBugReportModal({
   } | null>(null);
 
   const applyDraftToForm = useCallback(
-    (draft: OysterunBugReportDraft | null) => {
+    (draft: OysterunBugReportDraft | null, options?: { preserveFields?: ReadonlySet<string> }) => {
+      const preserve = options?.preserveFields;
       if (!draft) {
         setTitle('');
         setAffectedSurface('Chat');
@@ -194,17 +204,34 @@ export function OysterunBugReportModal({
         onDraftPresenceChange(false);
         return;
       }
-      setTitle(draft.title || '');
-      setAffectedSurface(draft.affected_surface || 'Chat');
-      setWhatHappened(draft.what_happened || '');
-      setStepsToReproduce(draft.steps_to_reproduce || '');
-      setExpectedBehavior(draft.expected_behavior || '');
-      setContactEmail(draft.contact_email || '');
+      if (!preserve?.has('title')) setTitle(draft.title || '');
+      if (!preserve?.has('affected_surface')) setAffectedSurface(draft.affected_surface || 'Chat');
+      if (!preserve?.has('what_happened')) setWhatHappened(draft.what_happened || '');
+      if (!preserve?.has('steps_to_reproduce')) setStepsToReproduce(draft.steps_to_reproduce || '');
+      if (!preserve?.has('expected_behavior')) setExpectedBehavior(draft.expected_behavior || '');
+      if (!preserve?.has('contact_email')) setContactEmail(draft.contact_email || '');
       setEnvironmentNotes(draft.environment_notes || '');
-      setIncludeDiagnostics(draft.include_diagnostics !== false);
+      if (!preserve?.has('include_diagnostics')) {
+        setIncludeDiagnostics(draft.include_diagnostics !== false);
+      }
       setDraftSource(draft.source === 'agent' ? 'agent' : 'manual');
       setDraftedBySessionName(draft.drafted_by_session_name || null);
       setRows((prev) => {
+        if (preserve?.has('attachments')) {
+          const existingIds = new Set(
+            prev
+              .filter((r): r is Extract<UploadRow, { status: 'uploaded' }> => r.status === 'uploaded')
+              .map((r) => r.attachment.upload_id)
+          );
+          const serverExtra: UploadRow[] = (draft.attachments || [])
+            .filter((att) => !existingIds.has(att.upload_id))
+            .map((att) => ({
+              localId: att.upload_id,
+              status: 'uploaded',
+              attachment: att,
+            }));
+          return [...serverExtra, ...prev];
+        }
         const activeTransient = prev.filter((r) => r.status === 'uploading' || r.status === 'error');
         const uploadedRows: UploadRow[] = (draft.attachments || []).map((att) => ({
           localId: att.upload_id,
@@ -213,27 +240,70 @@ export function OysterunBugReportModal({
         }));
         return [...uploadedRows, ...activeTransient];
       });
-      setDraftSaved(true);
+      setDraftSaved(!preserve || preserve.size === 0);
       onDraftPresenceChange(true);
     },
     [onDraftPresenceChange]
   );
 
-  // Hydrate single draft & live sanitized diagnostics preview when modal opens or receives WS update
+  // Hydrate single draft when modal opens or receives an explicit WS syncVersion update.
+  // Never re-fetch on sidebarOpen/phone changes, and never clobber early user edits made while
+  // the initial remote GET is still in flight.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      hydratedRef.current = false;
+      return;
+    }
+    const isInitialOpen = !wasOpenRef.current;
+    const isExplicitSyncUpdate =
+      !isInitialOpen && syncVersion !== lastHydratedSyncVersionRef.current;
+    wasOpenRef.current = true;
+    lastHydratedSyncVersionRef.current = syncVersion;
+
+    if (!isInitialOpen && !isExplicitSyncUpdate) {
+      return;
+    }
+
+    if (isInitialOpen) {
+      userEditedSinceOpenRef.current = false;
+      userEditedFieldsRef.current.clear();
+    }
+
     let cancelled = false;
     hydratedRef.current = false;
     void fetchOysterunBugReportDraft()
       .then((draft) => {
         if (cancelled) return;
-        applyDraftToForm(draft);
+        if (isExplicitSyncUpdate) {
+          userEditedSinceOpenRef.current = false;
+          userEditedFieldsRef.current.clear();
+          applyDraftToForm(draft);
+        } else if (userEditedSinceOpenRef.current) {
+          if (draft) {
+            applyDraftToForm(draft, { preserveFields: userEditedFieldsRef.current });
+          }
+        } else {
+          applyDraftToForm(draft);
+        }
         hydratedRef.current = true;
+        setHydrationTick((n) => n + 1);
       })
       .catch(() => {
-        if (!cancelled) hydratedRef.current = true;
+        if (cancelled) return;
+        hydratedRef.current = true;
+        setHydrationTick((n) => n + 1);
       });
 
+    return () => {
+      cancelled = true;
+    };
+  }, [open, syncVersion, applyDraftToForm]);
+
+  // Refresh sanitized diagnostics preview independently when viewport/sidebar changes.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
     const clientDiag = collectClientDiagnostics(sidebarOpen, phone);
     void fetchOysterunBugReportDiagnosticsPreview(clientDiag)
       .then(({ diagnostics, size_bytes }) => {
@@ -246,7 +316,7 @@ export function OysterunBugReportModal({
     return () => {
       cancelled = true;
     };
-  }, [open, syncVersion, applyDraftToForm, sidebarOpen, phone]);
+  }, [open, sidebarOpen, phone]);
 
   const uploadedAttachments = useMemo(
     () =>
@@ -315,7 +385,7 @@ export function OysterunBugReportModal({
 
   // Debounced auto-save whenever editable fields or uploaded attachments change
   useEffect(() => {
-    if (!open || !hydratedRef.current) return;
+    if (!open) return;
     const payload = {
       title,
       affected_surface: affectedSurface,
@@ -328,6 +398,8 @@ export function OysterunBugReportModal({
       attachments: uploadedAttachments.map((a) => a.upload_id),
     };
     latestPayloadRef.current = payload;
+
+    if (!hydratedRef.current || !userEditedSinceOpenRef.current) return;
 
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -345,6 +417,7 @@ export function OysterunBugReportModal({
     };
   }, [
     open,
+    hydrationTick,
     title,
     affectedSurface,
     whatHappened,
@@ -373,6 +446,8 @@ export function OysterunBugReportModal({
       if (latestPayloadRef.current) {
         void persistDraftNow(latestPayloadRef.current);
       }
+    } else if (userEditedSinceOpenRef.current && !hydratedRef.current && latestPayloadRef.current) {
+      void persistDraftNow(latestPayloadRef.current);
     }
     closePreview();
     onClose();
@@ -545,26 +620,31 @@ export function OysterunBugReportModal({
       for (const file of files.slice(0, availableSlots)) {
         const accepted = startFileUpload(file, undefined, runningBytes);
         if (accepted) {
+          markUserEdited('attachments');
           runningBytes += file.size;
         }
       }
     },
-    [rows, startFileUpload]
+    [rows, startFileUpload, markUserEdited]
   );
 
-  const handleRemoveRow = useCallback((row: UploadRow) => {
-    if (row.status === 'uploading') {
-      row.controller.abort();
+  const handleRemoveRow = useCallback(
+    (row: UploadRow) => {
+      markUserEdited('attachments');
+      if (row.status === 'uploading') {
+        row.controller.abort();
+        setRows((prev) => prev.filter((r) => r.localId !== row.localId));
+        return;
+      }
+      if (row.status === 'error') {
+        setRows((prev) => prev.filter((r) => r.localId !== row.localId));
+        return;
+      }
       setRows((prev) => prev.filter((r) => r.localId !== row.localId));
-      return;
-    }
-    if (row.status === 'error') {
-      setRows((prev) => prev.filter((r) => r.localId !== row.localId));
-      return;
-    }
-    setRows((prev) => prev.filter((r) => r.localId !== row.localId));
-    void deleteOysterunBugReportUpload(row.attachment.upload_id).catch(() => undefined);
-  }, []);
+      void deleteOysterunBugReportUpload(row.attachment.upload_id).catch(() => undefined);
+    },
+    [markUserEdited]
+  );
 
   const handleClear = useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -579,6 +659,8 @@ export function OysterunBugReportModal({
     } catch {
       // Clear local UI state regardless so user isn't stuck
     }
+    userEditedSinceOpenRef.current = false;
+    userEditedFieldsRef.current.clear();
     latestPayloadRef.current = null;
     setRows([]);
     applyDraftToForm(null);
@@ -686,6 +768,8 @@ export function OysterunBugReportModal({
         client_diagnostics: collectClientDiagnostics(sidebarOpen, phone),
       });
       const reportId = res.report_id || res.reference_id;
+      userEditedSinceOpenRef.current = false;
+      userEditedFieldsRef.current.clear();
       latestPayloadRef.current = null;
       setRows([]);
       applyDraftToForm(null);
@@ -833,7 +917,10 @@ export function OysterunBugReportModal({
                 value={title}
                 maxLength={160}
                 placeholder="Short summary of the bug"
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  markUserEdited('title');
+                  setTitle(e.target.value);
+                }}
               />
             </label>
 
@@ -843,7 +930,10 @@ export function OysterunBugReportModal({
                 className="oysterun-bug-select"
                 data-testid="oysterun-bug-surface"
                 value={affectedSurface}
-                onChange={(e) => setAffectedSurface(e.target.value)}
+                onChange={(e) => {
+                  markUserEdited('affected_surface');
+                  setAffectedSurface(e.target.value);
+                }}
               >
                 {BUG_REPORT_SURFACES.map((surface) => (
                   <option key={surface} value={surface}>
@@ -865,7 +955,10 @@ export function OysterunBugReportModal({
               maxLength={4000}
               placeholder="Describe what went wrong"
               value={whatHappened}
-              onChange={(e) => setWhatHappened(e.target.value)}
+              onChange={(e) => {
+                markUserEdited('what_happened');
+                setWhatHappened(e.target.value);
+              }}
             />
           </label>
 
@@ -881,7 +974,10 @@ export function OysterunBugReportModal({
               maxLength={4000}
               placeholder="1. Open …"
               value={stepsToReproduce}
-              onChange={(e) => setStepsToReproduce(e.target.value)}
+              onChange={(e) => {
+                markUserEdited('steps_to_reproduce');
+                setStepsToReproduce(e.target.value);
+              }}
             />
           </label>
 
@@ -897,7 +993,10 @@ export function OysterunBugReportModal({
               maxLength={2000}
               placeholder="What you expected to happen"
               value={expectedBehavior}
-              onChange={(e) => setExpectedBehavior(e.target.value)}
+              onChange={(e) => {
+                markUserEdited('expected_behavior');
+                setExpectedBehavior(e.target.value);
+              }}
             />
           </label>
 
@@ -914,7 +1013,10 @@ export function OysterunBugReportModal({
               maxLength={254}
               autoComplete="off"
               placeholder="name@example.com"
-              onChange={(e) => setContactEmail(e.target.value)}
+              onChange={(e) => {
+                markUserEdited('contact_email');
+                setContactEmail(e.target.value);
+              }}
             />
             {emailInvalid && (
               <span className="oysterun-bug-field-error">
@@ -1093,7 +1195,10 @@ export function OysterunBugReportModal({
                 type="checkbox"
                 data-testid="oysterun-bug-include-diagnostics"
                 checked={includeDiagnostics}
-                onChange={(e) => setIncludeDiagnostics(e.target.checked)}
+                onChange={(e) => {
+                  markUserEdited('include_diagnostics');
+                  setIncludeDiagnostics(e.target.checked);
+                }}
               />
               <span className="oysterun-bug-diag-copy">
                 <span className="oysterun-bug-label">Include sanitized diagnostic report</span>
