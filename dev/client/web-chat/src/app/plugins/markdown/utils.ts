@@ -1,6 +1,5 @@
-import { findAndReplace } from '../../utils/findAndReplace';
 import { ESC_BLOCK_SEQ, UN_ESC_BLOCK_SEQ } from './block/rules';
-import { EscapeRule, CAP_INLINE_SEQ } from './inline/rules';
+import { EscapeRule, INLINE_SEQUENCE_SET } from './inline/rules';
 import { runInlineRule } from './inline/runner';
 import { replaceMatch } from './internal';
 
@@ -18,6 +17,10 @@ export const unescapeMarkdownInlineSequences = (text: string): string =>
     return unescapeMarkdownInlineSequences(t);
   }) ?? text;
 
+const INLINE_SEQUENCE_GLOBAL_REG = new RegExp(INLINE_SEQUENCE_SET, 'g');
+const URL_SCHEME_IN_SEGMENT_REG = /(?:https?|ftp|mailto|magnet):\/\//;
+const WHITESPACE_CHAR_REG = /\s/;
+
 /**
  * Recovers the markdown escape sequences in the given plain-text.
  * This function adds backslashes (`\`) before markdown characters that may need escaping
@@ -27,18 +30,46 @@ export const unescapeMarkdownInlineSequences = (text: string): string =>
  * @returns The plain-text with markdown escape sequences added (e.g., `"some \*italic\*"`)
  */
 export const escapeMarkdownInlineSequences = (text: string): string => {
-  const regex = new RegExp(`(${CAP_INLINE_SEQ})`, 'g');
-  const parts = findAndReplace(
-    text,
-    regex,
-    (match) => {
-      const [, g1] = match;
-      return `\\${g1}`;
-    },
-    (t) => t
-  );
+  if (text === '') return text;
+  INLINE_SEQUENCE_GLOBAL_REG.lastIndex = 0;
 
-  return parts.join('');
+  let result = '';
+  let lastEnd = 0;
+  let cachedSegStart = -1;
+  let cachedSegEnd = -1;
+  let cachedUrlEnd = Infinity;
+
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_SEQUENCE_GLOBAL_REG.exec(text)) !== null) {
+    const idx = match.index;
+    if (idx < cachedSegStart || idx >= cachedSegEnd) {
+      let segStart = idx;
+      while (segStart > 0 && !WHITESPACE_CHAR_REG.test(text[segStart - 1])) {
+        segStart -= 1;
+      }
+      let segEnd = idx + 1;
+      while (segEnd < text.length && !WHITESPACE_CHAR_REG.test(text[segEnd])) {
+        segEnd += 1;
+      }
+      const schemeMatch = URL_SCHEME_IN_SEGMENT_REG.exec(text.slice(segStart, segEnd));
+      cachedSegStart = segStart;
+      cachedSegEnd = segEnd;
+      cachedUrlEnd = schemeMatch ? segStart + schemeMatch.index + schemeMatch[0].length : Infinity;
+    }
+
+    if (idx >= cachedUrlEnd) {
+      if (cachedSegEnd >= text.length) break;
+      INLINE_SEQUENCE_GLOBAL_REG.lastIndex = cachedSegEnd + 1;
+      continue;
+    }
+
+    result += text.slice(lastEnd, idx);
+    result += `\\${match[0]}`;
+    lastEnd = idx + 1;
+  }
+
+  if (lastEnd === 0) return text;
+  return result + text.slice(lastEnd);
 };
 
 /**

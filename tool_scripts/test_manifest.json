@@ -86,6 +86,15 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-markdown-url-guard-parity.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-markdown-url-guard-webkit.mjs",
+      "tier": "manual",
+      "reason": "Requires an installed matching Playwright WebKit browser and controlled performance measurements. The isolation runner preflights Chromium only."
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-notice-help-link.mjs",
       "tier": "landing"
     },

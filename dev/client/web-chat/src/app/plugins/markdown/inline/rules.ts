@@ -3,15 +3,61 @@ import { InlineMDRule } from './type';
 const MIN_ANY = '(.+?)';
 const URL_NEG_LB = '(?<!(https?|ftp|mailto|magnet):\\/\\/\\S*)';
 const ESC_NEG_LB = '(?<!\\\\)';
+const URL_SCHEME_IN_SEGMENT_REG = /(?:https?|ftp|mailto|magnet):\/\//;
+const WHITESPACE_CHAR_REG = /\s/;
+
+const findNonWhitespaceSegmentStart = (text: string, index: number): number => {
+  let start = index;
+  while (start > 0 && !WHITESPACE_CHAR_REG.test(text[start - 1])) {
+    start -= 1;
+  }
+  return start;
+};
+
+const findNonWhitespaceSegmentEnd = (text: string, index: number): number => {
+  let end = index;
+  while (end < text.length && !WHITESPACE_CHAR_REG.test(text[end])) {
+    end += 1;
+  }
+  return end;
+};
+
+const isInsideUrlPrefix = (text: string, index: number): boolean => {
+  if (index <= 0) return false;
+  const start = findNonWhitespaceSegmentStart(text, index);
+  return URL_SCHEME_IN_SEGMENT_REG.test(text.slice(start, index));
+};
+
+// P837: match format tokens first and reject matches whose preceding non-whitespace
+// segment contains a supported URL scheme, avoiding WebKit's O(N^2) variable-length
+// lookbehind backtracking while preserving the exact match array shape ([full, undefined, g2]).
+const matchWithUrlGuard = (text: string, regex: RegExp): RegExpMatchArray | null => {
+  regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (!isInsideUrlPrefix(text, match.index)) {
+      const result = [match[0], undefined, match[1]] as unknown as RegExpMatchArray;
+      result.index = match.index;
+      result.input = text;
+      result.groups = undefined;
+      return result;
+    }
+    const segEnd = findNonWhitespaceSegmentEnd(text, match.index);
+    if (segEnd >= text.length) return null;
+    regex.lastIndex = segEnd + 1;
+  }
+  return null;
+};
 
 const BOLD_MD_1 = '**';
 const BOLD_PREFIX_1 = `${ESC_NEG_LB}\\*{2}`;
 const BOLD_NEG_LA_1 = '(?!\\*)';
 const BOLD_REG_1 = new RegExp(
-  `${URL_NEG_LB}${BOLD_PREFIX_1}${MIN_ANY}${BOLD_PREFIX_1}${BOLD_NEG_LA_1}`
+  `${BOLD_PREFIX_1}${MIN_ANY}${BOLD_PREFIX_1}${BOLD_NEG_LA_1}`,
+  'g'
 );
 export const BoldRule: InlineMDRule = {
-  match: (text) => text.match(BOLD_REG_1),
+  match: (text) => matchWithUrlGuard(text, BOLD_REG_1),
   html: (parse, match) => {
     const [, , g2] = match;
     return `<strong data-md="${BOLD_MD_1}">${parse(g2)}</strong>`;
@@ -22,10 +68,11 @@ const ITALIC_MD_1 = '*';
 const ITALIC_PREFIX_1 = `${ESC_NEG_LB}\\*`;
 const ITALIC_NEG_LA_1 = '(?!\\*)';
 const ITALIC_REG_1 = new RegExp(
-  `${URL_NEG_LB}${ITALIC_PREFIX_1}${MIN_ANY}${ITALIC_PREFIX_1}${ITALIC_NEG_LA_1}`
+  `${ITALIC_PREFIX_1}${MIN_ANY}${ITALIC_PREFIX_1}${ITALIC_NEG_LA_1}`,
+  'g'
 );
 export const ItalicRule1: InlineMDRule = {
-  match: (text) => text.match(ITALIC_REG_1),
+  match: (text) => matchWithUrlGuard(text, ITALIC_REG_1),
   html: (parse, match) => {
     const [, , g2] = match;
     return `<i data-md="${ITALIC_MD_1}">${parse(g2)}</i>`;
@@ -116,10 +163,11 @@ const STRIKE_MD_1 = '~~';
 const STRIKE_PREFIX_1 = `${ESC_NEG_LB}~{2}`;
 const STRIKE_NEG_LA_1 = '(?!~)';
 const STRIKE_REG_1 = new RegExp(
-  `${URL_NEG_LB}${STRIKE_PREFIX_1}${MIN_ANY}${STRIKE_PREFIX_1}${STRIKE_NEG_LA_1}`
+  `${STRIKE_PREFIX_1}${MIN_ANY}${STRIKE_PREFIX_1}${STRIKE_NEG_LA_1}`,
+  'g'
 );
 export const StrikeRule: InlineMDRule = {
-  match: (text) => text.match(STRIKE_REG_1),
+  match: (text) => matchWithUrlGuard(text, STRIKE_REG_1),
   html: (parse, match) => {
     const [, , g2] = match;
     return `<s data-md="${STRIKE_MD_1}">${parse(g2)}</s>`;
@@ -151,10 +199,11 @@ const SPOILER_MD_1 = '||';
 const SPOILER_PREFIX_1 = `${ESC_NEG_LB}\\|{2}`;
 const SPOILER_NEG_LA_1 = '(?!\\|)';
 const SPOILER_REG_1 = new RegExp(
-  `${URL_NEG_LB}${SPOILER_PREFIX_1}${MIN_ANY}${SPOILER_PREFIX_1}${SPOILER_NEG_LA_1}`
+  `${SPOILER_PREFIX_1}${MIN_ANY}${SPOILER_PREFIX_1}${SPOILER_NEG_LA_1}`,
+  'g'
 );
 export const SpoilerRule: InlineMDRule = {
-  match: (text) => text.match(SPOILER_REG_1),
+  match: (text) => matchWithUrlGuard(text, SPOILER_REG_1),
   html: (parse, match) => {
     const [, , g2] = match;
     return `<span data-md="${SPOILER_MD_1}" data-mx-spoiler>${parse(g2)}</span>`;
@@ -185,11 +234,11 @@ export const LinkRule: InlineMDRule = {
 };
 
 export const INLINE_SEQUENCE_SET = '[*_~`|]';
-export const CAP_INLINE_SEQ = `${URL_NEG_LB}${INLINE_SEQUENCE_SET}`;
+export const CAP_INLINE_SEQ = `(?=${INLINE_SEQUENCE_SET})${URL_NEG_LB}${INLINE_SEQUENCE_SET}`;
 const ESC_SEQ_1 = `\\\\(${INLINE_SEQUENCE_SET})`;
-const ESC_REG_1 = new RegExp(`${URL_NEG_LB}${ESC_SEQ_1}`);
+const ESC_REG_1 = new RegExp(`${ESC_SEQ_1}`, 'g');
 export const EscapeRule: InlineMDRule = {
-  match: (text) => text.match(ESC_REG_1),
+  match: (text) => matchWithUrlGuard(text, ESC_REG_1),
   html: (parse, match) => {
     const [, , g2] = match;
     return g2;
