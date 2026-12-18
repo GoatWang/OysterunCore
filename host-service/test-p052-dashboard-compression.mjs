@@ -43,6 +43,8 @@ function buildTestEnv(port) {
     ...process.env,
     HOME: tempHome,
     OYSTERUN_CONFIG_DIR: configDir,
+    OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(tempHome, "matrix", "homeserver.sqlite"),
+    OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(tempHome, "matrix", "media"),
     OYSTERUN_PORT: String(port),
     OYSTERUN_REPO_ROOT: repoRoot,
     OYSTERUN_BOUNDARY_TEST: "1",
