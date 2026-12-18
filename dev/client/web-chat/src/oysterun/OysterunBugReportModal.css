@@ -1,0 +1,644 @@
+.oysterun-overlay.oysterun-bug-report-dialog {
+  width: min(590px, 100%);
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  gap: 0;
+  border: 1px solid rgba(62, 47, 31, 0.22);
+  border-radius: 18px;
+  background: #faf6ef;
+  box-shadow: 0 24px 60px rgba(31, 22, 14, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #271c12;
+}
+
+.oysterun-bug-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #f7ece4;
+  border: 1px solid rgba(185, 99, 53, 0.28);
+  color: #8e451f;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.oysterun-bug-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #d8cec1;
+  background: #fffdf9;
+  color: #4f3a27;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.oysterun-bug-clear-btn:hover:not(:disabled) {
+  background: #f3ece1;
+  border-color: #c5b6a3;
+}
+
+.oysterun-bug-clear-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.oysterun-bug-form {
+  padding: 16px 18px 18px;
+  display: grid;
+  gap: 13px;
+}
+
+.oysterun-bug-agent-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fdf5ee;
+  border: 1px solid rgba(185, 99, 53, 0.28);
+  color: #5a341d;
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+
+.oysterun-bug-agent-banner svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  fill: none;
+  stroke: #9e4c21;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.oysterun-bug-agent-banner code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  background: rgba(142, 69, 31, 0.08);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.oysterun-bug-row-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.oysterun-bug-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.oysterun-bug-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oysterun-bug-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #271c12;
+  line-height: 1.3;
+}
+
+.oysterun-bug-required {
+  color: #b43c2f;
+  margin-left: 2px;
+}
+
+.oysterun-bug-hint {
+  font-size: 12px;
+  color: #6e6255;
+  font-weight: 450;
+}
+
+.oysterun-bug-input,
+.oysterun-bug-select,
+.oysterun-bug-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid #d5cab9;
+  border-radius: 11px;
+  background: #fffdf9;
+  color: #271c12;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 9px 12px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.oysterun-bug-input:focus,
+.oysterun-bug-select:focus,
+.oysterun-bug-textarea:focus {
+  outline: none;
+  border-color: #b96335;
+  box-shadow: 0 0 0 3px rgba(185, 99, 53, 0.14);
+}
+
+.oysterun-bug-input.is-invalid {
+  border-color: #b43c2f;
+}
+
+.oysterun-bug-textarea {
+  resize: vertical;
+  min-height: 68px;
+}
+
+.oysterun-bug-field-error {
+  font-size: 12px;
+  color: #8f231a;
+  line-height: 1.35;
+}
+
+.oysterun-bug-section-card {
+  border: 1px solid #dfd6c7;
+  border-radius: 14px;
+  background: #fffdf9;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.oysterun-bug-section-card.is-drag-over {
+  border-color: #b96335;
+  background: #fdf6ef;
+}
+
+.oysterun-bug-attachments-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.oysterun-bug-attachments-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.oysterun-bug-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #d5cab9;
+  background: #fffdf9;
+  color: #271c12;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.oysterun-bug-add-btn:hover:not(:disabled) {
+  background: #f5eee4;
+  border-color: #c2b39f;
+}
+
+.oysterun-bug-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.oysterun-bug-dropzone {
+  border: 1px dashed #cfc2af;
+  border-radius: 11px;
+  padding: 14px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #6e6255;
+  background: #faf6ef;
+}
+
+.oysterun-bug-file-list {
+  display: grid;
+  gap: 8px;
+}
+
+.oysterun-bug-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #e1d8ca;
+  border-radius: 12px;
+  background: #faf6ef;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.oysterun-bug-file-row.is-clickable {
+  padding: 0;
+  overflow: hidden;
+}
+
+.oysterun-bug-file-main-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oysterun-bug-file-main-btn:hover {
+  background: rgba(185, 99, 53, 0.06);
+}
+
+.oysterun-bug-file-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: #efe7db;
+  color: #5d4a38;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.oysterun-bug-file-icon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.oysterun-bug-file-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.oysterun-bug-file-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oysterun-bug-file-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #271c12;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oysterun-bug-file-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f7ece4;
+  border: 1px solid rgba(185, 99, 53, 0.25);
+  color: #8e451f;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.oysterun-bug-file-sub {
+  font-size: 12px;
+  color: #6e6255;
+  line-height: 1.3;
+}
+
+.oysterun-bug-file-remove {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #6e6255;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.oysterun-bug-file-remove:hover {
+  background: rgba(39, 28, 18, 0.08);
+  color: #271c12;
+}
+
+.oysterun-bug-file-remove svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.oysterun-bug-file-row.is-uploading {
+  display: grid;
+  gap: 8px;
+  background: #fdf9f4;
+  border-color: rgba(185, 99, 53, 0.34);
+  padding: 10px 12px;
+}
+
+.oysterun-bug-upload-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.oysterun-bug-upload-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e9dfd1;
+  overflow: hidden;
+}
+
+.oysterun-bug-upload-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #a65226;
+  transition: width 0.12s ease;
+}
+
+.oysterun-bug-upload-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.oysterun-bug-upload-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #8e451f;
+  font-weight: 700;
+}
+
+@keyframes oysterunBugSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.oysterun-bug-upload-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(185, 99, 53, 0.28);
+  border-top-color: #a65226;
+  animation: oysterunBugSpin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.oysterun-bug-file-row.is-error {
+  display: grid;
+  gap: 6px;
+  background: #f6dcd8;
+  border-color: rgba(161, 60, 49, 0.34);
+  color: #6b1a13;
+  padding: 10px 12px;
+}
+
+.oysterun-bug-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oysterun-bug-error-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(126, 34, 27, 0.3);
+  background: rgba(255, 255, 255, 0.72);
+  color: #6b1a13;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.oysterun-bug-diag-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.oysterun-bug-diag-toggle input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: #a65226;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.oysterun-bug-diag-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.oysterun-bug-diag-desc {
+  font-size: 12px;
+  color: #6e6255;
+  line-height: 1.44;
+}
+
+.oysterun-bug-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+}
+
+.oysterun-bug-draft-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5f5448;
+  min-height: 20px;
+}
+
+.oysterun-bug-draft-status-check {
+  color: #226643;
+  font-weight: 800;
+}
+
+.oysterun-bug-submit-btn {
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: 12px;
+  border: 0;
+  background: linear-gradient(135deg, #b05a2d, #8d431d);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+
+.oysterun-bug-submit-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #9d4e25, #7b3917);
+}
+
+.oysterun-bug-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Stacked Preview Overlay */
+.oysterun-overlay-backdrop.oysterun-bug-preview-backdrop {
+  z-index: 320;
+}
+
+.oysterun-overlay.oysterun-bug-preview-dialog {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  gap: 0;
+  border: 1px solid rgba(62, 47, 31, 0.24);
+  border-radius: 18px;
+  background: #f2ece2;
+  box-shadow: 0 28px 72px rgba(24, 17, 10, 0.34);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.oysterun-bug-preview-stage {
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  background: #efe9df;
+}
+
+.oysterun-bug-preview-stage img,
+.oysterun-bug-preview-stage video {
+  max-width: 100%;
+  max-height: 66dvh;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(31, 22, 14, 0.18);
+  background: #1a1714;
+}
+
+.oysterun-bug-preview-code {
+  margin: 0;
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid #dfd6c7;
+  background: #fffdf9;
+  color: #271c12;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+.oysterun-bug-preview-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 18px;
+}
+
+.oysterun-bug-back-btn {
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 11px;
+  border: 1px solid #d5cab9;
+  background: #fffdf9;
+  color: #271c12;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.oysterun-bug-back-btn:hover {
+  background: #f4ece1;
+}
+
+@media (max-width: 520px) {
+  .oysterun-overlay.oysterun-bug-report-dialog,
+  .oysterun-overlay.oysterun-bug-preview-dialog {
+    border-radius: 16px;
+  }
+
+  .oysterun-bug-row-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .oysterun-bug-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 16px 14px;
+  }
+
+  .oysterun-bug-draft-status {
+    justify-content: center;
+  }
+
+  .oysterun-bug-submit-btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .oysterun-bug-preview-footer {
+    padding: 10px 16px 14px;
+  }
+
+  .oysterun-bug-back-btn {
+    width: 100%;
+    min-height: 44px;
+  }
+}

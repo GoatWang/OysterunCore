@@ -11,6 +11,7 @@ sources:
   - dev/client/web-chat/src/oysterun/OysterunShortcutReference.tsx
   - dev/client/web-chat/src/oysterun/OysterunShortcutController.tsx
 screens:
+  - { screen: "Sidebar", section: "Header", heading: "sidebar-header-controls", order: 5 }
   - { screen: "Sidebar", section: "OYSTERUN", heading: "oysterun-tools", order: 10 }
   - { screen: "Sidebar", section: "Running Sessions", heading: "running-sessions", order: 20 }
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
@@ -24,6 +25,15 @@ updated: 2026-12-12
 登入後，Oysterun 會打開上次的 Session；還沒有任何 Session 時，則會顯示 **No sessions yet**。電腦版會一直顯示側邊欄；手機版按左上角 **>|** 開關，打開放有相同內容的側邊抽屜。側邊欄也能打開 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）的設定。
 
 ![Oysterun 畫面和側邊欄](media/sessions-screen.webp "側邊欄包含 OYSTERUN 工具和 Running Sessions；中間會顯示你選的頁面或對話。")
+
+## 使用側邊欄頂部工具列 {#sidebar-header-controls}
+
+側邊欄右上角（電腦側邊欄與手機抽屜皆相同）排列四個快速圖示：
+
+- **Report a Bug（Bug 圖示，位於鈴鐺左側）**：開啟 App 內 Bug 回報表單並支援單一自動儲存草稿。當圖示右上亮起暖棕色小圓點時，代表你有一份未送出或由 Agent 起草完成的草稿待檢視。詳見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)。
+- **通知歷史（鈴鐺）**：檢視近期 Host 通知與回報追蹤編號。
+- **重新整理**：刷新 Session 清單。
+- **關閉**：收合側邊欄或手機抽屜。
 
 ## 打開 Oysterun 工具 {#oysterun-tools}
 

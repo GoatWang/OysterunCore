@@ -761,15 +761,16 @@ async function verifyP132RepositoryBuildAndSharedShell() {
   const release = await verifyStaticSiteRelease({ siteRoot: SITE_ROOT });
   assert.equal(release.published.docs_articles, 5);
   assert.equal(release.published.blog_articles, 2);
-  assert.equal(release.published_page_pairs, 32);
-  assert.equal(release.markdown_pages, 64);
+  assert.equal(release.published_page_pairs, 33);
+  assert.equal(release.markdown_pages, 66);
   // -2: understand-agent-activity was taken down (Owner 2026-11-24, site map option A).
   // -2: the quick start no longer has its "Skills your Agent can use" section (Owner 2026-11-24).
   // +2: check-connection added the direct fixed-IP / domain section in zh and en (Owner 2026-12-12).
   // -16: 4 duplicate *-full guides consolidated into their canonical pages with noindex redirects (Owner 2026-12-13).
   // -6: removed send-images-and-media, recover-from-a-host-runtime-error, and merged continue-from-phone into connect-phone-again (Owner 2026-12-13).
   // +8: added managed-relay-usage guide (page + 3 headings in en and zh) and how-oysterun-connects blog (Owner 2026-12-14).
-  assert.equal(release.search_entries, 156);
+  // +16: P835 added report-a-bug guide (page + headings in en and zh) and sidebar-header-controls heading in get-to-know-oysterun-screen (Owner 2026-12-18).
+  assert.equal(release.search_entries, 172);
   assert.equal(release.tutorial_routes, 0);
   assert.equal(release.drafts_emitted, 0);
 }

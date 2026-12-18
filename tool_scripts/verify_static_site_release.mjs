@@ -219,10 +219,11 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
       `guides/find-and-reference-a-message/${language}/index.html`,
       `guides/schedule-a-daily-mail-report/${language}/index.html`,
       `guides/telegram-family-trip/${language}/index.html`,
-      `guides/change-password-and-sign-out/${language}/index.html`
+      `guides/change-password-and-sign-out/${language}/index.html`,
+      `guides/report-a-bug/${language}/index.html`
     ])
   ].sort();
-  invariant(localizedRoutes.length === 64, `Unexpected localized page count: ${localizedRoutes.length}`);
+  invariant(localizedRoutes.length === 66, `Unexpected localized page count: ${localizedRoutes.length}`);
   invariant(new Set(localizedRoutes).size === localizedRoutes.length, "Duplicate localized release route");
   const titles = new Set();
   for (const route of localizedRoutes) {

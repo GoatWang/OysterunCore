@@ -54,7 +54,7 @@ If you connect directly with your own fixed IP, LAN address, or domain, keep the
 ## Check connection diagnostics {#check-diagnostics}
 
 1. Open **Connection Diagnostics**, then choose **Refresh**. The rows show the current route and connection state.
-2. If you need support, choose **Copy Debug Info**, inspect the text, and remove anything private before sharing it.
+2. When you can open Oysterun, use the sidebar **Report a Bug** icon (or ask an Agent to draft a report) to send sanitized diagnostics directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). For offline situations where the app cannot reach Cloud, choose **Copy Debug Info**, inspect the text, and remove anything private before sharing it.
 
 Never share passwords, tokens, or a login QR payload.
 

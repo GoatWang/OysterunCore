@@ -1,6 +1,6 @@
 ---
 name: oysterun
-description: Index of the Oysterun CLI skills. Use it to pick the right module for Sessions, Session chat and Loops, Scheduler, Mail, notifications, Website, Telegram, or usage, and for the rules shared by every Oysterun command.
+description: Index of the Oysterun CLI skills. Use it to pick the right module for Sessions, Session chat and Loops, Scheduler, Mail, notifications, Website, Telegram, usage, or in-app bug reports, and for the rules shared by every Oysterun command.
 ---
 
 # Oysterun
@@ -23,6 +23,7 @@ Oysterun runs your agent Sessions on your Host. These skills explain the
 | `modules/oysterun-website/SKILL.md` | build, publish and check the Website of the current project folder |
 | `modules/oysterun-telegram/SKILL.md` | connect a Session to a Telegram bot |
 | `modules/oysterun-usage/SKILL.md` | read token usage, AI plan limits and Tunnel traffic (read only) |
+| `modules/oysterun-bug-report/SKILL.md` | read or collaboratively draft an in-app bug report, attach screenshots/logs, and open the review dialog for the user (never auto-submits) |
 
 Do not remove the `oysterun-skill-set` marker above. The Host only updates an
 `Oysterun` skill folder that carries it.

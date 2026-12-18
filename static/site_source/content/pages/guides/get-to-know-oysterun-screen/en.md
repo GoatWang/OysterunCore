@@ -11,6 +11,7 @@ sources:
   - dev/client/web-chat/src/oysterun/OysterunShortcutReference.tsx
   - dev/client/web-chat/src/oysterun/OysterunShortcutController.tsx
 screens:
+  - { screen: "Sidebar", section: "Header", heading: "sidebar-header-controls", order: 5 }
   - { screen: "Sidebar", section: "OYSTERUN", heading: "oysterun-tools", order: 10 }
   - { screen: "Sidebar", section: "Running Sessions", heading: "running-sessions", order: 20 }
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
@@ -24,6 +25,15 @@ Find your way around the Oysterun screen: the sidebar tools, your Sessions, and 
 After sign-in, Oysterun opens your last conversation; before any Session exists, it shows **No sessions yet**. On a computer, the sidebar stays open. On a phone, the same sidebar is a drawer opened with the top-left **>|** toggle.
 
 ![The Oysterun screen with its sidebar](media/sessions-screen.webp "The sidebar contains the OYSTERUN tools and Running Sessions; the center shows the selected page or conversation.")
+
+## Use the sidebar header controls {#sidebar-header-controls}
+
+At the top right of the sidebar (both on a computer and inside the phone drawer), four quick icons sit in a row:
+
+- **Report a Bug** (left of the bell): opens the in-app bug report form with auto-saved single draft support. A warm-brown dot on the icon means you have a saved or Agent-prepared draft ready to review. See [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html).
+- **Notifications** (bell): opens recent Host and submission notifications.
+- **Refresh**: refreshes your Session list.
+- **Close**: hides the sidebar or phone drawer.
 
 ## Open an Oysterun tool {#oysterun-tools}
 

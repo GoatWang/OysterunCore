@@ -32,6 +32,6 @@ Turn the optional daily usage report on or off. When enabled, your Host sends on
 <details>
 <summary>More details</summary>
 
-If saving fails, leave the switch at its previous state and report the visible error and Oysterun version in [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues), without passwords or login tokens.
+If saving fails, leave the switch at its previous state and use the sidebar **Report a Bug** icon (or ask an Agent to draft a bug report) to report the visible error directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). Never include passwords or login tokens.
 
 </details>

@@ -128,6 +128,7 @@ function compile(file, deps) {
       if (id === './OysterunInAppNavigation') return { reopenOysterunSessionChat: () => {}, openOysterunAppPath: () => {} };
       if (id === './OysterunStoppedSessions') return { readOysterunDesiredOpenRestore: async () => null, readOysterunStoppedSessions: async () => [], readOysterunStoppedSessionPreviews: async () => new Map(), whenOysterunConnectionSettled: async () => {}, withOysterunStoppedSessionPreview: (row) => row };
       if (id === './OysterunNotificationHistoryModal') return { OysterunNotificationHistoryModal: () => null };
+      if (id === './OysterunBugReportModal') return { OysterunBugReportModal: () => null };
       if (id === './OysterunControls') return { OysterunChevron: () => null, OysterunRefreshIcon: () => null };
       throw Error('Unexpected dependency ' + id + ' in ' + file);
     },
@@ -158,6 +159,8 @@ const hostClient = {
     activityCalls++;
     return decoration();
   },
+  fetchOysterunBugReportDraft: async () => ({ draft: null }),
+  subscribeOysterunBugReportDraftEvent: () => () => {},
   subscribeOysterunSessionData: (fn) => {
     subscriber = fn;
     return () => {};

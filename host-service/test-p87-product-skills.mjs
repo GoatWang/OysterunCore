@@ -32,6 +32,7 @@ const expectedSkills = [
   "oysterun-website",
   "oysterun-telegram",
   "oysterun-usage",
+  "oysterun-bug-report",
 ];
 
 const retiredBroadSkills = [
@@ -49,6 +50,7 @@ const wrapperBySkill = {
   "oysterun-website": ["website", "oysterun_website.mjs"],
   "oysterun-telegram": ["telegram", "oysterun_telegram.mjs"],
   "oysterun-usage": ["usage", "oysterun_usage.mjs"],
+  "oysterun-bug-report": ["bug-report", "oysterun_bug_report.mjs"],
 };
 
 function source(relativePath) {

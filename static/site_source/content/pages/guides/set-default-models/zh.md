@@ -55,6 +55,6 @@ updated: 2026-11-17
 
 安裝或登入可依照[安裝並登入一個 Provider（讓 AI 工具執行工作的服務）](/getting-started/install/zh/index.html#choose-provider)處理。
 
-若重新取得仍失敗，保留畫面上的錯誤文字和 Oysterun 版本，到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報；不要附密碼或登入權杖。
+若重新取得仍失敗，請優先點側邊欄的 **Report a Bug**（Bug 圖示）或請 Agent 協助起草，直接送出可見錯誤給 Oysterun Cloud（見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)）；切勿附上密碼或登入權杖。
 
 </details>

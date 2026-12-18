@@ -23,6 +23,9 @@ export const HOST_PRODUCT_CAPABILITY_BACKED_API = Object.freeze({
   "usage:read": true,
   // P610: read-only status of the Oysterun skill sets in project folders.
   "skills:read": true,
+  // P835: Agent bug-report single-draft read/upload/draft/clear (never submit).
+  "bug_report:read": true,
+  "bug_report:draft": true,
 });
 
 export const PROHIBITED_RUNTIME_CAPABILITY_NAMES = Object.freeze([

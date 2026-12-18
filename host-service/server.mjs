@@ -1,4 +1,13 @@
 import { createUsageDisplayResolver, readUsageStatistics } from "./usage-statistics.mjs";
+import Busboy from "busboy";
+import {
+  BugReportStore,
+  MAX_BUG_REPORT_FILE_BYTES,
+  MAX_BUG_REPORT_FILES,
+  MAX_BUG_REPORT_TOTAL_BYTES,
+  buildMultipartFormDataBuffer,
+  buildSanitizedBugDiagnostics,
+} from "./bug-report-store.mjs";
 import {
   currentModelSelection,
   serializeModelSwitch,
@@ -4407,6 +4416,7 @@ const apnsMailNotificationDispatcher = new ApnsMailNotificationDispatcher({
 });
 const mailStore = new MailStore({ configDir: getConfigDir() });
 const notificationHistoryStore = new NotificationHistoryStore({ configDir: getConfigDir() });
+const bugReportStore = new BugReportStore({ configDir: getConfigDir() });
 const largeToolCallStore = createLargeToolCallStore({
   configDir: getConfigDir(),
 });
@@ -4997,6 +5007,116 @@ function notifyHostSettingsChanged(scope, sessionId = null) {
   notifySessionCollectionSubscribers(["settings_changed"], {
     affected_session_ids: sessionId ? [sessionId] : [],
     settings_scope: scope,
+  });
+}
+
+function countOpenSessionCollectionTabs() {
+  let count = 0;
+  for (const ws of sessionCollectionSubscribers) {
+    if (ws.readyState === 1) count += 1;
+  }
+  return count;
+}
+
+function notifyBugReportEvent(eventKind, extra = {}) {
+  notifySessionCollectionSubscribers([eventKind], {
+    bug_report_event: eventKind,
+    ...extra,
+  });
+}
+
+function parseBugReportUploadMultipart(req) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const contentType = String(req.headers["content-type"] || "");
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+      const err = new Error("Expected multipart/form-data upload");
+      err.status = 400;
+      err.code = "bug_report_expected_multipart";
+      rejectPromise(err);
+      return;
+    }
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    const fields = {};
+    let fileInfo = null;
+    const chunks = [];
+    let fileLimitHit = false;
+
+    const parser = Busboy({
+      headers: req.headers,
+      limits: {
+        files: 1,
+        fields: 8,
+        fileSize: MAX_BUG_REPORT_FILE_BYTES,
+        fieldSize: 4096,
+        parts: 12,
+      },
+    });
+
+    parser.on("field", (name, val) => {
+      fields[name] = val;
+    });
+    parser.on("file", (_fieldName, fileStream, info) => {
+      fileInfo = {
+        filename: info?.filename || "attachment",
+        mimeType: info?.mimeType || "application/octet-stream",
+      };
+      fileStream.on("data", (chunk) => {
+        chunks.push(chunk);
+      });
+      fileStream.on("limit", () => {
+        fileLimitHit = true;
+        fileStream.resume();
+      });
+      fileStream.on("error", (err) => {
+        err.status = 400;
+        err.code = "bug_report_upload_stream_error";
+        finish(rejectPromise, err);
+      });
+    });
+    parser.on("filesLimit", () => {
+      const err = new Error("Upload one file per request");
+      err.status = 400;
+      err.code = "bug_report_too_many_files_in_request";
+      finish(rejectPromise, err);
+    });
+    parser.on("error", (err) => {
+      err.status = 400;
+      err.code = "bug_report_multipart_parse_error";
+      finish(rejectPromise, err);
+    });
+    parser.on("finish", () => {
+      if (fileLimitHit) {
+        const err = new Error(
+          `Attachment exceeds the ${Math.round(MAX_BUG_REPORT_FILE_BYTES / (1024 * 1024))} MiB single-file limit`
+        );
+        err.status = 413;
+        err.code = "bug_report_file_too_large";
+        finish(rejectPromise, err);
+        return;
+      }
+      if (!fileInfo) {
+        const err = new Error("Missing file field in multipart upload");
+        err.status = 400;
+        err.code = "bug_report_missing_file";
+        finish(rejectPromise, err);
+        return;
+      }
+      finish(resolvePromise, {
+        fields,
+        file: {
+          filename: fileInfo.filename,
+          mimeType: fileInfo.mimeType,
+          buffer: Buffer.concat(chunks),
+        },
+      });
+    });
+
+    req.pipe(parser);
   });
 }
 
@@ -27761,6 +27881,388 @@ const server = createServer(async (req, res) => {
         return respond(res, status, {
           error: err.message || String(err),
           code: err?.code || "notification_history_write_failed",
+        });
+      }
+    }
+
+    // ── P835 Bug Reports: Unified Uploads, Single Draft, Diagnostics & Submit ──
+    if (req.method === "POST" && path === "/bug-reports/uploads") {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:draft",
+      });
+      if (!access) return;
+      try {
+        const { fields, file } = await parseBugReportUploadMultipart(req);
+        const allowExceedExistingDraft =
+          fields.replace === "true" || fields.replace === "1" || url.searchParams.get("replace") === "1";
+        const upload = bugReportStore.saveUpload({
+          filename: fields.filename || file.filename,
+          buffer: file.buffer,
+          uploadedBy: access.mode === "runtime_capability" ? "agent" : "user",
+          allowExceedExistingDraft,
+        });
+        return respond(res, 201, {
+          status: "bug_report_upload_saved",
+          upload,
+          limits: {
+            max_files: MAX_BUG_REPORT_FILES,
+            max_file_bytes: MAX_BUG_REPORT_FILE_BYTES,
+            max_total_bytes: MAX_BUG_REPORT_TOTAL_BYTES,
+          },
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_upload_failed",
+        });
+      }
+    }
+
+    const bugReportUploadContentMatch =
+      req.method === "GET"
+        ? path.match(/^\/bug-reports\/uploads\/([^/]+)\/content$/)
+        : null;
+    if (bugReportUploadContentMatch) {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:read",
+      });
+      if (!access) return;
+      try {
+        const uploadId = decodeURIComponent(bugReportUploadContentMatch[1]);
+        const { meta, buffer } = bugReportStore.readUploadContent(uploadId);
+        const isDownload = url.searchParams.get("download") === "1";
+        const safeFilename = String(meta.filename || "attachment").replace(/["\\\r\n]/g, "_");
+        res.writeHead(200, {
+          "Content-Type": meta.mime_type || "application/octet-stream",
+          "Content-Length": String(buffer.length),
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          "Cache-Control": "private, no-store",
+          "Content-Disposition": `${isDownload ? "attachment" : "inline"}; filename="${safeFilename}"`,
+        });
+        res.end(buffer);
+        return;
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_upload_read_failed",
+        });
+      }
+    }
+
+    const bugReportUploadDeleteMatch =
+      req.method === "DELETE"
+        ? path.match(/^\/bug-reports\/uploads\/([^/]+)$/)
+        : null;
+    if (bugReportUploadDeleteMatch) {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:draft",
+      });
+      if (!access) return;
+      try {
+        const uploadId = decodeURIComponent(bugReportUploadDeleteMatch[1]);
+        const { deleted, draft } = bugReportStore.deleteUpload(uploadId);
+        if (!draft) {
+          notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+        } else {
+          notifyBugReportEvent("bug_report.draft_ready", {
+            open: false,
+            has_draft: true,
+            draft_source: draft.source,
+          });
+        }
+        return respond(res, 200, {
+          status: "bug_report_upload_deleted",
+          deleted,
+          draft,
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_upload_delete_failed",
+        });
+      }
+    }
+
+    if (req.method === "GET" && path === "/bug-reports/draft") {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:read",
+      });
+      if (!access) return;
+      try {
+        const draft = bugReportStore.getDraft();
+        return respond(res, 200, {
+          status: "bug_report_draft",
+          draft,
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_draft_read_failed",
+        });
+      }
+    }
+
+    if (req.method === "PUT" && path === "/bug-reports/draft") {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:draft",
+      });
+      if (!access) return;
+      try {
+        const body = await readBoundedJsonBody(req, 64 * 1024);
+        const actor = access.mode === "runtime_capability" ? "agent" : "user";
+        const openRequested = body?.open === true;
+        const replaceRequested = body?.replace === true;
+        let sessionName = null;
+        let sessionId = null;
+        if (actor === "agent") {
+          sessionId = access.grant?.session_id || null;
+          const liveSess = sessionId ? sessionManager.getSession(sessionId) : null;
+          sessionName =
+            (typeof body?.session_name === "string" && body.session_name.trim()) ||
+            liveSess?.name ||
+            liveSess?.title ||
+            liveSess?.session_name ||
+            (access.grant?.grant_kind === "scheduler_run" ? "Scheduler Run" : "Agent Session");
+        }
+        const draft = bugReportStore.updateDraft(body, {
+          actor,
+          sessionName,
+          sessionId,
+          replace: replaceRequested,
+        });
+        const openTabs = countOpenSessionCollectionTabs();
+        let delivery = "saved";
+        if (!draft) {
+          notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+          delivery = "cleared";
+        } else if (actor === "agent" && openRequested) {
+          notifyBugReportEvent("bug_report.draft_ready", {
+            open: true,
+            has_draft: true,
+            draft_source: draft.source,
+            drafted_by_session_name: draft.drafted_by_session_name,
+          });
+          delivery = openTabs > 0 ? "opened_in_browser" : "queued_pending_browser";
+        } else {
+          notifyBugReportEvent("bug_report.draft_ready", {
+            open: false,
+            has_draft: true,
+            draft_source: draft.source,
+            drafted_by_session_name: draft.drafted_by_session_name,
+          });
+        }
+        return respond(res, 200, {
+          status: "bug_report_draft_saved",
+          draft,
+          delivery,
+          active_browser_tabs: openTabs,
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_draft_write_failed",
+        });
+      }
+    }
+
+    if (req.method === "DELETE" && path === "/bug-reports/draft") {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:draft",
+      });
+      if (!access) return;
+      try {
+        const result = bugReportStore.clearDraft();
+        notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+        return respond(res, 200, {
+          status: "bug_report_draft_cleared",
+          ...result,
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_draft_clear_failed",
+        });
+      }
+    }
+
+    if (req.method === "GET" && path === "/bug-reports/diagnostics-preview") {
+      const access = requireDashboardOrRuntimeCapability(claims, res, {
+        scope: "bug_report:read",
+      });
+      if (!access) return;
+      try {
+        const diagnostics = buildSanitizedBugDiagnostics({
+          hostVersion: P233_RUNNING_PACKAGE_VERSION,
+          connectivityPath:
+            url.searchParams.get("connectivity_path") ||
+            (readConfig()?.tunnel_enabled ? "managed_tunnel_direct" : "local"),
+          client: {
+            surface: url.searchParams.get("surface") || "/app",
+            viewport: url.searchParams.get("viewport") || "unknown",
+            platform: url.searchParams.get("platform") || "Unknown",
+            sidebar_state: url.searchParams.get("sidebar_state") || "unknown",
+          },
+          recentErrorCodes: bugReportStore.listRecentErrorCodes(),
+        });
+        const serialized = JSON.stringify(diagnostics, null, 2);
+        return respond(res, 200, {
+          status: "bug_report_diagnostics_preview",
+          diagnostics,
+          size_bytes: Buffer.byteLength(serialized, "utf8"),
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_diagnostics_failed",
+        });
+      }
+    }
+
+    if (req.method === "POST" && path === "/bug-reports/submit") {
+      // Hard protocol guard: Agents / runtime capability tokens can NEVER submit bug reports.
+      if (isRuntimeCapabilityOnly(claims)) {
+        return respond(res, 403, {
+          error: "Agents cannot submit bug reports directly. Open the draft for the user to review and submit.",
+          code: "bug_report_agent_submit_forbidden",
+        });
+      }
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const body = await readBoundedJsonBody(req, 64 * 1024);
+        const { metadata, attachments } = bugReportStore.validateSubmitPayload(body);
+        const delivery = resolveCloudDeliveryConfig(readConfig());
+        if (!delivery?.backendUrl || !delivery?.deviceToken) {
+          bugReportStore.recordErrorCode("bug_report_cloud_unregistered");
+          return respond(res, 503, {
+            error: "This Host is not registered with Oysterun Cloud. Complete Host Cloud registration to submit bug reports.",
+            code: "bug_report_cloud_unregistered",
+          });
+        }
+        const stage = delivery.backendStage || BACKEND_STAGE || "prod";
+        const diagnostics = metadata.include_diagnostics
+          ? buildSanitizedBugDiagnostics({
+              hostVersion: P233_RUNNING_PACKAGE_VERSION,
+              connectivityPath:
+                body?.connectivity_path ||
+                (readConfig()?.tunnel_enabled ? "managed_tunnel_direct" : "local"),
+              client: body?.client_diagnostics || {},
+              recentErrorCodes: bugReportStore.listRecentErrorCodes(),
+            })
+          : null;
+
+        const cloudPayload = {
+          source: metadata.source,
+          title: metadata.title,
+          affected_surface: metadata.affected_surface,
+          what_happened: metadata.what_happened,
+          steps_to_reproduce: metadata.steps_to_reproduce,
+          expected_behavior: metadata.expected_behavior,
+          contact_email: metadata.contact_email,
+          environment_notes: metadata.environment_notes,
+          diagnostics,
+          host_version: P233_RUNNING_PACKAGE_VERSION,
+          host_os: process.platform,
+          host_arch: process.arch,
+          attachments_meta: attachments.map(({ meta }) => ({
+            filename: meta.filename,
+            mime_type: meta.mime_type,
+            uploaded_by: meta.uploaded_by,
+          })),
+        };
+
+        const mp = buildMultipartFormDataBuffer(
+          [{ name: "metadata", value: JSON.stringify(cloudPayload), contentType: "application/json" }],
+          attachments.map(({ meta, buffer }) => ({
+            name: "files",
+            filename: meta.filename,
+            contentType: meta.mime_type,
+            buffer,
+          }))
+        );
+
+        const cloudUrl = new URL(buildCloudApiUrl(delivery.backendUrl, "/api/v1/bug-reports", stage));
+        cloudUrl.searchParams.set("oysterun_stage", stage);
+
+        let cloudRes;
+        try {
+          cloudRes = await fetch(cloudUrl.toString(), {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${delivery.deviceToken}`,
+              "Content-Type": mp.contentType,
+            },
+            body: mp.body,
+          });
+        } catch (networkErr) {
+          bugReportStore.recordErrorCode("bug_report_cloud_unreachable");
+          return respond(res, 502, {
+            error: "Could not reach Oysterun Cloud. Your draft and attachments are safely preserved — please try again.",
+            code: "bug_report_cloud_unreachable",
+          });
+        }
+
+        let cloudBody = {};
+        try {
+          cloudBody = await cloudRes.json();
+        } catch {
+          cloudBody = {};
+        }
+
+        if (!cloudRes.ok) {
+          const status = cloudRes.status === 429 ? 429 : cloudRes.status >= 400 && cloudRes.status < 500 ? cloudRes.status : 502;
+          bugReportStore.recordErrorCode(status === 429 ? "bug_report_rate_limited" : "bug_report_cloud_rejected");
+          const detail =
+            (typeof cloudBody?.detail === "string" && cloudBody.detail) ||
+            (typeof cloudBody?.error === "string" && cloudBody.error) ||
+            (status === 429
+              ? "Bug report rate limit reached. Please wait a bit before submitting another report. Your draft is preserved."
+              : "Oysterun Cloud could not accept the bug report right now. Your draft is preserved — please try again.");
+          return respond(res, status, {
+            error: detail,
+            code: status === 429 ? "bug_report_rate_limited" : "bug_report_cloud_rejected",
+          });
+        }
+
+        const referenceId = String(cloudBody?.reference_id || "").trim();
+        if (!referenceId) {
+          bugReportStore.recordErrorCode("bug_report_cloud_invalid_response");
+          return respond(res, 502, {
+            error: "Oysterun Cloud returned an incomplete confirmation. Your draft is preserved.",
+            code: "bug_report_cloud_invalid_response",
+          });
+        }
+
+        bugReportStore.clearDraft();
+        notificationHistoryStore.record({
+          tone: "notice",
+          title: "Bug report submitted",
+          message: `Reference ID: ${referenceId}. Thank you for helping improve Oysterun.`,
+          dedupe_key: `bug-report-submitted:${referenceId}`,
+        });
+        notifyBugReportEvent("bug_report.submitted", {
+          has_draft: false,
+          report_id: referenceId,
+        });
+
+        return respond(res, 201, {
+          status: "bug_report_submitted",
+          report_id: referenceId,
+          reference_id: referenceId,
+          created_at: cloudBody?.created_at || new Date().toISOString(),
+        });
+      } catch (err) {
+        const status = Number.isInteger(err?.status) ? err.status : 500;
+        return respond(res, status, {
+          error: err.message || String(err),
+          code: err?.code || "bug_report_submit_failed",
         });
       }
     }

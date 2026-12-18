@@ -9,7 +9,8 @@ import { resolveCliProfilePath } from "../storage-layout.mjs";
 import { writeAtomicJsonFile } from "../atomic-file.mjs";
 import { statSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
+import { buildMultipartFormDataBuffer } from "../bug-report-store.mjs";
 import {
   getConfigDir,
   getConfigPath,
@@ -129,6 +130,15 @@ export const PRODUCT_CLI_USAGE = Object.freeze({
     ["status", ""],
     ["update", "--all"],
   ],
+  "bug-report": [
+    ["get", ""],
+    ["upload", "--file <path> [--replace]"],
+    [
+      "draft",
+      `[--title <text>] [--surface <surface>] [--what-happened <text>] [--steps <text>] [--expected <text>] [--email <email>] [--env-notes <text>] [--attach <path> ...] [--upload-id <id> ...] [--input-file <json>] [--include-diagnostics ${BOOL}] [--replace] [--open]`,
+    ],
+    ["clear", CONFIRM],
+  ],
 });
 
 export const PRODUCT_CLI_MODULES = new Set(Object.keys(PRODUCT_CLI_USAGE));
@@ -172,7 +182,9 @@ const DANGEROUS_OPERATIONS = new Set([
   "website access set",
   "website disable",
   "website password set",
+  "bug-report clear",
 ]);
+const REPEATABLE_OPTIONS = new Set(["attach", "uploadId"]);
 const CHAT_SEARCH_DEFAULT_LIMIT = 20;
 const CHAT_SEARCH_MAX_LIMIT = 100;
 const CHAT_RECENT_DEFAULT_LIMIT = 10;
@@ -286,6 +298,12 @@ export function parseCliArgv(argv = []) {
     // An empty explicit target must not be hidden by a later duplicate flag.
     if (SESSION_TARGET_OPTIONS.has(key) &&
         Object.prototype.hasOwnProperty.call(options, key) && !normalizeString(options[key])) return;
+    if (REPEATABLE_OPTIONS.has(key)) {
+      if (Array.isArray(options[key])) options[key].push(value);
+      else if (Object.prototype.hasOwnProperty.call(options, key)) options[key] = [options[key], value];
+      else options[key] = [value];
+      return;
+    }
     options[key] = value;
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -702,6 +720,8 @@ export async function apiRequest({
   method,
   path,
   body,
+  rawBody,
+  contentType,
   options = {},
   env = process.env,
   fetchFn = fetch,
@@ -729,7 +749,10 @@ export async function apiRequest({
   if (auth && !dashboardToken && !selectedRuntimeCapabilityToken) {
     fail("Dashboard token or scoped runtime capability token is required. Run `oysterun auth login`, pass --token, or run inside a Host session.");
   }
-  const headers = { "Content-Type": "application/json", ...requestHeaders };
+  const headers =
+    rawBody !== undefined
+      ? { ...(contentType ? { "Content-Type": contentType } : {}), ...requestHeaders }
+      : { "Content-Type": "application/json", ...requestHeaders };
   if (auth) {
     headers.Authorization = `Bearer ${dashboardToken || selectedRuntimeCapabilityToken}`;
     if (selectedRuntimeCapabilityToken) {
@@ -740,7 +763,7 @@ export async function apiRequest({
   const response = await route.request(path, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await readResponse(response);
   if (!response.ok) {
@@ -2602,9 +2625,187 @@ async function dispatchSelectedCommand({ module, action, rest, options, env, fet
       return await runUsage({ action, options, env, fetchFn });
     case "skills":
       return await runSkills({ action, options, env, fetchFn });
+    case "bug-report":
+      return await runBugReport({ action, options, env, fetchFn });
     default:
       fail(`unknown module: ${module}`);
   }
+}
+
+function listOptionValues(options, ...keys) {
+  const out = [];
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(options, key)) continue;
+    const val = options[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        const s = normalizeString(item);
+        if (s) out.push(s);
+      }
+    } else {
+      const s = normalizeString(val);
+      if (s) out.push(s);
+    }
+  }
+  return out;
+}
+
+async function uploadBugReportFileToHost({ filePath, replace = false, options, env, fetchFn }) {
+  const normalizedPath = normalizeString(filePath);
+  if (!normalizedPath) fail("--file is required");
+  let buffer;
+  try {
+    buffer = readFileSync(normalizedPath);
+  } catch (err) {
+    fail(`Could not read attachment file "${normalizedPath}": ${err.message || String(err)}`);
+  }
+  const filename = basename(normalizedPath);
+  const fields = [{ name: "filename", value: filename }];
+  if (replace) fields.push({ name: "replace", value: "true" });
+  const mp = buildMultipartFormDataBuffer(fields, [
+    { name: "file", filename, contentType: "application/octet-stream", buffer },
+  ]);
+  const { data } = await apiRequest({
+    method: "POST",
+    path: "/bug-reports/uploads",
+    rawBody: mp.body,
+    contentType: mp.contentType,
+    options,
+    env,
+    fetchFn,
+  });
+  return data;
+}
+
+async function runBugReport({ action, options, env, fetchFn }) {
+  if (action === "submit") {
+    fail(
+      "bug-report does not support submit; use `oysterun bug-report draft --open` so the user can review and submit in the app."
+    );
+  }
+  if (action === "get") {
+    const { data } = await apiRequest({
+      method: "GET",
+      path: "/bug-reports/draft",
+      options,
+      env,
+      fetchFn,
+    });
+    return {
+      draft: data?.draft ?? null,
+    };
+  }
+  if (action === "upload") {
+    const filePath = requireOption(options, "--file", "file");
+    const replace = options.replace === true;
+    const data = await uploadBugReportFileToHost({ filePath, replace, options, env, fetchFn });
+    const upload = data?.upload || {};
+    return {
+      upload,
+      limits: data?.limits || null,
+    };
+  }
+  if (action === "draft") {
+    const payload = {};
+    const inputFile = optionalOption(options, "inputFile");
+    if (inputFile) {
+      let parsed;
+      try {
+        parsed = JSON.parse(readFileSync(inputFile, "utf8"));
+      } catch (err) {
+        fail(`Could not parse --input-file "${inputFile}": ${err.message || String(err)}`);
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        fail("--input-file must contain a JSON object");
+      }
+      Object.assign(payload, parsed);
+    }
+
+    const stringFieldMap = [
+      ["title", "title"],
+      ["affected_surface", "surface"],
+      ["what_happened", "whatHappened"],
+      ["steps_to_reproduce", "steps"],
+      ["expected_behavior", "expected"],
+      ["contact_email", "email"],
+      ["environment_notes", "envNotes"],
+    ];
+    for (const [bodyKey, optKey] of stringFieldMap) {
+      if (Object.prototype.hasOwnProperty.call(options, optKey)) {
+        payload[bodyKey] = String(options[optKey] ?? "");
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(options, "includeDiagnostics")) {
+      payload.include_diagnostics = parseBooleanOption(options, "includeDiagnostics", true);
+    }
+
+    const replace = options.replace === true;
+    const open = options.open === true;
+    if (replace) payload.replace = true;
+    if (open) payload.open = true;
+
+    const attachPaths = listOptionValues(options, "attach");
+    const uploadIds = listOptionValues(options, "uploadId");
+    const inputUploadIds = Array.isArray(payload.attachments)
+      ? payload.attachments
+          .map((entry) => (typeof entry === "string" ? entry : entry?.upload_id))
+          .filter(Boolean)
+      : [];
+
+    const uploadedMeta = [];
+    for (const attachPath of attachPaths) {
+      const uploaded = await uploadBugReportFileToHost({
+        filePath: attachPath,
+        replace,
+        options,
+        env,
+        fetchFn,
+      });
+      if (uploaded?.upload?.upload_id) {
+        uploadedMeta.push(uploaded.upload);
+        uploadIds.push(uploaded.upload.upload_id);
+      }
+    }
+
+    const combinedAttachments = [...new Set([...inputUploadIds, ...uploadIds])];
+    if (combinedAttachments.length > 0 || replace || Array.isArray(payload.attachments)) {
+      payload.attachments = combinedAttachments;
+    }
+
+    const { data } = await apiRequest({
+      method: "PUT",
+      path: "/bug-reports/draft",
+      body: payload,
+      options,
+      env,
+      fetchFn,
+    });
+    return {
+      draft: data?.draft ?? null,
+      delivery: data?.delivery || "saved",
+      active_browser_tabs: data?.active_browser_tabs ?? 0,
+      uploaded: uploadedMeta,
+    };
+  }
+  if (action === "clear") {
+    const dry = withDryRun("bug-report clear", options, {
+      method: "DELETE",
+      path: "/bug-reports/draft",
+    });
+    if (dry) return dry;
+    const { data } = await apiRequest({
+      method: "DELETE",
+      path: "/bug-reports/draft",
+      options,
+      env,
+      fetchFn,
+    });
+    return {
+      cleared: Boolean(data?.cleared),
+      removed_attachments: data?.removed_attachments ?? 0,
+    };
+  }
+  fail(`unknown bug-report action: ${action || "(empty)"}`);
 }
 
 export async function runProductCli({
