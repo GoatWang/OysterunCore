@@ -32,9 +32,14 @@ const run = {
 };
 
 test("G1 single catalog is complete and future backed scopes join automatically", () => {
-  // P611 usage:read and P610 skills:read joined the catalog (ROUND_20261119).
-  assert.equal(HOST_PRODUCT_CAPABILITY_SCOPES.length, 22);
-  assert.ok(HOST_PRODUCT_CAPABILITY_SCOPES.includes("usage:read") && HOST_PRODUCT_CAPABILITY_SCOPES.includes("skills:read"));
+  // P611 usage:read, P610 skills:read (ROUND_20261119), and P835 bug_report:read/draft joined the catalog.
+  assert.equal(HOST_PRODUCT_CAPABILITY_SCOPES.length, 24);
+  assert.ok(
+    HOST_PRODUCT_CAPABILITY_SCOPES.includes("usage:read") &&
+      HOST_PRODUCT_CAPABILITY_SCOPES.includes("skills:read") &&
+      HOST_PRODUCT_CAPABILITY_SCOPES.includes("bug_report:read") &&
+      HOST_PRODUCT_CAPABILITY_SCOPES.includes("bug_report:draft")
+  );
   assert.deepEqual(
     HOST_PRODUCT_CAPABILITY_SCOPES,
     Object.keys(HOST_PRODUCT_CAPABILITY_BACKED_API)

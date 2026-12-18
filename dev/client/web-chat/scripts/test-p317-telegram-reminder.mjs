@@ -108,6 +108,7 @@ function compile(file, deps) {
       if (id === './OysterunNotificationHistory') return { recordOysterunNotificationHistory: () => {} };
       if (id === './oysterunUserError') return { oysterunTranslateUserError: (e, opts) => (e instanceof Error ? e.message : opts?.fallback || String(e || '')), oysterunHostActionErrorText: (a, e) => `${a}: ${e instanceof Error ? e.message : String(e || '')}` };
       if (id === './OysterunNotificationHistoryModal') return { OysterunNotificationHistoryModal: () => null };
+      if (id === './OysterunBugReportModal') return { OysterunBugReportModal: () => null };
       if (id === './OysterunControls') return { OysterunChevron: () => null, OysterunRefreshIcon: () => null };
       throw Error('Unexpected dependency ' + id + ' in ' + file);
     },
@@ -148,6 +149,8 @@ const hostClient = {
     subscriber = fn;
     return () => {};
   },
+  fetchOysterunBugReportDraft: async () => null,
+  subscribeOysterunBugReportDraftEvent: () => () => {},
   markOysterunSessionUnread: async () => markResult,
 };
 const shell = compile('OysterunSessionSwitcher.tsx', {

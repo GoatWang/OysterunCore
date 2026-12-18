@@ -51,6 +51,7 @@ const nativeStubPlugin = {
           contents: [
             'export const configureManagedHostTicketProvider = () => {};',
             'export const getManagedHostConnectionStatus = () => ({ state: "connected" });',
+            'export const managedBlobDownload = async () => { throw new Error("not used"); };',
             'export const managedBlobUpload = async () => { throw new Error("not used"); };',
             'export const managedHostFetch = (path, init) => globalThis.window.fetch(path, init);',
             'export const subscribeManagedHostConnectionStatus = () => () => {};',
