@@ -31,7 +31,6 @@ import {
   buildLinuxSetupMemoryWarning,
   parseLinuxMemoryInfo,
 } from "./update-memory-preflight.mjs";
-import { scanPublicDocumentation } from "../tool_scripts/check_public_documentation.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MIB = 1024 * 1024;
@@ -171,7 +170,7 @@ test("P444 applies the memory gate before update state, continuity, and staging 
   assert.ok(install.indexOf("assertSufficientLinuxUpdateMemory()") < install.indexOf("mkdtempSync("));
 });
 
-test("P444 presents the exact English warning and swap link in Setup, UI, CLI, and docs", () => {
+test("P444 presents the exact English warning and swap link in Setup, UI, CLI, and website guides", () => {
   const setup = readFileSync(join(REPO_ROOT, "host-service", "setup.mjs"), "utf8");
   const cli = readFileSync(
     join(REPO_ROOT, "host-service", "cli", "run-host-lifecycle.mjs"),
@@ -184,7 +183,6 @@ test("P444 presents the exact English warning and swap link in Setup, UI, CLI, a
     ),
     "utf8"
   );
-  const publicGuide = readFileSync(join(REPO_ROOT, "docs", "routec", "host_setup.md"), "utf8");
   const websiteGuide = readFileSync(
     join(REPO_ROOT, "static", "site_source", "content", "pages", "getting-started", "install", "en.md"),
     "utf8"
@@ -201,10 +199,6 @@ test("P444 presents the exact English warning and swap link in Setup, UI, CLI, a
     /<a href=\{UPDATE_MEMORY_HELP_URL\} target="_blank" rel="noreferrer">Add Linux swap<\/a>/u
   );
   assert.match(preferences, /This machine does not have enough free memory to update Oysterun safely\./u);
-  assert.match(publicGuide, /System requirements/iu);
-  assert.match(publicGuide, /1 GB of memory plus at least 2 GiB of swap/u);
-  assert.match(publicGuide, /at least 2 GiB free while updating/u);
-  assert.match(publicGuide, /swapon --show/u);
 
   assert.match(websiteGuide, /## Check the requirements \{#requirements\}/u);
   assert.match(websiteGuide, /1 GB plus about 2 GB of swap \(Linux shows it as 2 GiB\)/u);
@@ -213,21 +207,5 @@ test("P444 presents the exact English warning and swap link in Setup, UI, CLI, a
   assert.match(
     quickStart,
     /\/getting-started\/install\/en\/index\.html#add-linux-swap/u
-  );
-});
-
-test("P444 Host setup page remains authoring-ready", () => {
-  const audit = scanPublicDocumentation({
-    pagePath: join(REPO_ROOT, "docs", "routec", "host_setup.md"),
-  });
-  assert.equal(audit.error_count, 0, JSON.stringify(audit.corpus_issues));
-  assert.equal(
-    audit.warning_count,
-    0,
-    JSON.stringify(
-      audit.pages
-        .filter((page) => page.issues.length)
-        .map((page) => ({ path: page.path, issues: page.issues }))
-    )
   );
 });

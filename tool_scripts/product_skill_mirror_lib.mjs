@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -225,10 +226,35 @@ export function checkProductSkillMirrors(repoRoot = getRepoRoot()) {
   const roots = getProductSkillRoots(repoRoot);
   const skills = [];
   const errors = [];
-  // P801: single-source skills/ only; duplicate .codex/skills/ repo mirror is removed.
+  // P801/P840 R4: single-source skills/ only; reject git-tracked .codex/skills/ files or
+  // retired Oysterun product skill mirror paths under .codex/skills/ without blocking
+  // unrelated untracked developer skills on a local machine.
   const retiredCodexMirrorDir = join(repoRoot, ".codex", "skills");
   if (existsSync(retiredCodexMirrorDir)) {
-    errors.push(`retired duplicate mirror directory must not exist: ${retiredCodexMirrorDir}`);
+    const reservedCodexSkillPaths = ["Oysterun", ...PRODUCT_SKILL_NAMES];
+    for (const reservedName of reservedCodexSkillPaths) {
+      const reservedPath = join(retiredCodexMirrorDir, reservedName);
+      if (existsSync(reservedPath)) {
+        errors.push(`retired Oysterun product skill mirror must not exist: ${reservedPath}`);
+      }
+    }
+    try {
+      const trackedCodexSkills = execFileSync(
+        "git",
+        ["-C", repoRoot, "ls-files", "--", ".codex/skills"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+      )
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (trackedCodexSkills.length > 0) {
+        errors.push(
+          `retired .codex/skills/ must not contain git-tracked files: ${trackedCodexSkills.join(", ")}`
+        );
+      }
+    } catch {
+      // Non-git fixture directories still enforce the reserved Oysterun product skill paths above.
+    }
   }
   const aggregateSourceSchema = validateSkillPath(
     roots.aggregateSourcePath,

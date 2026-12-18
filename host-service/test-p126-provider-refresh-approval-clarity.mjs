@@ -17,15 +17,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const styles = readFileSync(join(root, "dev/client/web/src/styles.css"), "utf8");
 const config = readFileSync(join(here, "config.mjs"), "utf8");
-const providerContract = readFileSync(
-  join(root, "docs/routec/provider_contract.md"),
-  "utf8"
-);
-const formFields = readFileSync(
-  join(root, "docs/routec/form_UI_fields.md"),
-  "utf8"
-);
-const paramMapping = readFileSync(join(root, "docs/_PARAM_MAPPING.md"), "utf8");
 
 const claudeSonnetEffort = extractClaudeAcpEffortConfig([
   {
@@ -136,11 +127,5 @@ for (const modelId of ["gpt-5.5", "gpt-5.4-mini"]) {
     `${modelId}: refreshed native catalog must omit none and map xhigh to max`
   );
 }
-
-assert.match(providerContract, /complete model catalog/);
-assert.match(providerContract, /Reasoning Effort controls/);
-assert.match(providerContract, /ACP `configOptions`/);
-assert.match(formFields, /explicitly grey, disabled/);
-assert.match(paramMapping, /explicitly grey\/disabled/);
 
 console.log("P126_PROVIDER_REFRESH_APPROVAL_CLARITY_PASS");

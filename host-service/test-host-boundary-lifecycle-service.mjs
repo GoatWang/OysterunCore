@@ -4432,18 +4432,6 @@ test("P183 product skill runtime authority covers installed module endpoints", (
   const serverSource = readFileSync(join(__dirname, "server.mjs"), "utf8");
   const runtimeCapabilityCatalogSource = readFileSync(join(__dirname, "runtime-capability-catalog.mjs"), "utf8");
   const cliSource = readFileSync(join(__dirname, "cli/product-cli.mjs"), "utf8");
-  const specSource = readFileSync(
-    join(repoRoot, "docs/routec/oysterun_operation_interface_spec.md"),
-    "utf8"
-  );
-  const skillDocsSource = readFileSync(
-    join(repoRoot, "docs/routec/skill_installation.md"),
-    "utf8"
-  );
-  const providerDocsSource = readFileSync(
-    join(repoRoot, "docs/routec/provider_contract.md"),
-    "utf8"
-  );
   const routeSlice = (startMarker, endMarker) => {
     const start = serverSource.indexOf(startMarker);
     assert(start >= 0, `missing route marker ${startMarker}`);
@@ -4563,15 +4551,6 @@ test("P183 product skill runtime authority covers installed module endpoints", (
       cliSource.includes('path: "/session/profile-config"'),
     "P307 in-session product skill runtime authority must be host-wide, display-name aware, and profile-update capable without dashboard auth"
   );
-  assert(
-    // The Owner's doc rewrites of 2026-08-18/19 (0879a2dce, 0e906cf30, 03d20b994) dropped the
-    // internal "P183/P307" heading; the guides still separate Session capability from dashboard
-    // authority.
-    specSource.includes("You have dashboard access or live-session capability for the action") &&
-      skillDocsSource.includes("Installing Oysterun Skills does not grant dashboard login") &&
-      providerDocsSource.includes("Provider login is separate from the Oysterun dashboard password."),
-    "P183/P307 docs must record product-skill runtime authority alignment without weakening dashboard-only admin auth"
-  );
 });
 
 test("P86 product CLI source contract is endpoint-backed and package-included", () => {
@@ -4582,10 +4561,6 @@ test("P86 product CLI source contract is endpoint-backed and package-included", 
   const mailStoreSource = readFileSync(join(__dirname, "mail-store.mjs"), "utf8");
   const packageSource = readFileSync(
     join(repoRoot, "tool_scripts/package_oysterun_npm.mjs"),
-    "utf8"
-  );
-  const specSource = readFileSync(
-    join(repoRoot, "docs/routec/oysterun_operation_interface_spec.md"),
     "utf8"
   );
   assert(
@@ -4722,21 +4697,6 @@ test("P86 product CLI source contract is endpoint-backed and package-included", 
       !serverSource.includes(LEGACY_TELEGRAM_PRODUCT_FLAG_REQUIRED_MARKER),
     "P86 must preserve prohibited operation guardrails without exposing stale Telegram marker fields"
   );
-  assert(
-    specSource.includes("oysterun <module> <action>") &&
-      specSource.includes(
-        "Existing setup, `show-qr`, and `service:*` commands remain supported"
-      ) &&
-      specSource.includes("Dangerous mutations require `--confirm`; `--dry-run`") &&
-      specSource.includes("Telegram setup is per-session") &&
-      !specSource.includes(LEGACY_TELEGRAM_PRODUCT_FLAG_KEY) &&
-      specSource.includes(
-        "Critical Host/admin operations remain dashboard/admin APIs"
-      ) &&
-      specSource.includes("Mail send defaults to the Host owner recipient") &&
-      specSource.includes("oysterun telegram feature enable"),
-    "P86 operation interface spec must record command groups, preservation, redaction, confirm/dry-run, and forbidden Telegram feature commands"
-  );
   // P037 (742f2f625) moved the packaged file list into oysterun_npm_package_manifest.mjs.
   const packageListSource = `${packageSource}\n${readFileSync(
     join(repoRoot, "tool_scripts/oysterun_npm_package_manifest.mjs"),
@@ -4744,25 +4704,9 @@ test("P86 product CLI source contract is endpoint-backed and package-included", 
   )}`;
   assert(
     packageListSource.includes(
-      '"docs/routec/form_UI_fields.md"'
-    ) &&
-      packageListSource.includes('"docs/routec/config_hierachy.md"') &&
-      packageListSource.includes('"docs/routec/hyperlink.md"') &&
-      packageListSource.includes(
-        '"docs/routec/hyperlink_rendering_mechanism.md"'
-      ) &&
-      packageListSource.includes('"docs/routec/hyperlink_rendering_rule.md"') &&
-      packageListSource.includes(
-        '"docs/routec/host_runtime_error_boundary.md"'
-      ) &&
-      packageListSource.includes(
-        '"docs/routec/oysterun_operation_interface_spec.md"'
-      ) &&
-      packageListSource.includes(
-        'copyDirRelative("host-service", "host-service", hostServiceFilter)'
-      ) &&
-      !packageListSource.includes('relativePath.includes("/cli")'),
-    "P86/P98/P99 package inclusion must include Route C form/config/hyperlink/runtime-boundary/operation docs and host-service/cli helper"
+      'copyDirRelative("host-service", "host-service", hostServiceFilter)'
+    ) && !packageListSource.includes('relativePath.includes("/cli")'),
+    "P86/P98/P99 package inclusion must include host-service/cli helper"
   );
 });
 
@@ -4902,10 +4846,6 @@ test("P77 update reminder logic is Host-owned, exact-version, and restore-aware"
   const rootPackage = JSON.parse(
     readFileSync(join(__dirname, "..", "package.json"), "utf-8")
   );
-  const docSource = readFileSync(
-    join(__dirname, "..", "docs/routec/form_UI_fields.md"),
-    "utf-8"
-  );
   assert(
     updateStateSource.includes("UPDATE_NOTICED_VERSION_FILENAME") &&
       updateStateSource.includes('"update-noticed-version.json"') &&
@@ -4991,17 +4931,6 @@ test("P77 update reminder logic is Host-owned, exact-version, and restore-aware"
       serverSource.includes("buildNodeNpmChildEnvironment(toolchain") &&
       serverSource.includes("...process.env"),
     "P77 runtime UAT repair must parse JSON bodies, allow test_w verification update only with a valid registry override, keep non-production without override unsupported, and restart the active stack through a one-shot non-keepalive runner"
-  );
-  assert(
-    // The Owner's form_UI_fields.md rewrite (3e67521a4, "correct form field guidance") describes
-    // updates in product terms; the internal contract moved out of this public guide.
-    docSource.includes("update status and owner-controlled update actions") &&
-      docSource.includes("The public product does not expose **Check Beta** or **Install Beta & Restart**.") &&
-      docSource.includes("Latest Beta / `host-update-beta-version`") &&
-      docSource.includes("Check Beta / `host-update-beta-check-btn`") &&
-      docSource.includes("Install Beta & Restart / `host-update-beta-run-btn`") &&
-      docSource.includes("The normal update reminder appears in the **Sessions/Dashboard** top"),
-    "P77 form docs must describe the update status, the debug-only Beta controls and the update reminder"
   );
   assert(
     rootPackage.dependencies?.ws &&

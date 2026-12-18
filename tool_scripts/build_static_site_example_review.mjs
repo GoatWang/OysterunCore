@@ -6,7 +6,6 @@ import {
   DEFAULT_REPO_ROOT,
   buildCollection,
   buildShellPages,
-  copyDirectoryExact,
   escapeHtml,
   fileManifest,
   renderShellDocument,
@@ -14,9 +13,10 @@ import {
   shellSourceFingerprint,
   validateBundle
 } from "./static_site_content_v2.mjs";
+import { copyTrackedStaticSiteAssets } from "./build_static_site.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_OUTPUT = "/Users/example/OysterunAgents/OysterunDiscussion/.oysterun/site/p079-static-site-review";
+const DEFAULT_OUTPUT = path.join(DEFAULT_REPO_ROOT, "dist", "static-site-example-review");
 const DEFAULT_PREFIX = "/sites/oysterundiscussion/p079-static-site-review";
 
 function parseArgs(argv) {
@@ -67,7 +67,7 @@ export async function buildExampleReview({
   const shellSha256 = await shellSourceFingerprint(repoRoot);
   await fs.rm(outputRoot, { recursive: true, force: true });
   await fs.mkdir(outputRoot, { recursive: true });
-  await copyDirectoryExact(path.join(repoRoot, "static", "site", "assets"), path.join(outputRoot, "assets"));
+  await copyTrackedStaticSiteAssets({ repoRoot, assetsTarget: path.join(outputRoot, "assets") });
   await buildShellPages({ repoRoot, siteRoot: outputRoot, basePrefix, robots: "noindex,nofollow" });
   const blogBuild = await buildCollection({
     sourceRoot: path.join(repoRoot, "static", "site_source", "content", "blog", "published"),

@@ -48,6 +48,7 @@
     "test:beta8-live-refresh": "node --test host-service/test-beta8-live-completed-message-refresh.mjs",
     "check:boundary": "node tool_scripts/check_oysteruncore_boundary.mjs",
     "check:skills": "node tool_scripts/check_product_skill_mirrors.mjs",
+    "sync:skills": "node tool_scripts/sync_product_skills.mjs",
     "test:boundary": "node --test tool_scripts/test_oysteruncore_boundary.mjs"
   },
   "dependencies": {

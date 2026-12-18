@@ -20,7 +20,6 @@ const packageManifestSource = read(
 const verifierSource = read("tool_scripts/verify_oysterun_runtime.mjs");
 const installerSource = read("tool_scripts/install_oysterun_update.mjs");
 const serverSource = read("host-service/server.mjs");
-const docs = read("docs/routec/dev/npm_native_dependency_install.md");
 const claudeNativePackages = [
   "@anthropic-ai/claude-agent-sdk-darwin-arm64",
   "@anthropic-ai/claude-agent-sdk-darwin-x64",
@@ -95,10 +94,5 @@ assert.match(
 assert.match(serverSource, /buildNodeNpmChildEnvironment/);
 assert.doesNotMatch(installerSource, /run\("npm"/);
 assert.match(installerSource, /runNpm\(identity/);
-assert.match(docs, /Fresh Install/);
-assert.match(docs, /Update And Restart/);
-assert.match(docs, /in-memory SQLite database/);
-assert.match(docs, /bundled JavaScript-only Claude ACP bridge/);
-assert.match(docs, /native Claude provider packages are excluded/);
 
 console.log("P018 npm native dependency install contract: passed");

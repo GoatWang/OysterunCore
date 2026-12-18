@@ -5,16 +5,14 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-test("packaged retry policy is synchronized with canonical operation policy", () => {
-  const canonical = readFileSync(
-    new URL("../operation/connectivity/retry-policy.json", import.meta.url),
-    "utf8"
+test("packaged retry policy is valid and included in host-service npm pack", () => {
+  // P840 T4: cross-repo parity against private operation/connectivity/retry-policy.json
+  // is verified in private GoatWang/Oysterun against OYSTERUN_CORE_REPO.
+  const packaged = JSON.parse(
+    readFileSync(new URL("./connectivity/retry-policy.json", import.meta.url), "utf8")
   );
-  const packaged = readFileSync(
-    new URL("./connectivity/retry-policy.json", import.meta.url),
-    "utf8"
-  );
-  assert.deepEqual(JSON.parse(packaged), JSON.parse(canonical));
+  assert.equal(typeof packaged, "object");
+  assert.ok(packaged !== null && Object.keys(packaged).length > 0, "retry-policy.json must be non-empty");
 
   const packed = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: new URL(".", import.meta.url),

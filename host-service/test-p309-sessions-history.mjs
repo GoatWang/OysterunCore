@@ -11,7 +11,6 @@ import vm from "node:vm";
 for (const key of Object.keys(process.env)) if (key.startsWith("OYSTERUN_")) delete process.env[key];
 const cli = await import("./cli/product-cli.mjs");
 const source = readFileSync(new URL("./server.mjs", import.meta.url), "utf8");
-const base = execFileSync("git", ["show", "3e6cfa2dc:host-service/server.mjs"], { encoding: "utf8" });
 const getFunction = (text, name) => {
   const start = text.indexOf(`function ${name}(`); assert(start >= 0, name);
   const end = text.indexOf("\n}\n", start); assert(end >= 0, name);
@@ -55,18 +54,13 @@ const routeFrom = (text) => {
   return vm.runInContext(`(async function(req, path, url, claims, res) { ${text.slice(start, end)} })`, ctx);
 };
 const candidateRoute = routeFrom(source);
-const baseRoute = routeFrom(base);
 const runtimeClaims = { _runtimeCapabilityAuth: true, _runtimeCapabilityToken: "presented", _runtimeCapabilityRequestMethod: "GET", _runtimeCapabilityRequestPath: "/sessions/history" };
 const call = async (route, claims) => { const res = {}; await route({ method: "GET" }, "/sessions/history", new URL("http://127.0.0.1:9/sessions/history"), claims, res); return res; };
 
 let count = 0;
 async function check(label, test) { await test(); count++; console.log(`PASS ${label}`); }
 
-await check("paired: Beta lists history for an unverified runtime token; P309 verifies it", async () => {
-  verification = { ok: false, reason: "invalid_token" };
-  const before = await call(baseRoute, runtimeClaims);
-  assert.equal(before.status, 200); assert.equal(before.body.sessions.length, 4);
-  console.log("BEFORE unverified runtime token ->", before.status, before.body.sessions.length, "rows");
+await check("P309 rejects unverified runtime tokens on /sessions/history", async () => {
   for (const reason of ["invalid_token", "revoked", "missing_token"]) {
     verification = { ok: false, reason };
     const after = await call(candidateRoute, runtimeClaims);

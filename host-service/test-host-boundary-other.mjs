@@ -273,7 +273,7 @@ test("P99 Host runtime metadata is Host-written and reports stale pid/origin as 
   });
 });
 
-test("P99 source contract covers atomic stores, bounded request errors, optional artifacts, and docs", () => {
+test("P99 source contract covers atomic stores, bounded request errors, and optional artifacts", () => {
   const source = {
     config: readFileSync(join(__dirname, "config.mjs"), "utf8"),
     matrixBinding: readFileSync(join(__dirname, "matrix-room-binding.mjs"), "utf8"),
@@ -289,10 +289,6 @@ test("P99 source contract covers atomic stores, bounded request errors, optional
     ),
     matrixFacade: readFileSync(join(__dirname, "matrix-facade.mjs"), "utf8"),
     server: readFileSync(join(__dirname, "server.mjs"), "utf8"),
-    docs: readFileSync(
-      join(__dirname, "..", "docs", "routec", "host_runtime_error_boundary.md"),
-      "utf8"
-    ),
   };
 
   assert(
@@ -336,16 +332,6 @@ test("P99 source contract covers atomic stores, bounded request errors, optional
         "cleanup_or_rewrite_performed: false"
       ),
     "Host server must await Matrix facade requests, write metadata, report stale pid/origin only, and install fatal diagnostics"
-  );
-  assert(
-    // The Owner rewrote host_runtime_error_boundary.md into a recovery guide (d21717742);
-    // it covers invalid settings, retrying a failed action, runtime status and service logs.
-    source.docs.includes("## Fix Invalid Settings") &&
-      source.docs.includes("## Retry A Failed Host Action") &&
-      source.docs.includes("## Check Host Runtime Status") &&
-      source.docs.includes("## Use Service Logs When The Page Will Not Open") &&
-      source.docs.includes("It should not expose passwords, tokens, cookies, or private capability links."),
-    "P99 docs must cover the accepted runtime hardening contract"
   );
 });
 
@@ -1020,11 +1006,6 @@ if (false) test("P154 historical fresh timeline-set focus contract", () => {
     ),
     "utf-8"
   );
-  const pinnedFocusDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/pinned_message_focus.md"),
-    "utf-8"
-  );
-
   assert(
     hostClientSource.includes("OYSTERUN_ROUTE_C_ACTIVE_ROOM_TIMELINE_FOCUS_EVENT") &&
       hostClientSource.includes("requestOysterunActiveRoomTimelineFocus") &&
@@ -1043,15 +1024,7 @@ if (false) test("P154 historical fresh timeline-set focus contract", () => {
       roomTimelineSource.includes("routeCChatShell") &&
       roomTimelineSource.includes("followingLatestIntentRef.current = false") &&
       roomTimelineSource.includes("backgroundBottomSettlePendingRef.current = false") &&
-      roomTimelineSource.includes("setAtBottom(false)") &&
-      pinnedFocusDoc.includes("active RoomTimeline focus command") &&
-      pinnedFocusDoc.includes("same Host session and Matrix room") &&
-      pinnedFocusDoc.includes(
-        "GET /_matrix/client/v3/rooms/:roomId/context/:eventId"
-      ) &&
-      pinnedFocusDoc.includes(
-        "/messages?limit=80&dir=b&from=<target checkpoint>"
-      ),
+      roomTimelineSource.includes("setAtBottom(false)"),
     "P154 clean focus must prefer active RoomTimeline focus, force Matrix /context loads, and prevent bottom-follow from hiding the focused target"
   );
 });
@@ -1150,18 +1123,6 @@ if (false) test("P177 historical display-range contract", () => {
     ),
     "utf-8"
   );
-  const liveBottomDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/live_bottom_display_range_alignment.md"),
-    "utf-8"
-  );
-  const displayPaginationDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/dev/timeline_display_pagination_model.md"),
-    "utf-8"
-  );
-  const packageSource = readFileSync(
-    join(__dirname, "..", "tool_scripts/package_oysterun_npm.mjs"),
-    "utf-8"
-  );
 
   assert(
     roomTimelineSource.includes("function getRouteCLiveTailDisplayRange") &&
@@ -1210,29 +1171,6 @@ if (false) test("P177 historical display-range contract", () => {
       roomTimelineSource.includes("data-oysterun-routec-jump-control=\"latest\""),
     "P177 must preserve P45RB compressed-tool pagination, placeholder legitimacy, and Jump to Latest markers"
   );
-
-  assert(
-    liveBottomDoc.includes("tail-align against the next display model") &&
-      liveBottomDoc.includes("Explicit sends still own the existing send-to-bottom behavior") &&
-      liveBottomDoc.includes("Non-explicit live arrivals while the reader is scrolled away") &&
-      displayPaginationDoc.includes("The virtual paginator range is a display range") &&
-      displayPaginationDoc.includes("one raw Matrix event equals one display row"),
-    "P177 docs must define live-bottom display alignment and close the display-pagination model gap"
-  );
-
-  assert(
-    packageSource.includes('"docs/routec/live_bottom_display_range_alignment.md"') &&
-      packageSource.includes(
-        '"docs/routec/dev/timeline_display_pagination_model.md"'
-      ) &&
-      packageSource.includes(
-        "for (const doc of docsToInclude) ensureFile(join(repoRoot, doc));"
-      ) &&
-      packageSource.includes(
-        "for (const doc of docsToInclude) copyFileRelative(doc);"
-      ),
-    "P177 npm package boundary must include both live-bottom docs in the fail-fast ensureFile and copyFileRelative docs path"
-  );
 });
 
 supersededTest("P180 Host Owner message neighbor navigation is actor-scoped and source-bounded", "P206");
@@ -1276,14 +1214,6 @@ if (false) test("P180 Host Owner message neighbor navigation is actor-scoped and
       "..",
       "dev/client/web-chat/src/app/features/room/RoomTimeline.css.ts"
     ),
-    "utf-8"
-  );
-  const hostOwnerNavDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/host_owner_message_navigation.md"),
-    "utf-8"
-  );
-  const packageSource = readFileSync(
-    join(__dirname, "..", "tool_scripts/package_oysterun_npm.mjs"),
     "utf-8"
   );
 
@@ -1387,23 +1317,6 @@ if (false) test("P180 Host Owner message neighbor navigation is actor-scoped and
       roomTimelineCssSource.includes("bottom: config.space.S400") &&
       roomTimelineCssSource.includes("transform: 'none'"),
     "P180 controls must have a stable vertical right-bottom timeline placement above the composer"
-  );
-
-  assert(
-    hostOwnerNavDocSource.includes("Display names, message bodies, and semantic text are not used") &&
-      hostOwnerNavDocSource.includes("The response returns previous/next event ids") &&
-      hostOwnerNavDocSource.includes("routec.p324_host_owner_neighbor_bounded_scan.v2") &&
-      hostOwnerNavDocSource.includes("terminal exactly-once outcome") &&
-      hostOwnerNavDocSource.includes("focus_event_id") &&
-      hostOwnerNavDocSource.includes("Generic Matrix `/home/<room>/<event>` navigation") &&
-      packageSource.includes('"docs/routec/host_owner_message_navigation.md"') &&
-      packageSource.includes(
-        "for (const doc of docsToInclude) ensureFile(join(repoRoot, doc));"
-      ) &&
-      packageSource.includes(
-        "for (const doc of docsToInclude) copyFileRelative(doc);"
-      ),
-    "P180 docs/package boundary must document Host Owner neighbor navigation and include the doc in npm materialization"
   );
 });
 
@@ -1854,14 +1767,6 @@ test("P135 source repair documents rejected P134 cap boundary and Host liveness 
     ),
     "utf8"
   );
-  const syncBudgetDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/matrix_sync_budget_and_recovery.md"),
-    "utf8"
-  );
-  const toolCompressionDoc = readFileSync(
-    join(__dirname, "..", "docs/routec/tool_message_transfer_compression.md"),
-    "utf8"
-  );
   // P455: the transfer budget itself is proved at runtime by "P135 Matrix messages pages stay
   // within the 512 KiB transfer budget and continue without loss" (routec-matrix file).
   assert(
@@ -1944,14 +1849,6 @@ test("P135 source repair documents rejected P134 cap boundary and Host liveness 
       !roomViewTypingSource.includes("getOysterunHost2IntakeProof"),
     "P135/P139/P144 provider responding polling must keep visible semantics while moving the heartbeat to the shared cache owner"
   );
-  assert(
-    // The Owner rewrote both guides on 2026-08-19 (688776cf6, adb4a3c6c) into user guides;
-    // the P135 internals moved out of them. The guides still cover the user-visible parts.
-    syncBudgetDoc.includes("## Large Or Busy Timelines") &&
-      syncBudgetDoc.includes("## Provider Responding State") &&
-      toolCompressionDoc.includes("## Tool Runs And Result Size Are Different"),
-    "P135 user guides must cover busy timelines, the responding state and tool result size"
-  );
 });
 
 await setupThrough(32);
@@ -2006,24 +1903,12 @@ if (false) test("P82/P142 historical large tool spillover contract", () => {
     join(__dirname, "..", "dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx"),
     "utf-8"
   );
-  const configDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/config_hierachy.md"),
-    "utf-8"
-  );
-  const largeToolDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/large_tool_event_spillover.md"),
-    "utf-8"
-  );
   const toolTransferProjectionSource = readFileSync(
     join(__dirname, "tool-event-transfer-projection.mjs"),
     "utf-8"
   );
   const toolDetailStoreSource = readFileSync(
     join(__dirname, "tool-event-detail-store.mjs"),
-    "utf-8"
-  );
-  const operationSpecSource = readFileSync(
-    join(__dirname, "..", "docs/routec/oysterun_operation_interface_spec.md"),
     "utf-8"
   );
 
@@ -2143,18 +2028,6 @@ if (false) test("P82/P142 historical large tool spillover contract", () => {
     "P82 hidden Spillover Fake provider must be gated by config.debug.json, flow through the React provider catalog, and emit deterministic tool event cycles without a Host Preferences toggle"
   );
   assert(
-    configDocSource.includes("debug_large_tool_spillover_provider_enabled") &&
-      largeToolDocSource.includes("first 10 continuous tool semantic events") &&
-      largeToolDocSource.includes("event 11 and later") &&
-      largeToolDocSource.includes("must not show `10+`") &&
-      largeToolDocSource.includes("at most 10 logical tool invocations") &&
-      largeToolDocSource.includes("`tool.update`") &&
-      !largeToolDocSource.includes("first 200 continuous tool semantic events") &&
-      !largeToolDocSource.includes("event 201 and later") &&
-      largeToolDocSource.includes("JSONL-only continuation content is not Matrix/chat search truth"),
-    "P82/P142 docs must state final retention, JSONL, notice, no stale 200 label, search, and hidden-provider behavior"
-  );
-  assert(
     toolTransferProjectionSource.includes(
       "ROUTEC_TOOL_TRANSFER_PROJECTION_SCHEMA_VERSION"
     ) &&
@@ -2164,10 +2037,8 @@ if (false) test("P82/P142 historical large tool spillover contract", () => {
       toolDetailStoreSource.includes("session_id, matrix_room_id, and matrix_event_id") &&
       serverSource.includes('path === "/session/tool-event-detail"') &&
       serverSource.includes("readRouteCMatrixToolRun") &&
-      serverSource.includes("buildUnifiedToolLifecycleDetail") &&
-      operationSpecSource.includes("GET /session/tool-event-detail") &&
-      largeToolDocSource.includes("P131 tool message transfer compression is separate"),
-    "P131 source must add summary-first transfer, identity-keyed detail endpoint, docs, and keep P82 separate"
+      serverSource.includes("buildUnifiedToolLifecycleDetail"),
+    "P131 source must add summary-first transfer and identity-keyed detail endpoint"
   );
 });
 
@@ -2189,18 +2060,6 @@ if (false) test("P143 historical JSONL detail source split contract", () => {
     "utf-8"
   );
   const configSource = readFileSync(join(__dirname, "config.mjs"), "utf-8");
-  const configDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/config_hierachy.md"),
-    "utf-8"
-  );
-  const toolCompressionDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/tool_message_transfer_compression.md"),
-    "utf-8"
-  );
-  const largeToolDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/large_tool_event_spillover.md"),
-    "utf-8"
-  );
 
   assert(
     semanticRendererSource.includes(
@@ -2250,11 +2109,8 @@ if (false) test("P143 historical JSONL detail source split contract", () => {
       routeCMatrixStorageAdapterSource.includes("routeCTopToolDetailText") &&
       routeCMatrixStorageAdapterSource.includes("selected_detail_top_only") &&
       configSource.includes("debug_routec_tool_detail_source_ui_enabled: false") &&
-      configSource.includes('"debug_routec_tool_detail_source_ui_enabled"') &&
-      configDocSource.includes("debug_routec_tool_detail_source_ui_enabled") &&
-      toolCompressionDocSource.includes("top-only 1 MiB selected detail") &&
-      largeToolDocSource.includes("P143 keeps P82 continuation pages separate"),
-    "P143 Host/docs must keep tool detail source UI metadata behind a default-false config.debug.json gate and document boundaries"
+      configSource.includes('"debug_routec_tool_detail_source_ui_enabled"'),
+    "P143 Host must keep tool detail source UI metadata behind a default-false config.debug.json gate"
   );
 });
 
@@ -2270,14 +2126,6 @@ if (false) test("P153 historical frontend compressed tool group contract", () =>
   );
   const semanticRendererSource = readFileSync(
     join(__dirname, "..", "dev/client/web-chat/src/oysterun/OysterunSemanticRenderer.tsx"),
-    "utf-8"
-  );
-  const toolCompressionDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/tool_message_transfer_compression.md"),
-    "utf-8"
-  );
-  const largeToolDocSource = readFileSync(
-    join(__dirname, "..", "docs/routec/large_tool_event_spillover.md"),
     "utf-8"
   );
 
@@ -2319,16 +2167,6 @@ if (false) test("P153 historical frontend compressed tool group contract", () =>
       semanticRendererSource.includes("const previewSuppressionScope = isToolSemanticStreamPage") &&
       !semanticRendererSource.includes("? p131DetailRows"),
     "P153 renderer must use first-message collapsed previews, keep P131 selected detail row-scoped, and preserve JSONL continuation order"
-  );
-  assert(
-    toolCompressionDocSource.includes("P153") &&
-      toolCompressionDocSource.includes("first-message-body") &&
-      toolCompressionDocSource.includes("flat 10-message") &&
-      toolCompressionDocSource.includes("P131 selected detail") &&
-      largeToolDocSource.includes("P153") &&
-      largeToolDocSource.includes("JSONL response order") &&
-      largeToolDocSource.includes("first-message collapsed preview"),
-    "P153 docs must describe the flat tool stream grouping, first-message previews, P131 boundary, and JSONL ordering"
   );
 });
 

@@ -34,7 +34,6 @@ const roomTimelineSource = readRepoFile(
 const completeMessagePredicateSource = readRepoFile(
   "host-service/complete-message-notification-predicate.mjs"
 );
-const previousPageDoc = readRepoFile("docs/routec/prev_page_map.md");
 
 const notificationTapRouteSource = completeMessagePredicateSource.slice(
   completeMessagePredicateSource.indexOf("function buildNotificationTapRoute"),
@@ -161,7 +160,5 @@ assert.match(
 );
 assert.doesNotMatch(notificationTapRouteSource, /focus_event_id/);
 assert.match(completeMessagePredicateSource, /matrixEventId: eventId/);
-assert.match(previousPageDoc, /Chat/);
-assert.match(previousPageDoc, /Sessions/);
 
 console.log("P024 Capacitor notification Chat history contracts passed.");

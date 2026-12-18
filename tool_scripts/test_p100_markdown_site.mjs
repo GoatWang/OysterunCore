@@ -208,7 +208,7 @@ try {
     assert.equal(
       committedHtml,
       html,
-      `Committed Markdown output is stale: static/site/${route}. Run npm run site:build and commit the generated page.`,
+      `Built Markdown output is stale: static/site/${route}. Run npm run site:build to regenerate gitignored static/site/.`,
     );
     const markdownRoute = route.replace(/index\.html$/u, "index.md");
     const [committedMarkdown, freshMarkdown] = await Promise.all([
@@ -218,7 +218,7 @@ try {
     assert.equal(
       committedMarkdown,
       freshMarkdown,
-      `Committed Markdown output is stale: static/site/${markdownRoute}. Run npm run site:build and commit the generated page.`,
+      `Built Markdown output is stale: static/site/${markdownRoute}. Run npm run site:build to regenerate gitignored static/site/.`,
     );
   }
   const fixtureOutput = await fs.mkdtemp(path.join(os.tmpdir(), "oysterun-p100-fixtures-"));

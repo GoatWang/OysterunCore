@@ -137,7 +137,8 @@
     },
     {
       "path": "dev/client/web-chat/scripts/test-p223-before.mjs",
-      "tier": "landing"
+      "tier": "manual",
+      "reason": "Historical pre-P801 monorepo git-show baseline/rollback test; pre-split private commits/tags do not exist in clean public OysterunCore git history"
     },
     {
       "path": "dev/client/web-chat/scripts/test-p223-components.mjs",
@@ -174,7 +175,8 @@
     },
     {
       "path": "dev/client/web-chat/scripts/test-p273-original-utility-equivalence.mjs",
-      "tier": "landing"
+      "tier": "manual",
+      "reason": "Historical pre-P801 monorepo git-show baseline/rollback test; pre-split private commits/tags do not exist in clean public OysterunCore git history"
     },
     {
       "path": "dev/client/web-chat/scripts/test-p273-preview-return-integration.mjs",
@@ -1503,7 +1505,8 @@
     },
     {
       "path": "host-service/test-p066-matrix-old-binary-compatibility.mjs",
-      "tier": "landing"
+      "tier": "manual",
+      "reason": "Historical pre-P801 monorepo git-show baseline/rollback test; pre-split private commits/tags do not exist in clean public OysterunCore git history"
     },
     {
       "path": "host-service/test-p066-matrix-stream-seq-offline-repair.mjs",
@@ -2094,7 +2097,8 @@
     },
     {
       "path": "host-service/test-p273-forward-revision-contracts.mjs",
-      "tier": "landing"
+      "tier": "manual",
+      "reason": "Historical pre-P801 monorepo git-show baseline/rollback test; pre-split private commits/tags do not exist in clean public OysterunCore git history"
     },
     {
       "path": "host-service/test-p273-session-workspace.mjs",
@@ -2511,7 +2515,8 @@
     },
     {
       "path": "host-service/test-p401v3-label-store-rollback.mjs",
-      "tier": "landing"
+      "tier": "manual",
+      "reason": "Historical pre-P801 monorepo git-show baseline/rollback test; pre-split private commits/tags do not exist in clean public OysterunCore git history"
     },
     {
       "path": "host-service/test-p403-agent-notification-feed.mjs",
@@ -2771,10 +2776,6 @@
     },
     {
       "path": "host-service/test-p484-custom-managed-name.mjs",
-      "tier": "landing"
-    },
-    {
-      "path": "host-service/test-p484-relay-frp-e2e.mjs",
       "tier": "landing"
     },
     {
@@ -3258,10 +3259,6 @@
       "tier": "landing"
     },
     {
-      "path": "host-service/test-p744-relay-sites-e2e.mjs",
-      "tier": "landing"
-    },
-    {
       "path": "host-service/test-p744-site-origin-browser.mjs",
       "tier": "landing"
     },
@@ -3645,10 +3642,6 @@
     },
     {
       "path": "tool_scripts/test_p827_static_site_login.mjs",
-      "tier": "landing"
-    },
-    {
-      "path": "tool_scripts/test_p833_website_telemetry_e2e.mjs",
       "tier": "landing"
     },
     {

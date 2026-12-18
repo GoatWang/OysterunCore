@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { ProviderAuthManager } from "./provider-auth.mjs";
-import { npmDocsToInclude } from "../tool_scripts/oysterun_npm_package_manifest.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -119,16 +118,5 @@ assert.match(capturedAuthStatusInvocation.command, /\/claude$/);
 assert.deepEqual(capturedAuthStatusInvocation.args, ["auth", "status"]);
 assert.equal(capturedAuthStatusInvocation.options.timeout, 5_000);
 assert.equal(capturedAuthStatusInvocation.options.killSignal, "SIGTERM");
-
-const contract = readRoot("docs/routec/dev/provider_catalog_readiness.md");
-assert.match(contract, /Availability Authority/);
-assert.match(contract, /Authentication Authority/);
-assert.match(contract, /request_failed/);
-assert.match(contract, /P022/);
-assert.match(contract, /P037/);
-assert.ok(
-  npmDocsToInclude.includes("docs/routec/dev/provider_catalog_readiness.md"),
-  "canonical npm manifest must include provider catalog readiness docs"
-);
 
 console.log("P039 provider catalog readiness contracts passed.");

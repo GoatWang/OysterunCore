@@ -306,5 +306,40 @@ assertIncludesAll(
 );
 assert.ok(Array.isArray(npmDocsToInclude), "npmDocsToInclude export remains defined");
 
+// P840 T8 + R4: sync_product_skills.mjs syncs approved Host mirrors without creating .codex/skills,
+// and checkProductSkillMirrors ignores unrelated untracked .codex/skills/<dev-skill> while still rejecting
+// retired Oysterun product paths under .codex/skills/.
+assertFile("tool_scripts/sync_product_skills.mjs");
+{
+  const { cpSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { syncProductSkillMirrors } = await import("../tool_scripts/product_skill_mirror_lib.mjs");
+  const skillFixtureRoot = mkdtempSync(join(tmpdir(), "oysterun-p840-skills-"));
+  try {
+    cpSync(join(repoRoot, "skills"), join(skillFixtureRoot, "skills"), { recursive: true });
+    const synced = syncProductSkillMirrors(skillFixtureRoot);
+    assert.equal(synced.ok, true, JSON.stringify(synced.check?.errors));
+    assert.equal(existsSync(join(skillFixtureRoot, ".codex", "skills")), false, "sync must never create .codex/skills");
+    assert.equal(existsSync(join(skillFixtureRoot, "host-service", "assets", "product-skills", "Oysterun", "SKILL.md")), true);
+
+    // Unrelated local developer skill under .codex/skills/ must not falsely block packaging (R4)
+    mkdirSync(join(skillFixtureRoot, ".codex", "skills", "local-dev-helper"), { recursive: true });
+    writeFileSync(join(skillFixtureRoot, ".codex", "skills", "local-dev-helper", "SKILL.md"), "# Local helper\n");
+    const withUnrelated = checkProductSkillMirrors(skillFixtureRoot);
+    assert.equal(withUnrelated.ok, true, JSON.stringify(withUnrelated.errors));
+
+    // Retired Oysterun product skill mirror under .codex/skills/Oysterun must still fail closed (R4)
+    mkdirSync(join(skillFixtureRoot, ".codex", "skills", "Oysterun"), { recursive: true });
+    writeFileSync(join(skillFixtureRoot, ".codex", "skills", "Oysterun", "SKILL.md"), "# Retired\n");
+    const withRetired = checkProductSkillMirrors(skillFixtureRoot);
+    assert.equal(withRetired.ok, false);
+    assert.ok(
+      withRetired.errors.some((entry) => entry.includes("retired Oysterun product skill mirror")),
+      JSON.stringify(withRetired.errors)
+    );
+  } finally {
+    rmSync(skillFixtureRoot, { recursive: true, force: true });
+  }
+}
+
 rmSync(cliStubDir, { recursive: true, force: true });
 console.log("P87 product skill focused assertions PASS");

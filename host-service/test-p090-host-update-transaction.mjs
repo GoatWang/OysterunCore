@@ -97,7 +97,6 @@ assert.match(launchAgent, /OYSTERUN_NODE_NPM_IDENTITY_PATH/);
 assert.match(start, /load_host_node_npm_lifecycle_bundle verify-persisted/);
 assert.match(runHost, /load_host_node_npm_lifecycle_bundle verify-persisted/);
 assert.match(manifest, /host-service\/node-npm-runtime-identity\.mjs/);
-assert.match(manifest, /docs\/routec\/dev\/host_update_runtime_identity\.md/);
 const configDir = mkdtempSync(join(tmpdir(), "oysterun-p090-operation-state-"));
 try {
   const written = writeUpdateOperationState(
