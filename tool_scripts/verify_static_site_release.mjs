@@ -212,6 +212,7 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
       `guides/connect-phone-again/${language}/index.html`,
       `guides/check-connection/${language}/index.html`,
       `guides/managed-relay-usage/${language}/index.html`,
+      `guides/usage-dashboard/${language}/index.html`,
       `guides/turn-usage-statistics-on-or-off/${language}/index.html`,
       `guides/update-and-restart/${language}/index.html`,
       `guides/restart-host/${language}/index.html`,
@@ -223,7 +224,7 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
       `guides/report-a-bug/${language}/index.html`
     ])
   ].sort();
-  invariant(localizedRoutes.length === 66, `Unexpected localized page count: ${localizedRoutes.length}`);
+  invariant(localizedRoutes.length === 68, `Unexpected localized page count: ${localizedRoutes.length}`);
   invariant(new Set(localizedRoutes).size === localizedRoutes.length, "Duplicate localized release route");
   const titles = new Set();
   for (const route of localizedRoutes) {

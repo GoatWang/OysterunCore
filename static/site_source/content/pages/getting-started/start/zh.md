@@ -98,11 +98,10 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 選一條路徑：
 
-| 瀏覽器 | iPhone App |
+| 瀏覽器 | Oysterun App |
 |---|---|
-| 1. 打開 **Host URL** 後面的網址。 | 1. 安裝 [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229)。 |
-| 2. 在 **Password** 輸入剛才設定的密碼。 | 2. 輸入 **Host URL or IP:port** 和 **Host password**，再按 **Connect**；或按 **Scan QR code**，掃描 Setup 顯示的 QR code。 |
-| 3. 按 **Open Oysterun**。 | |
+| 1. 打開 **Host URL** 後面的網址（或到 `oysterun.com/login` 登入帳號從 **My Hosts** 開啟已綁定的電腦）。 | 1. 安裝 [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229)。 |
+| 2. 若用 **Host URL** 開啟，在 **Password** 輸入剛才設定的密碼，按 **Open Oysterun**。 | 2. **已綁定帳號：** 直接用同一個 Apple 或 Google 帳號登入，從 **My Hosts** 選擇電腦。<br>**未綁定帳號（首次直接連線）：** 點 **Use URL & Password instead**，輸入 **Host URL or IP:port** 與 **Host password** 按 **Connect**，或按 **Scan QR code** 掃描 Setup 顯示的 QR code。 |
 
 ![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "輸入密碼，再按 Open Oysterun。"){.small}
 

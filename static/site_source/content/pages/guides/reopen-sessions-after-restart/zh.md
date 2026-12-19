@@ -32,8 +32,9 @@ updated: 2026-11-17
 
 ## 手動恢復 {#manual-restore}
 
-1. 在同一區段選 **Restore previous Sessions**。要求執行時，按鈕會顯示 **Restoring...**。
-2. 看下方的說明：完成後會列出每個舊 Session 的結果。
+1. 在同一區段展開 **Previous Sessions**（先前的對話清單）。
+2. 可以針對單一對話按 **Restore**，或按 **Restore all** 一次恢復全部符合條件的對話。
+3. 確認清單上顯示的恢復狀態與結果。
 
 ![自動恢復設定和 Restore previous Sessions 控制項。](media/restore-controls.webp "用開關控制之後的重新啟動；需要再試一次時，選 Restore previous Sessions。")
 

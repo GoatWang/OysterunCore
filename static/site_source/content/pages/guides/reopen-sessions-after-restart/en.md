@@ -32,8 +32,9 @@ When it is on, Oysterun starts restoring after the Host returns. You can still u
 
 ## Restore manually {#manual-restore}
 
-1. In the same section, choose **Restore previous Sessions**. The button reads **Restoring...** while the request runs.
-2. Read the line below: it lists each previous Session and its result.
+1. In the same section, expand **Previous Sessions**.
+2. Choose **Restore** on a single Session, or choose **Restore all** to restore every eligible Session at once.
+3. Check the status row for each Session's result.
 
 ![The automatic restore setting and Restore previous Sessions control.](media/restore-controls.webp "Use the switch for future restarts or Restore previous Sessions for a manual retry.")
 

@@ -31,7 +31,7 @@ const fixturePagesRoot = path.join(repoRoot, "tool_scripts/fixtures/p100_markdow
 const fixtureLoaded = await loadMarkdownPages({ repoRoot, pagesRoot: fixturePagesRoot });
 const contract = await readP132PublicSiteContract({ repoRoot });
 assert.deepEqual(loaded.groups.groups.map((group) => group.id), ["screen", "conversations", "automation", "websites-files", "remote-access", "your-host", "troubleshooting", "advanced"], "Published Markdown groups must be data-driven");
-assert.equal(loaded.pages.length, 34, "Published Markdown pages must contain Getting Started, the screen guide, and the goal-oriented Host Guides in both languages");
+assert.equal(loaded.pages.length, 36, "Published Markdown pages must contain Getting Started, the screen guide, and the goal-oriented Host Guides in both languages");
 assert.equal(fixtureLoaded.pages.length, 6, "The fixture set must exercise Guides, Tutorials, and Reference in both languages");
 assert.match(renderMarkdown('![Clip](media/demo.mp4 "Localized caption")'), /<figure class="tutorial-screenshot publication-figure"><video[^>]+muted loop playsinline preload="none" data-play-when-visible><\/video><figcaption>Localized caption/u);
 assert.match(renderMarkdown('![Walkthrough](media/demo-narrated.mp4 "Narrated")', new Map([["media/demo-narrated.mp4", { poster: "media/demo-narrated-poster.webp" }]])), /<video src="media\/demo-narrated\.mp4" data-poster="media\/demo-narrated-poster\.webp" controls playsinline preload="metadata"><\/video>/u);

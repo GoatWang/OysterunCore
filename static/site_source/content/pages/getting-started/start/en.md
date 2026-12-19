@@ -98,11 +98,10 @@ Does your Linux computer have only 1 GB of memory? Follow [Add Linux swap in the
 
 Choose one path:
 
-| Browser | iPhone App |
+| Browser | Oysterun App |
 |---|---|
-| 1. Open the address after **Host URL**. | 1. Install the [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229). |
-| 2. In **Password**, enter the password you chose. | 2. Either enter **Host URL or IP:port** and **Host password**, then press **Connect**; or press **Scan QR code** and scan the QR shown by Setup. |
-| 3. Press **Open Oysterun**. | |
+| 1. Open the address after **Host URL** (or sign in at `oysterun.com/login` to open a bound Host from **My Hosts**). | 1. Install the [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229). |
+| 2. When using the **Host URL**, enter the password you chose in **Password** and press **Open Oysterun**. | 2. **Bound to an account:** Sign in with the same Apple or Google account and pick your computer under **My Hosts**.<br>**Direct connection (first-time / unbound):** Tap **Use URL & Password instead**, enter **Host URL or IP:port** and **Host password** then press **Connect**, or tap **Scan QR code** to scan the Setup QR code. |
 
 ![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Enter your password, then press Open Oysterun."){.small}
 
