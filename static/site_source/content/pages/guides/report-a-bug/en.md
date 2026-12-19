@@ -14,8 +14,8 @@ screens:
   - { screen: "Report a Bug", section: "Single draft", heading: "auto-saved-draft", order: 20 }
   - { screen: "Report a Bug", section: "Attachments", heading: "attach-and-preview", order: 30 }
   - { screen: "Report a Bug", section: "Sanitized diagnostics", heading: "sanitized-diagnostics", order: 40 }
-product_version: 1.6.0-beta.60
-updated: 2026-12-18
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
 Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screenshots, recordings, or logs, or let an Agent prepare a draft for you to review and submit.
@@ -26,6 +26,8 @@ Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screens
 2. Fill in **Title**, **Affected surface**, and **What happened**.
 3. Optionally add **Steps to reproduce**, **Expected behavior**, and **Contact email** (blank by default; fill it in only if you want follow-up).
 4. Choose **Submit Report**. Oysterun shows a confirmation notice with your reference ID (`BR-YYYYMMDD-XXXX`) and records it in your sidebar notification bell history.
+
+![Oysterun sidebar header showing the Bug icon with its warm-brown saved-draft dot directly left of the notification bell.](media/sidebar-bug-icon.webp "The Bug icon sits next to the notification bell; a warm-brown dot indicates a saved draft is waiting.")
 
 ## Single auto-saved draft and Clear {#auto-saved-draft}
 
@@ -50,13 +52,15 @@ It never includes chat messages, prompts, local file paths, source code, credent
 
 ## Draft together with an Agent {#draft-with-an-agent}
 
-Ask any Session to help write a bug report using the `oysterun-bug-report` skill. For example, attach a screenshot in the form first, close it to keep your draft, and ask your Agent:
+Typing or pasting `/oysterun_bug_report_skill` into any Session composer activates the `oysterun-bug-report` skill automatically. For example, attach a screenshot in the form first, close it to keep your draft, and paste this prompt into your Session:
 
 ```prompt
-Read my current Oysterun bug report draft, add clear reproduction steps and the sanitized reconnect log, and open the Report a Bug dialog so I can review and submit it.
+/oysterun_bug_report_skill Help me file a bug report for the issue we just hit. Read my current bug report draft first so you keep any screenshot I attached, add clear reproduction steps, expected behavior, and sanitized logs, then open the Report a Bug dialog so I can review and submit it. Full guide: https://oysterun.com/guides/report-a-bug/en/index.html
 ```
 
 The Agent reads your single draft, preserves your existing screenshot, appends its evidence (labeled **Agent**), and opens the dialog in an active browser tab (or lights the sidebar Bug dot if no browser tab is open). Agents can never auto-submit a bug report.
+
+![Report a Bug dialog showing the Drafted by Agent badge, mixed user and Agent attachments, checked sanitized diagnostics summary, Draft saved status, and Submit Report button.](media/report-bug-dialog.webp "Review the Agent's draft, click any attachment or diagnostics-summary.json to preview, and choose Submit Report when ready.")
 
 ## When you cannot open the app {#when-app-cannot-open}
 
