@@ -18,11 +18,11 @@ sources:
   - host-service/provider-command-detection.mjs
   - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunSessionSwitcher.tsx
-product_version: 1.6.0-beta.42
-updated: 2026-12-17
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-Install Oysterun on your computer, open it, and start one conversation. Follow these steps in order.
+Install Oysterun on your computer, open it locally right away (or pair your phone with an Apple or Google account for remote access), and start one conversation. Follow these steps in order.
 
 Already using Claude Code or Codex? Paste this to it and let it walk you through the install:
 
@@ -32,61 +32,56 @@ Read https://oysterun.com/getting-started/install/en/ and help me install and se
 
 ## 1. Install Oysterun {#install-oysterun-host}
 
-1. Open Terminal on your Mac or Ubuntu computer.
-2. Paste this command and press Enter:
+Choose your desktop or terminal path:
+
+- **macOS Desktop App:** Download the lightweight macOS `.dmg` from `oysterun.com/download`, drag **Oysterun** to Applications, and open it. First launch adds the Oysterun icon to your menu bar and opens guided Setup (`/app/setup`) in your local browser.
+- **macOS Terminal, Ubuntu Desktop, or Pure SSH Server:** Open Terminal and run:
 
 ```bash
 curl -fsSL https://oysterun.com/install.sh | bash
 ```
 
-The installer also makes sure this computer has Node.js 22, which Oysterun needs. The terminal then shows the selected release, prepares it, and starts Setup:
+The installer downloads a private, checksum-verified Node.js 22 runtime inside `~/.local/share/oysterun/runtime` (it never modifies `~/.npmrc`, global npm settings, or your system `node`/`npm`). It prints clear progress steps, explains before asking for `sudo` if you choose to add `/usr/local/bin/oysterun` (falling back safely to `~/.local/bin/oysterun` if skipped), and starts Setup:
 
 ```terminal
   ✓ Oysterun release selected: [current version] ([release channel])
   ✓ Package prepared: [current version]; running Host qualification follows onboarding.
 
-[1/7] Host name
+[1/5] Host name
 ```
 
-**You should see:** the installer finishes and **Setup** (the questions that configure Oysterun) starts in the same Terminal window.
+**You should see:** either `/app/setup` opening in your browser (Desktop app) or **Setup** starting in the same Terminal window. For non-interactive or scripted SSH servers without a TTY, pass `--setup-input-file <path>` (see the [full install guide](/getting-started/install/en/index.html#host-setup)).
 
 ## 2. Answer every Setup question {#host-setup}
 
-**Setup** shows seven numbered steps. The text after each arrow explains the line and tells you what to do; your password stays hidden while you type.
+Every Host starts **Local only** by default—no account or cloud tunnel is required to work on your computer. Both `/app/setup` in the browser and Terminal **Setup** ask the same core questions (your password stays hidden while you type):
 
 ```terminal
-[1/7] Host name
+[1/5] Host name
 ? Name this Host [oysterun-<computer name>]:  ← This names your computer. Press Enter to use the suggestion.
 
-[2/7] Project folders
+[2/5] Project folders
 Default Browse Root [~/OysterunAgents]:  ← This is the main folder Oysterun can open. Press Enter, then put your work folders inside it.
 
-[3/7] Host password
+[3/5] Host password
 ? Create Host password:  ← Choose the password for opening Oysterun. Type it here (hidden).
 ? Confirm Host password:  ← Type it again (hidden).
 
-[4/7] Managed connectivity
-  Registering with backend at https://api.oysterun.com...  ← This lets you connect from outside without a fixed IP address. Wait; do not type anything.
-  ✓ Cloud registration complete
+[4/5] Help improve Oysterun?
+? Help improve Oysterun? (Y/n)  Y  ← Defaults to ON. Press Enter (Y) to send anonymous daily feature counts to Oysterun Cloud (no third-party analytics, random local ID unlinked to your account), or type n to opt out. Never sends chats, files, or credentials; change anytime in Host Preferences.
 
-[5/7] Help improve Oysterun?
-? Enable daily telemetry? (Y/n)  Y  ← Type Y to send optional daily usage summaries directly to Oysterun Cloud (no third-party analytics, random local ID unlinked to your account), or n to skip. Never sends chats, files, or credentials; change anytime in Host Preferences.
-
-[6/7] Phone app
-? Show phone app download link and QR code? (y/N)  y  ← Type y to use an iPhone now, or n to skip it.
-? Press Enter after installing the phone app to continue to login QR...  ← After installing the App, press Enter.
-
-[7/7] Start Host
-  Installing LaunchAgent and starting Oysterun Host ([Host name])...  ← On macOS, wait; this starts Oysterun on your computer.
-  Preparing pid-file Host service and starting Oysterun Host ([Host name])...  ← On Ubuntu, wait; this starts Oysterun on your computer.
-  ✓ Oysterun Host is running at [local address]
+[5/5] Phone app & Start Host
+? Enable remote access on your phone now? (y/N)  n  ← Type n to start immediately in Local only mode (prints zero QR codes), or y to bind your Apple or Google account for remote access.
+  ✓ Oysterun Host is running at http://localhost:8802/app/sessions
 
 Oysterun is ready.
-Host URL: [your Oysterun address]
-[login QR appears here if you chose y]
+Mode: Local only
+Open Oysterun: http://localhost:8802/app/sessions
 ```
 
-**You should see:** **Oysterun is ready**, an address after **Host URL** (the address that opens Oysterun), and—if you typed `y` in step 6—a QR code. Keep the address, password, and QR code private.
+**You should see:** **Oysterun is ready** and your local entry address (`http://localhost:8802/app/sessions`). Over SSH, Setup also prints the exact `ssh -L 8802:localhost:8802 <user>@<server>` tunnel command so you can open that same URL in your laptop browser. Answering `n` to phone setup prints **no QR code** anywhere in your terminal history.
+
+In Desktop `/app/setup`, Step 2 lets you choose **Use on this computer (localhost)** to enter `/app/sessions` with zero QR, or **Connect Phone / Enable Remote** to pair your phone. On macOS, the menu bar shows a single **Enable Remote Access…** item while `Local only` (opening `/app/setup?step=phone`), and expands to **Generate QR Code** and **Copy Remote URL** once `Remote Ready`.
 
 On Ubuntu, Setup also shows a **Start at boot** result—see [Start at boot in the full install guide](/getting-started/install/en/index.html#host-setup) if it is not **enabled**.
 
@@ -98,14 +93,14 @@ Does your Linux computer have only 1 GB of memory? Follow [Add Linux swap in the
 
 Choose one path:
 
-| Browser | Oysterun App |
+| Browser (Local or Remote) | Oysterun App (Remote Access) |
 |---|---|
-| 1. Open the address after **Host URL** (or sign in at `oysterun.com/login` to open a bound Host from **My Hosts**). | 1. Install the [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229). |
-| 2. When using the **Host URL**, enter the password you chose in **Password** and press **Open Oysterun**. | 2. **Bound to an account:** Sign in with the same Apple or Google account and pick your computer under **My Hosts**.<br>**Direct connection (first-time / unbound):** Tap **Use URL & Password instead**, enter **Host URL or IP:port** and **Host password** then press **Connect**, or tap **Scan QR code** to scan the Setup QR code. |
+| 1. **Local only:** Open `http://localhost:8802/app/sessions` (on a remote SSH server, forward port `8802` with `ssh -L 8802:localhost:8802 <user>@<server>` first) and sign in with your Host password. | 1. Install the [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229) (iPhone or Android). |
+| 2. **Remote Ready:** Bind your Host to a verified Apple or Google account (required for all remote Managed Tunnel access, with no grace period), then open `oysterun.com/login` → **My Hosts** or your Host's Managed URL. | 2. On your computer, open **Enable Remote Access…** (`/app/setup?step=phone`) to display a 10-minute single-use **Binding QR** (carries no Tunnel URL or Host password). In the App, tap **Scan QR Code**, sign in with Apple or Google, and confirm your Host—Oysterun enables remote access in place without restarting your Host or asking for a second password. |
 
 ![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Enter your password, then press Open Oysterun."){.small}
 
-![The Oysterun App connection controls](media/app-connect.webp "Enter the address and password and press Connect, or press Scan QR code."){.small}
+![The Oysterun App connection controls](media/app-connect.webp "Tap Scan QR Code to pair with your Host, or sign in with Apple or Google to open My Hosts."){.small}
 
 **You should see:** **Connected** near the top. On a computer, the left sidebar shows the **OYSTERUN** tiles and **Running Sessions**. On a phone, tap the top-left **>|** toggle to open the same drawer.
 
@@ -118,6 +113,8 @@ After your first Session, sign-in opens your last conversation instead. Find all
 ## 4. Install one Agent {#choose-provider}
 
 Choose one Agent—an AI assistant that reads files, edits files, and runs commands on your computer—and pick its tab. Run its install command in Terminal, complete its sign-in flow, then use the login check. A version number checks installation only; it does not prove that you are signed in.
+
+> **Using Codex or Grok (`npm install -g`)?** Oysterun keeps its own private Node.js 22 runtime and never puts `node` or `npm` on your terminal `PATH` or edits `~/.npmrc`. If your terminal says `npm: command not found`, install your own Node.js and npm first (for example via `nodejs.org`, `nvm`, or Homebrew), or choose **Claude Code**, **Antigravity**, or **OpenCode** which do not require npm.
 
 <!-- tabs -->
 

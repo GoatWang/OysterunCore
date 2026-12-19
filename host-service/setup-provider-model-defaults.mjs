@@ -30,7 +30,7 @@ export async function initializeFirstSetupProviderModels({
   // installed the Host refreshes its empty catalog and Session Setup uses that
   // catalog's default model.
   if (!providers.length) {
-    report("No provider installed; model initialisation skipped. Install and sign in to Codex, Claude Code or Grok later (npm install -g works); the Host finds it and builds its model list when Session Setup opens.");
+    report("No provider installed; model initialisation skipped. Install and sign in to Claude Code, Codex, Grok, Antigravity (agy), or OpenCode later; the Host finds it and builds its model list when Session Setup opens.");
     return { status: "skipped_no_provider", updates: null, providers: [] };
   }
   const runner = refreshProvider ? null : new ProviderModelRefreshRunner({

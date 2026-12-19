@@ -10,11 +10,11 @@ sources:
   - host-service/host-telemetry.mjs
 screens:
   - { screen: "Host Preferences", section: "Help improve Oysterun?", heading: "change-daily-report", order: 50 }
-product_version: 1.6.0-beta.42
-updated: 2026-12-17
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-開啟或關閉選用的每日使用統計。開啟後，你的 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）會在每個本地日結束後，直接送出一份匿名每日摘要至 Oysterun Cloud（不使用第三方分析服務），離線最多補送 30 個已結束日，並在 Cloud 保留 45 天。它使用不關聯帳號與 Email 的本機隨機統計碼，關閉後會立即清除尚未送出的本機計數。
+開啟或關閉選用的每日使用統計（**Help improve Oysterun?** 在桌面 `/app/setup` 與終端機 Setup 皆預設為**開啟**，之後隨時可在 **Host Preferences** 調整）。開啟後，你的 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）會在每個本地日結束後，直接送出一份匿名每日摘要至 Oysterun Cloud（不使用第三方分析服務），離線最多補送 30 個已結束日，並在 Cloud 保留 45 天。它使用不關聯帳號與 Email 的本機隨機統計碼，關閉後會立即清除尚未送出的本機計數。
 
 | 會傳送 | 不會傳送 |
 |---|---|

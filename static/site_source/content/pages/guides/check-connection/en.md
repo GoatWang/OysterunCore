@@ -12,8 +12,8 @@ screens:
   - { screen: "Host Preferences", section: "Custom address", heading: "custom-address", order: 10 }
   - { screen: "Host Preferences", section: "Connection Diagnostics", heading: "check-diagnostics", order: 11 }
   - { screen: "Usage", section: "Tunnel Traffic", heading: "view-tunnel-traffic", order: 20 }
-product_version: 1.6.0-beta.55
-updated: 2026-12-12
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
 Check whether your Host can be reached, and collect safe details when it cannot.
@@ -23,18 +23,19 @@ Check whether your Host can be reached, and collect safe details when it cannot.
 ## Check the connection status {#check-status}
 
 1. Choose **Host Preferences** under **OYSTERUN**. On a phone, open the top-left **>|** drawer first. Then open **Connection**.
-2. Check **Managed Tunnel Status**. **Ready** means the managed connection is available.
-3. Under **Oysterun Managed Endpoint**, choose **Copy** to copy the Host's own address for reaching it from outside.
+2. Check whether your Host is in **Local only** mode or **Remote Ready**. In **Local only** mode, Oysterun serves locally (`http://localhost:8802/app/sessions`, plus local-only Website previews on `site_port` — not shareable outside your machine) until you bind a verified Apple or Google account (required for all Managed Remote Access, with no grace period).
+3. Once bound and **Managed Tunnel Status** shows **Ready**, choose **Copy** under **Oysterun Managed Endpoint** to copy the Host's remote address.
 4. Open that address in a browser.
 
-Success means Oysterun loads and shows the Host as connected. **Local address (this computer)** works only from the Host computer.
+Success means Oysterun loads and shows the Host as connected. **Local address (this computer)** works only from the Host computer (or via `ssh -L 8802:localhost:8802 <user>@<server>`).
 
 ## Set a Custom address {#custom-address}
 
-When Managed Tunnel is enabled and has an endpoint, **Connection** shows the **Custom address** row (ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
+When your Host is bound to a verified account and Managed Tunnel is enabled, **Connection** shows the **Custom address** row (hidden in **Local only** mode; ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
 
 - **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter and not starting with `h-`.
 - **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Login QR** carries both the permanent address and custom name.
+- **Unbind & 30-day hold:** Unbinding your account immediately stops Managed Tunnel, TURN/WebRTC, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact) and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites remain `owner_only` locally until the new owner explicitly publishes them again.
 - **Renames and existing links:** Renaming is rate-limited; links you already shared keep their earlier address, and older app builds may need a fresh QR scan.
 
 ## Connect with your own fixed IP or domain {#direct-ip-or-domain}

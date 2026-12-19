@@ -20,27 +20,24 @@
   "platforms": {
     "macos": {
       "identity": "current macOS user",
-      "expected_prefix": "$HOME/.local/npm",
+      "expected_prefix": "$HOME/.local/share/oysterun/npm",
       "blocks": [
         {
           "id": "check-runtime",
           "commands": [
             "whoami",
             "echo \"$HOME\"",
-            "node --version",
-            "npm --version"
+            "test -x \"$HOME/.local/share/oysterun/runtime/current/bin/node\"",
+            "\"$HOME/.local/share/oysterun/runtime/current/bin/node\" --version"
           ]
         },
         {
-          "id": "configure-prefix",
+          "id": "prepare-prefix",
           "commands": [
-            "unset NPM_CONFIG_PREFIX npm_config_prefix",
-            "mkdir -p \"$HOME/.local/npm\"",
-            "npm config set prefix \"$HOME/.local/npm\" --location=user",
-            "grep -qxF 'export PATH=\"$HOME/.local/npm/bin:$PATH\"' \"$HOME/.zprofile\" || printf '\\nexport PATH=\"$HOME/.local/npm/bin:$PATH\"\\n' >> \"$HOME/.zprofile\"",
-            "export PATH=\"$HOME/.local/npm/bin:$PATH\"",
-            "hash -r",
-            "npm config get prefix"
+            "mkdir -p \"$HOME/.local/share/oysterun/npm\" \"$HOME/.local/bin\"",
+            "grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.zprofile\" || printf '\\nexport PATH=\"$HOME/.local/bin:$PATH\"\\n' >> \"$HOME/.zprofile\"",
+            "export PATH=\"$HOME/.local/bin:$PATH\"",
+            "hash -r"
           ]
         },
         {
@@ -64,15 +61,13 @@
     "linux": {
       "identity": "current user; sudo retains its origin user; direct-root uses oysterun",
       "expected_home": "$HOME (direct-root: /home/oysterun)",
-      "expected_prefix": "$HOME/.local/npm",
+      "expected_prefix": "$HOME/.local/share/oysterun/npm",
       "blocks": [
         {
           "id": "check-runtime",
           "commands": [
             "whoami",
-            "echo \"$HOME\"",
-            "node --version",
-            "npm --version"
+            "echo \"$HOME\""
           ]
         },
         {
@@ -83,15 +78,12 @@
           ]
         },
         {
-          "id": "configure-prefix",
+          "id": "prepare-prefix",
           "commands": [
-            "unset NPM_CONFIG_PREFIX npm_config_prefix",
-            "mkdir -p \"$HOME/.local/npm\"",
-            "npm config set prefix \"$HOME/.local/npm\" --location=user",
-            "grep -qxF 'export PATH=\"$HOME/.local/npm/bin:$PATH\"' \"$HOME/.profile\" || printf '\\nexport PATH=\"$HOME/.local/npm/bin:$PATH\"\\n' >> \"$HOME/.profile\"",
-            "export PATH=\"$HOME/.local/npm/bin:$PATH\"",
-            "hash -r",
-            "npm config get prefix"
+            "mkdir -p \"$HOME/.local/share/oysterun/npm\" \"$HOME/.local/bin\"",
+            "grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.profile\" || printf '\\nexport PATH=\"$HOME/.local/bin:$PATH\"\\n' >> \"$HOME/.profile\"",
+            "export PATH=\"$HOME/.local/bin:$PATH\"",
+            "hash -r"
           ]
         },
         {

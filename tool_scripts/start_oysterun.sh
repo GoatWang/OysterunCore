@@ -131,7 +131,7 @@ else
 fi
 echo "[oysterun-service] Stack:          ${STACK_NAME}"
 echo "[oysterun-service] Host health:    ${HOST_URL}/health"
-echo "[oysterun-service] Web Client:    ${HOST_URL}/app"
+echo "[oysterun-service] Web Client:    ${HOST_URL}/app/sessions"
 echo "[oysterun-service] Host config:    ${CONFIG_DIR}"
 echo "[oysterun-service] Host log:       ${HOST_LOG}"
 echo "[oysterun-service] Host origin:    ${HOST_ORIGIN_FILE}"

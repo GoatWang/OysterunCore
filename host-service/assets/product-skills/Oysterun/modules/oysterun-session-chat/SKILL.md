@@ -151,8 +151,12 @@ file and one of these lines. The user's own words follow the line:
   nothing matches, say so.
 - A message link is the `open_url` of a fresh `chat search`; do not reuse one
   from an earlier reply or build it from `OYSTERUN_HOST_ORIGIN`. It uses the
-  Host's current address. When `open_url` is null the Host has no shareable
-  address; say so.
+  Host's current address. When `open_url` is null (for example on a Local only
+  Host before Remote Access is enabled), the Host has no shareable remote
+  address; say so (you may still reference the returned `open_path` for local
+  navigation). Refer Message links from local sessions may carry
+  `http://localhost:<port>` as `<Host>` — still read them on your own Host
+  with `chat messages-around` without `--host`.
 
 ## Notes
 

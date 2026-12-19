@@ -424,7 +424,7 @@ try {
     assert.match(gettingStartedHtml, new RegExp(`<p class="eyebrow">${locale === "en" ? "Getting Started" : "開始使用"}</p>`, "u"));
   }
   const gettingStartedEn = await fs.readFile(path.join(output, "getting-started/en/index.html"), "utf8");
-  for (const statement of ["Name this Host", "Default Browse Root", "Enable daily telemetry?", "Show phone app download link and QR code?", "Start Session", "Tell me what is in this folder."]) assert(gettingStartedEn.includes(statement), `Canonical Getting Started lost quick-start action: ${statement}`);
+  for (const statement of ["Name this Host", "Default Browse Root", "Help improve Oysterun?", "Enable remote access on your phone now?", "Start Session", "Tell me what is in this folder."]) assert(gettingStartedEn.includes(statement), `Canonical Getting Started lost quick-start action: ${statement}`);
   for (const id of ["install-oysterun-host", "host-setup", "add-linux-swap", "open-oysterun", "choose-provider", "first-session", "what-to-read-next", "install-codex", "install-opencode"]) assert.match(gettingStartedEn, new RegExp(`id="${id}"`, "u"));
   assert.match(gettingStartedEn, /href="\/getting-started\/install\/en\/index\.html#add-linux-swap"/u);
   assert.match(gettingStartedEn, /href="\/getting-started\/install\/en\/index\.html"/u);

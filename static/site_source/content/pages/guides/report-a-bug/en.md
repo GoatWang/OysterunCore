@@ -22,9 +22,11 @@ Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screens
 
 ## Open the Report a Bug dialog {#open-report-form}
 
-1. In the sidebar header (on a phone, open the top-left **>|** drawer first), choose the **Report a Bug** icon directly to the left of the notification bell.
+1. In the sidebar header (on a phone, open the top-left **>|** drawer first), choose the **Report a Bug** icon directly to the left of the notification bell. This works on both **Remote Ready** and **Local only** Hosts (on a Local only Host, submitting registers a minimal local Cloud device ID on demand without enabling Managed Tunnel).
 2. Fill in **Title**, **Affected surface**, and **What happened**.
-3. Optionally add **Steps to reproduce**, **Expected behavior**, and **Contact email** (blank by default; fill it in only if you want follow-up).
+3. Optionally add **Steps to reproduce**, **Expected behavior**, and follow-up contact email:
+   - **Bound Host with an account email:** Oysterun shows a toggle **Include account email for follow-up (`<email>`)** checked by default. Uncheck it to submit anonymously (no email sent), or click **Use a different email** beneath the toggle to enter another address for that report.
+   - **Local only / unbound Host (or bound account without an email):** Oysterun shows the blank optional **Contact email** input; leave it empty to stay anonymous.
 4. Choose **Submit Report**. Oysterun shows a confirmation notice with your reference ID (`BR-YYYYMMDD-XXXX`) and records it in your sidebar notification bell history.
 
 ![Oysterun sidebar header showing the Bug icon with its warm-brown saved-draft dot directly left of the notification bell.](media/sidebar-bug-icon.webp "The Bug icon sits next to the notification bell; a warm-brown dot indicates a saved draft is waiting.")

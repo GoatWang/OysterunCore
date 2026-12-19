@@ -62,8 +62,16 @@ User uploads and Agent uploads share the exact same Host validator:
    the flags you pass and appends `--attach` files without removing the user's
    screenshots. Use `--replace` only when the user asks to start fresh.
 3. **Never auto-fill Contact email:** Never scrape or guess the user's email
-   from Git config, macOS/Linux accounts, or provider profiles. Only pass
-   `--email` if the user explicitly provides it for this report.
+   from Git config, macOS/Linux accounts, or provider profiles, and never try
+   to read Host account email on the user's behalf (`GET /bug-reports/context`
+   rejects Agent tokens with `403`). Leave `--email` omitted unless the user
+   explicitly provides an override email for this report — on a bound Host, the
+   **Report a Bug** review dialog handles follow-up email itself via an
+   explicit toggle (**Include account email for follow-up**, checked ON by
+   default, with a **Use a different email** override link or unchecked for
+   anonymous submission); on a Local only / unbound Host, the dialog shows a
+   blank optional Contact email box and registers an anonymous on-demand device
+   ID only at submission time without starting a Managed Tunnel.
 4. **Sanitize evidence before attaching:** Never attach files containing tokens,
    passwords, cookies, API keys, private chats, or sensitive local file paths.
 5. **Hand off clearly:** Run `bug-report draft ... --open --json`, then tell the

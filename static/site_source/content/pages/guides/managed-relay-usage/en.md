@@ -11,11 +11,11 @@ sources:
 screens:
   - { screen: "Host Preferences", section: "Connection", heading: "how-usage-is-counted", order: 12 }
   - { screen: "Usage", section: "Tunnel Traffic", heading: "how-usage-is-counted", order: 21 }
-product_version: 1.6.0-beta.56
-updated: 2026-12-14
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-Oysterun lets your phone or browser reach the AI agents running on your Mac or Linux Host without opening router ports or configuring a VPN. Here is how the three connection paths work and which ones count toward your monthly Managed Relay Usage.
+Oysterun starts **Local only** by default and activates Managed Relay (Bootstrap, STUN Direct, and TURN) only when you bind your Host to a verified Apple or Google account (no grace period). Unbinding or deleting your account stops Managed Tunnel and TURN/WebRTC immediately while leaving local access intact. Here is how the three remote paths work and which ones count toward your monthly Managed Relay Usage.
 
 ![Bootstrap, STUN Direct, and TURN paths between Phone/Browser and Host](media/paths-en.webp "Oysterun automatically upgrades from Bootstrap to encrypted peer-to-peer STUN Direct, falling back to TURN only when strict firewalls block direct traffic.")
 

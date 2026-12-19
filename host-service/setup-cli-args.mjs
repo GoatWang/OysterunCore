@@ -41,8 +41,10 @@ export const SHOW_QR_USAGE = `Oysterun show-qr
 Usage:
   oysterun show-qr
 
-Prints a fresh Host login QR for this registered Host (config in
-OYSTERUN_CONFIG_DIR, default ~/.oysterun).
+Prints a fresh Host login QR for a Host with Remote Access enabled (bound to a
+verified Apple or Google account; config in OYSTERUN_CONFIG_DIR, default
+~/.oysterun). Local-only Hosts have no remote login QR until Remote Access is
+enabled in /app/setup?step=phone or Host Preferences.
   --help, -h   Print this usage only; nothing runs
 `;
 
@@ -57,11 +59,11 @@ Completes Setup and starts or updates the Host service after an install.
 `;
 
 const RETIRED_SETUP_FLAGS = Object.freeze({
-  "--local": "setup always registers this Host with Oysterun Managed Tunnel",
-  "--enable-cloud-direct": "setup always registers this Host with Oysterun Managed Tunnel",
-  "--direct-host-url": "the Host's formal address is its registered Tunnel URL",
-  "--public-base-url": "the Host's formal address is its registered Tunnel URL",
-  "--ngrok-domain": "setup always registers this Host with Oysterun Managed Tunnel",
+  "--local": "setup is Local-first by default; use --local-only to stay Local only",
+  "--enable-cloud-direct": "remote access uses Oysterun Managed Tunnel (enable via Host Preferences or --enable-cloud)",
+  "--direct-host-url": "remote access uses Oysterun Managed Tunnel (local access uses http://localhost:<port>)",
+  "--public-base-url": "remote access uses Oysterun Managed Tunnel (local access uses http://localhost:<port>)",
+  "--ngrok-domain": "remote access uses Oysterun Managed Tunnel (enable via Host Preferences or --enable-cloud)",
   "--dashboard-user": "the Host uses a password only",
 });
 
@@ -69,6 +71,7 @@ const SETUP_FLAGS = Object.freeze({
   "--enable-cloud": { enableCloud: true, explicitEnableCloud: true },
   "--local-only": { localOnly: true },
   "--show-qr": { showQr: true },
+  "--if-remote-ready": { ifRemoteReady: true },
   "--non-interactive": { nonInteractive: true },
   "--reset": { reset: true },
   "--forget-deprovisioned-identity": { forgetDeprovisionedIdentity: true },

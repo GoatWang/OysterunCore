@@ -3471,6 +3471,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p850-ubuntu-regression-and-cli.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p86-cli-boundary.mjs",
       "tier": "landing"
     },

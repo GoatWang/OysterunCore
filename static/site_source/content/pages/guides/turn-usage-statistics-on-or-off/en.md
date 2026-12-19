@@ -10,11 +10,11 @@ sources:
   - host-service/host-telemetry.mjs
 screens:
   - { screen: "Host Preferences", section: "Help improve Oysterun?", heading: "change-daily-report", order: 50 }
-product_version: 1.6.0-beta.42
-updated: 2026-12-17
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-Turn the optional daily usage report on or off. When enabled, your Host sends one anonymous daily summary directly to Oysterun Cloud (no third-party analytics) after each completed local day, with up to 30 completed days of offline catchup and 45-day Cloud retention. It uses a random local ID not linked to your account or email, and turning it off immediately clears unsent local counts.
+Turn the optional daily usage report on or off (**Help improve Oysterun?** defaults to **ON** during both Desktop `/app/setup` and terminal Setup, and can be changed anytime in **Host Preferences**). When enabled, your Host sends one anonymous daily summary directly to Oysterun Cloud (no third-party analytics) after each completed local day, with up to 30 completed days of offline catchup and 45-day Cloud retention. It uses a random local ID not linked to your account or email, and turning it off immediately clears unsent local counts.
 
 | Sent | Never sent |
 |---|---|

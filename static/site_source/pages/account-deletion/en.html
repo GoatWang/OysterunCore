@@ -6,18 +6,20 @@
   <p class="supporting">To confirm it is you, sign in again with the same Apple or Google account, then confirm the deletion.</p>
 </section>
 <section>
-  <h2 id="deleted">Deleted immediately</h2>
+  <h2 id="deleted">Deleted and stopped immediately</h2>
   <ul>
     <li>Your Oysterun Cloud account record and the email shown on it.</li>
     <li>The link to your Apple or Google sign-in, and your active account sign-ins. For Sign in with Apple, Oysterun also revokes its Apple token.</li>
-    <li>Every Host bound to the account is unbound.</li>
+    <li>Every Host bound to the account is unbound immediately with no grace period: external remote access, Managed Tunnel, TURN/WebRTC relay credentials, and remote Websites stop immediately across Cloud, Relay, Host, and App.</li>
+    <li>If you only unbind a single Host while keeping your account, its Custom Address is held for <strong>30 days</strong> for your same account to rebind; deleting your account releases that reservation.</li>
   </ul>
 </section>
 <section>
   <h2 id="kept">Kept on your computer</h2>
   <ul>
-    <li>Your Host, local files, chats, and Host password are not touched.</li>
-    <li>Bound Hosts return to unbound mode and keep working with the Host password. Websites shared publicly or with a password stop being shared until you bind the Host to an account again.</li>
+    <li>Your Host, local files, active and past Sessions, Scheduler, Loops, Telegram bridge, local Website preview, and Host password stay completely intact on your computer.</li>
+    <li>Unbound Hosts return immediately to <strong>Local only</strong> mode and keep working locally (<code>http://localhost:8802/app/sessions</code>), on your LAN, or over SSH port forwarding using your Host password.</li>
+    <li>If a Host is later bound to a different Oysterun account, previously public or password-protected Websites remain <code>owner_only</code> locally and are never auto-republished without explicit action from the new owner.</li>
   </ul>
 </section>
 <section>

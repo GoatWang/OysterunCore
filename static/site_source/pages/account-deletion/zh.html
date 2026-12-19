@@ -6,18 +6,20 @@
   <p class="supporting">為了確認是你本人，請用同一個 Apple 或 Google 帳號重新登入，再確認刪除。</p>
 </section>
 <section>
-  <h2 id="deleted">立即刪除</h2>
+  <h2 id="deleted">立即刪除並停止遠端連線</h2>
   <ul>
     <li>你的 Oysterun Cloud 帳號紀錄，以及帳號上顯示的 Email。</li>
     <li>與 Apple 或 Google 登入的連結，以及目前所有帳號登入。使用 Sign in with Apple 時，Oysterun 也會撤銷它的 Apple 權杖。</li>
-    <li>帳號名下綁定的所有 Host 都會解除綁定。</li>
+    <li>帳號名下綁定的所有 Host 會立即解除綁定（沒有寬限期）：外網遠端存取、Managed Tunnel、TURN／WebRTC 中繼憑證與遠端分享網站會同步在 Cloud、Relay、Host 與 App 四層立即停止。</li>
+    <li>若只是單獨解除某台 Host 的綁定並保留帳號，該 Host 的自訂網址（Custom Address）會為同一帳號保留 <strong>30 天</strong>；刪除帳號則會釋放該保留。</li>
   </ul>
 </section>
 <section>
   <h2 id="kept">留在你的電腦上</h2>
   <ul>
-    <li>你的 Host、本機檔案、對話與 Host 密碼都不會被動到。</li>
-    <li>已綁定的 Host 會回到未綁定模式，仍可用 Host 密碼照常使用。以公開或密碼方式分享的網站會停止分享，直到你再把 Host 綁定到帳號。</li>
+    <li>你的 Host、本機檔案、進行中與過去的 Sessions、Scheduler、Loops、Telegram 橋接、本機網站預覽與 Host 密碼都會完整保留在你的電腦上。</li>
+    <li>解除綁定的 Host 會立即回到 <strong>Local only</strong> 模式，可繼續用 Host 密碼從本機（<code>http://localhost:8802/app/sessions</code>）、區網或 SSH 埠轉發照常使用。</li>
+    <li>若這台 Host 日後改綁到另一個 Oysterun 帳號，原本設為公開或密碼保護的網站一律保持為本機 <code>owner_only</code>，絕不會在未經新擁有者明確同意前自動重新公開。</li>
   </ul>
 </section>
 <section>

@@ -195,7 +195,7 @@ print_login_qr_after_service_ready() {
       OYSTERUN_NPM_CLI="${NODE_NPM_BUNDLE_NPM_CLI_PATH}" \
       OYSTERUN_NODE_NPM_IDENTITY_DIGEST="${NODE_NPM_BUNDLE_IDENTITY_DIGEST}" \
       OYSTERUN_NODE_NPM_IDENTITY_PATH="${NODE_NPM_BUNDLE_IDENTITY_PATH}" \
-      "${node_bin}" host-service/setup.mjs --show-qr
+      "${node_bin}" host-service/setup.mjs --show-qr --if-remote-ready
   ) || {
     echo "[oysterun-service] Login QR unavailable. Run 'oysterun show-qr' after setup." >&2
   }

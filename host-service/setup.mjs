@@ -90,9 +90,10 @@ const releaseServiceScript =
   process.env.OYSTERUN_SETUP_RELEASE_SERVICE_SCRIPT
     ? resolve(process.env.OYSTERUN_SETUP_RELEASE_SERVICE_SCRIPT)
     : defaultReleaseServiceScript;
-const OYSTERUN_PHONE_APP_DOWNLOAD_URL = "https://oysterun.com";
+const OYSTERUN_PHONE_APP_DOWNLOAD_URL = "https://oysterun.com/download";
 const execFileAsync = promisify(execFile);
 const SETUP_TOTAL_STEPS = 7;
+let activeSetupTotalSteps = SETUP_TOTAL_STEPS;
 
 function managedIdentitySource(config) {
   return { ...config, ...readCloudIdentity() };
@@ -190,9 +191,12 @@ function resolveSetupProviderState(config, options = {}) {
 
 function printNoProviderWarning() {
   console.log("\n  No agent provider was detected.");
-  console.log("  Oysterun Host can still be installed, but new agent sessions need Claude Code or Codex.");
-  console.log("  Install and log in to a provider as the same OS user that runs Oysterun.");
-  console.log("  On Linux review installs, that user is usually `oysterun`, not `root`.");
+  console.log("  Oysterun Host can still be installed, but new AI sessions need at least one installed tool:");
+  console.log("  Claude Code, Codex, Grok, Antigravity (agy), or OpenCode.");
+  console.log("  Oysterun uses its own private Node.js runtime and does not put node/npm on your terminal PATH.");
+  console.log("  Install your own Node.js/npm first if installing npm-based CLIs (Codex or Grok), or use");
+  console.log("  standalone installers (Claude Code, Antigravity agy, OpenCode) as the same OS user.");
+  console.log("  If you installed as root on Linux, run those installs as the `oysterun` user, not `root`.");
 }
 
 async function confirmProviderPreflight(detectedCommands) {
@@ -201,7 +205,7 @@ async function confirmProviderPreflight(detectedCommands) {
     printNoProviderWarning();
   } else {
     console.warn(
-      "No agent provider was detected. Host setup will continue; install and sign in to Codex, Claude Code, or another supported provider before starting a provider Session."
+      "No agent provider was detected. Host setup will continue; install and sign in to Claude Code, Codex, Grok, Antigravity (agy), or OpenCode as the same OS user (note: Oysterun keeps its Node.js runtime private and does not add node/npm to your terminal PATH)."
     );
   }
   return true;
@@ -232,7 +236,7 @@ function formatSetupQuestion(question) {
 
 function printSetupStep(stepNumber, title) {
   if (!isInteractiveSetup()) return;
-  console.log(`\n[${stepNumber}/${SETUP_TOTAL_STEPS}] ${title}`);
+  console.log(`\n[${stepNumber}/${activeSetupTotalSteps}] ${title}`);
 }
 
 async function promptWithDefault(question, defaultValue) {
@@ -358,21 +362,21 @@ export async function promptDailyTelemetryConsentForSetup(
 }
 
 async function maybeShowPhoneAppDownloadStep({ alreadyRegistered = false } = {}) {
-  if (alreadyRegistered) return;
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
+  if (alreadyRegistered) return { optedIn: true };
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return { optedIn: false };
   printSetupStep(6, "Phone app");
-  console.log("  You need the Oysterun phone app to scan the login QR.");
+  console.log("  You need the Oysterun phone app (iOS or Android) to pair and scan QR codes.");
   const showDownload = await promptYesNoDefaultNo(
     "Show phone app download link and QR code?"
   );
-  if (!showDownload) return;
+  if (!showDownload) return { optedIn: false };
 
   console.log("\n  Download the Oysterun phone app first:");
   console.log(`  ${OYSTERUN_PHONE_APP_DOWNLOAD_URL}`);
   console.log("\n  App download QR:\n");
   qrcode.generate(OYSTERUN_PHONE_APP_DOWNLOAD_URL, { small: true });
-  console.log("\n  This link will point to the App Store when the app is published.");
-  await prompt("? Press Enter after installing the phone app to continue to login QR...");
+  await prompt("? Press Enter after installing the phone app to continue...");
+  return { optedIn: true };
 }
 
 async function promptHidden(question) {
@@ -570,9 +574,9 @@ async function maybeInstallOrStartReleaseService(
     };
   }
   const serviceManagerLabel =
-    process.platform === "darwin" ? "LaunchAgent" : "pid-file Host service";
+    process.platform === "darwin" ? "LaunchAgent" : "Host background service";
   const servicePrepareVerb = process.platform === "darwin" ? "Installing" : "Preparing";
-  printSetupStep(7, serviceAlreadyRunning ? "Restart Host" : "Start Host");
+  printSetupStep(activeSetupTotalSteps, serviceAlreadyRunning ? "Restart Host" : "Start Host");
   if (serviceAlreadyRunning && isInteractiveSetup()) {
     console.log("  An Oysterun Host service is already running.");
     console.log(
@@ -593,7 +597,7 @@ async function maybeInstallOrStartReleaseService(
     } else {
       runReleaseService("install", [], opts, { quiet: true });
     }
-    console.log(`\n  ✓ Oysterun Host is running at ${hostUrl}`);
+    console.log(`\n  ✓ Oysterun Host is running at ${hostUrl}/app/sessions`);
     printLinuxBootAutostart(opts);
     if (openBrowserUrl) {
       await maybeOpenSetupBrowser(`${openBrowserUrl}/app/sessions`);
@@ -612,7 +616,9 @@ async function maybeInstallOrStartReleaseService(
     printLinuxBootAutostart(opts);
     console.log("  Start later with:");
     console.log("    oysterun");
-    console.log("  A fresh login QR will be shown after the Host starts.");
+    if (opts.explicitEnableCloud === true) {
+      console.log("  After starting, pair your phone in /app/setup?step=phone or Host Preferences.");
+    }
     return { handled: true, started: false, serviceAlreadyRunning };
   }
 }
@@ -855,13 +861,13 @@ function managedSetupLocalHostUrl(port) {
 
 function printManagedTunnelPending({ error }) {
   console.warn(`\n  ${error}`);
-  console.warn("  The Host service runs locally, but its Tunnel URL is not reachable yet.");
-  console.warn("  Inspect Connector diagnostics with `oysterun service:logs`.");
+  console.warn("  The Host service runs locally, but its Managed Tunnel URL is not reachable yet.");
+  console.warn("  Inspect tunnel diagnostics with `oysterun service:logs`.");
   console.warn(
-    "  Host log: ~/.oysterun/logs/oysterun-host.log"
+    `  Host log: ${join(getConfigDir(), "logs", "oysterun-host.log")}`
   );
   console.warn(
-    "  Run `oysterun setup` later to retry the same Host identity."
+    "  Run `oysterun setup` later or open Host Preferences to finish enabling Remote Access."
   );
 }
 
@@ -937,7 +943,7 @@ async function managedSetupPasswordHash(opts, config) {
   if (opts.nonInteractive) {
     if (currentPasswordHash) return currentPasswordHash;
     throw new Error(
-      "Host password required for non-interactive Managed Tunnel setup; use --host-password"
+      "Host password required for non-interactive setup; use --host-password or --setup-input-file"
     );
   }
   return promptOptionalPasswordUpdate({
@@ -1119,9 +1125,9 @@ async function startAndVerifyManagedHost({
   });
   if (!serviceResult.started) {
     console.log(
-      `\n  Managed Endpoint allocated. Start Oysterun to activate the Bootstrap Connector.`
+      `\n  Managed Endpoint allocated. Start Oysterun to activate Remote Access.`
     );
-    console.log(`  Managed Endpoint: ${managedEndpoint}`);
+    console.log(`  Managed Endpoint: ${managedEndpoint}/app/sessions`);
     return {
       serviceResult,
       routeHealth: {
@@ -1132,7 +1138,7 @@ async function startAndVerifyManagedHost({
     };
   }
 
-  console.log("  Waiting for the Bootstrap Connector and Managed Endpoint...");
+  console.log("  Waiting for Managed Tunnel and Remote Endpoint...");
   const routeHealth = await waitForManagedRouteHealth({
     backendUrl,
     backendStage,
@@ -1375,7 +1381,7 @@ async function configureCloudMode(
     );
   }
 
-  await maybeShowPhoneAppDownloadStep({
+  const phoneStep = await maybeShowPhoneAppDownloadStep({
     alreadyRegistered: Boolean(config.device_id || config.host_id),
   });
   const activation = await startAndVerifyManagedHost({
@@ -1393,18 +1399,22 @@ async function configureCloudMode(
     );
   }
 
-  printManagedHostLoginQr({
-    hostId: data.device_id,
-    managedEndpoint: allocation.route.managed_endpoint,
-    // A re-run on a registered Host keeps its active custom name in the QR, as --show-qr does.
-    customHostUrl: await readRunningHostCustomAddress({
-      port,
-      device_id: data.device_id,
-      managed_endpoint: allocation.route.managed_endpoint,
-    }),
-  });
-  console.log("  Scan the JSON login QR above with the Oysterun app.");
-  console.log("  Browser and iPhone use the same Managed Endpoint.");
+  if (phoneStep?.optedIn === true) {
+    printManagedHostLoginQr({
+      hostId: data.device_id,
+      managedEndpoint: allocation.route.managed_endpoint,
+      // A re-run on a registered Host keeps its active custom name in the QR, as --show-qr does.
+      customHostUrl: await readRunningHostCustomAddress({
+        port,
+        device_id: data.device_id,
+        managed_endpoint: allocation.route.managed_endpoint,
+      }),
+    });
+    console.log("  Scan the JSON login QR above with the Oysterun iOS or Android app.");
+  } else {
+    console.log("  Skipped phone QR output. Generate a QR anytime with `oysterun show-qr` or in Host Preferences.");
+  }
+  console.log("  Browser, iOS, and Android use the same Managed Endpoint.");
   console.log("  Use --reset only when you intend to replace this Host identity.\n");
 }
 
@@ -1427,6 +1437,7 @@ function printLocalOnlyReadySummary({ port, localHostUrl }) {
 }
 
 async function configureLocalFirstMode(opts, config, providerState) {
+  activeSetupTotalSteps = 5;
   const { detectedCommands, configUpdates: providerCommandUpdates } = providerState;
   const directSetupDefaults = getDirectSetupDefaults();
   const defaultConfig = getDefaultConfig();
@@ -1567,11 +1578,21 @@ async function main() {
     );
   }
 
-  // ── --show-qr: Re-display existing QR ──────────────────
+  // ── --show-qr: Re-display existing QR (Remote Ready only) ──
   if (opts.showQr) {
     const config = readConfig();
-    if (!config.device_id || !config.managed_endpoint) {
-      console.error("No Host QR found. Run `oysterun setup` to register this Host with Oysterun Managed Tunnel first.");
+    const raw = readRawConfigSource();
+    const remoteEnabled =
+      raw?.managed_tunnel_enabled !== false &&
+      Boolean(config.device_id) &&
+      Boolean(config.managed_endpoint);
+    if (!remoteEnabled) {
+      if (opts.ifRemoteReady) {
+        return;
+      }
+      console.error(
+        "This Host is in Local only mode (no remote login QR). Enable Remote Access in /app/setup?step=phone or Host Preferences first."
+      );
       process.exit(1);
     }
     printManagedHostLoginQr({
@@ -1599,7 +1620,7 @@ async function main() {
       managed_tunnel_status: "disabled",
       managed_endpoint: null,
     });
-    console.log("Terminal Cloud identity forgotten locally. Run `oysterun setup` to register this Host as a new Host; local data is kept.\n");
+    console.log("Terminal Cloud identity forgotten locally. Local data is kept; enable Remote Access anytime in Host Preferences.\n");
     return;
   }
 

@@ -12,6 +12,7 @@ canonical_home=""
 config_dir=""
 setup_input_file=""
 setup_input_root_memory=false
+onboarding_input_failed=false
 profile_file=""
 temporary_root=""
 install_lock=""
@@ -36,7 +37,22 @@ cleanup() {
 print_recovery_inspection() {
   # Signal handlers only print this command. They must not inspect or mutate
   # a Host while an interrupted child may still own a lifecycle transaction.
-  if [[ -n "${node_bin:-}" && -n "${driver_prefix:-}" && -n "${config_dir:-}" && -n "${selected_channel:-}" && \
+  if [[ "${onboarding_input_failed:-false}" == true ]]; then
+    cat >&2 <<'EOF'
+Next (choose one):
+  1. Interactive install over SSH (allocate a terminal):
+       ssh -t <user>@<server> 'curl -fsSL https://oysterun.com/install.sh | bash'
+  2. Unattended Local-only install with a private answers file (chmod 600):
+       cat <<'CFG' > /tmp/oysterun-setup.env
+       display_name=My Server
+       default_browse_root=/home/<user>
+       dashboard_password=your-strong-password
+       daily_telemetry_enabled=true
+       CFG
+       chmod 600 /tmp/oysterun-setup.env
+       curl -fsSL https://oysterun.com/install.sh | bash -s -- --setup-input-file /tmp/oysterun-setup.env
+EOF
+  elif [[ -n "${node_bin:-}" && -n "${driver_prefix:-}" && -n "${config_dir:-}" && -n "${selected_channel:-}" && \
         -f "$driver_prefix/lib/node_modules/oysterun/host-service/cli/installer-recovery-guidance.mjs" ]]; then
     printf 'Next (read-only recovery inspection):' >&2
     # Mirror capture_user's supported account routing without executing it.
@@ -306,7 +322,7 @@ setup_input_validate() {
   setup_config_has "$cfg" default_browse_path string || [[ -n "$root" ]] || missing="$missing default_browse_root"
   setup_config_has "$grant" dashboard_password_hash string || [[ "$password" =~ [^[:space:]] ]] || missing="$missing dashboard_password"
   if ! { setup_config_has "$cfg" daily_telemetry_enabled bool && setup_config_has "$cfg" daily_telemetry_consent_recorded_at string; } && [[ -z "$consent" ]]; then missing="$missing daily_telemetry_enabled"; fi
-  [[ -z "$missing" ]] || { setup_input_error "Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (0600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false)"; return 1; }
+  [[ -z "$missing" ]] || { setup_input_error "No interactive terminal (TTY) detected. Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (chmod 600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false; over SSH use ssh -t)"; return 1; }
 }
 
 # Only the invoking-root account-creation branch may emit this memory snapshot.
@@ -320,12 +336,12 @@ setup_input_emit_for_uid() {
 require_fresh_onboarding_terminal() {
   local prospective_config="$1" prospective_uid="${2:-${target_uid:-}}"
   if ! $dry_run && ! $install_only && { [[ -n "$setup_input_file" ]] || { [[ ! -t 0 ]] && ! ( : </dev/tty ) 2>/dev/null; }; }; then
-    setup_input_validate "$setup_input_file" "$prospective_uid" "$prospective_config" || fail "onboarding inputs are incomplete or unsafe; no changes made"
+    setup_input_validate "$setup_input_file" "$prospective_uid" "$prospective_config" || { onboarding_input_failed=true; fail "onboarding inputs are incomplete or unsafe; no changes made"; }
   fi
 }
 if [[ "$platform" == "Linux" && "$(id -u)" -eq 0 && "$target_user" == "oysterun" ]] && ! id "$target_user" >/dev/null 2>&1; then
   if ! $dry_run && ! $install_only && [[ -n "$setup_input_file" ]]; then
-    setup_input_validate "$setup_input_file" 0 "${config_dir:-${OYSTERUN_CONFIG_DIR:-/home/oysterun/.oysterun}}" || fail "onboarding inputs are incomplete or unsafe; no changes made"
+    setup_input_validate "$setup_input_file" 0 "${config_dir:-${OYSTERUN_CONFIG_DIR:-/home/oysterun/.oysterun}}" || { onboarding_input_failed=true; fail "onboarding inputs are incomplete or unsafe; no changes made"; }
     setup_input_root_memory=true
   else
     require_fresh_onboarding_terminal "${config_dir:-${OYSTERUN_CONFIG_DIR:-/home/oysterun/.oysterun}}"
@@ -420,11 +436,11 @@ export OYSTERUN_CONFIG_DIR="$config_dir"
 # Invoking-root FILE authority survives account creation, failures and repeats.
 # Target-owned files retain their ordinary target-user path below.
 if ! $dry_run && ! $install_only && [[ -n "$setup_input_file" && "$setup_input_root_memory" != true && "$platform" == Linux && "$(id -u)" -eq 0 ]] && [[ "$(stat -c %u "$setup_input_file" 2>/dev/null)" == 0 ]]; then
-  setup_input_validate "$setup_input_file" 0 "$config_dir" || fail "onboarding inputs are incomplete or unsafe; no changes made"
+  setup_input_validate "$setup_input_file" 0 "$config_dir" || { onboarding_input_failed=true; fail "onboarding inputs are incomplete or unsafe; no changes made"; }
   setup_input_root_memory=true
 fi
 if ! $dry_run && ! $install_only && [[ -n "$setup_input_file" && "$setup_input_root_memory" != true ]]; then
-  run_user test -r "$setup_input_file" || fail "setup input is not readable through the target user route; no changes made"
+  run_user test -r "$setup_input_file" || { onboarding_input_failed=true; fail "setup input is not readable through the target user route; no changes made"; }
 fi
 if [[ "$setup_input_root_memory" != true ]]; then require_fresh_onboarding_terminal "$config_dir"; fi
 if $reinstall && [[ "$config_dir" != "$canonical_home/.oysterun" ]]; then
@@ -469,6 +485,7 @@ if $dry_run; then
 else
   temporary_root="$(mktemp -d)"
   chmod 700 "$temporary_root"
+  printf '  Preparing Oysterun-managed Node.js 22 runtime (private to Oysterun; does not modify your PATH or npm config)...\n'
   curl --proto '=https' --tlsv1.2 -fsSLo "$temporary_root/SHASUMS256.txt" https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt
   node_archive="$(awk -v suffix="$node_suffix" 'index($2, suffix) == length($2) - length(suffix) + 1 { print $2; exit }' "$temporary_root/SHASUMS256.txt")"
   [[ -n "$node_archive" ]] || fail "official Node.js 22 checksum manifest has no artifact for this platform"
@@ -478,6 +495,7 @@ else
   npm_cli="$node_release_dir/lib/node_modules/npm/bin/npm-cli.js"
   run_user mkdir -p "$runtime_root"
   if [[ ! -x "$node_bin" ]] || ! "$node_bin" -e 'if (process.versions.node.split(".")[0] !== "22") process.exit(1)'; then
+    printf '  Downloading official Node.js %s (%s)...\n' "$node_version" "$node_suffix"
     curl --proto '=https' --tlsv1.2 -fsSLo "$temporary_root/$node_archive" "https://nodejs.org/dist/latest-v22.x/$node_archive"
     expected_sha="$(awk -v file="$node_archive" '$2 == file { print $1; exit }' "$temporary_root/SHASUMS256.txt")"
     if command -v shasum >/dev/null 2>&1; then
@@ -558,6 +576,7 @@ elif $dry_run; then
   package_install_spec="oysterun@$selected_version"
   printf '+ resolve one exact oysterun@%s package version\n' "$requested_spec"
 else
+  printf '  Checking latest Oysterun release (%s)...\n' "$requested_spec"
   selected_version="$(capture_user env PATH="$managed_runtime_path" NPM_CONFIG_PREFIX="$npm_prefix" "$node_bin" "$npm_cli" view "oysterun@$requested_spec" version --json | "$node_bin" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);process.stdout.write(Array.isArray(v)?v[v.length-1]:v)})')"
   [[ "$selected_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || fail "npm returned an invalid Oysterun version"
   if [[ -n "$installed_version" && -z "$recorded_channel" ]]; then
@@ -596,7 +615,16 @@ run_user mkdir -p "$npm_prefix" "$canonical_home/.local/bin" "$driver_prefix"
 if $dry_run; then
   printf '+ stage and verify oysterun@%s at %q\n' "$selected_version" "$driver_prefix"
 else
-  capture_user env PATH="$managed_runtime_path" NPM_CONFIG_PREFIX="$driver_prefix" "$node_bin" "$npm_cli" install -g "$package_install_spec" --prefer-online --no-audit --no-fund
+  existing_staged_version=""
+  if ! $reinstall && [[ -f "$driver_prefix/lib/node_modules/oysterun/package.json" && -f "$driver_cli_module" ]]; then
+    existing_staged_version="$(capture_user "$node_bin" -p "require(process.argv[1]).version" "$driver_prefix/lib/node_modules/oysterun/package.json" 2>/dev/null || true)"
+  fi
+  if [[ "$existing_staged_version" == "$selected_version" ]]; then
+    printf '  Reusing verified staged package for oysterun@%s...\n' "$selected_version"
+  else
+    printf '  Downloading and verifying oysterun@%s (this may take 1-2 minutes on a fresh install)...\n' "$selected_version"
+    capture_user env PATH="$managed_runtime_path" NPM_CONFIG_PREFIX="$driver_prefix" "$node_bin" "$npm_cli" install -g "$package_install_spec" --prefer-online --no-audit --no-fund
+  fi
   [[ -f "$driver_cli_module" ]] || fail "staged Oysterun CLI is missing"
   staged_version="$(capture_user "$node_bin" -p "require(process.argv[1]).version" "$driver_prefix/lib/node_modules/oysterun/package.json")"
   [[ "$staged_version" == "$selected_version" ]] || fail "staged Oysterun version does not match the selected release"
@@ -615,7 +643,7 @@ PORT_CAPABILITY
   capture_user "$node_bin" "$driver_cli_module" --version
   capture_user "$node_bin" -e 'require(process.argv[1]);const Database=require(process.argv[2]);const db=new Database(":memory:");db.prepare("select 1").get();db.close()' "$driver_prefix/lib/node_modules/oysterun/node_modules/node-datachannel" "$driver_prefix/lib/node_modules/oysterun/node_modules/better-sqlite3"
 fi
-printf '  ✓ Package prepared: %s; running Host qualification follows onboarding.\n' "$selected_version"
+printf '  ✓ Package verified: %s; continuing to Host setup.\n' "$selected_version"
 
 service_running=false
 service_healthy=false
@@ -731,7 +759,12 @@ else
     printf '+ install verified oysterun@%s into active user prefix %q\n' "$selected_version" "$npm_prefix"
   else
     capture_user "$node_bin" "$driver_prefix/lib/node_modules/oysterun/host-service/stopped-user-host-package.mjs" "$config_dir"
-    capture_user env PATH="$managed_runtime_path" NPM_CONFIG_PREFIX="$npm_prefix" "$node_bin" "$npm_cli" install -g "$package_install_spec" --prefer-online --no-audit --no-fund
+    if ! $reinstall && [[ "$installed_version" == "$selected_version" && "$active_cli_usable" == true ]]; then
+      printf '  ✓ Active package oysterun@%s is already installed and verified.\n' "$selected_version"
+    else
+      printf '  Installing oysterun@%s into %s...\n' "$selected_version" "$npm_prefix"
+      capture_user env PATH="$managed_runtime_path" NPM_CONFIG_PREFIX="$npm_prefix" "$node_bin" "$npm_cli" install -g "$package_install_spec" --prefer-offline --no-audit --no-fund
+    fi
     [[ -f "$active_cli_module" ]] || fail "active Oysterun CLI is missing"
     active_version="$(capture_user "$node_bin" -p "require(process.argv[1]).version" "$active_package_root/package.json")"
     [[ "$active_version" == "$selected_version" ]] || fail "active Oysterun version does not match the selected release"
@@ -801,16 +834,42 @@ if [[ "$path_has_launcher" != true ]]; then
     fi
     if $dry_run; then
       printf '+ install narrow system launcher %q using sudo only if required\n' "$candidate"
+      launcher_path="$candidate"
+      path_has_launcher=true
+      break
     else
       temporary_launcher="$temporary_root/oysterun-launcher"
       printf '%s' "$launcher_text" > "$temporary_launcher"
       chmod 755 "$temporary_launcher"
-      printf '  Installing system command wrapper at %s (sudo is used only for this launcher file)...\n' "$candidate"
-      run_root install -m 755 "$temporary_launcher" "$candidate"
+      if [[ -w "$candidate_dir" ]]; then
+        install -m 755 "$temporary_launcher" "$candidate"
+        launcher_path="$candidate"
+        path_has_launcher=true
+        break
+      elif [[ "$(id -u)" -eq 0 ]]; then
+        run_root install -m 755 "$temporary_launcher" "$candidate"
+        launcher_path="$candidate"
+        path_has_launcher=true
+        break
+      elif ! ( : </dev/tty ) 2>/dev/null; then
+        if command -v sudo >/dev/null 2>&1 && sudo -n install -m 755 "$temporary_launcher" "$candidate" 2>/dev/null; then
+          launcher_path="$candidate"
+          path_has_launcher=true
+          break
+        fi
+        printf '  ○ Keeping user-local launcher at %s (skipped optional sudo in non-interactive mode).\n' "$launcher_path"
+        break
+      else
+        printf '  Oysterun is installed under ~/.local. Placing a small launcher at %s makes `oysterun` available immediately in this shell (sudo is used ONLY for this single launcher file; skip to use %s instead).\n' "$candidate" "$launcher_path"
+        if ( trap - ERR; run_root install -m 755 "$temporary_launcher" "$candidate" ); then
+          launcher_path="$candidate"
+          path_has_launcher=true
+          break
+        fi
+        printf '  ○ Skipped %s; Oysterun launcher remains available at %s.\n' "$candidate" "$launcher_path"
+        break
+      fi
     fi
-    launcher_path="$candidate"
-    path_has_launcher=true
-    break
   done
 fi
 

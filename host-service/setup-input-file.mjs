@@ -45,7 +45,7 @@ export function parseSetupInputSnapshot(bytes,{configDir}) {
     if(!hasText(raw.default_browse_path)&&!hasText(values.default_browse_root))missing.push('default_browse_root');
     if(!hasText(raw.dashboard_password_hash)&&!hasText(values.dashboard_password))missing.push('dashboard_password');
     if(!(typeof raw.daily_telemetry_enabled==='boolean'&&hasText(raw.daily_telemetry_consent_recorded_at))&&values.daily_telemetry_enabled===undefined)missing.push('daily_telemetry_enabled');
-    if(missing.length)throw new Error(`Missing onboarding inputs: ${missing.join(' ')}. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (0600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false)`);
+    if(missing.length)throw new Error(`No interactive terminal (TTY) detected. Missing onboarding inputs: ${missing.join(' ')}. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (chmod 600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false; over SSH use ssh -t)`);
   }
   return values;
 }

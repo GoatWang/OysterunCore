@@ -225,7 +225,7 @@ test("P262 setup treats provider availability as non-blocking before config defa
   assert.match(source, /Host setup will continue/);
 });
 
-test("P262 true-PTY setup without a provider writes cloud config without a provider confirmation", async (t) => {
+test("P262/P848 true-PTY setup without a provider writes local-first config without a provider confirmation", async (t) => {
   const fixture = createFixture("oysterun-p125-yes-");
   const installService = createInstallOnlyServiceScript(fixture.root);
   fixture.serviceScript = installService.serviceScript;
@@ -240,32 +240,6 @@ test("P262 true-PTY setup without a provider writes cloud config without a provi
     await new Promise((resolve) => request.on("end", resolve));
     requests.push({ method: request.method, path: url.pathname });
     response.writeHead(200, { "Content-Type": "application/json" });
-    if (request.method === "POST" && url.pathname === "/api/device/register") {
-      response.end(
-        JSON.stringify({
-          device_id: "p125-yes-device",
-          device_token: "p125-yes-token",
-          onboarding_token: "p125-yes-onboarding",
-          onboarding_url: "https://api.oysterun.com/onboard/p125-yes",
-          device_signing_public_key: "p125-yes-public-key",
-          device_signing_kid: "p125-yes-key-id",
-        })
-      );
-      return;
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/connectivity/host/route"
-    ) {
-      response.end(
-        JSON.stringify({
-          route_id: "p125-yes-route",
-          route_token: "p125-yes-route-token",
-          managed_endpoint: "https://h-p125-yes.tunnel.oysterun.com",
-        })
-      );
-      return;
-    }
     response.end(JSON.stringify({ ok: true }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -301,30 +275,23 @@ test("P262 true-PTY setup without a provider writes cloud config without a provi
         send: "n\n",
       },
       {
-        expect: "Show phone app download link and QR code?",
-        send: "\n",
+        expect: "Enable remote access on your phone now?",
+        send: "n\n",
       },
     ],
     timeoutMs: 20_000,
   });
 
-  assert.equal(result.code, 1, result.stderr || result.stdout);
-  assert.match(result.stdout, /Cloud registration complete/);
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /Local access is ready/);
+  assert.match(result.stdout, /http:\/\/localhost:49126\/app\/sessions/);
   assert.match(result.stdout, /No agent provider was detected/);
   assert.doesNotMatch(result.stdout, /Continue setup without an agent provider\?/);
-  assert.match(result.stdout, /Host identity and endpoint were preserved/);
-  assert.deepEqual(
-    requests.map((request) => `${request.method} ${request.path}`),
-    ["POST /api/device/register", "POST /api/connectivity/host/route"]
-  );
+  assert.doesNotMatch(result.stdout, /█|▄|▀/u);
+  assert.deepEqual(requests, [], "Local-first setup without phone opt-in must make zero Cloud registration calls");
   // The Host storage layout keeps config and credentials in separate folders.
   const config = JSON.parse(readFileSync(join(fixture.configDir, "config", "host.json"), "utf8"));
-  const cloudIdentity = JSON.parse(
-    readFileSync(join(fixture.configDir, "credentials", "cloud_identity.json"), "utf8")
-  );
-  assert.equal(cloudIdentity.device_id, "p125-yes-device");
-  assert.equal(cloudIdentity.device_token, "p125-yes-token");
-  assert.equal(config.managed_endpoint, "https://h-p125-yes.tunnel.oysterun.com");
+  assert.equal(config.managed_tunnel_enabled, false);
   assert.equal(config.default_browse_path, realpathSync(browseRoot));
   const serviceCalls = readFileSync(fixture.serviceCallsPath, "utf8");
   assert.match(serviceCalls, /^status$/m);

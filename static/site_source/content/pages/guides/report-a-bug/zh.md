@@ -22,9 +22,11 @@ updated: 2026-12-19
 
 ## 開啟 Report a Bug 視窗 {#open-report-form}
 
-1. 在側邊欄標題列（手機版先點左上角 **>|** 打開側邊抽屜），點選通知鈴鐺左側的 **Report a Bug**（Bug 圖示）。
+1. 在側邊欄標題列（手機版先點左上角 **>|** 打開側邊抽屜），點選通知鈴鐺左側的 **Report a Bug**（Bug 圖示）。無論 Host 為 **Remote Ready** 或 **Local only** 皆可使用（在 Local only 模式下送出時，系統只會按需註冊最小本機裝置識別碼，不會啟用 Managed Tunnel）。
 2. 填寫 **Title**（標題）、**Affected surface**（影響頁面）與 **What happened**（發生什麼問題）。
-3. 視需要填寫 **Steps to reproduce**（重現步驟）、**Expected behavior**（預期行為）與 **Contact email**（預設空白，僅在需要後續聯繫時才主動輸入）。
+3. 視需要填寫 **Steps to reproduce**（重現步驟）、**Expected behavior**（預期行為）與後續聯繫 Email：
+   - **已綁定且具備帳號 Email 的 Host：** 介面預設勾選 **Include account email for follow-up**（`<email>`）。取消勾選即可匿名送出（不傳送任何 Email），或點下方的 **Use a different email** 改填其他聯絡信箱。
+   - **Local only／未綁定 Host（或帳號未提供 Email）：** 維持原本的空白選填 **Contact email** 欄位，不填即為匿名送出。
 4. 按下 **Submit Report**。送出成功後，頁頂通知會顯示追蹤編號（`BR-YYYYMMDD-XXXX`），並同步留存於側邊欄通知歷史鈴鐺。
 
 ![Oysterun 側邊欄標題列中的 Bug 圖示與暖棕色草稿提示點，位於通知鈴鐺左側。](media/sidebar-bug-icon.webp "Bug 圖示位於通知鈴鐺左側；右上角暖棕色小圓點表示目前有一份未送出的草稿。")

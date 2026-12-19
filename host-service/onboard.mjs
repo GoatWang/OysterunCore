@@ -445,7 +445,8 @@ async function main() {
   console.log("\nOysterun is ready.");
   console.log(`Config: ${configPath}`);
   if (hasActiveRemote) {
-    console.log(`Host URL: ${config.managed_endpoint}`);
+    console.log(`Open Oysterun: ${config.managed_endpoint}/app/sessions`);
+    console.log(`Host URL: ${config.managed_endpoint}/app/sessions`);
   } else {
     console.log(`Open Oysterun: ${localSessionsUrl}`);
     console.log("Mode: Local only (Remote Access can be enabled anytime in Host Preferences)");

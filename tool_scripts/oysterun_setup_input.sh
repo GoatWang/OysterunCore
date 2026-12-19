@@ -144,7 +144,7 @@ setup_input_validate() {
   setup_config_has "$cfg" default_browse_path string || [[ -n "$root" ]] || missing="$missing default_browse_root"
   setup_config_has "$grant" dashboard_password_hash string || [[ "$password" =~ [^[:space:]] ]] || missing="$missing dashboard_password"
   if ! { setup_config_has "$cfg" daily_telemetry_enabled bool && setup_config_has "$cfg" daily_telemetry_consent_recorded_at string; } && [[ -z "$consent" ]]; then missing="$missing daily_telemetry_enabled"; fi
-  [[ -z "$missing" ]] || { setup_input_error "Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (0600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false)"; return 1; }
+  [[ -z "$missing" ]] || { setup_input_error "No interactive terminal (TTY) detected. Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (chmod 600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false; over SSH use ssh -t)"; return 1; }
 }
 
 # Only the invoking-root account-creation branch may emit this memory snapshot.

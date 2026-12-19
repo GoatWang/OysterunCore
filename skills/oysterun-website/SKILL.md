@@ -28,7 +28,7 @@ Oysterun index skill (`Oysterun/SKILL.md`) explains running commands,
 | Command | What it does |
 |---|---|
 | `website status` | Whether the Website is set up, enabled and available, its `project_id`, access mode and reason |
-| `website url [--path <page path>]` | The public link of the Website or of one page (`result.canonical_url`) |
+| `website url [--path <page path>]` | The link of the Website or of one page (`result.canonical_url` when Remote Ready; `result.local_preview_url` with `origin_kind=local_preview_only` when Local only) |
 | `website validate` | Check the site files and settings |
 | `website init [--access owner_only\|password\|public] [--dry-run]` | Set up a new Website (default access `owner_only`) and enable it |
 | `website enable [--dry-run]` | Turn on a Website that is set up |
@@ -42,7 +42,14 @@ terminal outside Oysterun, or for another folder, add
 `--agent-id <project_id>` and, if needed, `--agent-folder <absolute path>`.
 
 Access modes: `owner_only` (only the signed-in user), `password` (anyone with
-the password), `public` (anyone with the link).
+the password), `public` (anyone with the link). Sharing a Website externally
+with `password` or `public` access requires Remote Access (bound to a verified
+Apple or Google account). On a **Local only** Host, Websites are available for
+local preview on this computer (`origin_kind=local_preview_only`,
+`canonical_url: null`, `local_preview_url: "http://localhost:<site_port>/..."`).
+Unbinding or deleting the account stops external remote sharing immediately; if
+the Host is later bound to a different account, shared Websites stay safe at
+`owner_only` until explicitly re-shared by the new owner.
 
 ## Read-only requests
 
@@ -125,13 +132,21 @@ folder:
   `reason` reports no problem;
 - `index.html` exists in the site folder;
 - `website validate` reports the project as valid;
-- `website url --path <page>` returns a `canonical_url` with
-  `origin_kind=registered_oysterun_managed_tunnel`;
+- `website url --path <page>` returns either:
+  - on a **Remote Ready** Host: a `canonical_url` with
+    `origin_kind=registered_oysterun_managed_tunnel`;
+  - on a **Local only** Host: `origin_kind=local_preview_only` with
+    `canonical_url: null` and `local_preview_url` (for local preview on this
+    computer only — never claim it is a remotely shareable URL; tell the user
+    to enable Remote Access in Host Preferences if they want a shareable remote
+    link);
 - `sessions profile get` shows the Website as enabled, configured and
   available (not in a scheduled run).
 
-Then reply with only that page's `canonical_url`, not the index link, a local
-file path or a preview, unless the user asks for more. Run `website url`
+Then on a Remote Ready Host, reply with only that page's `canonical_url`, not the index link, a local
+file path or a preview, unless the user asks for more (on a Local only Host,
+reply with `local_preview_url` and clearly note it is local-only until Remote
+Access is enabled). Run `website url`
 again every time you give a link, also when the page has not changed; do not
 reuse a link from an earlier reply, a note or a file, because the Host's
 address can change. Never build a link yourself from `OYSTERUN_HOST_ORIGIN`,

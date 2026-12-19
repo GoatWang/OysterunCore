@@ -60,6 +60,8 @@ for stack in "${TARGET_STACKS[@]}"; do
   loaded="no"
   host_pid=""
   healthy="no"
+  linux_systemd_unit=""
+  linux_boot_autostart=""
 
   if is_macos; then
     service_manager="launchd"
@@ -69,6 +71,20 @@ for stack in "${TARGET_STACKS[@]}"; do
     fi
     if launch_service_is_loaded "${HOST_LABEL}"; then
       loaded="yes"
+    fi
+  else
+    if [[ -f "$(node_npm_runtime_identity_path)" ]]; then
+      installed="yes"
+    fi
+    if [[ "${STACK_NAME}" == production ]]; then
+      linux_systemd_unit="${HOME}/.config/systemd/user/oysterun-host.service"
+      if [[ -f "${linux_systemd_unit}" ]]; then
+        installed="yes"
+      fi
+      status_node="$(resolve_bootstrap_node_command_path 2>/dev/null || true)"
+      if [[ -n "${status_node}" && -f "${ROOT_DIR}/host-service/linux-boot-autostart.mjs" ]]; then
+        linux_boot_autostart="$(OYSTERUN_CONFIG_DIR="${CONFIG_DIR}" "${status_node}" -e 'import("./host-service/linux-boot-autostart.mjs").then(m=>{const s=m.bootAutostartStatus();if(s&&s.state)process.stdout.write(s.state);}).catch(()=>{})' 2>/dev/null || true)"
+      fi
     fi
   fi
 
@@ -94,6 +110,9 @@ for stack in "${TARGET_STACKS[@]}"; do
   ensure_port_listener_matches_expected_process "${HOST_PORT}" "${host_pid}"
   if [[ -n "${host_pid}" ]] && pid_is_running "${host_pid}" && curl -fsS "${HOST_URL}/health" >/dev/null 2>&1; then
     healthy="yes"
+    if ! is_macos; then
+      installed="yes"
+    fi
   fi
 
   echo "stack=${STACK_NAME}"
@@ -105,5 +124,10 @@ for stack in "${TARGET_STACKS[@]}"; do
   echo "pid=${host_pid:--}"
   echo "health=${healthy}"
   echo "url=${HOST_URL}"
+  echo "config=${CONFIG_PATH}"
+  if ! is_macos && [[ "${STACK_NAME}" == production ]]; then
+    echo "systemd_unit=${linux_systemd_unit:-"-"}"
+    echo "boot_autostart=${linux_boot_autostart:-unknown}"
+  fi
   echo
 done

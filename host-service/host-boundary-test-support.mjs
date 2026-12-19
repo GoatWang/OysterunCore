@@ -3429,6 +3429,7 @@ P54_PRODUCT_SKILLS = [
     "oysterun-website",
     "oysterun-telegram",
     "oysterun-usage",
+    "oysterun-bug-report",
   ];
 
 P87_RETIRED_BROAD_PRODUCT_SKILLS = [

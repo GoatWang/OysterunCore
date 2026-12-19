@@ -61,8 +61,9 @@ provides:
   module and does nothing else.
 
 In a terminal, sign in once with `oysterun auth login` for the selected local
-Host, or `oysterun auth login --host <Host address>` for an explicit Host, and
-then use `oysterun`:
+Host (including `http://localhost:<port>` in Local only mode), or
+`oysterun auth login --host <Host address>` for an explicit Host, and then use
+`oysterun`:
 
 ```bash
 oysterun auth login --host <your Host address> --password <dashboard password>
@@ -98,8 +99,12 @@ then ask before running it for real.
   in its own output.
 - When a command fails, report its error message; do not guess a result.
 - Each time you share a link, run `website url`, `sessions url`, or `chat
-  search` against the intended Host and use the returned link. If there is no
-  shareable address, say so. Never build a user link from the CLI connection
+  search` against the intended Host and use the returned link. On a **Local
+  only** Host (before Remote Access is enabled), `sessions url` and `chat
+  search` return `null` for shareable remote links (use `open_path` locally)
+  and `website url` returns `local_preview_url` (`origin_kind=local_preview_only`)
+  for local preview on this computer only. If there is no shareable address,
+  say so. Never build a user link from the CLI connection
   address (`OYSTERUN_HOST_ORIGIN`), an IP address, a port or a folder name, or
   reuse a link from an earlier reply: the Host's address can change, for
   example when its custom name is set.

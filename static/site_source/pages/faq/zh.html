@@ -18,7 +18,11 @@
   </article>
   <article>
     <h2>設定前需要準備什麼？</h2>
-    <p>安裝與設定 Host 時，provider 是可選項目；建立 provider Session 前，才必須替同一位作業系統使用者安裝並登入目前支援的任一 provider。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
+    <p>安裝與設定 Host 時，provider 與 Oysterun 帳號皆非必需——每台 Host 預設以 <strong>Local only</strong> 模式在本機 <code>http://localhost:8802/app/sessions</code>（或 SSH 埠轉發）啟動。建立第一個對話前，再為同一作業系統使用者安裝並登入任一支援的 provider（Codex、Claude Code、Grok、Antigravity 或 OpenCode）。請注意：Oysterun 使用獨立私有 Node.js 22 執行環境，絕不將 <code>node</code> 或 <code>npm</code> 加入終端機 <code>PATH</code> 或改寫 <code>~/.npmrc</code>，因此以 npm 安裝的 Codex／Grok 需要你在終端機自行安裝 Node.js 與 npm。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
+  </article>
+  <article>
+    <h2>使用遠端連線需要 Oysterun 帳號嗎？</h2>
+    <p>需要。純本機使用（<code>Local only</code>、區網或 SSH 埠轉發）完全不需要帳號；若要啟用 Managed 遠端連線（Managed Tunnel、TURN／WebRTC 或對外網站發布），則必須綁定已驗證的 Apple 或 Google 帳號，且沒有寬限期。解除綁定或刪除帳號時，外網遠端連線會立即停止，本機檔案、對話與 Host 密碼都會完整保留。<a href="/account-deletion/zh/index.html">查看解除綁定與刪除帳號的影響。</a></p>
   </article>
   <article>
     <h2>顯示 Connected 或 Working，代表回應已完成嗎？</h2>

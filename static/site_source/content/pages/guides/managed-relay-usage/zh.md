@@ -11,11 +11,11 @@ sources:
 screens:
   - { screen: "Host Preferences", section: "Connection", heading: "how-usage-is-counted", order: 12 }
   - { screen: "Usage", section: "Tunnel Traffic", heading: "how-usage-is-counted", order: 21 }
-product_version: 1.6.0-beta.56
-updated: 2026-12-14
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-Oysterun 讓你的手機與瀏覽器不用在路由器開埠、也不用設定 VPN，就能安全連回 Host（你自己電腦或伺服器上執行的 Oysterun 服務）。這裡說明三條連線路徑如何自動切換，以及哪些流量會計入每月的 Managed Relay 額度。
+Oysterun 預設以 **Local only** 模式啟動，只有在將 Host 綁定到已驗證的 Apple 或 Google 帳號後才會啟用 Managed 遠端中繼連線（沒有寬限期）；解除綁定或刪除帳號時，Managed Tunnel 與 TURN／WebRTC 會立即停止，本機存取不受影響。這裡說明三條遠端連線路徑如何自動切換，以及哪些流量會計入每月的 Managed Relay 額度。
 
 ![手機／瀏覽器與 Oysterun Host 之間的 Bootstrap、STUN Direct 與 TURN 三條路徑示意圖](media/paths-zh.webp "Oysterun 會優先從 Bootstrap 升級到加密的 STUN Direct 點對點直連，僅在嚴格防火牆阻擋時改走 TURN 中繼。")
 

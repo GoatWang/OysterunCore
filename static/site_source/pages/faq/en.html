@@ -18,7 +18,11 @@
   </article>
   <article>
     <h2>What do I need before setup?</h2>
-    <p>A provider is optional while installing and setting up the Host. Before creating a provider Session, install and authenticate one currently supported provider for the same operating-system user. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
+    <p>A provider and an Oysterun account are both optional while installing and setting up the Host—every Host starts in <strong>Local only</strong> mode on <code>http://localhost:8802/app/sessions</code> (or over SSH port forwarding). Before creating a provider Session, install and authenticate one supported provider (Codex, Claude Code, Grok, Antigravity, or OpenCode) for the same operating-system user. Note that Oysterun keeps its own private Node.js 22 runtime and never puts <code>node</code> or <code>npm</code> on your terminal <code>PATH</code> or edits <code>~/.npmrc</code>, so npm-installed providers (Codex, Grok) require your own Node.js and npm in Terminal. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
+  </article>
+  <article>
+    <h2>Do I need an Oysterun account to use Remote Access?</h2>
+    <p>Yes. Working locally on your computer (<code>Local only</code>, LAN, or SSH port forwarding) needs no account. Enabling Managed Remote Access (Managed Tunnel, TURN/WebRTC, or remote Website publishing) requires binding your Host to a verified Apple or Google account, with no grace period. Unbinding or deleting your account stops remote access immediately while keeping all local files, Sessions, and your Host password intact. <a href="/account-deletion/en/index.html">See what happens on Unbind or Delete.</a></p>
   </article>
   <article>
     <h2>Does Connected or Working mean my response is complete?</h2>

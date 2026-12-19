@@ -10,11 +10,11 @@ sources:
 screens:
   - { screen: "Host Preferences", section: "Connection", heading: "generate-login-qr", order: 10 }
   - { screen: "Sidebar", section: "Running Sessions", heading: "steps", order: 11 }
-product_version: 1.6.0-beta.42
-updated: 2026-12-13
+product_version: 1.6.0-beta.61
+updated: 2026-12-19
 ---
 
-Sign in on iPhone or Android with a fresh login QR code—or open your Host address in a mobile browser—and pick up the exact same Sessions running on your home computer.
+Pair your iPhone or Android Oysterun App with a 10-minute **Binding QR** (for first-time remote setup) or a 15-minute **Login QR** (once Remote Ready)—or open your bound Host from **My Hosts**—to pick up the exact same Sessions running on your computer.
 
 Want your AI agent to guide you? Paste this prompt into Codex or Claude Code:
 
@@ -28,13 +28,17 @@ Open https://oysterun.com/guides/connect-phone-again/en/index.html and help me s
 
 On your home computer, make sure you have [installed Oysterun](/getting-started/install/en/index.html), [installed and signed in to a provider](/getting-started/install/en/index.html#choose-provider), and [started your first Session](/getting-started/install/en/index.html#first-session).
 
-1. Leave your home computer awake with Oysterun running.
-2. Open **OYSTERUN → Host Preferences → Connection**.
-3. Wait until **Managed Tunnel Status** shows **Ready**.
-4. Under **Login QR code**, choose **Generate Login QR**.
-5. In the Oysterun phone app (iPhone or Android), tap **Scan QR code** and scan the code within 15 minutes.
+Remote Managed Tunnel access requires binding your Host to a verified Apple or Google account (no grace period):
 
-You can also connect from any mobile browser without the app: choose **Oysterun Managed Endpoint → Copy**, send the address privately to your phone, open it in the browser, and sign in with your Host password.
+- **First time (Host is `Local only`):** Click **Enable Remote Access…** from the macOS menu bar or open `/app/setup?step=phone` (or **OYSTERUN → Host Preferences → Connection**) to display a **10-minute single-use Binding QR** (contains no Tunnel URL or Host password). In the Oysterun App, tap **Scan QR Code** (primary entry), sign in with Apple or Google, and confirm your Host. Oysterun enables Managed Tunnel and WebRTC dynamically **without restarting the Host** and **without a second password prompt**.
+- **Already `Remote Ready`:**
+  1. Leave your home computer awake with Oysterun running.
+  2. Open **OYSTERUN → Host Preferences → Connection**.
+  3. Wait until **Managed Tunnel Status** shows **Ready**.
+  4. Under **Login QR code**, choose **Generate Login QR** (or pick your Host directly under **My Hosts** in the App).
+  5. In the Oysterun phone app (iPhone or Android), tap **Scan QR Code** and scan the code within 15 minutes.
+
+You can also connect from any mobile browser without the app: sign in at `oysterun.com/login` → **My Hosts**, or choose **Oysterun Managed Endpoint → Copy**, open it privately on your phone, and sign in with your Host password.
 
 ## Continue your conversation on your phone {#steps}
 
@@ -44,13 +48,13 @@ You can also connect from any mobile browser without the app: choose **Oysterun 
 
 | Keep in mind | |
 |---|---|
-| The QR expires after 15 minutes | Generate another one if it expires |
-| Never share the QR | It contains temporary sign-in information |
+| Binding QR expires after 10 minutes; Login QR after 15 minutes | Generate another one if it expires |
+| Never share a live QR | It contains temporary binding or sign-in information |
 
 <details>
 <summary>More details</summary>
 
-If **Generate Login QR** is unavailable, wait until **Managed Tunnel Status** shows **Ready**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
+If **Generate Login QR** is unavailable, confirm your Host is bound to a verified Apple or Google account and wait until **Managed Tunnel Status** shows **Ready**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
 
 For the full first-time browser and phone sign-in walkthrough, see [Sign in and pair the phone App](/getting-started/install/en/index.html#browser-and-phone).
 

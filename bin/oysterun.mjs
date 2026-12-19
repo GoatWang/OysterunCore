@@ -100,7 +100,7 @@ function runSetup(args = []) {
     return;
   }
   if (args.includes("--local")) {
-    console.error("oysterun: setup --local was removed; `oysterun setup` registers this Host with Oysterun Managed Tunnel.");
+    console.error("oysterun: setup --local was removed; `oysterun setup` is already Local-first by default (or pass --local-only).");
     process.exitCode = 2;
     return;
   }
@@ -485,16 +485,12 @@ function inspectConfig() {
   const raw = { ...readRawConfigSource(), ...readDashboardCredentials() };
   const missing = [];
   const port = Number(raw.port);
-  if (!Number.isInteger(port) || port <= 0) missing.push("port");
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) missing.push("port");
   if (!isNonEmptyString(raw.dashboard_password_hash)) {
     missing.push("dashboard_password_hash");
   }
-  // A configured Host has its registered identity and formal Tunnel URL.
-  const identity = readCloudIdentity();
-  if (!isNonEmptyString(raw.managed_endpoint)) missing.push("managed_endpoint");
-  if (!isNonEmptyString(identity.device_id || identity.host_id) ||
-      !isNonEmptyString(identity.device_token || identity.host_credential)) {
-    missing.push("registered Host identity");
+  if (!isNonEmptyString(raw.default_browse_path)) {
+    missing.push("default_browse_path");
   }
 
   return {
@@ -530,7 +526,7 @@ Usage:
   oysterun
   oysterun --version
   oysterun setup [options]
-  oysterun onboard [--package-changed] [--channel latest|beta]
+  oysterun onboard [--package-changed] [--channel latest|beta] [--setup-input-file <path>]
   oysterun show-qr
   oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
   oysterun start
@@ -567,9 +563,14 @@ Session tags:
   Omitted start tags inside a Session copy the authenticated parent's name.
 
 First run:
-  If Host config is missing or incomplete, 'oysterun' enters setup.
-  Setup registers this Host with Oysterun Managed Tunnel; its Tunnel URL is the
-  Host address used by the web, the App, QR login, the CLI and Agents.
+  If Host config is missing or incomplete, 'oysterun' enters Local-first setup
+  (Host name, default project folder, Host password, optional daily telemetry).
+  The Host starts immediately at http://localhost:<port>/app/sessions without
+  an Oysterun account (use ssh -L <port>:localhost:<port> <user>@<server> over
+  SSH, or --setup-input-file for unattended installs).
+  Remote Access & phone pairing are optional and require binding this Host to
+  a verified Apple or Google account in /app/setup?step=phone or Host
+  Preferences (no grace period when unbound; local access stays intact).
 
 Install contract:
   npm install -g oysterun installs files only. It does not run setup or start
@@ -734,10 +735,25 @@ async function runUninstall(args = []) {
 
 function printConfiguredStatus(status) {
   const config = status.raw;
-  const url = config.managed_endpoint || "(not registered)";
+  const port = Number(config.port) || 8802;
+  const localSessionsUrl = `http://localhost:${port}/app/sessions`;
+  const identity = readCloudIdentity();
+  const hasRemote =
+    config.managed_tunnel_enabled !== false &&
+    isNonEmptyString(config.managed_endpoint) &&
+    isNonEmptyString(identity.device_token || identity.host_credential);
   console.log("Oysterun Host is configured.");
   console.log(`Config: ${status.configPath}`);
-  console.log(`Web:    ${url}/app/sessions`);
+  console.log(`Local:  ${localSessionsUrl}`);
+  if (hasRemote) {
+    console.log(`Remote: ${config.managed_endpoint}/app/sessions`);
+  } else {
+    console.log("Mode:   Local only (enable Remote Access anytime in Host Preferences)");
+    if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) {
+      const user = process.env.USER || process.env.LOGNAME || "<user>";
+      console.log(`SSH:    ssh -L ${port}:localhost:${port} ${user}@<this-server-host>`);
+    }
+  }
   console.log("");
   console.log("Common commands:");
   console.log("  oysterun start");
@@ -746,7 +762,9 @@ function printConfiguredStatus(status) {
   console.log("  oysterun service:restart");
   console.log("  oysterun service:restart --restore-sessions");
   console.log("  oysterun service:logs");
-  console.log("  oysterun show-qr");
+  if (hasRemote) {
+    console.log("  oysterun show-qr");
+  }
   console.log("");
   console.log("Service status:");
   const result = spawnSync(releaseServiceScript, ["status"], {
