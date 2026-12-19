@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and locally sign the lightweight macOS menu bar app ("Oysterun Host.app") and .dmg.
-# - Uses static/favicons/favilcon_lowpoly_noneye_transparent.svg for the transparent monochrome
-#   menu bar template icon (18x18 @1x and 36x36 @2x, zero background box).
-# - Uses static/oysterun_logo_v5.PNG for AppIcon.icns and Stop Host confirmation alert icon.
+# Build and locally sign the self-contained macOS menu bar app ("Oysterun Host.app") and .dmg.
+# - Uses static/favicons/favilcon_lowpoly_noneye_transparent.svg to generate a crisp monochrome
+#   cutout/line-art oyster shell template icon (18x18 @1x and 36x36 @2x, isTemplate=true,
+#   preserving outer shell rim + transparent inner shell cavity in both Light and Dark Mode).
+# - Uses static/oysterun_logo_v5.PNG for AppIcon.icns and confirmation alert icons.
+# - Bundles a strictly private Node + npm + Oysterun Host runtime inside
+#   Oysterun Host.app/Contents/Resources/runtime/ (NEVER modifies ~/.npmrc, global npm prefix,
+#   user shell PATH, or user AI providers).
 # - Per P848 Q-PKG-1, defaults to local signing (Apple Development identity if present, or ad-hoc "-");
 #   official Developer ID signing + Apple notarization lives in tool_scripts/sign_and_notarize_macos_dmg.sh.
 
@@ -24,12 +28,42 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "ERROR: build_macos_desktop_app.sh must run on macOS." >&2
   exit 1
 fi
-for required in "${APP_SRC_DIR}/main.swift" "${APP_SRC_DIR}/Info.plist" "${MENU_SVG}" "${LOGO_PNG}"; do
+for required in \
+  "${APP_SRC_DIR}/main.swift" \
+  "${APP_SRC_DIR}/Info.plist" \
+  "${MENU_SVG}" \
+  "${LOGO_PNG}" \
+  "${REPO_ROOT}/bin/oysterun.mjs" \
+  "${REPO_ROOT}/tool_scripts/package_oysterun_npm.mjs" \
+  "${REPO_ROOT}/dev/client/web-chat/dist/index.html"; do
   if [[ ! -f "${required}" ]]; then
     echo "ERROR: Missing required input: ${required}" >&2
     exit 1
   fi
 done
+if [[ ! -d "${REPO_ROOT}/host-service/node_modules" ]]; then
+  echo "ERROR: Missing production dependencies in ${REPO_ROOT}/host-service/node_modules (install dependencies first)." >&2
+  exit 1
+fi
+
+SOURCE_NODE_BIN="${OYSTERUN_BUNDLE_NODE_BIN:-${OYSTERUN_NODE_BIN:-$(command -v node || true)}}"
+if [[ -z "${SOURCE_NODE_BIN}" || ! -x "${SOURCE_NODE_BIN}" ]]; then
+  echo "ERROR: Could not locate macOS Node binary (set OYSTERUN_BUNDLE_NODE_BIN or OYSTERUN_NODE_BIN)." >&2
+  exit 1
+fi
+SOURCE_NODE_REALPATH="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${SOURCE_NODE_BIN}")"
+SOURCE_NODE_PREFIX="$(cd "$(dirname "${SOURCE_NODE_REALPATH}")/.." && pwd)"
+SOURCE_NPM_DIR="${SOURCE_NODE_PREFIX}/lib/node_modules/npm"
+if [[ ! -f "${SOURCE_NPM_DIR}/bin/npm-cli.js" ]]; then
+  echo "ERROR: Missing bundled npm directory at ${SOURCE_NPM_DIR}." >&2
+  exit 1
+fi
+
+NODE_FILE_DESC="$(file -b "${SOURCE_NODE_REALPATH}")"
+NODE_LIPO_ARCH="$(lipo -archs "${SOURCE_NODE_REALPATH}" 2>/dev/null || uname -m)"
+echo "Bundled Node source: ${SOURCE_NODE_REALPATH}"
+echo "Bundled Node file:   ${NODE_FILE_DESC}"
+echo "Bundled Node arch:   ${NODE_LIPO_ARCH}"
 
 mkdir -p "${OUT_DIR}"
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/oysterun-macos-build.XXXXXX")"
@@ -38,18 +72,20 @@ trap 'rm -rf "${WORK_TMP}"' EXIT
 rm -rf "${APP_BUNDLE}" "${DMG_PATH}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
-echo "[1/6] Compiling OysterunHostApp Swift binary..."
+echo "[1/7] Compiling OysterunHostApp Swift binary..."
 swiftc -O \
   -framework AppKit \
   -framework CryptoKit \
   -framework Security \
   -o "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" \
   "${APP_SRC_DIR}/main.swift"
+APP_BIN_ARCH="$(lipo -archs "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" 2>/dev/null || uname -m)"
+echo "OysterunHostApp arch: ${APP_BIN_ARCH}"
 
-echo "[2/6] Writing Info.plist (version ${VERSION}, LSUIElement=true)..."
+echo "[2/7] Writing Info.plist (version ${VERSION}, LSUIElement=true)..."
 sed "s/__OYSTERUN_VERSION__/${VERSION}/g" "${APP_SRC_DIR}/Info.plist" > "${APP_BUNDLE}/Contents/Info.plist"
 
-echo "[3/6] Generating AppIcon.icns and bundling OysterunLogo.png..."
+echo "[3/7] Generating AppIcon.icns and bundling OysterunLogo.png..."
 cp "${LOGO_PNG}" "${APP_BUNDLE}/Contents/Resources/OysterunLogo.png"
 ICONSET_DIR="${WORK_TMP}/AppIcon.iconset"
 mkdir -p "${ICONSET_DIR}"
@@ -70,78 +106,186 @@ for spec in \
 done
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 
-echo "[4/6] Rasterizing monochrome transparent menu bar template icons (18px & 36px)..."
-# qlmanage -t renders SVGs onto an opaque white canvas. Normalize all SVG path fills
-# to pure black (#000000) first so every interior oyster facet is solid black and
-# every exterior background pixel is pure white, then map (255 - luminance) -> alpha
-# at 144px before high-quality downsampling to 18px and 36px template PNGs.
+echo "[4/7] Rasterizing crisp monochrome cutout menu bar template icons (18px & 36px)..."
+# Rasterize BOTH the unmodified full-color SVG (preserving dark outer shell rim vs bright
+# inner cavity contrast) and a silhouette mask at 144px, then compose a monochrome cutout /
+# line-art template icon with crisp outer rim, transparent inner oyster cavity, and tight
+# optical framing so isTemplate=true reads sharply in both Light and Dark Mode.
 SILHOUETTE_SVG="${WORK_TMP}/menu_bar_silhouette.svg"
 sed -E 's/fill="[^"]+"/fill="#000000"/g' "${MENU_SVG}" > "${SILHOUETTE_SVG}"
+qlmanage -t -s 144 -o "${WORK_TMP}" "${MENU_SVG}" >/dev/null 2>&1 || true
 qlmanage -t -s 144 -o "${WORK_TMP}" "${SILHOUETTE_SVG}" >/dev/null 2>&1 || true
-RASTER_SRC="${WORK_TMP}/$(basename "${SILHOUETTE_SVG}").png"
-if [[ ! -f "${RASTER_SRC}" ]]; then
+COLOR_RASTER_SRC="${WORK_TMP}/$(basename "${MENU_SVG}").png"
+SIL_RASTER_SRC="${WORK_TMP}/$(basename "${SILHOUETTE_SVG}").png"
+if [[ ! -f "${COLOR_RASTER_SRC}" || ! -f "${SIL_RASTER_SRC}" ]]; then
   echo "ERROR: Failed to rasterize ${MENU_SVG} via qlmanage." >&2
   exit 1
 fi
 
-swift - "${RASTER_SRC}" "${APP_BUNDLE}/Contents/Resources/MenuBarIcon.png" "${APP_BUNDLE}/Contents/Resources/MenuBarIcon@2x.png" <<'SWIFT'
+swift - "${COLOR_RASTER_SRC}" "${SIL_RASTER_SRC}" "${APP_BUNDLE}/Contents/Resources/MenuBarIcon.png" "${APP_BUNDLE}/Contents/Resources/MenuBarIcon@2x.png" <<'SWIFT'
 import AppKit
 import CoreGraphics
 import Foundation
 
 let args = CommandLine.arguments
-let srcPath = args[1]
-let out1x = args[2]
-let out2x = args[3]
+let colorPath = args[1]
+let silPath = args[2]
+let out1x = args[3]
+let out2x = args[4]
 
-guard let srcImage = NSImage(contentsOfFile: srcPath),
-      let cgSrc = srcImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-  fputs("Failed to load rasterized SVG PNG\n", stderr)
-  exit(1)
-}
-
-// Step 1: Extract true alpha from the 144px black-on-white silhouette raster.
-let srcW = cgSrc.width
-let srcH = cgSrc.height
 let colorSpace = CGColorSpaceCreateDeviceRGB()
 let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-guard let srcCtx = CGContext(
-  data: nil,
-  width: srcW,
-  height: srcH,
-  bitsPerComponent: 8,
-  bytesPerRow: srcW * 4,
-  space: colorSpace,
-  bitmapInfo: bitmapInfo
-) else {
-  fputs("Failed to create source CGContext\n", stderr)
+
+func loadRGBAOnWhite(_ path: String) -> (Int, Int, [UInt8]) {
+  guard let img = NSImage(contentsOfFile: path),
+        let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fputs("Failed to load rasterized SVG PNG: \(path)\n", stderr)
+    exit(1)
+  }
+  let w = cg.width
+  let h = cg.height
+  var buf = [UInt8](repeating: 255, count: w * h * 4)
+  guard let ctx = CGContext(
+    data: &buf,
+    width: w,
+    height: h,
+    bitsPerComponent: 8,
+    bytesPerRow: w * 4,
+    space: colorSpace,
+    bitmapInfo: bitmapInfo
+  ) else {
+    fputs("Failed to create source CGContext\n", stderr)
+    exit(1)
+  }
+  ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+  ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+  ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+  return (w, h, buf)
+}
+
+let (w, h, colorBuf) = loadRGBAOnWhite(colorPath)
+let (sw, sh, silBuf) = loadRGBAOnWhite(silPath)
+guard w == sw && h == sh else {
+  fputs("Color and silhouette raster dimensions differ\n", stderr)
   exit(1)
 }
-srcCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-srcCtx.fill(CGRect(x: 0, y: 0, width: srcW, height: srcH))
-srcCtx.draw(cgSrc, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
 
-if let ptr = srcCtx.data?.assumingMemoryBound(to: UInt8.self) {
-  let pixelCount = srcW * srcH
-  for i in 0..<pixelCount {
-    let base = i * 4
-    let r = Int(ptr[base])
-    let g = Int(ptr[base + 1])
-    let b = Int(ptr[base + 2])
-    let lum = (299 * r + 587 * g + 114 * b + 500) / 1000
-    let alpha = max(0, min(255, 255 - lum))
-    // Premultiplied pure black (#000000) with extracted silhouette alpha.
-    ptr[base] = 0
-    ptr[base + 1] = 0
-    ptr[base + 2] = 0
-    ptr[base + 3] = UInt8(alpha)
+var silAlpha = [UInt8](repeating: 0, count: w * h)
+var lumGrid = [Double](repeating: 255.0, count: w * h)
+var minX = w, maxX = 0, minY = h, maxY = 0
+for y in 0..<h {
+  for x in 0..<w {
+    let i = y * w + x
+    let b = i * 4
+    let sl = (299 * Int(silBuf[b]) + 587 * Int(silBuf[b + 1]) + 114 * Int(silBuf[b + 2]) + 500) / 1000
+    let a = UInt8(max(0, min(255, 255 - sl)))
+    silAlpha[i] = a
+    if a > 20 {
+      if x < minX { minX = x }
+      if x > maxX { maxX = x }
+      if y < minY { minY = y }
+      if y > maxY { maxY = y }
+    }
+    lumGrid[i] = (299.0 * Double(colorBuf[b]) + 587.0 * Double(colorBuf[b + 1]) + 114.0 * Double(colorBuf[b + 2])) / 1000.0
   }
 }
 
-guard let alphaSilhouette = srcCtx.makeImage() else {
-  fputs("Failed to create transparent silhouette CGImage\n", stderr)
+// Compute distance from exterior of silhouette for a crisp, uniform outer shell rim.
+let inf = 9999
+var dist = [Int](repeating: inf, count: w * h)
+for i in 0..<(w * h) {
+  if silAlpha[i] < 128 { dist[i] = 0 }
+}
+for y in 1..<(h - 1) {
+  for x in 1..<(w - 1) {
+    let idx = y * w + x
+    if dist[idx] > 0 {
+      dist[idx] = min(dist[idx], dist[(y - 1) * w + x] + 1, dist[y * w + x - 1] + 1, dist[(y - 1) * w + x - 1] + 1)
+    }
+  }
+}
+for y in stride(from: h - 2, through: 1, by: -1) {
+  for x in stride(from: w - 2, through: 1, by: -1) {
+    let idx = y * w + x
+    if dist[idx] > 0 {
+      dist[idx] = min(dist[idx], dist[(y + 1) * w + x] + 1, dist[y * w + x + 1] + 1, dist[(y + 1) * w + x + 1] + 1)
+    }
+  }
+}
+
+// Sobel luminance gradient to preserve crisp inner oyster shell ridge lines.
+var grad = [Double](repeating: 0.0, count: w * h)
+for y in 1..<(h - 1) {
+  for x in 1..<(w - 1) {
+    let gx = -lumGrid[(y - 1) * w + (x - 1)] + lumGrid[(y - 1) * w + (x + 1)]
+           - 2.0 * lumGrid[y * w + (x - 1)] + 2.0 * lumGrid[y * w + (x + 1)]
+           - lumGrid[(y + 1) * w + (x - 1)] + lumGrid[(y + 1) * w + (x + 1)]
+    let gy = -lumGrid[(y - 1) * w + (x - 1)] - 2.0 * lumGrid[(y - 1) * w + x] - lumGrid[(y - 1) * w + (x + 1)]
+           + lumGrid[(y + 1) * w + (x - 1)] + 2.0 * lumGrid[(y + 1) * w + x] + lumGrid[(y + 1) * w + (x + 1)]
+    grad[y * w + x] = sqrt(gx * gx + gy * gy) / 4.0
+  }
+}
+
+var outBuf = [UInt8](repeating: 0, count: w * h * 4)
+for y in 0..<h {
+  for x in 0..<w {
+    let idx = y * w + x
+    let sa = Double(silAlpha[idx]) / 255.0
+    if sa <= 0.01 { continue }
+    let d = dist[idx]
+    let lum = lumGrid[idx]
+    let g = grad[idx]
+    var ink = 0.0
+    if d <= 9 {
+      // Crisp outer oyster shell rim
+      ink = 1.0
+    } else if lum < 165.0 {
+      // Dark outer shell facets & shadow ridge
+      ink = 1.0
+    } else if lum < 205.0 {
+      // Inner shell ridge / subtle contour transition
+      ink = max(0.0, min(1.0, (205.0 - lum) / 36.0))
+    }
+    if g > 14.0 && d > 9 {
+      // Inner cavity contour stroke
+      let edgeInk = min(1.0, (g - 14.0) / 24.0)
+      ink = max(ink, edgeInk)
+    }
+    let finalAlpha = UInt8(max(0, min(255, Int(round(sa * ink * 255.0)))))
+    let b = idx * 4
+    outBuf[b] = 0
+    outBuf[b + 1] = 0
+    outBuf[b + 2] = 0
+    outBuf[b + 3] = finalAlpha
+  }
+}
+
+guard let fullCtx = CGContext(
+  data: &outBuf,
+  width: w,
+  height: h,
+  bitsPerComponent: 8,
+  bytesPerRow: w * 4,
+  space: colorSpace,
+  bitmapInfo: bitmapInfo
+), let fullCg = fullCtx.makeImage() else {
+  fputs("Failed to create cutout template CGImage\n", stderr)
   exit(1)
 }
+
+// Crop tightly around the oyster shell bounds so it fills the 18pt/36px menu bar frame cleanly.
+let cropRect: CGRect
+if maxX > minX && maxY > minY {
+  let pad = 2
+  let cx = max(0, minX - pad)
+  let cy = max(0, minY - pad)
+  let cw = min(w - cx, (maxX - minX + 1) + pad * 2)
+  let ch = min(h - cy, (maxY - minY + 1) + pad * 2)
+  cropRect = CGRect(x: cx, y: cy, width: cw, height: ch)
+} else {
+  cropRect = CGRect(x: 0, y: 0, width: w, height: h)
+}
+let croppedCg = fullCg.cropping(to: cropRect) ?? fullCg
 
 func renderTemplatePng(size: Int, destPath: String) {
   guard let ctx = CGContext(
@@ -157,12 +301,24 @@ func renderTemplatePng(size: Int, destPath: String) {
     exit(1)
   }
   ctx.interpolationQuality = .high
-  let inset = CGFloat(size) * 0.08
-  let drawRect = CGRect(x: inset, y: inset, width: CGFloat(size) - inset * 2, height: CGFloat(size) - inset * 2)
   ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
-  ctx.draw(alphaSilhouette, in: drawRect)
 
-  // Ensure pure black monochrome RGB on every non-transparent pixel.
+  let inset = CGFloat(size) * 0.06
+  let avail = CGFloat(size) - inset * 2.0
+  let srcW = CGFloat(croppedCg.width)
+  let srcH = CGFloat(croppedCg.height)
+  let scale = min(avail / max(1.0, srcW), avail / max(1.0, srcH))
+  let drawW = srcW * scale
+  let drawH = srcH * scale
+  let drawRect = CGRect(
+    x: (CGFloat(size) - drawW) / 2.0,
+    y: (CGFloat(size) - drawH) / 2.0,
+    width: drawW,
+    height: drawH
+  )
+  ctx.draw(croppedCg, in: drawRect)
+
+  // Guarantee pure monochrome black RGB on every pixel (alpha carries the cutout shape).
   if let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) {
     let pixelCount = size * size
     for i in 0..<pixelCount {
@@ -194,7 +350,61 @@ renderTemplatePng(size: 18, destPath: out1x)
 renderTemplatePng(size: 36, destPath: out2x)
 SWIFT
 
-echo "[5/6] Locally signing ${APP_NAME}..."
+echo "[5/7] Bundling self-contained private Node + Oysterun Host runtime..."
+RUNTIME_DIR="${APP_BUNDLE}/Contents/Resources/runtime"
+RUNTIME_APP_DIR="${RUNTIME_DIR}/app"
+mkdir -p "${RUNTIME_DIR}/bin" "${RUNTIME_DIR}/lib/node_modules"
+
+# Copy ONLY Node + npm (never any user provider packages like @openai/codex, claude, grok).
+cp "${SOURCE_NODE_REALPATH}" "${RUNTIME_DIR}/bin/node"
+chmod 0755 "${RUNTIME_DIR}/bin/node"
+ln -s "bin/node" "${RUNTIME_DIR}/node"
+cp -R "${SOURCE_NPM_DIR}" "${RUNTIME_DIR}/lib/node_modules/npm"
+ln -s "../lib/node_modules/npm/bin/npm-cli.js" "${RUNTIME_DIR}/bin/npm"
+
+# Stage clean production Host package into runtime/app/ (zero .git, .secrets, tests, or devDeps).
+OYSTERUN_NPM_STAGING_DIR="${RUNTIME_APP_DIR}" "${SOURCE_NODE_REALPATH}" "${REPO_ROOT}/tool_scripts/package_oysterun_npm.mjs"
+if [[ -d "${REPO_ROOT}/skills" ]]; then
+  cp -R "${REPO_ROOT}/skills" "${RUNTIME_APP_DIR}/skills"
+fi
+
+# Copy production runtime node_modules (host-service/package.json has runtime deps only; zero devDependencies).
+mkdir -p "${RUNTIME_APP_DIR}/node_modules"
+rsync -a \
+  --exclude '.bin' \
+  --exclude '@anthropic-ai/claude-agent-sdk-darwin-*' \
+  --exclude '@anthropic-ai/claude-agent-sdk-linux-*' \
+  --exclude '@anthropic-ai/claude-agent-sdk-win32-*' \
+  "${REPO_ROOT}/host-service/node_modules/" "${RUNTIME_APP_DIR}/node_modules/"
+
+# Safety assertions: verify bundled runtime is self-contained and contains no forbidden artifacts.
+for must_exist in \
+  "${RUNTIME_DIR}/node" \
+  "${RUNTIME_DIR}/bin/node" \
+  "${RUNTIME_DIR}/lib/node_modules/npm/bin/npm-cli.js" \
+  "${RUNTIME_APP_DIR}/bin/oysterun.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/server.mjs" \
+  "${RUNTIME_APP_DIR}/dev/client/web-chat/dist/index.html" \
+  "${RUNTIME_APP_DIR}/node_modules/better-sqlite3/package.json" \
+  "${RUNTIME_APP_DIR}/node_modules/node-datachannel/package.json"; do
+  if [[ ! -e "${must_exist}" ]]; then
+    echo "ERROR: Missing expected bundled runtime file: ${must_exist}" >&2
+    exit 1
+  fi
+done
+for must_not_exist in \
+  "${RUNTIME_APP_DIR}/.git" \
+  "${RUNTIME_APP_DIR}/.secrets" \
+  "${RUNTIME_DIR}/lib/node_modules/@openai" \
+  "${RUNTIME_APP_DIR}/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64" \
+  "${RUNTIME_APP_DIR}/node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64"; do
+  if [[ -e "${must_not_exist}" ]]; then
+    echo "ERROR: Forbidden path found inside bundled runtime: ${must_not_exist}" >&2
+    exit 1
+  fi
+done
+
+echo "[6/7] Signing bundled Mach-O binaries and ${APP_NAME}..."
 SIGN_IDENTITY="${OYSTERUN_MACOS_SIGN_IDENTITY:-}"
 if [[ -z "${SIGN_IDENTITY}" ]]; then
   DETECTED_DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)"
@@ -205,14 +415,37 @@ if [[ -z "${SIGN_IDENTITY}" ]]; then
   fi
 fi
 
+sign_macho_file() {
+  local target="$1"
+  if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    codesign --force --sign - "${target}"
+  elif [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
+    codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+  else
+    codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${target}"
+  fi
+}
+
+SIGNED_MACHO_COUNT=0
+while IFS= read -r -d '' candidate; do
+  if file -b "${candidate}" | grep -q "Mach-O"; then
+    sign_macho_file "${candidate}"
+    SIGNED_MACHO_COUNT=$((SIGNED_MACHO_COUNT + 1))
+  fi
+done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
+echo "Signed ${SIGNED_MACHO_COUNT} nested Mach-O binary file(s) inside runtime/."
+
+sign_macho_file "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
-  codesign --force --deep --sign - "${APP_BUNDLE}"
+  codesign --force --sign - "${APP_BUNDLE}"
+elif [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
+  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 else
-  codesign --force --deep --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_BUNDLE}"
+  codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_BUNDLE}"
 fi
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-echo "[6/6] Building and verifying ${DMG_PATH}..."
+echo "[7/7] Building and verifying ${DMG_PATH}..."
 DMG_STAGE="${WORK_TMP}/dmg_stage"
 mkdir -p "${DMG_STAGE}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}"
@@ -235,6 +468,13 @@ if [[ "${VERIFY_OK}" -ne 1 ]]; then
   hdiutil imageinfo "${DMG_PATH}" >/dev/null
 fi
 
+APP_SIZE="$(du -sh "${APP_BUNDLE}" | awk '{print $1}')"
+DMG_SIZE="$(du -sh "${DMG_PATH}" | awk '{print $1}')"
 echo "BUILT_APP=${APP_BUNDLE}"
 echo "BUILT_DMG=${DMG_PATH}"
+echo "APP_SIZE=${APP_SIZE}"
+echo "DMG_SIZE=${DMG_SIZE}"
+echo "BUNDLE_NODE_ARCH=${NODE_LIPO_ARCH}"
+echo "APP_BIN_ARCH=${APP_BIN_ARCH}"
+echo "SIGNED_MACHO_COUNT=${SIGNED_MACHO_COUNT}"
 echo "SIGN_IDENTITY=${SIGN_IDENTITY}"

@@ -272,6 +272,10 @@ function main() {
     }
   }
 
+  copyDirRelative("desktop/linux");
+  chmodSync(join(stagingRoot, "desktop", "linux", "oysterun-host-launcher.sh"), 0o755);
+  chmodSync(join(stagingRoot, "desktop", "linux", "oysterun-host-tray.py"), 0o755);
+
   copyDirRelative("dev/client/connectivity");
   copyFileRelative("dev/client/web/index.html");
   copyFileRelative("dev/client/web/notification-sw.js");

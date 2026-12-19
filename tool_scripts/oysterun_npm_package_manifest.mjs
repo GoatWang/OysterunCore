@@ -24,6 +24,7 @@ export const npmRequiredToolScripts = Object.freeze([
   "oysterun_continuity_transaction.mjs",
   "environment_remote_cloud_deprovision.mjs",
   "p233_legacy_bootstrap.mjs",
+  "install_linux_desktop_entry.sh",
 ]);
 
 // P801: internal docs/ stay in private GoatWang/Oysterun; npm package ships runtime assets & Skills only.
@@ -31,6 +32,7 @@ export const npmDocsToInclude = Object.freeze([]);
 
 export const npmPackageFiles = Object.freeze([
   "bin/",
+  "desktop/linux/",
   "host-service/",
   "tool_scripts/",
   "dev/client/connectivity/",
@@ -124,4 +126,8 @@ export const npmRequiredPackagePaths = Object.freeze([
   "tool_scripts/environment_remote_cloud_deprovision.mjs",
   "tool_scripts/p233_legacy_bootstrap.mjs",
   "tool_scripts/preflight_oysterun_restart.sh",
+  "tool_scripts/install_linux_desktop_entry.sh",
+  "desktop/linux/oysterun-host.desktop",
+  "desktop/linux/oysterun-host-launcher.sh",
+  "desktop/linux/oysterun-host-tray.py",
 ]);

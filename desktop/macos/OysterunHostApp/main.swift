@@ -8,23 +8,21 @@ struct HostMenuState: Equatable {
   var setupRequired: Bool = false
   var remoteReady: Bool = false
   var remoteState: String = "local_only"
+  var hostName: String = Host.current().localizedName ?? "This Mac"
   var port: Int = 8802
   var localUrl: String = "http://localhost:8802"
   var remoteUrl: String? = nil
   var updateAvailable: Bool = false
   var newestVersion: String? = nil
   var activeSessionsCount: Int = 0
+  var runtimeUnavailable: Bool = false
+  var runtimeErrorMessage: String? = nil
 }
 
-enum MenuItemAction: String {
-  case none
-  case openUpdate
-  case openOysterun
-  case enableRemoteAccess
-  case generateQrCode
-  case copyRemoteUrl
-  case openHostPreferences
-  case stopHost
+struct HostLauncherSpec {
+  let executablePath: String
+  let arguments: [String]
+  let extraEnv: [String: String]
 }
 
 struct MenuItemDescriptor: Codable {
@@ -33,6 +31,34 @@ struct MenuItemDescriptor: Codable {
   let enabled: Bool
   let keyEquivalent: String
   let separatorBefore: Bool
+}
+
+func statusTitle(for state: HostMenuState) -> String {
+  if state.runtimeUnavailable {
+    return "Host runtime unavailable"
+  }
+  if !state.reachable {
+    return "Starting Oysterun Host…"
+  }
+  if state.setupRequired {
+    return "Setup required · Local only"
+  }
+  if state.remoteReady {
+    return "Running · Remote Ready"
+  }
+  return "Running · Local only"
+}
+
+func statusSubtitle(for state: HostMenuState) -> String {
+  if state.runtimeUnavailable {
+    return "Reinstall Oysterun Host from oysterun.com"
+  }
+  let name = state.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+  let prefix = name.isEmpty ? "This Mac" : name
+  if state.remoteReady, let raw = state.remoteUrl, let host = URL(string: raw)?.host, !host.isEmpty {
+    return "\(prefix) · \(host)"
+  }
+  return "\(prefix) · localhost:\(state.port)"
 }
 
 func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
@@ -51,21 +77,10 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
     )
   }
 
-  let statusTitle: String
-  if !state.reachable {
-    statusTitle = "Starting Oysterun Host…"
-  } else if state.setupRequired {
-    statusTitle = "Setup required · Local only"
-  } else if state.remoteReady {
-    statusTitle = "Running · Remote Ready"
-  } else {
-    statusTitle = "Running · Local only"
-  }
-
   items.append(
     MenuItemDescriptor(
       id: "status",
-      title: statusTitle,
+      title: statusTitle(for: state),
       enabled: false,
       keyEquivalent: "",
       separatorBefore: state.updateAvailable
@@ -76,9 +91,19 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
     MenuItemDescriptor(
       id: "open_oysterun",
       title: "Open Oysterun",
-      enabled: true,
+      enabled: !state.runtimeUnavailable,
       keyEquivalent: "",
       separatorBefore: true
+    )
+  )
+
+  items.append(
+    MenuItemDescriptor(
+      id: "host_preferences",
+      title: "Host Preferences…",
+      enabled: !state.runtimeUnavailable,
+      keyEquivalent: "",
+      separatorBefore: false
     )
   )
 
@@ -90,16 +115,16 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "generate_qr_code",
         title: "Generate QR Code",
-        enabled: true,
+        enabled: !state.runtimeUnavailable,
         keyEquivalent: "",
-        separatorBefore: false
+        separatorBefore: true
       )
     )
     items.append(
       MenuItemDescriptor(
         id: "copy_remote_url",
         title: "Copy Remote URL",
-        enabled: (state.remoteUrl?.isEmpty == false),
+        enabled: !state.runtimeUnavailable && (state.remoteUrl?.isEmpty == false),
         keyEquivalent: "c",
         separatorBefore: false
       )
@@ -109,29 +134,19 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "enable_remote_access",
         title: "Enable Remote Access…",
-        enabled: true,
+        enabled: !state.runtimeUnavailable,
         keyEquivalent: "",
-        separatorBefore: false
+        separatorBefore: true
       )
     )
   }
 
   items.append(
     MenuItemDescriptor(
-      id: "host_preferences",
-      title: "Host Preferences",
-      enabled: true,
-      keyEquivalent: "",
-      separatorBefore: false
-    )
-  )
-
-  items.append(
-    MenuItemDescriptor(
       id: "stop_host",
       title: "Stop Oysterun Host",
       enabled: true,
-      keyEquivalent: "",
+      keyEquivalent: "q",
       separatorBefore: true
     )
   )
@@ -146,25 +161,38 @@ func resolveConfigDir() -> URL {
   return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".oysterun", isDirectory: true)
 }
 
-func readConfiguredPort(configDir: URL) -> Int {
+func readConfigObject(configDir: URL) -> [String: Any]? {
   let candidates = [
     configDir.appendingPathComponent("config/host.json"),
     configDir.appendingPathComponent("config.json"),
   ]
   for configPath in candidates {
-    guard let data = try? Data(contentsOf: configPath),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else {
-      continue
-    }
-    if let port = obj["port"] as? Int, port > 0 && port < 65536 {
-      return port
-    }
-    if let portStr = obj["port"] as? String, let port = Int(portStr), port > 0 && port < 65536 {
-      return port
+    if let data = try? Data(contentsOf: configPath),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      return obj
     }
   }
+  return nil
+}
+
+func readConfiguredPort(configDir: URL) -> Int {
+  guard let obj = readConfigObject(configDir: configDir) else { return 8802 }
+  if let port = obj["port"] as? Int, port > 0 && port < 65536 {
+    return port
+  }
+  if let portStr = obj["port"] as? String, let port = Int(portStr), port > 0 && port < 65536 {
+    return port
+  }
   return 8802
+}
+
+func readConfiguredHostName(configDir: URL) -> String {
+  if let obj = readConfigObject(configDir: configDir),
+     let name = obj["display_name"] as? String,
+     !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    return name.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  return Host.current().localizedName ?? "This Mac"
 }
 
 func issueSetupInitToken(configDir: URL) -> String? {
@@ -200,12 +228,426 @@ func issueSetupInitToken(configDir: URL) -> String? {
   }
 }
 
-final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
+// MARK: - Custom Native Menu Bar Popover Card (S2 · C1)
+
+private enum PopoverPalette {
+  static let terracotta = NSColor(calibratedRed: 0.725, green: 0.353, blue: 0.169, alpha: 1.0)
+  static let statusGreen = NSColor(calibratedRed: 0.165, green: 0.545, blue: 0.306, alpha: 1.0)
+  static let statusAmber = NSColor(calibratedRed: 0.851, green: 0.467, blue: 0.024, alpha: 1.0)
+  static let statusRed = NSColor(calibratedRed: 0.788, green: 0.239, blue: 0.157, alpha: 1.0)
+
+  static func isDark(_ appearance: NSAppearance?) -> Bool {
+    guard let appearance else { return false }
+    return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+  }
+
+  static let cardBackground = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.145, green: 0.137, blue: 0.129, alpha: 1.0)
+      : NSColor(calibratedRed: 0.980, green: 0.973, blue: 0.961, alpha: 1.0)
+  }
+
+  static let primaryText = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.961, green: 0.953, blue: 0.941, alpha: 1.0)
+      : NSColor(calibratedRed: 0.110, green: 0.098, blue: 0.090, alpha: 1.0)
+  }
+
+  static let secondaryText = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.659, green: 0.635, blue: 0.620, alpha: 1.0)
+      : NSColor(calibratedRed: 0.431, green: 0.404, blue: 0.380, alpha: 1.0)
+  }
+
+  static let divider = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedWhite: 1.0, alpha: 0.10)
+      : NSColor(calibratedWhite: 0.0, alpha: 0.09)
+  }
+
+  static let updateBannerBg = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.757, green: 0.357, blue: 0.180, alpha: 0.24)
+      : NSColor(calibratedRed: 0.757, green: 0.357, blue: 0.180, alpha: 0.13)
+  }
+
+  static let updateBannerText = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.969, green: 0.624, blue: 0.451, alpha: 1.0)
+      : NSColor(calibratedRed: 0.545, green: 0.216, blue: 0.086, alpha: 1.0)
+  }
+}
+
+final class PopoverActionRow: NSView {
+  private let titleLabel = NSTextField(labelWithString: "")
+  private let hintLabel = NSTextField(labelWithString: "")
+  private let dotView = NSView()
+  private let isUpdateBanner: Bool
+  private let accentHint: Bool
+  private let isEnabledRow: Bool
+  private let onClick: () -> Void
+  private var isHovered = false {
+    didSet { updateAppearance() }
+  }
+  private var trackingAreaRef: NSTrackingArea?
+
+  init(
+    title: String,
+    hint: String? = nil,
+    enabled: Bool = true,
+    isUpdateBanner: Bool = false,
+    accentHint: Bool = false,
+    onClick: @escaping () -> Void
+  ) {
+    self.isUpdateBanner = isUpdateBanner
+    self.accentHint = accentHint
+    self.isEnabledRow = enabled
+    self.onClick = onClick
+    super.init(frame: .zero)
+
+    wantsLayer = true
+    layer?.cornerRadius = 7
+    translatesAutoresizingMaskIntoConstraints = false
+
+    let height: CGFloat = isUpdateBanner ? 32 : 30
+    heightAnchor.constraint(equalToConstant: height).isActive = true
+
+    titleLabel.stringValue = title
+    titleLabel.font = isUpdateBanner ? .systemFont(ofSize: 13, weight: .semibold) : .systemFont(ofSize: 13.5, weight: .regular)
+    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    hintLabel.stringValue = hint ?? ""
+    hintLabel.font = accentHint ? .systemFont(ofSize: 12, weight: .semibold) : .systemFont(ofSize: 12, weight: .regular)
+    hintLabel.alignment = .right
+    hintLabel.isHidden = (hint == nil || hint?.isEmpty == true)
+    hintLabel.translatesAutoresizingMaskIntoConstraints = false
+    hintLabel.setContentHuggingPriority(.required, for: .horizontal)
+    hintLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    addSubview(titleLabel)
+    addSubview(hintLabel)
+
+    if isUpdateBanner {
+      dotView.wantsLayer = true
+      dotView.layer?.cornerRadius = 3.5
+      dotView.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(dotView)
+      NSLayoutConstraint.activate([
+        dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+        dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        dotView.widthAnchor.constraint(equalToConstant: 7),
+        dotView.heightAnchor.constraint(equalToConstant: 7),
+        titleLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 8),
+        titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        hintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
+        hintLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        hintLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ])
+    } else {
+      NSLayoutConstraint.activate([
+        titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+        titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        hintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
+        hintLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        hintLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ])
+    }
+
+    updateAppearance()
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let trackingAreaRef {
+      removeTrackingArea(trackingAreaRef)
+    }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(area)
+    trackingAreaRef = area
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateAppearance()
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    guard isEnabledRow else { return }
+    isHovered = true
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    isHovered = false
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard isEnabledRow else { return }
+    let pt = convert(event.locationInWindow, from: nil)
+    if bounds.contains(pt) {
+      isHovered = false
+      onClick()
+    }
+  }
+
+  private func updateAppearance() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      if isHovered && isEnabledRow {
+        layer?.backgroundColor = PopoverPalette.terracotta.cgColor
+        titleLabel.textColor = .white
+        hintLabel.textColor = NSColor.white.withAlphaComponent(0.90)
+        if isUpdateBanner {
+          dotView.layer?.backgroundColor = NSColor.white.cgColor
+        }
+      } else if isUpdateBanner {
+        layer?.backgroundColor = PopoverPalette.updateBannerBg.cgColor
+        titleLabel.textColor = PopoverPalette.updateBannerText
+        hintLabel.textColor = PopoverPalette.updateBannerText
+        dotView.layer?.backgroundColor = PopoverPalette.statusRed.cgColor
+      } else {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        let alpha: CGFloat = isEnabledRow ? 1.0 : 0.42
+        titleLabel.textColor = PopoverPalette.primaryText.withAlphaComponent(alpha)
+        if accentHint && isEnabledRow {
+          hintLabel.textColor = PopoverPalette.updateBannerText
+        } else {
+          hintLabel.textColor = PopoverPalette.secondaryText.withAlphaComponent(alpha)
+        }
+      }
+    }
+  }
+}
+
+final class HostMenuPopoverViewController: NSViewController {
+  private let rootStack = NSStackView()
+  private var onAction: (String) -> Void
+  private var currentState = HostMenuState()
+
+  init(onAction: @escaping (String) -> Void) {
+    self.onAction = onAction
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func loadView() {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 284, height: 220))
+    container.wantsLayer = true
+    container.layer?.backgroundColor = PopoverPalette.cardBackground.cgColor
+
+    rootStack.orientation = .vertical
+    rootStack.alignment = .width
+    rootStack.spacing = 4
+    rootStack.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(rootStack)
+
+    NSLayoutConstraint.activate([
+      rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+      rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+      rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+      rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+      container.widthAnchor.constraint(equalToConstant: 284),
+    ])
+
+    self.view = container
+  }
+
+  func update(state: HostMenuState) {
+    currentState = state
+    if !isViewLoaded { _ = view }
+
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+      view.layer?.backgroundColor = PopoverPalette.cardBackground.cgColor
+    }
+
+    for arranged in rootStack.arrangedSubviews {
+      rootStack.removeArrangedSubview(arranged)
+      arranged.removeFromSuperview()
+    }
+
+    // 1. Header: status dot + bold status + muted Host Name · localhost:<port> (or remote host)
+    rootStack.addArrangedSubview(makeHeaderView(state: state))
+    rootStack.addArrangedSubview(makeDivider())
+
+    // 2. Optional Update Available row
+    if state.updateAvailable {
+      let versionSuffix = (state.newestVersion?.isEmpty == false) ? " (v\(state.newestVersion!))" : ""
+      let updateRow = PopoverActionRow(
+        title: "Update Available\(versionSuffix)",
+        hint: "›",
+        enabled: true,
+        isUpdateBanner: true,
+        onClick: { [weak self] in self?.onAction("update_available") }
+      )
+      rootStack.addArrangedSubview(updateRow)
+    }
+
+    // 3. Primary local actions
+    rootStack.addArrangedSubview(
+      PopoverActionRow(
+        title: "Open Oysterun",
+        hint: "localhost",
+        enabled: !state.runtimeUnavailable,
+        onClick: { [weak self] in self?.onAction("open_oysterun") }
+      )
+    )
+    rootStack.addArrangedSubview(
+      PopoverActionRow(
+        title: "Host Preferences…",
+        hint: nil,
+        enabled: !state.runtimeUnavailable,
+        onClick: { [weak self] in self?.onAction("host_preferences") }
+      )
+    )
+
+    rootStack.addArrangedSubview(makeDivider())
+
+    // 4. Override 1 remote section
+    if state.remoteReady {
+      rootStack.addArrangedSubview(
+        PopoverActionRow(
+          title: "Generate QR Code",
+          hint: "Pair",
+          enabled: !state.runtimeUnavailable,
+          onClick: { [weak self] in self?.onAction("generate_qr_code") }
+        )
+      )
+      rootStack.addArrangedSubview(
+        PopoverActionRow(
+          title: "Copy Remote URL",
+          hint: "⌘C",
+          enabled: !state.runtimeUnavailable && (state.remoteUrl?.isEmpty == false),
+          onClick: { [weak self] in self?.onAction("copy_remote_url") }
+        )
+      )
+    } else {
+      rootStack.addArrangedSubview(
+        PopoverActionRow(
+          title: "Enable Remote Access…",
+          hint: "2-step",
+          enabled: !state.runtimeUnavailable,
+          accentHint: true,
+          onClick: { [weak self] in self?.onAction("enable_remote_access") }
+        )
+      )
+    }
+
+    rootStack.addArrangedSubview(makeDivider())
+
+    // 5. Stop Host
+    rootStack.addArrangedSubview(
+      PopoverActionRow(
+        title: "Stop Oysterun Host",
+        hint: "⌘Q",
+        enabled: true,
+        onClick: { [weak self] in self?.onAction("stop_host") }
+      )
+    )
+
+    view.layoutSubtreeIfNeeded()
+    let fitting = view.fittingSize
+    preferredContentSize = NSSize(width: 284, height: max(180, ceil(fitting.height)))
+  }
+
+  private func makeHeaderView(state: HostMenuState) -> NSView {
+    let header = NSView()
+    header.translatesAutoresizingMaskIntoConstraints = false
+
+    let dot = NSView()
+    dot.wantsLayer = true
+    dot.layer?.cornerRadius = 4.5
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    if state.runtimeUnavailable {
+      dot.layer?.backgroundColor = PopoverPalette.statusRed.cgColor
+    } else if state.reachable && !state.setupRequired {
+      dot.layer?.backgroundColor = PopoverPalette.statusGreen.cgColor
+    } else {
+      dot.layer?.backgroundColor = PopoverPalette.statusAmber.cgColor
+    }
+
+    let title = NSTextField(labelWithString: statusTitle(for: state))
+    title.font = .systemFont(ofSize: 13.5, weight: .semibold)
+    title.textColor = PopoverPalette.primaryText
+    title.lineBreakMode = .byTruncatingTail
+    title.translatesAutoresizingMaskIntoConstraints = false
+
+    let subtitle = NSTextField(labelWithString: statusSubtitle(for: state))
+    subtitle.font = .systemFont(ofSize: 11.5, weight: .regular)
+    subtitle.textColor = PopoverPalette.secondaryText
+    subtitle.lineBreakMode = .byTruncatingTail
+    subtitle.translatesAutoresizingMaskIntoConstraints = false
+
+    header.addSubview(dot)
+    header.addSubview(title)
+    header.addSubview(subtitle)
+
+    NSLayoutConstraint.activate([
+      dot.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
+      dot.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+      dot.widthAnchor.constraint(equalToConstant: 9),
+      dot.heightAnchor.constraint(equalToConstant: 9),
+
+      title.topAnchor.constraint(equalTo: header.topAnchor, constant: 2),
+      title.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
+      title.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
+
+      subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+      subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+      subtitle.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
+      subtitle.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -4),
+    ])
+
+    return header
+  }
+
+  private func makeDivider() -> NSView {
+    let wrapper = NSView()
+    wrapper.translatesAutoresizingMaskIntoConstraints = false
+    let line = NSView()
+    line.wantsLayer = true
+    line.translatesAutoresizingMaskIntoConstraints = false
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+      line.layer?.backgroundColor = PopoverPalette.divider.cgColor
+    }
+    wrapper.addSubview(line)
+    NSLayoutConstraint.activate([
+      wrapper.heightAnchor.constraint(equalToConstant: 9),
+      line.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 6),
+      line.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -6),
+      line.centerYAnchor.constraint(equalTo: wrapper.centerYAnchor),
+      line.heightAnchor.constraint(equalToConstant: 1),
+    ])
+    return wrapper
+  }
+}
+
+// MARK: - App Delegate
+
+final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   private var statusItem: NSStatusItem?
+  private let popover = NSPopover()
+  private lazy var popoverViewController = HostMenuPopoverViewController { [weak self] actionId in
+    self?.handlePopoverAction(actionId)
+  }
+  private var globalClickMonitor: Any?
+  private var localKeyMonitor: Any?
+
   private var state = HostMenuState()
   private var pollTimer: Timer?
   private var hostProcess: Process?
   private var didAutoOpenBrowser = false
+  private var didShowRuntimeAlert = false
   private let configDir = resolveConfigDir()
   private let noAutoOpen = CommandLine.arguments.contains("--no-auto-open")
 
@@ -213,11 +655,23 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     NSApp.setActivationPolicy(.accessory)
     state.port = readConfiguredPort(configDir: configDir)
     state.localUrl = "http://localhost:\(state.port)"
+    state.hostName = readConfiguredHostName(configDir: configDir)
+
+    popover.contentViewController = popoverViewController
+    popover.behavior = .transient
+    popover.animates = true
+    popover.delegate = self
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     statusItem = item
+    if let button = item.button {
+      button.target = self
+      button.action = #selector(togglePopover(_:))
+      button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
     updateStatusIcon()
-    rebuildMenu()
+    popoverViewController.update(state: state)
 
     ensureHostRunningAndPoll()
     pollTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
@@ -229,6 +683,83 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     pollTimer?.invalidate()
     pollTimer = nil
+    removePopoverMonitors()
+  }
+
+  @objc private func togglePopover(_ sender: AnyObject?) {
+    if popover.isShown {
+      closePopover()
+      return
+    }
+    guard let button = statusItem?.button else { return }
+    popoverViewController.update(state: state)
+    popover.contentSize = popoverViewController.preferredContentSize
+    popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    popover.contentViewController?.view.window?.makeKey()
+    installPopoverMonitors()
+    pollHealth(openOnFirstReachable: false)
+  }
+
+  private func closePopover() {
+    if popover.isShown {
+      popover.performClose(nil)
+    }
+    removePopoverMonitors()
+  }
+
+  func popoverDidClose(_ notification: Notification) {
+    removePopoverMonitors()
+  }
+
+  private func installPopoverMonitors() {
+    removePopoverMonitors()
+    globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+      self?.closePopover()
+    }
+    localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+      guard let self, self.popover.isShown else { return event }
+      if event.keyCode == 53 { // Escape
+        self.closePopover()
+        return nil
+      }
+      if event.modifierFlags.contains(.command),
+         let chars = event.charactersIgnoringModifiers?.lowercased() {
+        if chars == "q" {
+          self.handlePopoverAction("stop_host")
+          return nil
+        }
+        if chars == "c" && self.state.remoteReady && (self.state.remoteUrl?.isEmpty == false) {
+          self.handlePopoverAction("copy_remote_url")
+          return nil
+        }
+      }
+      return event
+    }
+  }
+
+  private func removePopoverMonitors() {
+    if let monitor = globalClickMonitor {
+      NSEvent.removeMonitor(monitor)
+      globalClickMonitor = nil
+    }
+    if let monitor = localKeyMonitor {
+      NSEvent.removeMonitor(monitor)
+      localKeyMonitor = nil
+    }
+  }
+
+  private func handlePopoverAction(_ actionId: String) {
+    closePopover()
+    switch actionId {
+    case "update_available": openUpdateSection()
+    case "open_oysterun": openOysterun()
+    case "enable_remote_access": enableRemoteAccess()
+    case "generate_qr_code": generateQrCode()
+    case "copy_remote_url": copyRemoteUrl()
+    case "host_preferences": openHostPreferences()
+    case "stop_host": stopHost()
+    default: break
+    }
   }
 
   private func loadBaseMenuBarIcon() -> NSImage? {
@@ -245,63 +776,61 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     if !state.updateAvailable {
       base.isTemplate = true
       button.image = base
-      button.toolTip = state.remoteReady ? "Oysterun Host · Remote Ready" : "Oysterun Host · Local only"
+      button.toolTip = "Oysterun Host · \(statusTitle(for: state))"
       return
     }
-    // Composite monochrome template icon + small amber/terracotta update indicator dot in top-right corner.
+    // Composite monochrome template icon + small warm terracotta update indicator dot in top-right corner.
     let size = NSSize(width: 18, height: 18)
+    let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let composed = NSImage(size: size)
     composed.lockFocus()
-    base.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1.0)
-    NSColor(calibratedRed: 0.76, green: 0.35, blue: 0.20, alpha: 1.0).setFill()
-    NSBezierPath(ovalIn: NSRect(x: 12.0, y: 12.0, width: 5.5, height: 5.5)).fill()
+    let rect = NSRect(origin: .zero, size: size)
+    base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+    if isDark {
+      NSColor.white.set()
+      rect.fill(using: .sourceAtop)
+    }
+    PopoverPalette.statusRed.setFill()
+    NSBezierPath(ovalIn: NSRect(x: 12.2, y: 12.2, width: 5.2, height: 5.2)).fill()
     composed.unlockFocus()
     composed.isTemplate = false
     button.image = composed
     button.toolTip = "Oysterun Host · Update Available"
   }
 
-  private func rebuildMenu() {
-    let menu = NSMenu()
-    menu.autoenablesItems = false
-    for descriptor in buildMenuDescriptors(for: state) {
-      if descriptor.separatorBefore {
-        menu.addItem(.separator())
-      }
-      let item = NSMenuItem(title: descriptor.title, action: selectorFor(descriptor.id), keyEquivalent: descriptor.keyEquivalent)
-      item.target = self
-      item.isEnabled = descriptor.enabled
-      if !descriptor.keyEquivalent.isEmpty {
-        item.keyEquivalentModifierMask = [.command]
-      }
-      menu.addItem(item)
-    }
-    statusItem?.menu = menu
-  }
-
-  private func selectorFor(_ id: String) -> Selector? {
-    switch id {
-    case "update_available": return #selector(openUpdateSection)
-    case "open_oysterun": return #selector(openOysterun)
-    case "enable_remote_access": return #selector(enableRemoteAccess)
-    case "generate_qr_code": return #selector(generateQrCode)
-    case "copy_remote_url": return #selector(copyRemoteUrl)
-    case "host_preferences": return #selector(openHostPreferences)
-    case "stop_host": return #selector(stopHost)
-    default: return nil
-    }
-  }
-
-  private func resolveHostLauncherCommand(subcommand: String = "start") -> (String, [String])? {
-    // 1. Optional bundled runtime inside .app Resources (never touches user PATH or ~/.npmrc).
+  private func resolveHostLauncherCommand(subcommand: String = "start") -> HostLauncherSpec? {
+    // 1. Self-contained private runtime inside .app/Contents/Resources/runtime/
+    //    (NEVER modifies user ~/.npmrc, global npm prefix, user shell PATH, or user AI providers).
     if let resourceURL = Bundle.main.resourceURL {
-      let bundledNode = resourceURL.appendingPathComponent("runtime/node")
-      let bundledCli = resourceURL.appendingPathComponent("runtime/bin/oysterun.mjs")
-      if FileManager.default.isExecutableFile(atPath: bundledNode.path) && FileManager.default.fileExists(atPath: bundledCli.path) {
-        return (bundledNode.path, [bundledCli.path, subcommand])
+      let runtimeDir = resourceURL.appendingPathComponent("runtime", isDirectory: true)
+      let nodeCandidates = [
+        runtimeDir.appendingPathComponent("bin/node"),
+        runtimeDir.appendingPathComponent("node"),
+      ]
+      let cliCandidates = [
+        runtimeDir.appendingPathComponent("app/bin/oysterun.mjs"),
+        runtimeDir.appendingPathComponent("bin/oysterun.mjs"),
+      ]
+      if let bundledNode = nodeCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }),
+         let bundledCli = cliCandidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+        let resolvedNode = bundledNode.resolvingSymlinksInPath().path
+        let appDir = bundledCli.deletingLastPathComponent().deletingLastPathComponent().path
+        var extraEnv: [String: String] = [
+          "OYSTERUN_NODE_BIN": resolvedNode,
+          "OYSTERUN_REPO_ROOT": appDir,
+        ]
+        let npmCli = runtimeDir.appendingPathComponent("lib/node_modules/npm/bin/npm-cli.js")
+        if FileManager.default.fileExists(atPath: npmCli.path) {
+          extraEnv["OYSTERUN_NPM_CLI"] = npmCli.resolvingSymlinksInPath().path
+        }
+        return HostLauncherSpec(
+          executablePath: resolvedNode,
+          arguments: [bundledCli.path, subcommand],
+          extraEnv: extraEnv
+        )
       }
     }
-    // 2. Existing installed oysterun CLI (read-only lookup; never modifies PATH or npm config).
+    // 2. Fallback: existing installed oysterun CLI (read-only lookup; never modifies PATH or npm config).
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let candidates = [
       ProcessInfo.processInfo.environment["OYSTERUN_CLI_BIN"] ?? "",
@@ -311,10 +840,41 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     ].filter { !$0.isEmpty }
     for path in candidates {
       if FileManager.default.isExecutableFile(atPath: path) {
-        return (path, [subcommand])
+        return HostLauncherSpec(
+          executablePath: path,
+          arguments: [subcommand],
+          extraEnv: [:]
+        )
       }
     }
     return nil
+  }
+
+  private func reportRuntimeUnavailable(_ detail: String) {
+    DispatchQueue.main.async {
+      self.state.reachable = false
+      self.state.runtimeUnavailable = true
+      self.state.runtimeErrorMessage = detail
+      self.updateStatusIcon()
+      self.popoverViewController.update(state: self.state)
+      if self.popover.isShown {
+        self.popover.contentSize = self.popoverViewController.preferredContentSize
+      }
+
+      guard !self.didShowRuntimeAlert else { return }
+      self.didShowRuntimeAlert = true
+      NSApp.activate(ignoringOtherApps: true)
+      let alert = NSAlert()
+      alert.messageText = "Oysterun Host runtime unavailable"
+      alert.informativeText = "\(detail)\n\nPlease download and reinstall the latest Oysterun Host app from https://oysterun.com/download."
+      alert.alertStyle = .critical
+      if let logoUrl = Bundle.main.url(forResource: "OysterunLogo", withExtension: "png"),
+         let logo = NSImage(contentsOf: logoUrl) {
+        alert.icon = logo
+      }
+      alert.addButton(withTitle: "OK")
+      alert.runModal()
+    }
   }
 
   private func ensureHostRunningAndPoll() {
@@ -325,7 +885,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
       // Poll briefly while booting so the browser opens as soon as /health is ready.
       for delay in [1.0, 2.5, 4.5, 7.0, 10.0] {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-          guard let self, !self.state.reachable else { return }
+          guard let self, !self.state.reachable, !self.state.runtimeUnavailable else { return }
           self.pollHealth(openOnFirstReachable: !self.noAutoOpen)
         }
       }
@@ -333,25 +893,49 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func startLocalHostProcess() {
-    guard hostProcess == nil, let (exe, args) = resolveHostLauncherCommand() else { return }
+    guard hostProcess == nil else { return }
+    guard let spec = resolveHostLauncherCommand(subcommand: "start") else {
+      reportRuntimeUnavailable("The bundled Oysterun Host runtime could not be found inside this app bundle, and no installed oysterun CLI was found.")
+      return
+    }
     let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: exe)
-    proc.arguments = args
+    proc.executableURL = URL(fileURLWithPath: spec.executablePath)
+    proc.arguments = spec.arguments
     var env = ProcessInfo.processInfo.environment
     env["OYSTERUN_CONFIG_DIR"] = configDir.path
+    for (key, value) in spec.extraEnv {
+      env[key] = value
+    }
     proc.environment = env
     proc.standardOutput = FileHandle.nullDevice
-    proc.standardError = FileHandle.nullDevice
+    let errPipe = Pipe()
+    proc.standardError = errPipe
+    proc.terminationHandler = { [weak self] finished in
+      guard let self else { return }
+      let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+      let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if finished.terminationStatus != 0 {
+        let snippet = errText.isEmpty ? "Host launcher exited with code \(finished.terminationStatus)." : String(errText.prefix(240))
+        DispatchQueue.main.async {
+          if !self.state.reachable {
+            self.hostProcess = nil
+            self.reportRuntimeUnavailable("Failed to start Oysterun Host: \(snippet)")
+          }
+        }
+      }
+    }
     do {
       try proc.run()
       hostProcess = proc
     } catch {
       hostProcess = nil
+      reportRuntimeUnavailable("Could not launch Oysterun Host: \(error.localizedDescription)")
     }
   }
 
   private func pollHealth(openOnFirstReachable: Bool, completion: ((Bool) -> Void)? = nil) {
     let port = readConfiguredPort(configDir: configDir)
+    let fallbackHostName = readConfiguredHostName(configDir: configDir)
     guard let url = URL(string: "http://127.0.0.1:\(port)/health") else {
       completion?(false)
       return
@@ -364,11 +948,20 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
       var next = self.state
       next.port = port
       next.localUrl = "http://localhost:\(port)"
+      next.hostName = fallbackHostName
       next.reachable = ok
+      if ok {
+        next.runtimeUnavailable = false
+        next.runtimeErrorMessage = nil
+      }
       if ok, let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
         next.setupRequired = (json["setup_required"] as? Bool) ?? false
         next.remoteReady = (json["remote_ready"] as? Bool) ?? false
         next.remoteState = (json["remote_state"] as? String) ?? (next.remoteReady ? "remote_ready" : "local_only")
+        if let hostDisplay = (json["display_name"] as? String) ?? (json["host_name"] as? String),
+           !hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          next.hostName = hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if let local = json["local_url"] as? String, !local.isEmpty {
           next.localUrl = local
         }
@@ -390,7 +983,10 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
         self.state = next
         if changed {
           self.updateStatusIcon()
-          self.rebuildMenu()
+          self.popoverViewController.update(state: self.state)
+          if self.popover.isShown {
+            self.popover.contentSize = self.popoverViewController.preferredContentSize
+          }
         }
         if ok && openOnFirstReachable && !self.didAutoOpenBrowser {
           self.didAutoOpenBrowser = true
@@ -472,12 +1068,15 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     if let proc = hostProcess, proc.isRunning {
       proc.terminate()
     }
-    if let (exe, args) = resolveHostLauncherCommand(subcommand: "stop") {
+    if let spec = resolveHostLauncherCommand(subcommand: "stop") {
       let stopProc = Process()
-      stopProc.executableURL = URL(fileURLWithPath: exe)
-      stopProc.arguments = args
+      stopProc.executableURL = URL(fileURLWithPath: spec.executablePath)
+      stopProc.arguments = spec.arguments
       var env = ProcessInfo.processInfo.environment
       env["OYSTERUN_CONFIG_DIR"] = configDir.path
+      for (key, value) in spec.extraEnv {
+        env[key] = value
+      }
       stopProc.environment = env
       stopProc.standardOutput = FileHandle.nullDevice
       stopProc.standardError = FileHandle.nullDevice
@@ -488,10 +1087,24 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-// Deterministic CLI self-test mode for automated verification of Override 1 menu structure.
+// Deterministic CLI self-test mode for automated verification of Override 1 menu structure & failure state.
 if let idx = CommandLine.arguments.firstIndex(of: "--dump-menu-state"), idx + 1 < CommandLine.arguments.count {
   let mode = CommandLine.arguments[idx + 1]
-  var sample = HostMenuState(reachable: true, setupRequired: false, remoteReady: false, remoteState: "local_only", port: 8802, localUrl: "http://localhost:8802", remoteUrl: nil, updateAvailable: false, newestVersion: nil, activeSessionsCount: 0)
+  var sample = HostMenuState(
+    reachable: true,
+    setupRequired: false,
+    remoteReady: false,
+    remoteState: "local_only",
+    hostName: "Oysterun Mac",
+    port: 8802,
+    localUrl: "http://localhost:8802",
+    remoteUrl: nil,
+    updateAvailable: false,
+    newestVersion: nil,
+    activeSessionsCount: 0,
+    runtimeUnavailable: false,
+    runtimeErrorMessage: nil
+  )
   if mode == "remote-ready" {
     sample.remoteReady = true
     sample.remoteState = "remote_ready"
@@ -501,6 +1114,10 @@ if let idx = CommandLine.arguments.firstIndex(of: "--dump-menu-state"), idx + 1 
     sample.newestVersion = "2.0.0"
   } else if mode == "setup-required" {
     sample.setupRequired = true
+  } else if mode == "runtime-unavailable" {
+    sample.reachable = false
+    sample.runtimeUnavailable = true
+    sample.runtimeErrorMessage = "Bundled runtime missing"
   }
   let descriptors = buildMenuDescriptors(for: sample)
   let encoder = JSONEncoder()

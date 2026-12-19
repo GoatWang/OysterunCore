@@ -235,6 +235,51 @@ try {
   assert.equal(custom.status, 0, custom.stderr);
   assert.match(custom.stdout, /Shell profile unchanged \(--no-modify-path\)/u);
   assert.doesNotMatch(custom.stdout, /custom OYSTERUN_CONFIG_DIR is ambiguous/u);
+
+  // S1 B2: Desktop Linux dry-run wires automatic Linux desktop entry install; headless SSH & macOS skip it.
+  const desktopLinux = dryRun({
+    osRelease: ubuntuRelease,
+    extraEnv: {
+      DISPLAY: ":0",
+      WAYLAND_DISPLAY: "",
+      XDG_CURRENT_DESKTOP: "ubuntu:GNOME",
+      SSH_CONNECTION: "",
+      SSH_CLIENT: "",
+      SSH_TTY: "",
+    },
+  });
+  assert.equal(desktopLinux.status, 0, desktopLinux.stderr);
+  assert.match(
+    desktopLinux.stdout,
+    /\+ install Linux desktop entry for alice via .*tool_scripts\/install_linux_desktop_entry\.sh/u
+  );
+
+  const headlessSshLinux = dryRun({
+    osRelease: ubuntuRelease,
+    extraEnv: {
+      DISPLAY: "",
+      WAYLAND_DISPLAY: "",
+      XDG_CURRENT_DESKTOP: "",
+      SSH_CONNECTION: "10.0.0.1 51234 10.0.0.2 22",
+      SSH_CLIENT: "10.0.0.1 51234 22",
+      SSH_TTY: "/dev/pts/0",
+    },
+  });
+  assert.equal(headlessSshLinux.status, 0, headlessSshLinux.stderr);
+  assert.doesNotMatch(headlessSshLinux.stdout, /install Linux desktop entry/u);
+
+  const macDesktopEnv = dryRun({
+    osName: "Darwin",
+    arch: "arm64",
+    extraEnv: {
+      DISPLAY: ":0",
+      SSH_CONNECTION: "",
+      SSH_CLIENT: "",
+      SSH_TTY: "",
+    },
+  });
+  assert.equal(macDesktopEnv.status, 0, macDesktopEnv.stderr);
+  assert.doesNotMatch(macDesktopEnv.stdout, /install Linux desktop entry/u);
 } finally {
   await fs.rm(fixtureRoot, { recursive: true, force: true });
 }

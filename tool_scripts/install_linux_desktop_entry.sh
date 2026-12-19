@@ -31,8 +31,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${FORCE_DESKTOP}" -ne 1 ]]; then
-  if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-    echo "Headless / SSH Linux detected (no DISPLAY or WAYLAND_DISPLAY); skipping desktop entry install."
+  if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" ]]; then
+    echo "SSH session detected; skipping Linux desktop entry install."
+    exit 0
+  fi
+  if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" && -z "${XDG_CURRENT_DESKTOP:-}" ]]; then
+    echo "Headless / SSH Linux detected (no DISPLAY, WAYLAND_DISPLAY, or XDG_CURRENT_DESKTOP); skipping desktop entry install."
     exit 0
   fi
 fi

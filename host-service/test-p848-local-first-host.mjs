@@ -417,6 +417,53 @@ try {
     assert.ok(v2Idx !== -1 && (legacyIdx === -1 || v2Idx < legacyIdx), `${rel} must check config/host.json before config.json`);
   }
 
+  // 13b. S0 A1 + S2 C1: macOS app bundles self-contained private runtime, crisp cutout icon,
+  // custom NSPopover card, and explicit failure alert (never silent hang).
+  const macMainSrc = readFileSync(join(repoRoot, "desktop/macos/OysterunHostApp/main.swift"), "utf8");
+  assert.match(macMainSrc, /appendingPathComponent\("runtime"/, "main.swift must resolve bundled runtime/");
+  assert.match(macMainSrc, /app\/bin\/oysterun\.mjs/, "main.swift must resolve bundled runtime/app/bin/oysterun.mjs");
+  assert.match(macMainSrc, /OYSTERUN_NODE_BIN/, "main.swift must pass private OYSTERUN_NODE_BIN to spawned Host process");
+  assert.match(macMainSrc, /OYSTERUN_NPM_CLI/, "main.swift must pass private OYSTERUN_NPM_CLI to spawned Host process");
+  assert.match(macMainSrc, /Host runtime unavailable/, "main.swift must expose explicit Host runtime unavailable status");
+  assert.match(macMainSrc, /reportRuntimeUnavailable/, "main.swift must surface visible NSAlert on runtime failure");
+  assert.match(macMainSrc, /HostMenuPopoverViewController/, "main.swift must render custom NSPopover menu card");
+  assert.match(macMainSrc, /NSPopover/, "main.swift must use NSPopover");
+  const macBuildSrc = readFileSync(join(repoRoot, "tool_scripts/build_macos_desktop_app.sh"), "utf8");
+  assert.match(macBuildSrc, /Contents\/Resources\/runtime/, "build_macos_desktop_app.sh must bundle private runtime/");
+  assert.match(macBuildSrc, /sign_macho_file/, "build_macos_desktop_app.sh must sign nested Mach-O binaries");
+  assert.match(macBuildSrc, /codesign --verify --deep --strict/, "build_macos_desktop_app.sh must verify deep strict signature");
+  assert.match(macBuildSrc, /Sobel luminance gradient/, "build_macos_desktop_app.sh must preserve inner oyster shell cutout contrast");
+  const macBuildCode = macBuildSrc
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+  assert.doesNotMatch(macBuildCode, /npm config set|~\/\.npmrc/, "build_macos_desktop_app.sh must never mutate user npm config");
+
+  // 13c. S1 B2: install_linux_desktop_entry.sh skips headless/SSH and installs desktop entry with --force-desktop.
+  const linuxDesktopHome = join(tmp, "linux-desktop-home");
+  mkdirSync(linuxDesktopHome, { recursive: true });
+  const headlessEnv = { ...process.env, HOME: linuxDesktopHome, SSH_CONNECTION: "1.2.3.4 22 5.6.7.8 54321" };
+  delete headlessEnv.DISPLAY;
+  delete headlessEnv.WAYLAND_DISPLAY;
+  delete headlessEnv.XDG_CURRENT_DESKTOP;
+  const headlessOut = execFileSync(
+    "bash",
+    [join(repoRoot, "tool_scripts/install_linux_desktop_entry.sh"), "--dest-home", linuxDesktopHome],
+    { encoding: "utf8", env: headlessEnv }
+  );
+  assert.match(headlessOut, /skipping/i, "headless/SSH Linux must skip desktop entry install");
+  assert.equal(existsSync(join(linuxDesktopHome, ".local/share/applications/oysterun-host.desktop")), false);
+  const desktopOut = execFileSync(
+    "bash",
+    [join(repoRoot, "tool_scripts/install_linux_desktop_entry.sh"), "--force-desktop", "--dest-home", linuxDesktopHome],
+    { encoding: "utf8", env: headlessEnv }
+  );
+  assert.match(desktopOut, /INSTALLED_DESKTOP_ENTRY=/);
+  assert.ok(existsSync(join(linuxDesktopHome, ".local/share/applications/oysterun-host.desktop")));
+  assert.ok(existsSync(join(linuxDesktopHome, ".local/share/oysterun-host/oysterun-host-launcher.sh")));
+  assert.ok(existsSync(join(linuxDesktopHome, ".local/share/oysterun-host/oysterun-host-tray.py")));
+  assert.ok(existsSync(join(linuxDesktopHome, ".local/share/icons/hicolor/256x256/apps/oysterun-host.png")));
+
   // 14. P0-B + P0-C: Clean-machine `oysterun start` / `oysterun stop` & real server.mjs cold boot
   // WITHOUT OYSTERUN_BOUNDARY_TEST=1 and WITHOUT node-npm-runtime-identity.json.
   const reserveFreePort = () =>

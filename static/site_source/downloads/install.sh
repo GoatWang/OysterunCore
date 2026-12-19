@@ -885,6 +885,19 @@ else
   printf '  ○ Shell profile unchanged (--no-modify-path)\n'
 fi
 
+if [[ "$platform" == "Linux" && -z "${SSH_CONNECTION:-}" && -z "${SSH_CLIENT:-}" && -z "${SSH_TTY:-}" && \
+      ( -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" || -n "${XDG_CURRENT_DESKTOP:-}" ) ]]; then
+  stage="Linux desktop entry"
+  desktop_entry_installer="$active_package_root/tool_scripts/install_linux_desktop_entry.sh"
+  if $dry_run; then
+    printf '+ install Linux desktop entry for %s via %q\n' "$target_user" "$desktop_entry_installer"
+  elif [[ -f "$desktop_entry_installer" ]]; then
+    run_user env DISPLAY="${DISPLAY:-}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" \
+      bash "$desktop_entry_installer" --dest-home "$canonical_home"
+    printf '  ✓ Linux desktop entry installed for %s\n' "$target_user"
+  fi
+fi
+
 stage="Oysterun onboarding"
 onboard_cli_module="$driver_cli_module"
 # A staged driver is needed to update an older live Host. Once the selected
