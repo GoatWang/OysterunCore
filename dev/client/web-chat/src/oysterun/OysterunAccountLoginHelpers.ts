@@ -49,6 +49,13 @@ export function formatAccountLoginErrorMessage(
       return 'This Host is suspended and cannot accept account sign-in.';
     case 'host_not_bound':
       return 'This Host is not bound to an Oysterun account. Use the Host password.';
+    case 'account_login_unavailable':
+      return 'Account sign-in is not available on this Host. Use the Host password.';
+    case 'account_user_mismatch':
+      return 'This account does not match the bound Host owner. Use the Host password.';
+    case 'cloud_unreachable':
+      return 'Could not reach Oysterun Cloud to complete sign-in. Try again or use the Host password.';
+    case 'login_state_mismatch':
     case 'login_nonce_missing':
     case 'host_login_code_nonce_mismatch':
       return 'Sign-in could not be verified in this browser. Try again or use the Host password.';

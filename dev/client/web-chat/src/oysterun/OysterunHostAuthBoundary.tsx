@@ -971,6 +971,18 @@ function LoginScreen({
     const captured = takePendingAccountLoginParams();
     if (captured.accountLoginError) {
       pendingAutoLoginRef.current = false;
+      if (
+        captured.accountLoginError === 'host_restart_in_progress' ||
+        captured.accountLoginError === 'host_restart_state_unavailable'
+      ) {
+        setAccountErrorCode(null);
+        setError('');
+        startOysterunHostRestartLoginGatePoll({
+          restartReturn: true,
+          sawBlocked: captured.accountLoginError === 'host_restart_in_progress',
+        });
+        return;
+      }
       setAccountErrorCode(captured.accountLoginError);
       setError('');
       return;

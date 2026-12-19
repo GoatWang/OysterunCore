@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
+import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import {readSetupInputFile, applySetupInput} from "./setup-input-file.mjs";
 import { parseSetupArgs, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
@@ -1226,6 +1227,7 @@ async function configureCloudMode(
           display_name: displayName,
           app_version: "0.1.0",
           local_service_port: port,
+          capabilities: HOST_ADVERTISED_CAPABILITIES,
           ...taskBinding,
           ...registrationRequest,
         }),

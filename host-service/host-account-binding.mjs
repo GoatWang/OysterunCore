@@ -6,7 +6,11 @@
  * Never stores OAuth client secrets, access tokens, or refresh tokens.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  HOST_ADVERTISED_CAPABILITIES,
+  HOST_CAPABILITY_SINGLE_HOP_ACCOUNT_LOGIN,
+} from "./host-capabilities.mjs";
 import {
   CLOUD_BACKEND_STAGE_QUERY_PARAM,
   PRODUCT_CLOUD_BACKEND_STAGE,
@@ -363,11 +367,18 @@ export async function refreshHostAccountBinding({
   }
 }
 
-// ── P827 Web Account Login (Host-side helpers) ──────────────
+// ── P827 / P847 Web Account Login (Host-side helpers) ───────
 
+export {
+  HOST_ADVERTISED_CAPABILITIES,
+  HOST_CAPABILITY_SINGLE_HOP_ACCOUNT_LOGIN,
+};
 export const HOST_ACCOUNT_LOGIN_NONCE_COOKIE = "oysterun_account_login_nonce";
+export const HOST_ACCOUNT_LOGIN_STATE_COOKIE = "oysterun_account_login_state";
+export const HOST_ACCOUNT_LOGIN_CALLBACK_PATH = "/auth/account-login/callback";
 export const HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS = 600;
 const SUPPORTED_ACCOUNT_PROVIDERS = new Set(["apple", "google"]);
+const SAFE_ERROR_CODE_RE = /^[a-z0-9_]{1,64}$/;
 
 export function buildHostAccountLoginOptions({ cloudIdentity = readCloudIdentity() } = {}) {
   const binding = readAccountBindingSummary(cloudIdentity);
@@ -507,6 +518,170 @@ export function buildClearHostLoginNonceCookie({ secure = false } = {}) {
   ];
   if (secure) parts.push("Secure");
   return parts.join("; ");
+}
+
+export function generateHostLoginState() {
+  return randomBytes(24).toString("base64url");
+}
+
+export function buildHostLoginStateCookie(state, { secure = false } = {}) {
+  const parts = [
+    `${HOST_ACCOUNT_LOGIN_STATE_COOKIE}=${encodeURIComponent(state)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearHostLoginStateCookie({ secure = false } = {}) {
+  const parts = [
+    `${HOST_ACCOUNT_LOGIN_STATE_COOKIE}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0",
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function constantTimeEqualStrings(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * P847: Strict same-origin `/app/...` relative path allowlist for post-login `next`.
+ * Rejects protocol-relative `//`, backslashes, external URLs, control chars, and non-`/app` paths.
+ */
+export function normalizeHostAccountLoginNextPath(
+  rawPath,
+  { defaultPath = "/app/sessions" } = {}
+) {
+  const candidate = normalizeString(rawPath);
+  if (!candidate) return defaultPath;
+  if (
+    !candidate.startsWith("/") ||
+    candidate.startsWith("//") ||
+    candidate.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(candidate)
+  ) {
+    return defaultPath;
+  }
+  try {
+    const parsed = new URL(candidate, "https://oysterun.invalid");
+    if (parsed.origin !== "https://oysterun.invalid") return defaultPath;
+    if (parsed.pathname !== "/app" && !parsed.pathname.startsWith("/app/")) {
+      return defaultPath;
+    }
+    parsed.searchParams.delete("auto_account_login");
+    parsed.searchParams.delete("host_login_code");
+    parsed.searchParams.delete("account_login_error");
+    parsed.searchParams.delete("state");
+    const search = parsed.searchParams.toString();
+    return `${parsed.pathname}${search ? `?${search}` : ""}`;
+  } catch {
+    return defaultPath;
+  }
+}
+
+export function sanitizeHostAccountLoginErrorCode(
+  rawCode,
+  fallback = "account_login_failed"
+) {
+  const cleaned = normalizeString(rawCode)?.toLowerCase();
+  if (cleaned && SAFE_ERROR_CODE_RE.test(cleaned)) {
+    return cleaned;
+  }
+  return fallback;
+}
+
+export function buildHostAccountLoginErrorRedirectPath(nextPath, errorCode) {
+  const safePath = normalizeHostAccountLoginNextPath(nextPath);
+  const safeCode = sanitizeHostAccountLoginErrorCode(errorCode);
+  const parsed = new URL(safePath, "https://oysterun.invalid");
+  parsed.searchParams.set("account_login_error", safeCode);
+  return `${parsed.pathname}?${parsed.searchParams.toString()}`;
+}
+
+export function createPendingAccountLoginStateStore({
+  maxEntries = 256,
+  ttlMs = HOST_ACCOUNT_LOGIN_NONCE_MAX_AGE_SECONDS * 1000,
+  nowFn = Date.now,
+} = {}) {
+  const entries = new Map();
+
+  function prune(now) {
+    for (const [key, entry] of entries.entries()) {
+      if (entry.expiresAtMs <= now) {
+        entries.delete(key);
+      }
+    }
+    while (entries.size > maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+    }
+  }
+
+  return {
+    record(state, { nonce, nextPath = "/app/sessions" }) {
+      const safeState = normalizeString(state);
+      const safeNonce = normalizeString(nonce);
+      if (!safeState || !safeNonce) {
+        throw createHostAccountError(
+          "login_state_invalid",
+          "Cannot record account login state without state and nonce.",
+          500
+        );
+      }
+      const now = nowFn();
+      prune(now);
+      entries.set(safeState, {
+        nonce: safeNonce,
+        nextPath: normalizeHostAccountLoginNextPath(nextPath),
+        createdAtMs: now,
+        expiresAtMs: now + ttlMs,
+      });
+      prune(now);
+      return safeState;
+    },
+
+    consume({ queryState, cookieState, cookieNonce }) {
+      const now = nowFn();
+      prune(now);
+      const qState = normalizeString(queryState);
+      const cState = normalizeString(cookieState);
+      if (!qState || !cState || !constantTimeEqualStrings(qState, cState)) {
+        return { ok: false, code: "login_state_mismatch" };
+      }
+      const pending = entries.get(qState);
+      entries.delete(qState);
+      if (!pending || pending.expiresAtMs <= now) {
+        return { ok: false, code: "login_state_mismatch" };
+      }
+      const cNonce = normalizeString(cookieNonce);
+      if (!cNonce || !constantTimeEqualStrings(cNonce, pending.nonce)) {
+        return { ok: false, code: "login_nonce_missing" };
+      }
+      return {
+        ok: true,
+        nonce: pending.nonce,
+        nextPath: pending.nextPath,
+      };
+    },
+
+    size() {
+      prune(nowFn());
+      return entries.size;
+    },
+  };
 }
 
 export async function startHostAccountWebLogin({

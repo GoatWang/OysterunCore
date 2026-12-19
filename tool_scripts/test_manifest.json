@@ -3443,6 +3443,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p847-single-hop-host-open.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p86-cli-boundary.mjs",
       "tier": "landing"
     },

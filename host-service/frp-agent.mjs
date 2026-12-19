@@ -1,6 +1,7 @@
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
 import { writeAtomicTextFile } from "./atomic-file.mjs";
 import { siteLabelFor } from "./site-origin.mjs";
+import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
 import { EventEmitter } from "events";
@@ -1245,6 +1246,7 @@ export class FrpAgent extends EventEmitter {
           authorization: this.connectorCredential,
           body: {
             connection_id: this.connectorInstanceId,
+            capabilities: HOST_ADVERTISED_CAPABILITIES,
           },
         },
       );

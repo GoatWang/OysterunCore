@@ -169,14 +169,23 @@ import {
 } from "./config.mjs";
 import {
   ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
+  HOST_ADVERTISED_CAPABILITIES,
+  HOST_ACCOUNT_LOGIN_CALLBACK_PATH,
   HOST_ACCOUNT_LOGIN_NONCE_COOKIE,
+  HOST_ACCOUNT_LOGIN_STATE_COOKIE,
   assertAccountBoundForWebsiteAccess,
   buildClearHostLoginNonceCookie,
+  buildClearHostLoginStateCookie,
+  buildHostAccountLoginErrorRedirectPath,
   buildHostAccountLoginOptions,
   buildHostLoginNonceCookie,
+  buildHostLoginStateCookie,
+  createPendingAccountLoginStateStore,
   exchangeHostAccountWebLoginCode,
   extractCookieValue,
+  generateHostLoginState,
   isWebsiteSharingAccess,
+  normalizeHostAccountLoginNextPath,
   startHostAccountBinding,
   startHostAccountWebLogin,
   refreshHostAccountBinding,
@@ -2198,6 +2207,59 @@ function issueDashboardLoginSession(
     })
   );
   return token;
+}
+
+const pendingAccountLoginStates = createPendingAccountLoginStateStore();
+
+function issueDashboardLoginSessionRedirect(
+  res,
+  { location = "/app/sessions", source = null, userId = null, extraCookies = null } = {}
+) {
+  const token = randomUUID();
+  const nowMs = getCurrentTimeMs();
+  dashboardSessions.set(token, {
+    issuedAtMs: nowMs,
+    ...(source ? { source } : {}),
+    ...(userId ? { userId } : {}),
+  });
+  const cookies = [
+    buildDashboardCookie(token),
+    ...(Array.isArray(extraCookies) ? extraCookies.filter(Boolean) : []),
+  ];
+  res.writeHead(302, {
+    Location: location,
+    "Cache-Control": "no-store",
+    "Set-Cookie": cookies.length === 1 ? cookies[0] : cookies,
+  });
+  res.end();
+  return token;
+}
+
+function resolveHostAccountLoginRequestContext(req) {
+  const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const isHttpsReq = forwardedProto === "https" || Boolean(req.socket?.encrypted);
+  const hostHeader =
+    readFirstHeaderValue(req.headers?.["x-forwarded-host"]) ||
+    readFirstHeaderValue(req.headers?.host);
+  const fallbackOrigin = hostHeader
+    ? `${isHttpsReq ? "https" : "http"}://${hostHeader}`
+    : null;
+  const cfg = readConfig();
+  const allowedEndpoints = [
+    cfg.managed_endpoint,
+    tunnelAgent?.publicUrl,
+    tunnelAgent?.routeNames?.custom_endpoint,
+    tunnelAgent?.routeNames?.managed_hostname
+      ? `https://${tunnelAgent.routeNames.managed_hostname}`
+      : null,
+    tunnelAgent?.routeNames?.custom_hostname
+      ? `https://${tunnelAgent.routeNames.custom_hostname}`
+      : null,
+  ].filter(Boolean);
+  return { isHttpsReq, fallbackOrigin, cfg, allowedEndpoints };
 }
 
 function respondDashboardRestartRecoveryExpired(res) {
@@ -17245,10 +17307,13 @@ const ROUTEC_REQUEST_TRAFFIC_SAFE_QUERY_VALUES = new Set([
 const ROUTEC_REQUEST_TRAFFIC_SENSITIVE_QUERY_KEYS = [
   "access_token",
   "authorization",
+  "code",
   "cookie",
+  "host_login_code",
   "jwt",
   "password",
   "secret",
+  "state",
   "token",
 ];
 
@@ -18248,7 +18313,218 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // ── POST /auth/account-login/start (P827, no auth) ────
+    // ── GET /auth/account-login/go (P847 single-hop server entry, no auth) ─
+    if (req.method === "GET" && path === "/auth/account-login/go") {
+      const nextPath = normalizeHostAccountLoginNextPath(
+        url.searchParams.get("next")
+      );
+      if (dashboardAuthenticate(req)?._dashboardAuth === true) {
+        renewDashboardCookie(req, res);
+        return redirect(res, 302, nextPath, {
+          "Cache-Control": "no-store",
+        });
+      }
+
+      let restartLoginGate;
+      try {
+        restartLoginGate = buildHostRestartLoginGateStatus({
+          configDir: getConfigDir(),
+        });
+      } catch {
+        return redirect(
+          res,
+          302,
+          buildHostAccountLoginErrorRedirectPath(
+            nextPath,
+            "host_restart_state_unavailable"
+          ),
+          { "Cache-Control": "no-store" }
+        );
+      }
+      if (restartLoginGate.login_blocked) {
+        return redirect(
+          res,
+          302,
+          buildHostAccountLoginErrorRedirectPath(
+            nextPath,
+            restartLoginGate.code || "host_restart_in_progress"
+          ),
+          { "Cache-Control": "no-store" }
+        );
+      }
+
+      const options = buildHostAccountLoginOptions();
+      if (!options.account_login_available || !options.provider) {
+        return redirect(
+          res,
+          302,
+          buildHostAccountLoginErrorRedirectPath(
+            nextPath,
+            "account_login_unavailable"
+          ),
+          { "Cache-Control": "no-store" }
+        );
+      }
+
+      const { isHttpsReq, fallbackOrigin, cfg, allowedEndpoints } =
+        resolveHostAccountLoginRequestContext(req);
+      const state = generateHostLoginState();
+      try {
+        const started = await startHostAccountWebLogin({
+          returnOrigin: fallbackOrigin,
+          returnPath: `${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state)}`,
+          allowedEndpoints,
+          config: cfg,
+        });
+        pendingAccountLoginStates.record(state, {
+          nonce: started.nonce,
+          nextPath,
+        });
+        const secureCookie = started.secureCookie || isHttpsReq;
+        return redirect(res, 302, started.login_url, {
+          "Cache-Control": "no-store",
+          "Set-Cookie": [
+            buildHostLoginNonceCookie(started.nonce, { secure: secureCookie }),
+            buildHostLoginStateCookie(state, { secure: secureCookie }),
+          ],
+        });
+      } catch (err) {
+        return redirect(
+          res,
+          302,
+          buildHostAccountLoginErrorRedirectPath(
+            nextPath,
+            err?.code || "account_login_start_failed"
+          ),
+          { "Cache-Control": "no-store" }
+        );
+      }
+    }
+
+    // ── GET /auth/account-login/callback (P847 single-hop callback, no auth) ─
+    if (req.method === "GET" && path === HOST_ACCOUNT_LOGIN_CALLBACK_PATH) {
+      const { isHttpsReq } = resolveHostAccountLoginRequestContext(req);
+      const clearCookies = [
+        buildClearHostLoginNonceCookie({ secure: isHttpsReq }),
+        buildClearHostLoginStateCookie({ secure: isHttpsReq }),
+      ];
+      const redirectWithError = (targetPath, code) =>
+        redirect(
+          res,
+          302,
+          buildHostAccountLoginErrorRedirectPath(targetPath, code),
+          {
+            "Cache-Control": "no-store",
+            "Set-Cookie": clearCookies,
+          }
+        );
+
+      const queryState = url.searchParams.get("state");
+      const cookieState = extractCookieValue(
+        req.headers?.cookie,
+        HOST_ACCOUNT_LOGIN_STATE_COOKIE
+      );
+      const cookieNonce = extractCookieValue(
+        req.headers?.cookie,
+        HOST_ACCOUNT_LOGIN_NONCE_COOKIE
+      );
+      const consumed = pendingAccountLoginStates.consume({
+        queryState,
+        cookieState,
+        cookieNonce,
+      });
+      if (!consumed.ok) {
+        return redirectWithError("/app/sessions", consumed.code);
+      }
+
+      const rawAccountError = normalizeString(
+        url.searchParams.get("account_login_error")
+      );
+      if (rawAccountError) {
+        return redirectWithError(consumed.nextPath, rawAccountError);
+      }
+
+      const rawCode = normalizeString(url.searchParams.get("host_login_code"));
+      if (!rawCode) {
+        return redirectWithError(consumed.nextPath, "host_login_code_missing");
+      }
+
+      let restartLoginGate;
+      try {
+        restartLoginGate = buildHostRestartLoginGateStatus({
+          configDir: getConfigDir(),
+        });
+      } catch {
+        return redirectWithError(
+          consumed.nextPath,
+          "host_restart_state_unavailable"
+        );
+      }
+      if (restartLoginGate.login_blocked) {
+        return redirectWithError(
+          consumed.nextPath,
+          restartLoginGate.code || "host_restart_in_progress"
+        );
+      }
+
+      const identity = readCloudIdentity();
+      const binding = readAccountBindingSummary(identity);
+      const localHostId =
+        normalizeString(identity.host_id) || normalizeString(identity.device_id);
+      if (!localHostId || !binding.bound || !binding.bound_user_id) {
+        return redirectWithError(consumed.nextPath, "host_not_bound");
+      }
+      const publicKeyPem = normalizeString(identity.device_signing_public_key);
+      if (!publicKeyPem) {
+        return redirectWithError(
+          consumed.nextPath,
+          "host_signing_key_unavailable"
+        );
+      }
+
+      let exchanged;
+      try {
+        exchanged = await exchangeHostAccountWebLoginCode({
+          code: rawCode,
+          loginNonce: consumed.nonce,
+          cloudIdentity: identity,
+        });
+      } catch (err) {
+        return redirectWithError(
+          consumed.nextPath,
+          err?.code || "account_login_exchange_failed"
+        );
+      }
+
+      let verified;
+      try {
+        verified = verifyAccessToken(
+          exchanged.access_token,
+          publicKeyPem,
+          normalizeString(identity.device_signing_kid) || null,
+          localHostId
+        );
+      } catch {
+        return redirectWithError(consumed.nextPath, "cloud_token_invalid");
+      }
+
+      if (verified.role !== "owner" || verified.user_id !== binding.bound_user_id) {
+        return redirectWithError(consumed.nextPath, "account_user_mismatch");
+      }
+
+      issueDashboardLoginSessionRedirect(res, {
+        location: consumed.nextPath,
+        source: "account",
+        userId: verified.user_id,
+        extraCookies: clearCookies,
+      });
+      console.log(
+        `[dashboard] Web account login callback succeeded for user ${verified.user_id}`
+      );
+      return;
+    }
+
+    // ── POST /auth/account-login/start (P827 + P847 callback target, no auth) ────
     if (req.method === "POST" && path === "/auth/account-login/start") {
       let restartLoginGate;
       try {
@@ -18274,46 +18550,34 @@ const server = createServer(async (req, res) => {
       }
 
       const body = await readBody(req).catch(() => ({}));
-      const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "")
-        .split(",")[0]
-        .trim()
-        .toLowerCase();
-      const isHttpsReq = forwardedProto === "https" || Boolean(req.socket?.encrypted);
-      const hostHeader = normalizeString(req.headers?.host);
-      const fallbackOrigin = hostHeader
-        ? `${isHttpsReq ? "https" : "http"}://${hostHeader}`
-        : null;
+      const { isHttpsReq, fallbackOrigin, cfg, allowedEndpoints } =
+        resolveHostAccountLoginRequestContext(req);
       const returnOrigin =
         normalizeString(body?.return_origin) ||
         normalizeString(req.headers?.origin) ||
         fallbackOrigin;
-      const returnPath = normalizeString(body?.return_path) || "/app/sessions";
-      const cfg = readConfig();
-      const allowedEndpoints = [
-        cfg.managed_endpoint,
-        tunnelAgent?.publicUrl,
-        tunnelAgent?.routeNames?.custom_endpoint,
-        tunnelAgent?.routeNames?.managed_hostname
-          ? `https://${tunnelAgent.routeNames.managed_hostname}`
-          : null,
-        tunnelAgent?.routeNames?.custom_hostname
-          ? `https://${tunnelAgent.routeNames.custom_hostname}`
-          : null,
-      ].filter(Boolean);
+      const nextPath = normalizeHostAccountLoginNextPath(body?.return_path);
+      const state = generateHostLoginState();
 
       try {
         const started = await startHostAccountWebLogin({
           returnOrigin,
-          returnPath,
+          returnPath: `${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state)}`,
           allowedEndpoints,
           config: cfg,
         });
+        pendingAccountLoginStates.record(state, {
+          nonce: started.nonce,
+          nextPath,
+        });
+        const secureCookie = started.secureCookie || isHttpsReq;
         res.writeHead(200, {
           "Content-Type": "application/json",
           "Cache-Control": "no-store",
-          "Set-Cookie": buildHostLoginNonceCookie(started.nonce, {
-            secure: started.secureCookie || isHttpsReq,
-          }),
+          "Set-Cookie": [
+            buildHostLoginNonceCookie(started.nonce, { secure: secureCookie }),
+            buildHostLoginStateCookie(state, { secure: secureCookie }),
+          ],
         });
         res.end(
           JSON.stringify({
@@ -29925,6 +30189,7 @@ async function ensureHostCloudRegistration() {
         display_name: normalizeString(readConfig().display_name) || "Oysterun Host",
         app_version: "0.1.0",
         local_service_port: PORT,
+        capabilities: HOST_ADVERTISED_CAPABILITIES,
         ...registrationRequest,
       }),
       signal: ctrl.signal,

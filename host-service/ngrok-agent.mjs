@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { EventEmitter } from "events";
+import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 
 function normalizeString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : "";
@@ -215,6 +216,7 @@ export class NgrokAgent extends EventEmitter {
       tunnel_hostname: hostname,
       status: "online",
       local_service_port: this.localPort,
+      capabilities: HOST_ADVERTISED_CAPABILITIES,
     };
     if (this.appVersion) {
       body.app_version = this.appVersion;
