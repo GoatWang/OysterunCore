@@ -45,6 +45,19 @@ export function deriveManagedTunnelRuntimeStatus({
 
   const liveStatus =
     tunnelStatus && typeof tunnelStatus === "object" ? tunnelStatus : {};
+  const revokedCode = normalizedString(liveStatus.revoked_code);
+  if (revokedCode) {
+    return {
+      status: "disabled",
+      reason: revokedCode,
+      detail:
+        revokedCode === "account_suspended" || revokedCode === "host_abuse_suspended"
+          ? "Remote access is currently suspended for this Host. Local access remains available."
+          : "Remote access requires an active verified Apple or Google account binding. Host is running in Local only mode.",
+      endpoint: null,
+      persisted_status: "disabled",
+    };
+  }
   const endpoint =
     normalizedString(liveStatus.public_url) ||
     normalizedString(persistedEndpoint);

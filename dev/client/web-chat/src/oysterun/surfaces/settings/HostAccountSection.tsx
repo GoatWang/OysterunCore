@@ -214,7 +214,7 @@ export function HostAccountSection({
               ? ` (${result.account.bound_email_display})`
               : '';
             showOysterunShellNotice(
-              `Host bound: ${providerText}${emailSuffix}. Website sharing is now enabled.`
+              `Host bound: ${providerText}${emailSuffix}. Remote access and website sharing are now enabled.`
             );
           }
         }
@@ -431,7 +431,7 @@ export function HostAccountSection({
       onAccountChanged?.(next);
       setUnbindConfirmOpen(false);
       showOysterunShellNotice(
-        'Account disconnected. Your local files, chats, and Host password are unchanged.'
+        'Account disconnected. Remote access stopped immediately (Local only). Your local files, chats, and Host password are unchanged.'
       );
     } catch (reason) {
       showOysterunShellNotice(
@@ -516,37 +516,31 @@ export function HostAccountSection({
                     </div>
                   ) : null}
                   <div className="toolbar">
-                    {current.cloud_registered === false && onEnableRemote ? (
+                    <button
+                      className="btn-primary settings-row-action-btn"
+                      type="button"
+                      id="host-account-bind-btn"
+                      disabled={busy}
+                      onClick={() => void startBind()}
+                    >
+                      {binding
+                        ? 'Starting sign-in...'
+                        : localOnly
+                          ? 'Sign in to Enable Remote'
+                          : 'Bind this Host'}
+                    </button>
+                    {localOnly && onEnableRemote ? (
                       <button
-                        className="btn-primary settings-row-action-btn"
+                        className="btn-ghost settings-row-action-btn"
                         type="button"
                         id="host-account-enable-remote-btn"
                         disabled={busy}
                         onClick={onEnableRemote}
                       >
-                        Enable Remote Access
+                        Enable Remote Access (Phone QR)
                       </button>
-                    ) : (
-                      <button
-                        className="btn-primary settings-row-action-btn"
-                        type="button"
-                        id="host-account-bind-btn"
-                        disabled={busy || current.cloud_registered === false}
-                        onClick={() => void startBind()}
-                      >
-                        {binding
-                          ? 'Starting sign-in...'
-                          : localOnly
-                            ? 'Sign in to Enable Remote'
-                            : 'Bind this Host'}
-                      </button>
-                    )}
+                    ) : null}
                   </div>
-                  {current.cloud_registered === false && !onEnableRemote ? (
-                    <div className="field-hint" id="host-account-cloud-unavailable-hint">
-                      Complete Oysterun Cloud registration before binding an account.
-                    </div>
-                  ) : null}
                 </div>
               </div>
             </>
@@ -576,7 +570,7 @@ export function HostAccountSection({
         ]}
       >
         <p>
-          This Host will return to unbound mode. Your local files, chats, URL, and Host password stay untouched. Any <code>password</code> or <code>public</code> website sharing will pause until you bind an account again.
+          External remote access, Managed Tunnel, and any <code>password</code> or <code>public</code> website sharing will stop immediately, and this Host will return to <strong>Local only</strong> mode. Your local files, chats, and local Host password stay untouched.
         </p>
       </OysterunOverlay>
     </>

@@ -1029,6 +1029,116 @@
         display: grid;
         gap: 10px;
       }
+
+      /* P849: Primary Scan QR Code button & Account Binding Confirmation */
+      button.primary-scan-qr-btn {
+        appearance: none;
+        width: 100%;
+        min-height: 50px;
+        padding: 0 16px;
+        border-radius: 12px;
+        border: 1px solid #9e4c21;
+        background: linear-gradient(135deg, #b86234, #964920);
+        color: #ffffff;
+        font: inherit;
+        font-size: 15.5px;
+        font-weight: 740;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        cursor: pointer;
+        box-shadow: 0 6px 18px rgba(158, 76, 33, 0.22);
+      }
+
+      button.primary-scan-qr-btn:hover:not(:disabled) {
+        background: linear-gradient(135deg, #a6552a, #843d19);
+      }
+
+      .pending-bind-banner {
+        display: grid;
+        gap: 8px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        border: 1px solid rgba(185, 99, 53, 0.34);
+        background: #fdf3ea;
+        color: #542d17;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .pending-bind-banner[hidden] {
+        display: none;
+      }
+
+      .pending-bind-banner-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .bind-confirm-summary {
+        display: grid;
+        gap: 6px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        border: 1px solid rgba(39, 28, 18, 0.14);
+        background: #ffffff;
+      }
+
+      .bind-confirm-host-name {
+        font-size: 16px;
+        font-weight: 760;
+        color: #271c12;
+      }
+
+      .bind-confirm-meta {
+        font-size: 12.5px;
+        color: #6c5d4e;
+        line-height: 1.4;
+      }
+
+      .bind-confirm-warning {
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #f6dcd8;
+        border: 1px solid rgba(161, 60, 49, 0.3);
+        color: #6b1a13;
+        font-size: 13px;
+        line-height: 1.42;
+      }
+
+      .bind-confirm-warning[hidden] {
+        display: none;
+      }
+
+      .bind-waiting-box {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: #fdf5ee;
+        border: 1px solid rgba(185, 99, 53, 0.28);
+        color: #542d17;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .bind-waiting-box[hidden] {
+        display: none;
+      }
+
+      .bind-waiting-spinner {
+        width: 22px;
+        height: 22px;
+        flex: 0 0 22px;
+        border: 2.5px solid rgba(185, 116, 74, 0.24);
+        border-top-color: #b8744a;
+        border-radius: 999px;
+        animation: restore-check-spin 900ms linear infinite;
+      }
     </style>
   </head>
   <body data-oysterun-bootstrap-surface="restore-check">
@@ -1091,8 +1201,30 @@
           aria-hidden="true"
         >
           <p class="cb-subhead">
-            Sign in to open your bound Hosts without typing a Host password, or connect directly with a Host URL.
+            Scan the QR code on your computer to pair and enable Remote Access, or sign in to open your bound Hosts.
           </p>
+          <div id="pending-bind-signin-banner" class="pending-bind-banner" hidden>
+            <div class="pending-bind-banner-row">
+              <strong id="pending-bind-signin-title">Sign in to finish pairing your Host</strong>
+              <button id="pending-bind-signin-cancel-btn" class="ghost-link" type="button" style="min-height: 30px; padding: 0 6px;">Cancel</button>
+            </div>
+            <span id="pending-bind-signin-copy">Sign in with Apple or Google below to bind this Host to your account.</span>
+          </div>
+          <button
+            id="welcome-scan-qr-btn"
+            class="primary-scan-qr-btn"
+            type="button"
+            data-oysterun-primary-entry="scan-qr"
+          >
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              <path d="M14 14h3v3h-3z"></path>
+              <path d="M20 14v7h-6"></path>
+            </svg>
+            <span>Scan QR Code</span>
+          </button>
           <div class="account-card">
             <div class="oauth-stack">
               <button id="signin-apple-btn" class="oauth-btn btn-apple" type="button" data-oauth-provider="apple">
@@ -1120,7 +1252,7 @@
             Use URL &amp; Password instead
           </button>
           <p class="welcome-manual-hint">
-            Connect with a Host URL, password, saved Host, or setup QR code.
+            Connect directly to a LAN/local Host URL, password, or saved Host.
           </p>
           <div class="welcome-install-wrap">
             <button id="welcome-install-host-button" class="ghost-link" type="button">
@@ -1178,21 +1310,23 @@
               <li>
                 <span class="empty-step-num">2</span>
                 <span>
-                  Open <strong>Host Preferences → Account</strong> and bind it using this same <strong id="empty-provider-name">Account</strong> account.
+                  On your computer, open <strong>Enable Remote Access</strong> (or <strong>Host Preferences → Account &amp; Remote</strong>) to show the pairing QR code, or bind with this same <strong id="empty-provider-name">Account</strong> account.
                 </span>
               </li>
               <li>
                 <span class="empty-step-num">3</span>
-                <span>Come back here and tap <strong>Refresh Hosts</strong> to connect without a Host password.</span>
+                <span>Tap <strong>Scan QR Code</strong> below to pair and connect without a Host password.</span>
               </li>
             </ol>
-            <button id="empty-refresh-hosts-btn" type="button">Refresh Hosts</button>
+            <button id="empty-scan-qr-btn" class="primary-scan-qr-btn" type="button">Scan QR Code</button>
+            <button id="empty-refresh-hosts-btn" class="secondary" type="button">Refresh Hosts</button>
             <div class="divider">or</div>
             <p class="empty-manual-hint">Already have a Host URL or setup QR code?</p>
             <button id="empty-use-password-btn" class="secondary" type="button">Use URL &amp; Password instead</button>
           </div>
 
           <div class="account-actions">
+            <button id="my-hosts-scan-qr-btn" class="primary-scan-qr-btn" type="button">Scan QR Code to Pair a Host</button>
             <button id="my-hosts-use-password-btn" class="secondary" type="button">Use URL &amp; Password instead</button>
             <div class="account-bottom-row">
               <button id="my-hosts-sign-out-btn" class="warm-secondary" type="button">Sign out</button>
@@ -1274,14 +1408,50 @@
         <p>You will verify your Apple or Google sign-in once more to complete deletion:</p>
         <ul>
           <li>Cloud account, display email, and active sessions are deleted; Apple token is revoked (TN3194).</li>
-          <li>Bound Hosts return to unbound mode (local files, chats, URL, and Host password stay untouched).</li>
-          <li>Shared <code>password</code> / <code>public</code> websites pause until bound again.</li>
+          <li>External remote access, Managed Tunnel, and shared <code>password</code> / <code>public</code> websites stop immediately; bound Hosts return to <strong>Local only</strong> mode.</li>
+          <li>Your local files, chats, and local Host password on each computer stay untouched.</li>
         </ul>
         <div class="account-overlay-actions">
           <button id="account-delete-confirm-btn" class="danger-solid" type="button">
             Continue to Delete Account
           </button>
           <button id="account-delete-cancel-btn" class="secondary" type="button">Cancel</button>
+        </div>
+      </section>
+    </div>
+
+    <div
+      id="account-bind-confirm-overlay"
+      class="account-overlay-backdrop"
+      data-testid="app-account-bind-confirm-backdrop"
+      hidden
+    >
+      <section
+        class="account-overlay-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="account-bind-confirm-title"
+        data-testid="app-account-bind-confirm-overlay"
+      >
+        <h2 id="account-bind-confirm-title">Pair this Host?</h2>
+        <p id="account-bind-confirm-lead">
+          Confirm binding this computer to your Oysterun account to enable Remote Access.
+        </p>
+        <div class="bind-confirm-summary">
+          <span id="account-bind-host-name" class="bind-confirm-host-name">Oysterun Host</span>
+          <span id="account-bind-account-meta" class="bind-confirm-meta"></span>
+          <span id="account-bind-quota-meta" class="bind-confirm-meta"></span>
+        </div>
+        <div id="account-bind-warning" class="bind-confirm-warning" role="alert" hidden></div>
+        <div id="account-bind-waiting-box" class="bind-waiting-box" hidden>
+          <span class="bind-waiting-spinner" aria-hidden="true"></span>
+          <span id="account-bind-waiting-copy">Account bound. Waiting for Host to enable Remote Access…</span>
+        </div>
+        <div class="account-overlay-actions">
+          <button id="account-bind-confirm-btn" class="primary-scan-qr-btn" type="button">
+            Bind &amp; Connect
+          </button>
+          <button id="account-bind-cancel-btn" class="secondary" type="button">Cancel</button>
         </div>
       </section>
     </div>
@@ -1343,6 +1513,11 @@
         const manualSignedInBadge = document.getElementById('manual-signed-in-badge');
         const accountEntryCard = document.getElementById('account-entry-card');
         const accountEntryDivider = document.getElementById('account-entry-divider');
+        const welcomeScanQrBtn = document.getElementById('welcome-scan-qr-btn');
+        const pendingBindSigninBanner = document.getElementById('pending-bind-signin-banner');
+        const pendingBindSigninTitle = document.getElementById('pending-bind-signin-title');
+        const pendingBindSigninCopy = document.getElementById('pending-bind-signin-copy');
+        const pendingBindSigninCancelBtn = document.getElementById('pending-bind-signin-cancel-btn');
         const signinAppleBtn = document.getElementById('signin-apple-btn');
         const signinGoogleBtn = document.getElementById('signin-google-btn');
         const welcomeUsePasswordBtn = document.getElementById('welcome-use-password-btn');
@@ -1355,19 +1530,43 @@
         const myHostsEmpty = document.getElementById('my-hosts-empty');
         const emptyProviderName = document.getElementById('empty-provider-name');
         const emptyInstallHostBtn = document.getElementById('empty-install-host-btn');
+        const emptyScanQrBtn = document.getElementById('empty-scan-qr-btn');
         const emptyRefreshHostsBtn = document.getElementById('empty-refresh-hosts-btn');
         const emptyUsePasswordBtn = document.getElementById('empty-use-password-btn');
         const myHostsRefreshBtn = document.getElementById('my-hosts-refresh-btn');
+        const myHostsScanQrBtn = document.getElementById('my-hosts-scan-qr-btn');
         const myHostsUsePasswordBtn = document.getElementById('my-hosts-use-password-btn');
         const myHostsSignOutBtn = document.getElementById('my-hosts-sign-out-btn');
         const myHostsDeleteAccountBtn = document.getElementById('my-hosts-delete-account-btn');
         const accountDeleteOverlay = document.getElementById('account-delete-overlay');
         const accountDeleteConfirmBtn = document.getElementById('account-delete-confirm-btn');
         const accountDeleteCancelBtn = document.getElementById('account-delete-cancel-btn');
+        const accountBindConfirmOverlay = document.getElementById('account-bind-confirm-overlay');
+        const accountBindConfirmTitle = document.getElementById('account-bind-confirm-title');
+        const accountBindConfirmLead = document.getElementById('account-bind-confirm-lead');
+        const accountBindHostName = document.getElementById('account-bind-host-name');
+        const accountBindAccountMeta = document.getElementById('account-bind-account-meta');
+        const accountBindQuotaMeta = document.getElementById('account-bind-quota-meta');
+        const accountBindWarning = document.getElementById('account-bind-warning');
+        const accountBindWaitingBox = document.getElementById('account-bind-waiting-box');
+        const accountBindWaitingCopy = document.getElementById('account-bind-waiting-copy');
+        const accountBindConfirmBtn = document.getElementById('account-bind-confirm-btn');
+        const accountBindCancelBtn = document.getElementById('account-bind-cancel-btn');
         const ACCOUNT_SESSION_STORAGE_KEY = 'oysterun.account.session.v1';
         const ACCOUNT_ACTIVE_HOST_KEY = 'oysterun.account.active_host.v1';
         const ACCOUNT_PENDING_AUTH_INTENT_KEY = 'oysterun.account.pending_auth_intent.v1';
         const ACCOUNT_PENDING_AUTH_INTENT_TTL_MS = 15 * 60 * 1000;
+        const ACCOUNT_PENDING_BIND_QR_KEY = 'oysterun.account.pending_bind_qr.v1';
+        const ACCOUNT_PENDING_BIND_QR_TTL_MS = 10 * 60 * 1000;
+        const BIND_REMOTE_READY_POLL_INTERVAL_MS = 1500;
+        const BIND_REMOTE_READY_MAX_WAIT_MS = 45000;
+        const REMOTE_REVOCATION_ERROR_CODES = new Set([
+          'account_required_for_managed_tunnel',
+          'verified_account_binding_required',
+          'account_suspended',
+          'host_abuse_suspended',
+          'connectivity_credential_revoked',
+        ]);
         const ACCOUNT_CLOUD_ORIGIN = (
           config.cloudBackendUrl || 'https://api.oysterun.com'
         ).replace(/\/+$/, '');
@@ -1376,6 +1575,9 @@
         let manualEntryOrigin = 'none';
         let currentMyHosts = [];
         let currentMaxHostsPerAccount = 5;
+        let activeBindContext = null;
+        let bindRemoteReadyPollTimer = null;
+        let bindRemoteReadyGen = 0;
         let noticeTimer = null;
         const hostInput = document.getElementById('host-url');
         const passwordInput = document.getElementById('host-password');
@@ -1469,6 +1671,126 @@
           connectButton.disabled = isBusy;
           openSavedButton.disabled = isBusy;
           scanQrButton.disabled = isBusy;
+          if (welcomeScanQrBtn) welcomeScanQrBtn.disabled = isBusy;
+          if (emptyScanQrBtn) emptyScanQrBtn.disabled = isBusy;
+          if (myHostsScanQrBtn) myHostsScanQrBtn.disabled = isBusy;
+        }
+
+        function extractResponseErrorCode(response, data) {
+          const headerCode = response?.headers?.get?.('X-Oysterun-Error-Code')?.trim() || '';
+          if (headerCode) return headerCode;
+          if (typeof data?.code === 'string' && data.code.trim()) return data.code.trim();
+          if (typeof data?.error_code === 'string' && data.error_code.trim()) return data.error_code.trim();
+          if (data?.detail && typeof data.detail === 'object') {
+            if (typeof data.detail.code === 'string' && data.detail.code.trim()) return data.detail.code.trim();
+            if (typeof data.detail.error_code === 'string' && data.detail.error_code.trim()) return data.detail.error_code.trim();
+          }
+          if (typeof data?.detail === 'string' && /^[a-z0-9_]+$/.test(data.detail.trim())) {
+            return data.detail.trim();
+          }
+          return '';
+        }
+
+        function isRemoteRevocationCode(code) {
+          return typeof code === 'string' && REMOTE_REVOCATION_ERROR_CODES.has(code.trim());
+        }
+
+        function formatRevocationNotice(code, fallbackMessage) {
+          if (code === 'account_suspended') {
+            return 'This Oysterun account has been suspended. Remote access is disabled.';
+          }
+          if (code === 'host_abuse_suspended') {
+            return 'Remote access for this Host is suspended. Check your computer or contact support.';
+          }
+          if (code === 'account_required_for_managed_tunnel' || code === 'verified_account_binding_required') {
+            return 'This Host is no longer bound to an active Oysterun account and returned to Local only mode. Pair it again to enable Remote Access.';
+          }
+          if (code === 'connectivity_credential_revoked') {
+            return 'Remote access for this Host was revoked. Re-pair this Host from your computer to reconnect.';
+          }
+          return fallbackMessage || 'Remote access to this Host was revoked.';
+        }
+
+        function readPendingBindQr() {
+          try {
+            const raw = localStorage.getItem(ACCOUNT_PENDING_BIND_QR_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed.bind_code !== 'string' || !parsed.bind_code) {
+              localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
+              return null;
+            }
+            const expMs = parsed.expires_at ? Date.parse(parsed.expires_at) : NaN;
+            const deadline = Number.isFinite(expMs) ? expMs : (Number(parsed.saved_at) || 0) + ACCOUNT_PENDING_BIND_QR_TTL_MS;
+            if (Date.now() > deadline) {
+              localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
+              return null;
+            }
+            return parsed;
+          } catch {
+            try { localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY); } catch {}
+            return null;
+          }
+        }
+
+        function writePendingBindQr(bindQr) {
+          try {
+            if (!bindQr || !bindQr.bind_code) {
+              localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
+            } else {
+              localStorage.setItem(
+                ACCOUNT_PENDING_BIND_QR_KEY,
+                JSON.stringify({ ...bindQr, saved_at: Date.now() })
+              );
+            }
+          } catch {}
+          syncPendingBindSigninBanner();
+        }
+
+        function syncPendingBindSigninBanner() {
+          if (!pendingBindSigninBanner) return;
+          const pending = readPendingBindQr();
+          const hasSession = Boolean(readAccountSession());
+          if (!pending || hasSession) {
+            pendingBindSigninBanner.hidden = true;
+            return;
+          }
+          const hostName = pending.host_display_name || pending.host_id || 'this Host';
+          if (pendingBindSigninTitle) {
+            pendingBindSigninTitle.textContent = `Sign in to pair ${hostName}`;
+          }
+          if (pendingBindSigninCopy) {
+            pendingBindSigninCopy.textContent = `Choose Apple or Google below to bind ${hostName} and enable Remote Access.`;
+          }
+          pendingBindSigninBanner.hidden = false;
+        }
+
+        function stopBindRemoteReadyPoll() {
+          bindRemoteReadyGen += 1;
+          if (bindRemoteReadyPollTimer) {
+            window.clearTimeout(bindRemoteReadyPollTimer);
+            bindRemoteReadyPollTimer = null;
+          }
+        }
+
+        function closeAccountBindOverlay() {
+          stopBindRemoteReadyPoll();
+          activeBindContext = null;
+          if (accountBindConfirmOverlay) accountBindConfirmOverlay.hidden = true;
+          if (accountBindWaitingBox) accountBindWaitingBox.hidden = true;
+          if (accountBindWarning) {
+            accountBindWarning.hidden = true;
+            accountBindWarning.textContent = '';
+          }
+          if (accountBindConfirmBtn) {
+            accountBindConfirmBtn.hidden = false;
+            accountBindConfirmBtn.disabled = false;
+            accountBindConfirmBtn.textContent = 'Bind & Connect';
+          }
+          if (accountBindCancelBtn) {
+            accountBindCancelBtn.disabled = false;
+            accountBindCancelBtn.textContent = 'Cancel';
+          }
         }
 
         function setInteractiveHidden(element, isHidden) {
@@ -1560,6 +1882,7 @@
           }
           if (isVisible) {
             setBusy(false);
+            syncPendingBindSigninBanner();
             if (showMyHosts) {
               void loadMyHosts(accountSession);
             }
@@ -2098,6 +2421,88 @@
           return loadSavedTargets()[0] || null;
         }
 
+        async function removeSavedTargetForRevokedHost({ origin = '', hostId = '' } = {}) {
+          let normalizedOrigin = '';
+          if (origin) {
+            try { normalizedOrigin = normalizeHostOrigin(origin); } catch {}
+          }
+          const saved = readSavedTargets();
+          const removedOrigins = new Set();
+          if (normalizedOrigin) removedOrigins.add(normalizedOrigin);
+          if (['valid', 'absent'].includes(saved.status) && saved.targets.length) {
+            const kept = [];
+            for (const entry of saved.targets) {
+              const matchesOrigin = Boolean(
+                normalizedOrigin &&
+                (entry.direct_host_url === normalizedOrigin || entry.custom_host_url === normalizedOrigin)
+              );
+              const matchesHostId = Boolean(hostId && entry.host_id === hostId);
+              if (matchesOrigin || matchesHostId) {
+                removedOrigins.add(entry.direct_host_url);
+                continue;
+              }
+              kept.push(entry);
+            }
+            if (kept.length !== saved.targets.length) {
+              const records = JSON.stringify(kept.slice(0, 10));
+              if (nativePairings) {
+                try {
+                  await appHosts.savePairings({ records });
+                  nativeRecords = records;
+                } catch {}
+              } else {
+                try { localStorage.setItem(targetKey, records); } catch {}
+              }
+              renderSavedHosts();
+            }
+          }
+          for (const targetOrigin of removedOrigins) {
+            try { await clearDashboardToken(targetOrigin); } catch {}
+          }
+          try {
+            const rawActive = localStorage.getItem(ACCOUNT_ACTIVE_HOST_KEY);
+            if (rawActive) {
+              const active = JSON.parse(rawActive);
+              if (
+                (hostId && active?.host_id === hostId) ||
+                (normalizedOrigin && (active?.origin === normalizedOrigin || active?.saved_origin === normalizedOrigin))
+              ) {
+                localStorage.removeItem(ACCOUNT_ACTIVE_HOST_KEY);
+              }
+            }
+          } catch {
+            try { localStorage.removeItem(ACCOUNT_ACTIVE_HOST_KEY); } catch {}
+          }
+          // Best-effort clear stale push registration when no paired Hosts remain.
+          if (loadSavedTargets().length === 0) {
+            try {
+              const push = window.Capacitor?.Plugins?.PushNotifications;
+              if (typeof push?.unregister === 'function') {
+                void push.unregister().catch(() => undefined);
+              }
+            } catch {}
+          }
+        }
+
+        async function handleRevokedHostError({ origin = '', hostId = '', code = '', message = '' } = {}) {
+          clearSavedDashboardRestoreRetryTimer();
+          resetSavedRestoreConnectivityRetryState();
+          savedRestoreDecisionSurfaceOpen = true;
+          await removeSavedTargetForRevokedHost({ origin, hostId });
+          if (code === 'account_suspended') {
+            writeAccountSession(null);
+            currentMyHosts = [];
+          }
+          manualEntryOrigin = 'none';
+          setConnectSurfaceVisible(true);
+          document.body.dataset.oysterunBootstrapRestoreDecision = code || 'remote_revoked';
+          setStatus(formatRevocationNotice(code, message), 'error');
+          const session = readAccountSession();
+          if (session && code !== 'account_suspended') {
+            void loadMyHosts(session);
+          }
+        }
+
         function saveTarget(origin, displayName, pairing = null, verifiedId = null) {
           // Restore and a push tap can finish together. Re-read the list after
           // the previous native commit so that adding either Host preserves both.
@@ -2495,6 +2900,12 @@
           }
           const data = await readJson(response);
           if (!response.ok || typeof data.token !== 'string') {
+            const errCode = extractResponseErrorCode(response, data);
+            if (response.status === 403 && isRemoteRevocationCode(errCode)) {
+              const err = new Error(formatRevocationNotice(errCode, data.error));
+              err.revokedCode = errCode;
+              throw err;
+            }
             throw new Error(data.error || 'Could not sign in to this Host with your account.');
           }
           return data.token;
@@ -2632,6 +3043,290 @@
           manualEntryOrigin = 'none';
           setConnectSurfaceVisible(true);
           setStatus('Signed in to your Oysterun account.', 'ok');
+          const pendingBind = readPendingBindQr();
+          if (pendingBind) {
+            void openAccountBindConfirm(pendingBind);
+          }
+        }
+
+        function formatBindErrorMessage(code, data) {
+          const detailObj = data?.detail && typeof data.detail === 'object' ? data.detail : null;
+          if (code === 'bind_code_expired') {
+            return 'This pairing QR code has expired. Generate a new QR code on your computer and scan again.';
+          }
+          if (code === 'bind_code_already_used') {
+            return 'This pairing QR code has already been used. Generate a new QR code on your computer if needed.';
+          }
+          if (code === 'bind_code_cancelled') {
+            return 'This pairing QR code was cancelled. Generate a new QR code on your computer to try again.';
+          }
+          if (code === 'bind_code_invalid') {
+            return 'Invalid pairing QR code. Generate a new QR code on your computer and scan again.';
+          }
+          if (code === 'host_already_bound') {
+            return 'This Host is already bound to another Oysterun account. Unbind it in Host Preferences first.';
+          }
+          if (code === 'max_hosts_per_account_reached') {
+            const count = detailObj?.bound_hosts_count ?? data?.bound_hosts_count ?? '5';
+            const max = detailObj?.max_hosts_per_account ?? data?.max_hosts_per_account ?? '5';
+            return `This account already has ${count} of ${max} Hosts bound. Unbind an existing Host before pairing a new one.`;
+          }
+          if (isRemoteRevocationCode(code)) {
+            return formatRevocationNotice(code, detailObj?.message || data?.error);
+          }
+          return detailObj?.message || (typeof data?.detail === 'string' ? data.detail : '') || data?.error || 'Could not bind this Host.';
+        }
+
+        async function openAccountBindConfirm(bindQr) {
+          const accountSession = readAccountSession();
+          if (!accountSession) {
+            writePendingBindQr(bindQr);
+            manualEntryOrigin = 'none';
+            setConnectSurfaceVisible(true);
+            setStatus(
+              `Sign in with Apple or Google to pair ${bindQr.host_display_name || bindQr.host_id || 'this Host'}.`
+            );
+            return;
+          }
+          if (bindQr.expires_at) {
+            const expMs = Date.parse(bindQr.expires_at);
+            if (Number.isFinite(expMs) && Date.now() > expMs) {
+              writePendingBindQr(null);
+              setStatus(formatBindErrorMessage('bind_code_expired', null), 'error');
+              return;
+            }
+          }
+          setBusy(true);
+          setStatus('Checking Host pairing code...');
+          try {
+            const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind/preview`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accountSession.session_token}`,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({ bind_code: bindQr.bind_code }),
+            });
+            const data = await readJson(resp);
+            if (resp.status === 401) {
+              writeAccountSession(null);
+              writePendingBindQr(bindQr);
+              setConnectSurfaceVisible(true);
+              setStatus('Your account session expired. Sign in again to finish pairing.', 'error');
+              return;
+            }
+            if (!resp.ok) {
+              const code = extractResponseErrorCode(resp, data);
+              writePendingBindQr(null);
+              setStatus(formatBindErrorMessage(code, data), 'error');
+              return;
+            }
+            activeBindContext = {
+              bind_code: bindQr.bind_code,
+              host_id: data.host_id || bindQr.host_id,
+              host_display_name: data.host_display_name || bindQr.host_display_name || data.host_id || bindQr.host_id,
+              expires_at: data.expires_at || bindQr.expires_at || null,
+              already_owned_by_you: Boolean(data.already_owned_by_you),
+              bound_hosts_count: Number(data.bound_hosts_count ?? 0),
+              max_hosts_per_account: Number(data.max_hosts_per_account ?? 5),
+              quota_exceeded: Boolean(data.quota_exceeded),
+            };
+            const providerLabel = providerDisplayLabel(accountSession.provider);
+            if (accountBindConfirmTitle) {
+              accountBindConfirmTitle.textContent = activeBindContext.already_owned_by_you
+                ? 'Reconnect this Host?'
+                : 'Pair this Host?';
+            }
+            if (accountBindConfirmLead) {
+              accountBindConfirmLead.textContent = activeBindContext.already_owned_by_you
+                ? 'This Host is already bound to your account. Confirm to enable Remote Access and connect.'
+                : 'Confirm binding this computer to your Oysterun account to enable Remote Access.';
+            }
+            if (accountBindHostName) {
+              accountBindHostName.textContent = activeBindContext.host_display_name;
+            }
+            if (accountBindAccountMeta) {
+              const acctText = accountSession.email_display
+                ? `${providerLabel} (${accountSession.email_display})`
+                : providerLabel;
+              accountBindAccountMeta.textContent = `Account: ${acctText}`;
+            }
+            if (accountBindQuotaMeta) {
+              accountBindQuotaMeta.textContent = `Bound Hosts: ${activeBindContext.bound_hosts_count} of ${activeBindContext.max_hosts_per_account}`;
+            }
+            const blockedByQuota = activeBindContext.quota_exceeded && !activeBindContext.already_owned_by_you;
+            if (accountBindWarning) {
+              accountBindWarning.hidden = !blockedByQuota;
+              accountBindWarning.textContent = blockedByQuota
+                ? `You have reached the maximum of ${activeBindContext.max_hosts_per_account} bound Hosts. Unbind an existing Host before pairing a new one.`
+                : '';
+            }
+            if (accountBindWaitingBox) accountBindWaitingBox.hidden = true;
+            if (accountBindConfirmBtn) {
+              accountBindConfirmBtn.hidden = false;
+              accountBindConfirmBtn.disabled = blockedByQuota;
+              accountBindConfirmBtn.textContent = 'Bind & Connect';
+            }
+            if (accountBindCancelBtn) {
+              accountBindCancelBtn.disabled = false;
+              accountBindCancelBtn.textContent = 'Cancel';
+            }
+            hideNotice();
+            if (accountBindConfirmOverlay) accountBindConfirmOverlay.hidden = false;
+          } catch {
+            setStatus('Could not reach Oysterun Cloud to verify this pairing QR code.', 'error');
+          } finally {
+            setBusy(false);
+          }
+        }
+
+        async function cancelAccountBind() {
+          const ctx = activeBindContext;
+          const accountSession = readAccountSession();
+          closeAccountBindOverlay();
+          writePendingBindQr(null);
+          if (ctx?.bind_code && accountSession?.session_token) {
+            try {
+              await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind/cancel`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${accountSession.session_token}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({ bind_code: ctx.bind_code }),
+              });
+            } catch {
+              // Best-effort cancellation notification to Cloud.
+            }
+          }
+          setStatus('Pairing cancelled.');
+        }
+
+        function waitForBoundHostRemoteReady(hostId, hostDisplayName, accountSession) {
+          stopBindRemoteReadyPoll();
+          const gen = bindRemoteReadyGen;
+          const startedAt = Date.now();
+          if (accountBindWaitingBox) accountBindWaitingBox.hidden = false;
+          if (accountBindWaitingCopy) {
+            accountBindWaitingCopy.textContent = `Account bound. Waiting for ${hostDisplayName} to reach Remote Ready…`;
+          }
+          if (accountBindConfirmBtn) {
+            accountBindConfirmBtn.hidden = true;
+            accountBindConfirmBtn.disabled = true;
+          }
+          if (accountBindCancelBtn) {
+            accountBindCancelBtn.disabled = false;
+            accountBindCancelBtn.textContent = 'Go to My Hosts';
+          }
+
+          const poll = async () => {
+            if (gen !== bindRemoteReadyGen) return;
+            bindRemoteReadyPollTimer = null;
+            try {
+              const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
+                headers: {
+                  Authorization: `Bearer ${accountSession.session_token}`,
+                  Accept: 'application/json',
+                },
+              });
+              const data = await readJson(resp);
+              if (gen !== bindRemoteReadyGen) return;
+              if (resp.ok && Array.isArray(data?.hosts)) {
+                const maxHosts = Number(data.max_hosts_per_account) || currentMaxHostsPerAccount;
+                renderMyHostsList(data.hosts, accountSession, maxHosts);
+                const match = data.hosts.find((item) => item?.host_id === hostId);
+                const readyUrl = match && String(match.custom_url || match.permanent_url || '').trim();
+                if (
+                  match &&
+                  match.online === true &&
+                  readyUrl &&
+                  match.suspension !== 'host_abuse_suspended' &&
+                  match.remote_eligible !== false
+                ) {
+                  closeAccountBindOverlay();
+                  await openHostFromMyHosts(match, accountSession, { targetPath: '/app/sessions' });
+                  return;
+                }
+              }
+            } catch {
+              // Retry until timeout.
+            }
+            if (gen !== bindRemoteReadyGen) return;
+            if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+              closeAccountBindOverlay();
+              manualEntryOrigin = 'none';
+              setConnectSurfaceVisible(true);
+              setStatus(
+                `${hostDisplayName} is bound to your account and still enabling Remote Access. Tap Refresh Hosts in a moment to open it.`
+              );
+              return;
+            }
+            bindRemoteReadyPollTimer = window.setTimeout(
+              () => void poll(),
+              BIND_REMOTE_READY_POLL_INTERVAL_MS
+            );
+          };
+          void poll();
+        }
+
+        async function confirmAccountBind() {
+          const ctx = activeBindContext;
+          const accountSession = readAccountSession();
+          if (!ctx?.bind_code || !accountSession?.session_token) {
+            closeAccountBindOverlay();
+            return;
+          }
+          if (accountBindConfirmBtn) {
+            accountBindConfirmBtn.disabled = true;
+            accountBindConfirmBtn.textContent = 'Binding…';
+          }
+          if (accountBindWarning) {
+            accountBindWarning.hidden = true;
+            accountBindWarning.textContent = '';
+          }
+          try {
+            const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accountSession.session_token}`,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({ bind_code: ctx.bind_code }),
+            });
+            const data = await readJson(resp);
+            if (resp.status === 401) {
+              closeAccountBindOverlay();
+              writeAccountSession(null);
+              setConnectSurfaceVisible(true);
+              setStatus('Your account session expired. Please sign in again.', 'error');
+              return;
+            }
+            if (!resp.ok || data?.status !== 'bound') {
+              const code = extractResponseErrorCode(resp, data);
+              writePendingBindQr(null);
+              closeAccountBindOverlay();
+              setStatus(formatBindErrorMessage(code, data), 'error');
+              return;
+            }
+            writePendingBindQr(null);
+            waitForBoundHostRemoteReady(
+              data.host_id || ctx.host_id,
+              ctx.host_display_name,
+              accountSession
+            );
+          } catch {
+            if (accountBindConfirmBtn) {
+              accountBindConfirmBtn.disabled = false;
+              accountBindConfirmBtn.textContent = 'Bind & Connect';
+            }
+            if (accountBindWarning) {
+              accountBindWarning.hidden = false;
+              accountBindWarning.textContent = 'Could not reach Oysterun Cloud. Check your connection and try again.';
+            }
+          }
         }
 
         async function handleAccountCallbackUrl(rawUrl) {
@@ -2662,13 +3357,18 @@
           const statusParam = parsed.searchParams.get('status');
           if (callbackKind === 'auth_delete' && statusParam === 'deleted') {
             writePendingAccountAuthIntent(null);
+            writePendingBindQr(null);
+            closeAccountBindOverlay();
             closeNativeBrowser();
             writeAccountSession(null);
             manualEntryOrigin = 'none';
             currentMyHosts = [];
             accountDeleteOverlay.hidden = true;
             setConnectSurfaceVisible(true);
-            setStatus('Account permanently deleted. Your Hosts returned to unbound mode.', 'ok');
+            setStatus(
+              'Account permanently deleted. Remote access stopped immediately and your Hosts returned to Local only mode.',
+              'ok'
+            );
             return true;
           }
           if (statusParam === 'cancelled') {
@@ -2710,7 +3410,7 @@
           return false;
         }
 
-        async function openHostFromMyHosts(host, accountSession) {
+        async function openHostFromMyHosts(host, accountSession, options = {}) {
           const targetOrigin = host.custom_url || host.permanent_url;
           const savedOrigin = host.permanent_url || targetOrigin;
           if (!targetOrigin) {
@@ -2736,6 +3436,16 @@
                 writeAccountSession(null);
                 setConnectSurfaceVisible(true);
                 setStatus('Account session expired. Please sign in again.', 'error');
+                return;
+              }
+              const errCode = extractResponseErrorCode(tokenResp, tokenData);
+              if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
+                await handleRevokedHostError({
+                  origin: savedOrigin,
+                  hostId: host.host_id,
+                  code: errCode,
+                  message: tokenData?.detail?.message || tokenData?.detail,
+                });
                 return;
               }
               throw new Error(tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.');
@@ -2767,10 +3477,19 @@
               pin
             );
             setStatus('Opening Oysterun...', 'ok');
-            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin);
+            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath);
             await allowAppHostOrigin(targetOrigin);
-            window.location.assign(buildAppUrl(targetOrigin, handoff.code, handoff.target_path));
+            window.location.assign(buildAppUrl(targetOrigin, handoff.code, handoff.target_path || options.targetPath));
           } catch (err) {
+            if (err?.revokedCode) {
+              await handleRevokedHostError({
+                origin: savedOrigin,
+                hostId: host.host_id,
+                code: err.revokedCode,
+                message: err.message,
+              });
+              return;
+            }
             const offlineMessage =
               err instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(err?.message || ''))
                 ? 'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.'
@@ -2813,6 +3532,9 @@
           if (myHostsRefreshBtn) {
             myHostsRefreshBtn.hidden = isEmpty;
           }
+          if (myHostsScanQrBtn) {
+            myHostsScanQrBtn.hidden = isEmpty;
+          }
           if (myHostsUsePasswordBtn) {
             myHostsUsePasswordBtn.hidden = isEmpty;
           }
@@ -2827,17 +3549,20 @@
             card.dataset.hostId = host.host_id;
 
             const suspended = host.suspension === 'host_abuse_suspended';
+            const unboundOrIneligible = host.bound === false || host.remote_eligible === false;
             const online = host.online === true;
             const primaryUrl = String(host.custom_url || host.permanent_url || '').trim();
             const hasUrl = Boolean(primaryUrl);
-            const canOpen = !suspended && online && hasUrl;
+            const canOpen = !suspended && !unboundOrIneligible && online && hasUrl;
             const hostState = suspended
               ? 'suspended'
-              : canOpen
-                ? 'online'
-                : !online
-                  ? 'offline'
-                  : 'unavailable';
+              : unboundOrIneligible
+                ? 'unbound'
+                : canOpen
+                  ? 'online'
+                  : !online
+                    ? 'offline'
+                    : 'unavailable';
             card.dataset.hostState = hostState;
             if (!canOpen) {
               card.classList.add('is-disabled');
@@ -2894,9 +3619,11 @@
               noteEl.className = 'my-host-offline-note';
               noteEl.textContent = suspended
                 ? 'This Host is suspended and cannot accept passwordless account sign-in.'
-                : !online
-                  ? 'Host is currently offline. Start Oysterun on this computer, or use URL & Password below.'
-                  : 'Host address is not available yet. Refresh or use URL & Password below.';
+                : unboundOrIneligible
+                  ? 'Remote access is disabled for this Host (Local only). Pair it again from your computer.'
+                  : !online
+                    ? 'Host is currently offline. Start Oysterun on this computer, or use URL & Password below.'
+                    : 'Host address is not available yet. Refresh or use URL & Password below.';
               card.append(noteEl);
             }
             myHostsList.append(card);
@@ -2986,6 +3713,14 @@
             throw new Error(buildHostUnreachableMessage(origin));
           }
           const data = await readJson(response);
+          if (response.status === 403) {
+            const errCode = extractResponseErrorCode(response, data);
+            if (isRemoteRevocationCode(errCode)) {
+              const err = new Error(formatRevocationNotice(errCode, data.error));
+              err.revokedCode = errCode;
+              throw err;
+            }
+          }
           if (response.status === 401 || response.status === 403) {
             throw new Error('Host reached, but the password was rejected.');
           }
@@ -3011,12 +3746,18 @@
             const response = await fetchAppDashboardHandoff(origin, token, route, pin, controller.signal);
             if (!response.ok) {
               const rejection = await readJson(response);
+              const errCode = extractResponseErrorCode(response, rejection);
+              const isRevoked = response.status === 403 && isRemoteRevocationCode(errCode);
               return {
                 valid: false,
-                invalidAuth: (response.status === 401 || response.status === 403) &&
-                  rejection.error === 'Authentication required',
+                invalidAuth:
+                  isRevoked ||
+                  ((response.status === 401 || response.status === 403) &&
+                    rejection.error === 'Authentication required'),
                 inactivityExpired: response.status === 401 &&
                   rejection.code === 'dashboard_session_inactivity_expired',
+                revokedCode: isRevoked ? errCode : '',
+                revokedMessage: isRevoked ? (rejection.error || rejection?.detail?.message || '') : '',
                 displayName: '',
                 status: response.status,
               };
@@ -3077,6 +3818,14 @@
             throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {routeUnavailable: true});
           }
           const data = await readJson(response);
+          if (response.status === 403) {
+            const errCode = extractResponseErrorCode(response, data);
+            if (isRemoteRevocationCode(errCode)) {
+              const err = new Error(formatRevocationNotice(errCode, data.error));
+              err.revokedCode = errCode;
+              throw err;
+            }
+          }
           if (response.status === 401 || response.status === 403) {
             throw new Error('Host reached, but this setup QR was rejected or expired.');
           }
@@ -3085,6 +3834,43 @@
               { routeUnavailable: [404, 421, 502, 503, 504].includes(response.status) });
           }
           return data.token;
+        }
+
+        function parseAccountBindQrPayload(value) {
+          const raw = String(value || '').trim();
+          if (!raw) return null;
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            return null;
+          }
+          if (!parsed || typeof parsed !== 'object') return null;
+          const candidate =
+            parsed.qr_payload && typeof parsed.qr_payload === 'object' ? parsed.qr_payload : parsed;
+          if (candidate.type !== 'oysterun_account_bind') return null;
+          if (Number(candidate.version) !== 1) {
+            throw new Error('Unsupported pairing QR code version. Update the Oysterun app and try again.');
+          }
+          const bindCode = typeof candidate.bind_code === 'string' ? candidate.bind_code.trim() : '';
+          const hostId = typeof candidate.host_id === 'string' ? candidate.host_id.trim() : '';
+          if (!bindCode || !hostId) {
+            throw new Error('Pairing QR code is missing required Host information.');
+          }
+          return {
+            type: 'oysterun_account_bind',
+            version: 1,
+            bind_code: bindCode,
+            host_id: hostId,
+            host_display_name:
+              typeof candidate.host_display_name === 'string' && candidate.host_display_name.trim()
+                ? candidate.host_display_name.trim()
+                : hostId,
+            expires_at:
+              typeof candidate.expires_at === 'string' && candidate.expires_at.trim()
+                ? candidate.expires_at.trim()
+                : null,
+          };
         }
 
         function parseQrPayload(value) {
@@ -3207,13 +3993,17 @@
             return buildDashboardOpenResult({ superseded: true });
           }
           if (!validation.valid) {
-            if (validation.invalidAuth) {
+            if (validation.revokedCode) {
+              await removeSavedTargetForRevokedHost({ origin: normalizedOrigin, hostId: pin || '' });
+            } else if (validation.invalidAuth) {
               await clearDashboardToken(normalizedOrigin);
             }
             return buildDashboardOpenResult({
               tokenPresent: true,
               invalidAuth: validation.invalidAuth,
               inactivityExpired: Boolean(validation.inactivityExpired),
+              revokedCode: validation.revokedCode || '',
+              revokedMessage: validation.revokedMessage || '',
               connectivityUnknown: !validation.invalidAuth,
               validationStatus: validation.status || null,
             });
@@ -3284,6 +4074,14 @@
             );
             return true;
           }
+          if (result.revokedCode) {
+            void handleRevokedHostError({
+              origin: opts.origin || '',
+              code: result.revokedCode,
+              message: result.revokedMessage || '',
+            });
+            return true;
+          }
           if (result.invalidAuth) {
             const inactivityExpired = result.inactivityExpired === true;
             showConnectSurfaceForSavedRestoreDecision(
@@ -3340,8 +4138,17 @@
               native_auth_store_available: Boolean(getDashboardAuthStore()),
             });
             if (loggedOutReturn) {
-              const inactivityExpired =
-                new URLSearchParams(window.location.search).get('reason') === 'inactivity_expired';
+              const queryParams = new URLSearchParams(window.location.search);
+              const logoutReason = queryParams.get('reason') || '';
+              const logoutCode = queryParams.get('code') || '';
+              if (logoutReason === 'remote_revoked' || isRemoteRevocationCode(logoutCode)) {
+                await handleRevokedHostError({
+                  origin,
+                  code: logoutCode || 'connectivity_credential_revoked',
+                });
+                return;
+              }
+              const inactivityExpired = logoutReason === 'inactivity_expired';
               showConnectSurfaceForSavedRestoreDecision(
                 inactivityExpired ? 'inactivity_expired' : 'explicit_logout',
                 inactivityExpired
@@ -3363,6 +4170,7 @@
               if (result.opened) return;
               if (
                 showConnectSurfaceForDashboardOpenDecision(result, {
+                  origin,
                   noTokenMessage: savedTarget?.direct_host_url
                     ? 'Saved Host selected. Enter the Host password or use a setup QR.'
                     : '',
@@ -3448,6 +4256,10 @@
                 error_message: err.message || String(err),
               });
             }
+            if (err?.revokedCode) {
+              await handleRevokedHostError({ origin, code: err.revokedCode, message: err.message });
+              return;
+            }
             setStatus(err.message || 'Could not connect to Host.', 'error');
           } finally {
             setBusy(false);
@@ -3512,6 +4324,10 @@
               recordCapacitorBootstrapDiagnostic(origin, 'qr_login_error', {
                 error_message: err.message || String(err),
               });
+            }
+            if (err?.revokedCode) {
+              await handleRevokedHostError({ origin, code: err.revokedCode, message: err.message });
+              return;
             }
             setStatus(err.message || 'Could not use setup QR.', 'error');
           } finally {
@@ -3600,6 +4416,16 @@
 
         async function submitScannedQr(rawValue) {
           closeScannerView();
+          try {
+            const bindQr = parseAccountBindQrPayload(rawValue);
+            if (bindQr) {
+              await openAccountBindConfirm(bindQr);
+              return;
+            }
+          } catch (err) {
+            setStatus(err?.message || 'Could not read pairing QR code.', 'error');
+            return;
+          }
           await connectWithQrPayload(rawValue);
         }
 
@@ -3857,6 +4683,31 @@
         if (p449NoticeClose) p449NoticeClose.addEventListener('click', hideNotice);
         document.getElementById('open-saved-button').addEventListener('click', openSavedHost);
         document.getElementById('scan-qr-button').addEventListener('click', startScanner);
+        if (welcomeScanQrBtn) welcomeScanQrBtn.addEventListener('click', startScanner);
+        if (emptyScanQrBtn) emptyScanQrBtn.addEventListener('click', startScanner);
+        if (myHostsScanQrBtn) myHostsScanQrBtn.addEventListener('click', startScanner);
+        if (pendingBindSigninCancelBtn) {
+          pendingBindSigninCancelBtn.addEventListener('click', () => {
+            writePendingBindQr(null);
+            setStatus('Pairing cancelled.');
+          });
+        }
+        if (accountBindConfirmBtn) {
+          accountBindConfirmBtn.addEventListener('click', () => {
+            void confirmAccountBind();
+          });
+        }
+        if (accountBindCancelBtn) {
+          accountBindCancelBtn.addEventListener('click', () => {
+            if (accountBindWaitingBox && !accountBindWaitingBox.hidden) {
+              closeAccountBindOverlay();
+              manualEntryOrigin = 'none';
+              setConnectSurfaceVisible(true);
+              return;
+            }
+            void cancelAccountBind();
+          });
+        }
         document.getElementById('qr-photo-button').addEventListener('click', () => {
           if (!scanner) return;
           scanner.picking = 'oncancel' in photoInput;
@@ -3987,6 +4838,16 @@
         });
 
         function handleAndroidBackButton() {
+          if (accountBindConfirmOverlay && !accountBindConfirmOverlay.hidden) {
+            if (accountBindWaitingBox && !accountBindWaitingBox.hidden) {
+              closeAccountBindOverlay();
+              manualEntryOrigin = 'none';
+              setConnectSurfaceVisible(true);
+            } else {
+              void cancelAccountBind();
+            }
+            return true;
+          }
           if (accountDeleteOverlay && !accountDeleteOverlay.hidden) {
             accountDeleteOverlay.hidden = true;
             return true;

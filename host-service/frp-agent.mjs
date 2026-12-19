@@ -2,6 +2,7 @@ import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
 import { writeAtomicTextFile } from "./atomic-file.mjs";
 import { siteLabelFor } from "./site-origin.mjs";
 import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
+import { extractCloudErrorCode, isRemoteRevocationErrorCode } from "./host-account-binding.mjs";
 import { spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
 import { EventEmitter } from "events";
@@ -654,6 +655,7 @@ export class FrpAgent extends EventEmitter {
     heartbeatRetryFirstMs = DEFAULT_HEARTBEAT_RETRY_FIRST_MS,
     heartbeatRetryMs = DEFAULT_HEARTBEAT_RETRY_MS,
     resolveTrustedCaFile = resolveRelayTrustedCaFile,
+    onRevoked = null,
   }) {
     super();
     this._resolveTrustedCaFile = resolveTrustedCaFile;
@@ -717,6 +719,42 @@ export class FrpAgent extends EventEmitter {
     this._restartAttempt = 0;
     this._restartTimer = null;
     this._currentCredentialRestartInProgress = false;
+    this._revokedCode = null;
+    this.onRevoked = typeof onRevoked === "function" ? onRevoked : null;
+  }
+
+  _handleRevocationError(err, { allowHeartbeatCredentialRefresh = false } = {}) {
+    if (!err || err.httpStatus !== 403) return false;
+    const code = typeof err.responseCode === "string" ? err.responseCode.trim() : "";
+    if (!isRemoteRevocationErrorCode(code)) return false;
+    // P568/P037: heartbeat 403 connectivity_credential_revoked triggers one route/credential
+    // refresh (which succeeds on custom-name rotation or immediately triggers revocation here
+    // if the Host was actually unbound/suspended).
+    if (allowHeartbeatCredentialRefresh && code === "connectivity_credential_revoked") {
+      return false;
+    }
+    if (this._revokedCode === code && this._stopping) return true;
+    this._revokedCode = code;
+    this._stopping = true;
+    this.lastError = err.message;
+    this._stopHeartbeat();
+    if (this._credentialRefreshTimer) {
+      clearTimeout(this._credentialRefreshTimer);
+      this._credentialRefreshTimer = null;
+    }
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = null;
+    }
+    const info = { code, status: err.httpStatus, message: err.message };
+    this.emit("revoked", info);
+    try {
+      this.onRevoked?.(info);
+    } catch {
+      // Non-fatal listener error.
+    }
+    void this.stop().catch(() => {});
+    return true;
   }
 
   get alive() {
@@ -831,6 +869,7 @@ export class FrpAgent extends EventEmitter {
         : null,
       last_heartbeat_at: this.lastHeartbeatAt,
       last_error: this.lastError,
+      revoked_code: this._revokedCode,
       recent_failures: [...this.recentFailures],
     };
   }
@@ -850,7 +889,9 @@ export class FrpAgent extends EventEmitter {
     } catch (err) {
       this.lastError = err.message;
       this.emit("start_error", err);
-      this._scheduleRestart();
+      if (!this._handleRevocationError(err)) {
+        this._scheduleRestart();
+      }
       throw err;
     }
   }
@@ -948,7 +989,9 @@ export class FrpAgent extends EventEmitter {
       .catch((err) => {
         this.lastError = err.message;
         this.emit("credential_refresh_error", err);
-        this._scheduleCredentialRefresh(this._nextCredentialRefreshRetryDelay());
+        if (!this._handleRevocationError(err)) {
+          this._scheduleCredentialRefresh(this._nextCredentialRefreshRetryDelay());
+        }
         throw err;
       })
       .finally(() => {
@@ -1276,6 +1319,9 @@ export class FrpAgent extends EventEmitter {
       this.lastError = err.message;
       console.error(`[frp-agent] Connector heartbeat failed: ${err.message}`);
       this.emit("heartbeat_error", err);
+      if (this._handleRevocationError(err, { allowHeartbeatCredentialRefresh: true })) {
+        return;
+      }
       if (err.httpStatus === undefined && !err.heartbeatBindingMismatch) {
         this._scheduleHeartbeatRetry();
       }
@@ -1446,15 +1492,19 @@ export class FrpAgent extends EventEmitter {
         throw new Error(`${apiPath} returned non-JSON response`);
       }
       if (!response.ok) {
-        const detail =
+        const headerOrStructuredCode = extractCloudErrorCode(response, payload);
+        const detailMessage =
           typeof payload.detail === "string"
             ? payload.detail
-            : "unexpected_response";
+            : payload.detail && typeof payload.detail === "object"
+              ? payload.detail.message || payload.detail.error_code || "unexpected_response"
+              : payload.message || "unexpected_response";
+        const responseCode = headerOrStructuredCode || detailMessage || "unexpected_response";
         const error = new Error(
-          `${apiPath} returned ${response.status}: ${detail}`,
+          `${apiPath} returned ${response.status}: ${detailMessage}`,
         );
         error.httpStatus = response.status;
-        error.responseCode = detail;
+        error.responseCode = responseCode;
         throw error;
       }
       return payload;

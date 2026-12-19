@@ -91,15 +91,16 @@ export function redirectToOysterunCapacitorBootstrapForRecovery(): boolean {
 /** Logout or a confirmed rejection in the App: forget the token and open the App sign-in page. */
 export function redirectToOysterunCapacitorBootstrapAfterLogout(options?: {
   reason?: string;
+  code?: string;
 }): boolean {
   if (!isOysterunCapacitorAppRuntime()) return false;
   clearOysterunCapacitorDashboardToken();
   window.localStorage.removeItem('oysterun_token');
   bootstrapNavigationPending = true;
-  const query = options?.reason === 'inactivity_expired'
-    ? '?logged_out=1&reason=inactivity_expired'
-    : '?logged_out=1';
-  window.location.replace(`${getOysterunAppStartPageUrl()}${query}`);
+  const params = new URLSearchParams({ logged_out: '1' });
+  if (options?.reason) params.set('reason', options.reason);
+  if (options?.code) params.set('code', options.code);
+  window.location.replace(`${getOysterunAppStartPageUrl()}?${params.toString()}`);
   return true;
 }
 

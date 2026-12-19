@@ -16,6 +16,7 @@ import {
 } from "./transport-usage-circuit-store.mjs";
 import { createWebRtcHostRequestDispatcher } from "./webrtc-host-dispatcher.mjs";
 import { OysterunWebRtcLogicalTransport } from "./webrtc-logical-transport.mjs";
+import { extractCloudErrorCode, isRemoteRevocationErrorCode } from "../host-account-binding.mjs";
 
 const SIGNALING_TIMEOUT_MS = 20_000;
 const MAX_SDP_BYTES = 256 * 1024;
@@ -698,16 +699,29 @@ function normalizeCandidates(value) {
   });
 }
 
-function normalizeCloudError(data, status) {
-  const detail =
+function normalizeCloudError(data, status, response = null) {
+  const headerCode = extractCloudErrorCode(response, data);
+  const rawDetail =
     data && typeof data === "object"
       ? data.detail || data.error || data.message
       : null;
+  const detailMessage =
+    rawDetail && typeof rawDetail === "object"
+      ? rawDetail.message || rawDetail.error_code || rawDetail.code || null
+      : rawDetail;
+  const code =
+    headerCode ||
+    (rawDetail && typeof rawDetail === "object"
+      ? rawDetail.error_code || rawDetail.code || null
+      : typeof rawDetail === "string"
+        ? rawDetail
+        : null) ||
+    "connectivity_cloud_request_failed";
   const error = new Error(
-    String(detail || `Connectivity Cloud request failed (${status})`)
+    String(detailMessage || code || `Connectivity Cloud request failed (${status})`)
   );
   error.status = status;
-  error.code = String(detail || "connectivity_cloud_request_failed");
+  error.code = String(code);
   return error;
 }
 
@@ -809,6 +823,7 @@ export class ManagedWebRtcSignalingService {
       const timer = setTimeout(resolve, delay);
       timer.unref?.();
     }),
+    onRevoked = null,
   }) {
     this.backendUrl = String(backendUrl || "").replace(/\/+$/, "");
     this.backendStage = backendStage;
@@ -849,6 +864,39 @@ export class ManagedWebRtcSignalingService {
     this.recentTransitions = [];
     this.cloudDiagnosticQueue = [];
     this.cloudDiagnosticFlushPromise = null;
+    this.onRevoked = typeof onRevoked === "function" ? onRevoked : null;
+  }
+
+  updateCredentials({ backendUrl, backendStage, deviceId, deviceToken } = {}) {
+    if (backendUrl !== undefined) {
+      this.backendUrl = String(backendUrl || "").replace(/\/+$/, "");
+    }
+    if (backendStage !== undefined) this.backendStage = backendStage;
+    if (deviceId !== undefined) this.deviceId = deviceId;
+    if (deviceToken !== undefined) this.deviceToken = deviceToken;
+  }
+
+  async closeAllClients(reason = "remote_revoked") {
+    this.turnCache = null;
+    this.quotaCache = null;
+    const clientHashes = Array.from(this.activeClients.keys());
+    let closedCount = 0;
+    for (const hash of clientHashes) {
+      try {
+        if (await this.closeClient(hash, reason)) closedCount += 1;
+      } catch {
+        // Continue closing remaining clients.
+      }
+    }
+    return closedCount;
+  }
+
+  async stop(reason = "service_stopped") {
+    if (this.storedUsageRetryTimer) {
+      clearInterval(this.storedUsageRetryTimer);
+      this.storedUsageRetryTimer = null;
+    }
+    return this.closeAllClients(reason);
   }
 
   isConfigured() {
@@ -1006,9 +1054,23 @@ export class ManagedWebRtcSignalingService {
       );
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        const error = normalizeCloudError(data, response.status);
+        const error = normalizeCloudError(data, response.status, response);
         error.requestId = boundedRequestId(response.headers.get("x-request-id"));
         error.retryAfter = response.headers.get("retry-after");
+        if (response.status === 403 && isRemoteRevocationErrorCode(error.code)) {
+          this.turnCache = null;
+          this.quotaCache = null;
+          void this.closeAllClients(error.code).catch(() => {});
+          try {
+            this.onRevoked?.({
+              code: error.code,
+              status: response.status,
+              message: error.message,
+            });
+          } catch {
+            // Ignore callback error.
+          }
+        }
         throw error;
       }
       return data;

@@ -30,6 +30,36 @@ export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_MESSAGE =
   "Account binding is required to share websites with password or public access. Bind an Apple or Google account in Host Preferences → Account first.";
 export const APP_ACCOUNT_BIND_RETURN_URL = "oysterun://account-bind";
 
+export const REMOTE_REVOCATION_ERROR_CODES = Object.freeze(
+  new Set([
+    "account_required_for_managed_tunnel",
+    "verified_account_binding_required",
+    "account_suspended",
+    "host_abuse_suspended",
+    "connectivity_credential_revoked",
+  ])
+);
+
+export function isRemoteRevocationErrorCode(code) {
+  const normalized = normalizeString(code);
+  return Boolean(normalized && REMOTE_REVOCATION_ERROR_CODES.has(normalized));
+}
+
+export function extractCloudErrorCode(response, payload = null) {
+  const headerCode = normalizeString(response?.headers?.get?.("x-oysterun-error-code"));
+  if (headerCode) return headerCode;
+  const direct = normalizeString(payload?.error_code) || normalizeString(payload?.code);
+  if (direct) return direct;
+  const detail = payload?.detail;
+  if (detail && typeof detail === "object") {
+    return normalizeString(detail.error_code) || normalizeString(detail.code) || null;
+  }
+  if (typeof detail === "string" && /^[a-z0-9_]{1,64}$/i.test(detail.trim())) {
+    return detail.trim();
+  }
+  return null;
+}
+
 function normalizeString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
@@ -119,19 +149,20 @@ async function parseCloudJson(response) {
   }
 }
 
-function extractCloudError(payload, fallbackMessage) {
+function extractCloudError(payload, fallbackMessage, response = null) {
+  const headerCode = extractCloudErrorCode(response, payload);
   const detail = payload?.detail;
   if (detail && typeof detail === "object") {
     return {
-      code: normalizeString(detail.error_code) || "cloud_request_failed",
+      code: headerCode || normalizeString(detail.error_code) || "cloud_request_failed",
       message: normalizeString(detail.message) || fallbackMessage,
       extra: detail,
     };
   }
   if (typeof detail === "string" && detail.trim()) {
-    return { code: detail.trim(), message: detail.trim(), extra: {} };
+    return { code: headerCode || detail.trim(), message: detail.trim(), extra: {} };
   }
-  return { code: "cloud_request_failed", message: fallbackMessage, extra: {} };
+  return { code: headerCode || "cloud_request_failed", message: fallbackMessage, extra: {} };
 }
 
 export async function startHostAccountBinding({
@@ -140,6 +171,7 @@ export async function startHostAccountBinding({
   clientKind = null,
   managedEndpoint = null,
   localUrl = null,
+  qrOnly = false,
   fetchFn = globalThis.fetch,
 } = {}) {
   const config = readConfig();
@@ -188,7 +220,8 @@ export async function startHostAccountBinding({
   if (!response.ok) {
     const parsed = extractCloudError(
       payload,
-      `Cloud rejected bind-code request (HTTP ${response.status}).`
+      `Cloud rejected bind-code request (HTTP ${response.status}).`,
+      response
     );
     throw createHostAccountError(
       parsed.code,
@@ -199,31 +232,161 @@ export async function startHostAccountBinding({
   }
 
   const loginUrl = normalizeString(payload.login_url);
-  if (!loginUrl) {
+  const bindCode = normalizeString(payload.bind_code) || normalizeString(payload?.qr_payload?.bind_code);
+  const resolvedHostId = normalizeString(payload.host_id) || ctx.hostId;
+  const resolvedDisplayName =
+    normalizeString(payload.host_display_name) ||
+    normalizeString(payload?.qr_payload?.host_display_name) ||
+    hostDisplayName;
+  const expiresAt = normalizeString(payload.expires_at) || normalizeString(payload?.qr_payload?.expires_at);
+  const expiresInSeconds = Number(payload.expires_in_seconds) || 600;
+
+  if (!qrOnly && !loginUrl) {
     throw createHostAccountError(
       "cloud_invalid_response",
       "Oysterun Cloud did not return a login URL for Host binding.",
       502
     );
   }
+  if (qrOnly && !bindCode) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud did not return a bind code for Phone QR pairing.",
+      502
+    );
+  }
+
+  // P849 §2.1: Binding QR payload MUST NOT contain Tunnel URL, Host password, or long-lived secret.
+  const qrPayload = bindCode
+    ? {
+        type: "oysterun_account_bind",
+        version: 1,
+        bind_code: bindCode,
+        host_id: resolvedHostId,
+        host_display_name: resolvedDisplayName,
+        expires_at: expiresAt,
+      }
+    : null;
+
   return {
+    bind_code: bindCode,
     login_url: loginUrl,
+    host_id: resolvedHostId,
+    host_display_name: resolvedDisplayName,
+    expires_at: expiresAt,
+    expires_in_seconds: expiresInSeconds,
+    return_url: resolvedReturnUrl,
+    qr_payload: qrPayload,
+  };
+}
+
+export async function pollHostBindCodeStatus({
+  bindCode,
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+} = {}) {
+  const normalizedCode = normalizeString(bindCode);
+  if (!normalizedCode) {
+    throw createHostAccountError("bind_code_missing", "bind_code is required.", 400);
+  }
+  const ctx = resolveHostAccountCloudContext();
+  if (!ctx.hostId || !ctx.deviceToken) {
+    throw createHostAccountError(
+      "host_cloud_registration_required",
+      "This Host is not registered with Oysterun Cloud yet.",
+      409
+    );
+  }
+
+  const before = readAccountBindingSummary();
+  const statusUrl = new URL(
+    buildCloudUrl(ctx.backendUrl, "/v1/account/bind-code/status", ctx.stage)
+  );
+  statusUrl.searchParams.set("bind_code", normalizedCode);
+
+  let response;
+  try {
+    response = await fetchFn(statusUrl.toString(), {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${ctx.deviceToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to check binding status: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected bind-code status poll (HTTP ${response.status}).`,
+      response
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const status = normalizeString(payload.status) || "pending";
+  let account = before;
+  let ownerChangedOnRebind = payload.owner_changed_on_rebind === true;
+
+  if (
+    status === "bound" &&
+    payload.bound === true &&
+    payload.bound_user_id &&
+    payload.bound_provider
+  ) {
+    if (before.bound_user_id && before.bound_user_id !== payload.bound_user_id) {
+      ownerChangedOnRebind = true;
+    }
+    account = writeAccountBindingSummary({
+      bound_provider: payload.bound_provider,
+      bound_email_display: payload.bound_email_display || null,
+      claimed_at: payload.claimed_at || null,
+      bound_user_id: payload.bound_user_id,
+    });
+  }
+
+  return {
+    status,
     host_id: normalizeString(payload.host_id) || ctx.hostId,
     expires_at: normalizeString(payload.expires_at),
-    expires_in_seconds: Number(payload.expires_in_seconds) || 600,
-    return_url: resolvedReturnUrl,
+    bound: payload.bound === true,
+    bound_provider: normalizeString(payload.bound_provider),
+    bound_email_display: normalizeString(payload.bound_email_display),
+    bound_user_id: normalizeString(payload.bound_user_id),
+    claimed_at: normalizeString(payload.claimed_at),
+    owner_changed_on_rebind: ownerChangedOnRebind,
+    account,
   };
 }
 
 export const HOST_ACCOUNT_SYNC_TIMEOUT_MS = 10_000;
 
-export async function syncHostAccountBinding({
+export async function syncHostAccountBindingDetailed({
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
 } = {}) {
+  const before = readAccountBindingSummary();
   const ctx = resolveHostAccountCloudContext();
   if (!ctx.hostId || !ctx.deviceToken) {
-    return readAccountBindingSummary();
+    return {
+      account: before,
+      owner_changed_on_rebind: false,
+      remote_eligible: false,
+      remote_ineligible_reason: "host_not_registered",
+      remote_revoked_at: null,
+    };
   }
 
   let response;
@@ -247,7 +410,8 @@ export async function syncHostAccountBinding({
   if (!response.ok) {
     const parsed = extractCloudError(
       payload,
-      `Cloud rejected host-binding sync (HTTP ${response.status}).`
+      `Cloud rejected host-binding sync (HTTP ${response.status}).`,
+      response
     );
     throw createHostAccountError(
       parsed.code,
@@ -257,15 +421,38 @@ export async function syncHostAccountBinding({
     );
   }
 
+  let ownerChangedOnRebind = payload.owner_changed_on_rebind === true;
+  let account;
   if (payload.bound === true && payload.bound_user_id && payload.bound_provider) {
-    return writeAccountBindingSummary({
+    if (before.bound_user_id && before.bound_user_id !== payload.bound_user_id) {
+      ownerChangedOnRebind = true;
+    }
+    account = writeAccountBindingSummary({
       bound_provider: payload.bound_provider,
       bound_email_display: payload.bound_email_display || null,
       claimed_at: payload.claimed_at || null,
       bound_user_id: payload.bound_user_id,
     });
+  } else {
+    account = clearAccountBindingSummary();
   }
-  return clearAccountBindingSummary();
+
+  return {
+    account,
+    owner_changed_on_rebind: ownerChangedOnRebind,
+    remote_eligible:
+      typeof payload.remote_eligible === "boolean" ? payload.remote_eligible : account.bound === true,
+    remote_ineligible_reason: normalizeString(payload.remote_ineligible_reason),
+    remote_revoked_at: normalizeString(payload.remote_revoked_at),
+  };
+}
+
+export async function syncHostAccountBinding({
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+} = {}) {
+  const result = await syncHostAccountBindingDetailed({ fetchFn, timeoutMs });
+  return result.account;
 }
 
 export async function unbindHostAccount({
@@ -348,17 +535,42 @@ export async function refreshHostAccountBinding({
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
   onUnbound = () => {},
+  onOwnerChanged = () => {},
+  onRemoteIneligible = () => {},
 } = {}) {
   const before = readAccountBindingSummary();
   try {
-    const account = await syncHostAccountBinding({ fetchFn, timeoutMs });
+    const detailed = await syncHostAccountBindingDetailed({ fetchFn, timeoutMs });
+    const account = detailed.account;
     const unbound = before.bound === true && account.bound !== true;
+    const ownerChanged = detailed.owner_changed_on_rebind === true;
+    const remoteIneligible = detailed.remote_eligible === false;
     if (unbound) onUnbound(account);
-    return { account, unbound, sync_error: null };
+    if (ownerChanged) onOwnerChanged(account);
+    if (remoteIneligible) {
+      onRemoteIneligible({
+        account,
+        reason: detailed.remote_ineligible_reason,
+        revoked_at: detailed.remote_revoked_at,
+      });
+    }
+    return {
+      account,
+      unbound,
+      owner_changed_on_rebind: ownerChanged,
+      remote_eligible: detailed.remote_eligible,
+      remote_ineligible_reason: detailed.remote_ineligible_reason,
+      remote_revoked_at: detailed.remote_revoked_at,
+      sync_error: null,
+    };
   } catch (err) {
     return {
       account: before,
       unbound: false,
+      owner_changed_on_rebind: false,
+      remote_eligible: before.bound === true,
+      remote_ineligible_reason: null,
+      remote_revoked_at: null,
       sync_error: {
         code: err?.code || "host_account_sync_failed",
         message: err?.message || "Could not sync account binding.",

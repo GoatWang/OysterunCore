@@ -2177,9 +2177,11 @@ export function HostPreferencesSurface() {
             disabled={disabled}
             localOnly={isLocalOnly}
             onEnableRemote={openRemoteSetup}
-            onAccountChanged={(next) =>
-              setPreferences((prev) => (prev ? { ...prev, account: next } : prev))
-            }
+            onAccountChanged={(next) => {
+              const boundChanged = Boolean(preferences?.account?.bound) !== Boolean(next.bound);
+              setPreferences((prev) => (prev ? { ...prev, account: next } : prev));
+              if (boundChanged) void load();
+            }}
             titleInfo={renderInfo(
               HOST_PREFERENCES_ACCOUNT_SECTION_ID,
               'Account & Remote',

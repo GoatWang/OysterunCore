@@ -1,0 +1,572 @@
+#!/usr/bin/env node
+import "../../../../host-service/production-isolation-test-guard.mjs";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { JSDOM, VirtualConsole } from "jsdom";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const chatDir = join(here, "..");
+const bootstrapHtml = readFileSync(join(chatDir, "capacitor-bootstrap/index.html"), "utf8");
+const navigationJs = readFileSync(
+  join(chatDir, "capacitor-bootstrap/oysterun-capacitor-bootstrap-navigation.js"),
+  "utf8"
+);
+const ACCOUNT_SESSION_KEY = "oysterun.account.session.v1";
+const ACCOUNT_PENDING_BIND_KEY = "oysterun.account.pending_bind_qr.v1";
+const SAVED_TARGET_KEY = "oysterun.stage1.host_target.v1";
+
+async function flush(n = 30) {
+  for (let i = 0; i < n; i += 1) await Promise.resolve();
+}
+
+function mountBootstrap({
+  platform = "ios",
+  native = true,
+  session = null,
+  savedTargets = null,
+  dashboardTokens = {},
+  query = "",
+  responder = null,
+} = {}) {
+  const virtualConsole = new VirtualConsole();
+  const navigationErrors = [];
+  virtualConsole.on("jsdomError", (err) => {
+    navigationErrors.push(String(err?.message || err));
+  });
+  const dom = new JSDOM(bootstrapHtml, {
+    url: `https://bootstrap.invalid/index.html${query}`,
+    runScripts: "outside-only",
+    virtualConsole,
+  });
+  const w = dom.window;
+  const fetches = [];
+  const scheduledTimers = [];
+  let appUrlOpenListener = null;
+  let pushUnregisterCalls = 0;
+  let clearedTokenOrigins = [];
+  let allowedOrigins = [];
+  let savedPairingsRecords = savedTargets ? JSON.stringify(savedTargets) : null;
+
+  w.HTMLElement.prototype.getClientRects = function getClientRects() {
+    if (this.hidden || this.closest('[hidden], [inert], [aria-hidden="true"]')) return [];
+    return [{ width: 40, height: 40, top: 0, left: 0, right: 40, bottom: 40 }];
+  };
+
+  w.OYSTERUN_CAPACITOR_BOOTSTRAP_CONFIG = {
+    defaultHostOrigin: "",
+    hostTargetStorageKey: SAVED_TARGET_KEY,
+    installHelpUrl: "https://oysterun.com/getting-started/",
+    cloudBackendUrl: "https://api.oysterun.com",
+  };
+  const tokenStore = { ...dashboardTokens };
+  w.Capacitor = {
+    isNativePlatform: () => native,
+    getPlatform: () => platform,
+    Plugins: {
+      Browser: { open: async () => {}, close: async () => {} },
+      App: {
+        addListener: async (name, cb) => {
+          if (name === "appUrlOpen") appUrlOpenListener = cb;
+          return { remove() {} };
+        },
+        minimizeApp: async () => {},
+      },
+      PushNotifications: {
+        addListener: async () => ({ remove() {} }),
+        unregister: async () => {
+          pushUnregisterCalls += 1;
+        },
+      },
+      OysterunAppHosts: {
+        loadPairings: async () => ({ records: savedPairingsRecords }),
+        savePairings: async ({ records }) => {
+          savedPairingsRecords = records;
+        },
+        bindPair: async () => ({ bound: true }),
+        allow: async ({ origin }) => {
+          allowedOrigins.push(origin);
+        },
+      },
+      OysterunDashboardAuth: {
+        load: async ({ origin }) =>
+          tokenStore[origin]
+            ? { status: "success_with_token", token: tokenStore[origin] }
+            : { status: "item_not_found", token: "" },
+        save: async ({ origin, token }) => {
+          tokenStore[origin] = token;
+        },
+        clear: async ({ origin }) => {
+          delete tokenStore[origin];
+          clearedTokenOrigins.push(origin);
+        },
+      },
+    },
+  };
+  let nextTimerId = 1;
+  w.setTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    scheduledTimers.push({ id, fn, delay, cleared: false });
+    return id;
+  };
+  w.clearTimeout = (id) => {
+    const entry = scheduledTimers.find((t) => t.id === id);
+    if (entry) entry.cleared = true;
+  };
+  w.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    fetches.push({
+      url: urlStr,
+      method: (init.method || "GET").toUpperCase(),
+      headers: init.headers || {},
+      body: init.body || null,
+    });
+    if (responder) return responder(new URL(urlStr), init);
+    return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+  };
+
+  if (session) w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(session));
+  if (savedTargets) w.localStorage.setItem(SAVED_TARGET_KEY, JSON.stringify(savedTargets));
+
+  w.eval(navigationJs);
+  const inlineScript = [...bootstrapHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+  w.eval(inlineScript);
+
+  return {
+    dom,
+    w,
+    el: (id) => w.document.getElementById(id),
+    fetches,
+    navigationErrors,
+    scheduledTimers,
+    getPushUnregisterCalls: () => pushUnregisterCalls,
+    getClearedTokenOrigins: () => clearedTokenOrigins,
+    getSavedPairings: () => (savedPairingsRecords ? JSON.parse(savedPairingsRecords) : []),
+    getAllowedOrigins: () => allowedOrigins,
+    triggerAppUrlOpen: (url) => appUrlOpenListener && appUrlOpenListener({ url }),
+    finishColdStartPushReplay: async () => {
+      await flush(15);
+      for (const timer of [...scheduledTimers]) {
+        if (!timer.cleared && timer.delay === 250) {
+          timer.cleared = true;
+          timer.fn();
+        }
+      }
+      await flush(35);
+    },
+  };
+}
+
+test("P849 App T1: Launch screen promotes Scan QR Code as primary CTA above Apple/Google OAuth & 0-Host My Hosts shows Scan QR Code", async (t) => {
+  const app = mountBootstrap({ session: null });
+  t.after(() => app.dom.window.close());
+  await app.finishColdStartPushReplay();
+
+  const welcomeCard = app.el("account-entry-card");
+  assert.equal(welcomeCard.hidden, false);
+  const scanBtn = app.el("welcome-scan-qr-btn");
+  const appleBtn = app.el("signin-apple-btn");
+  const googleBtn = app.el("signin-google-btn");
+  const passwordBtn = app.el("welcome-use-password-btn");
+
+  assert.ok(scanBtn, "Welcome screen must include #welcome-scan-qr-btn");
+  assert.equal(scanBtn.getAttribute("data-oysterun-primary-entry"), "scan-qr");
+  assert.match(scanBtn.textContent, /Scan QR Code/);
+  // Verify DOM hierarchy: Scan QR Code precedes Sign in with Apple / Google / URL & Password
+  assert.ok(
+    Boolean(scanBtn.compareDocumentPosition(appleBtn) & app.w.Node.DOCUMENT_POSITION_FOLLOWING),
+    "Scan QR Code must appear before Apple Sign In"
+  );
+  assert.ok(
+    Boolean(appleBtn.compareDocumentPosition(googleBtn) & app.w.Node.DOCUMENT_POSITION_FOLLOWING),
+    "Apple Sign In must appear before Google Sign In"
+  );
+  assert.ok(
+    Boolean(googleBtn.compareDocumentPosition(passwordBtn) & app.w.Node.DOCUMENT_POSITION_FOLLOWING),
+    "URL & Password fallback must appear below OAuth"
+  );
+
+  // Account delete overlay copy accurately states immediate Remote/Tunnel teardown & Local only fallback
+  const deleteCopy = app.el("account-delete-overlay").textContent;
+  assert.match(deleteCopy, /stop immediately/i);
+  assert.match(deleteCopy, /Local only/i);
+  assert.match(deleteCopy, /local files, chats, and local Host password/i);
+});
+
+test("P849 App T2: Signed-in Binding QR preview -> confirm -> wait for Remote Ready -> single-hop /app/sessions (zero second password) + cancel + quota full + expired", async (t) => {
+  const session = {
+    session_token: "sess-p849",
+    user_id: "usr-p849",
+    provider: "apple",
+    email_display: "owner@example.com",
+  };
+  let hostsPollCount = 0;
+  let cancelCalled = false;
+  let previewMode = "ok";
+  const bindHostId = "h-aaaaaaaaaaaaaaaa";
+  const permanentUrl = "https://h-aaaaaaaaaaaaaaaa.tunnel.oysterun.com";
+
+  const app = mountBootstrap({
+    session,
+    responder: (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (url.pathname === "/v1/account/bind/preview") {
+        if (previewMode === "quota_full") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Studio Mac",
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 5,
+              max_hosts_per_account: 5,
+              quota_exceeded: true,
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            host_id: bindHostId,
+            host_display_name: "Studio Mac",
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            already_owned_by_you: false,
+            bound_hosts_count: 1,
+            max_hosts_per_account: 5,
+            quota_exceeded: false,
+          }),
+        };
+      }
+      if (url.pathname === "/v1/account/bind/cancel") {
+        cancelCalled = body.bind_code === "bind-cancel-1";
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: "cancelled", host_id: bindHostId }) };
+      }
+      if (url.pathname === "/v1/account/bind") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            status: "bound",
+            host_id: bindHostId,
+            user_id: "usr-p849",
+            provider: "apple",
+            email_display: "owner@example.com",
+            claimed_at: new Date().toISOString(),
+            bound_hosts_count: 2,
+            max_hosts_per_account: 5,
+            owner_changed_on_rebind: false,
+          }),
+        };
+      }
+      if (url.pathname === "/v1/account/hosts") {
+        hostsPollCount += 1;
+        // First call is initial mount (0 hosts); second call right after bind -> Host reaches online=true!
+        const hosts =
+          hostsPollCount >= 2
+            ? [
+                {
+                  host_id: bindHostId,
+                  display_name: "Studio Mac",
+                  permanent_url: permanentUrl,
+                  online: true,
+                  bound: true,
+                  remote_eligible: true,
+                },
+              ]
+            : [];
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ hosts, bound_hosts_count: hosts.length, max_hosts_per_account: 5 }),
+        };
+      }
+      if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ access_token: "cloud-access-tok", expires_in_seconds: 900 }),
+        };
+      }
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-tok-1" }) };
+      }
+      if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+        assert.equal(body.target_path, "/app/sessions", "Bind QR completion must target /app/sessions directly");
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ code: "handoff-xyz", target_path: "/app/sessions" }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await app.finishColdStartPushReplay();
+
+  // 0-Host empty state shows Scan QR Code CTA
+  assert.equal(app.el("my-hosts-empty").hidden, false);
+  assert.ok(app.el("empty-scan-qr-btn"));
+
+  // Simulate scanning a quota-full Binding QR via BarcodeDetector on camera click
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+  const bindPayloadCancel = JSON.stringify({
+    type: "oysterun_account_bind",
+    version: 1,
+    bind_code: "bind-cancel-1",
+    host_id: bindHostId,
+    host_display_name: "Studio Mac",
+    expires_at: futureExp,
+  });
+
+  // Wire fake camera + BarcodeDetector returning our QR payload once
+  let nextScannedValue = bindPayloadCancel;
+  app.w.navigator.mediaDevices = {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  };
+  app.w.HTMLVideoElement.prototype.play = async () => {};
+  app.w.requestAnimationFrame = (cb) => {
+    void cb();
+    return 1;
+  };
+  app.w.cancelAnimationFrame = () => {};
+  app.w.BarcodeDetector = class {
+    async detect() {
+      const val = nextScannedValue;
+      nextScannedValue = "";
+      return val ? [{ rawValue: val }] : [];
+    }
+  };
+
+  // Case A: Quota full -> confirm button disabled + warning visible, Cancel calls /v1/account/bind/cancel
+  previewMode = "quota_full";
+  app.el("empty-scan-qr-btn").click();
+  await flush();
+  assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+  assert.equal(app.el("account-bind-confirm-btn").disabled, true, "Quota-full preview must disable Bind & Connect");
+  assert.equal(app.el("account-bind-warning").hidden, false);
+  app.el("account-bind-cancel-btn").click();
+  await flush();
+  assert.equal(cancelCalled, true, "Cancel must call POST /v1/account/bind/cancel");
+  assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+
+  // Case B: Normal preview -> confirm -> wait for Remote Ready -> direct /app/sessions navigation
+  previewMode = "ok";
+  nextScannedValue = JSON.stringify({
+    type: "oysterun_account_bind",
+    version: 1,
+    bind_code: "bind-live-2",
+    host_id: bindHostId,
+    host_display_name: "Studio Mac",
+    expires_at: futureExp,
+  });
+  app.el("empty-scan-qr-btn").click();
+  await flush();
+  assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+  assert.equal(app.el("account-bind-confirm-btn").disabled, false);
+  assert.equal(app.el("account-bind-host-name").textContent, "Studio Mac");
+
+  app.el("account-bind-confirm-btn").click();
+  await flush(120);
+  assert.ok(
+    app.getAllowedOrigins().includes(permanentUrl),
+    `Must allow the bound Host origin before navigating (status=${app.el("status")?.textContent}, fetches=${JSON.stringify(app.fetches.map((f) => `${f.method} ${f.url}`))})`
+  );
+  const handoffFetch = app.fetches.find(
+    (f) => f.url === `${permanentUrl}/auth/app-handoff` && f.method === "POST"
+  );
+  assert.ok(handoffFetch, "Must request /auth/app-handoff after Host reaches Remote Ready");
+  assert.equal(JSON.parse(handoffFetch.body).target_path, "/app/sessions");
+  assert.ok(
+    app.navigationErrors.some((msg) => /navigation/i.test(msg)),
+    "Must invoke top-level navigation into /app/sessions"
+  );
+  assert.equal(
+    app.fetches.filter((f) => f.url.endsWith("/auth/login")).length,
+    0,
+    "One-scan Binding QR must NOT prompt for Host password"
+  );
+});
+
+test("P849 App T3: Logged-out Binding QR preserves context across OAuth sign-in and auto-resumes bind preview", async (t) => {
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+  const bindHostId = "h-p849oauth0000001";
+  let previewBindCode = null;
+  const app = mountBootstrap({
+    session: null,
+    responder: (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (url.pathname === "/v1/account/exchange") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            session_token: "sess-after-oauth",
+            user_id: "usr-oauth",
+            provider: "google",
+            email_display: "bob@example.com",
+            expires_at: futureExp,
+          }),
+        };
+      }
+      if (url.pathname === "/v1/account/bind/preview") {
+        previewBindCode = body.bind_code;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            host_id: bindHostId,
+            host_display_name: "Bob Laptop",
+            expires_at: futureExp,
+            already_owned_by_you: false,
+            bound_hosts_count: 0,
+            max_hosts_per_account: 5,
+            quota_exceeded: false,
+          }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush();
+
+  let scanned = JSON.stringify({
+    type: "oysterun_account_bind",
+    version: 1,
+    bind_code: "bind-cross-oauth",
+    host_id: bindHostId,
+    host_display_name: "Bob Laptop",
+    expires_at: futureExp,
+  });
+  app.w.navigator.mediaDevices = {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  };
+  app.w.HTMLVideoElement.prototype.play = async () => {};
+  app.w.requestAnimationFrame = (cb) => {
+    void cb();
+    return 1;
+  };
+  app.w.cancelAnimationFrame = () => {};
+  app.w.BarcodeDetector = class {
+    async detect() {
+      const val = scanned;
+      scanned = "";
+      return val ? [{ rawValue: val }] : [];
+    }
+  };
+
+  // Scan while logged out -> saves pending bind context & shows banner on Welcome
+  app.el("welcome-scan-qr-btn").click();
+  await flush();
+  assert.ok(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY));
+  assert.equal(app.el("pending-bind-signin-banner").hidden, false);
+  assert.match(app.el("pending-bind-signin-title").textContent, /Bob Laptop/);
+
+  // Complete Google OAuth -> auto-resumes preview & opens confirm overlay
+  app.el("signin-google-btn").click();
+  await flush();
+  app.triggerAppUrlOpen("oysterun://auth/callback?code=google-code-123");
+  await flush(40);
+  assert.equal(previewBindCode, "bind-cross-oauth");
+  assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+  assert.equal(app.el("account-bind-host-name").textContent, "Bob Laptop");
+});
+
+test("P849 App T4: Layer-4 immediate revocation halts auto-reconnect loops, cleans revoked pairing/token/push, and refreshes My Hosts", async (t) => {
+  const revokedOrigin = "https://h-revoked000000001.tunnel.oysterun.com";
+  const session = {
+    session_token: "sess-rev",
+    user_id: "usr-rev",
+    provider: "apple",
+    email_display: "rev@example.com",
+  };
+  let myHostsFetched = 0;
+
+  const app = mountBootstrap({
+    session,
+    savedTargets: [
+      {
+        direct_host_url: revokedOrigin,
+        display_name: "Revoked Mac",
+        host_id: "h-revoked000000001",
+      },
+    ],
+    dashboardTokens: { [revokedOrigin]: "stale-dash-tok" },
+    responder: (url) => {
+      if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ host_id: "h-revoked000000001", origin: revokedOrigin }),
+        };
+      }
+      if (url.origin === revokedOrigin && url.pathname === "/auth/app-handoff") {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "X-Oysterun-Error-Code": "account_required_for_managed_tunnel" }),
+          json: async () => ({ code: "account_required_for_managed_tunnel", error: "Account binding required" }),
+        };
+      }
+      if (url.pathname === "/v1/account/hosts") {
+        myHostsFetched += 1;
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+
+  // Flush loadPairings(), then fire cold-start push replay timeout (250ms) so restoreSavedDashboardSession runs
+  await app.finishColdStartPushReplay();
+  await flush(50);
+
+  // Revoked Host must be removed from saved pairings, token cleared, push unregistered, My Hosts refreshed, ZERO 3000ms reconnect retries!
+  assert.deepEqual(app.getSavedPairings(), []);
+  assert.ok(app.getClearedTokenOrigins().includes(revokedOrigin));
+  assert.ok(app.getPushUnregisterCalls() >= 1);
+  assert.ok(myHostsFetched >= 1, "My Hosts must be refreshed on revocation");
+  assert.equal(
+    app.scheduledTimers.filter((t) => !t.cleared && t.delay === 3000).length,
+    0,
+    "Must NOT schedule 3000ms auto-reconnect retry loop after 403 revocation"
+  );
+  assert.equal(app.el("p449-notice-slot").hidden, false);
+  assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
+  assert.match(app.el("status").textContent, /Local only|no longer bound/i);
+});
+
+test("P849 Web T5: OysterunSetupSurface Step 2B and OysterunHostAuthBoundary revocation contracts", () => {
+  const setupSrc = readFileSync(
+    join(chatDir, "src/oysterun/surfaces/setup/OysterunSetupSurface.tsx"),
+    "utf8"
+  );
+  assert.match(setupSrc, /\/setup\/phone-pair\/start/);
+  assert.match(setupSrc, /\/setup\/phone-pair\/status\?bind_code=/);
+  assert.match(setupSrc, /Account bound, connecting remote…/);
+  assert.match(setupSrc, /Generate New QR Code/);
+  assert.match(setupSrc, /Sign in on this computer instead/);
+
+  const boundarySrc = readFileSync(
+    join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"),
+    "utf8"
+  );
+  assert.match(boundarySrc, /OYSTERUN_REMOTE_REVOCATION_ERROR_CODES/);
+  assert.match(boundarySrc, /account_required_for_managed_tunnel/);
+  assert.match(boundarySrc, /reason: 'remote_revoked'/);
+});

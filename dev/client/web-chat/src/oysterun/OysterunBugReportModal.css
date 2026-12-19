@@ -497,6 +497,33 @@
   line-height: 1.44;
 }
 
+.oysterun-bug-email-toggle-card {
+  gap: 8px;
+}
+
+.oysterun-bug-email-override-bar {
+  display: flex;
+  align-items: center;
+  padding-left: 28px;
+}
+
+.oysterun-bug-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #8e451f;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.oysterun-bug-link-btn:hover {
+  color: #6f3314;
+}
+
 .oysterun-bug-footer {
   display: flex;
   align-items: center;

@@ -170,6 +170,7 @@ import {
   resolveCloudBackendUrl,
   ensureLocalHostId,
   ensureCloudRegistrationRequest,
+  clearAccountBindingSummary,
   readAccountBindingSummary,
   readCloudIdentity,
   resolveLocalHostIdentity,
@@ -193,10 +194,12 @@ import {
   generateHostLoginState,
   isWebsiteSharingAccess,
   normalizeHostAccountLoginNextPath,
+  pollHostBindCodeStatus,
   startHostAccountBinding,
   startHostAccountWebLogin,
   refreshHostAccountBinding,
   syncHostAccountBinding,
+  syncHostAccountBindingDetailed,
   unbindHostAccount,
 } from "./host-account-binding.mjs";
 import {
@@ -894,7 +897,7 @@ function recordUnrecordedRefusal(req, res) {
 }
 const HOST_RUNTIME_STARTED_AT = new Date().toISOString();
 const TUNNEL_PROVIDER = getConfigValue("tunnel_provider", "OYSTERUN_TUNNEL_PROVIDER") || "frp";
-const MANAGED_TUNNEL_ENABLED = normalizeBooleanConfigValue(
+let MANAGED_TUNNEL_ENABLED = normalizeBooleanConfigValue(
   getConfigValue(
     "managed_tunnel_enabled",
     "OYSTERUN_MANAGED_TUNNEL_ENABLED"
@@ -1171,14 +1174,248 @@ const DELIVERABLE_CONTENT_TYPES = Object.freeze({
 // ── Dashboard Auth (config-file credentials, temporary until Cloud) ──
 
 /** @type {Map<string, { issuedAtMs: number }>} Active dashboard session records */
-// P699 D1: sync the Host's account binding with Cloud; a binding removed on the
-// Cloud side (account deleted, unbound elsewhere) revokes account-sourced
-// dashboard sessions, and the website sharing gate then sees an unbound Host.
+// P849 §2.4: When a Host is rebound to a different Apple/Google account,
+// previously public or password-protected Websites MUST NOT auto-republish
+// without explicit new-owner action. Local site files, web.enabled, web.root,
+// and local web.password remain preserved on disk.
+function pauseSharedWebsitesOnOwnerChange() {
+  const seenFolders = new Set();
+  const candidateFolders = [];
+  try {
+    const projects = browserRootProjectIndex?.listProjects?.({ includeConflicts: true }) || [];
+    for (const project of projects) {
+      const folder = normalizeString(project?.folder_path || project?.path || project?.agent_folder);
+      if (folder && !seenFolders.has(folder)) {
+        seenFolders.add(folder);
+        candidateFolders.push(folder);
+      }
+    }
+  } catch {
+    // Best-effort project scan.
+  }
+  try {
+    for (const session of sessionManager?.sessions?.values?.() || []) {
+      const folder = normalizeString(session?.agentFolder || session?.cwd);
+      if (folder && !seenFolders.has(folder)) {
+        seenFolders.add(folder);
+        candidateFolders.push(folder);
+      }
+    }
+  } catch {
+    // Best-effort session folder scan.
+  }
+
+  let pausedCount = 0;
+  for (const folder of candidateFolders) {
+    try {
+      const web = resolveAgentWebConfig(folder);
+      if (web && isWebsiteSharingAccess(web.access)) {
+        persistAgentConfigUpdates(folder, { web_access: "owner_only" }, { fields: WEBSITE_FOLDER_FIELDS });
+        pausedCount += 1;
+      }
+    } catch {
+      // Skip unreadable or non-website folders cleanly.
+    }
+  }
+  if (pausedCount > 0) {
+    console.log(
+      `[oysterun-host] P849 cross-account website safety: paused ${pausedCount} shared Website(s) to owner_only on owner change.`
+    );
+  }
+  return pausedCount;
+}
+
+let remoteRevocationInFlight = false;
+
+async function teardownManagedTunnelRuntime({
+  reason = "remote_revoked",
+  downgradeConfig = true,
+  revokeAccountSessions = true,
+  clearBindingSummary = false,
+} = {}) {
+  MANAGED_TUNNEL_ENABLED = false;
+  if (downgradeConfig) {
+    try {
+      writeConfig({
+        managed_tunnel_enabled: false,
+        managed_tunnel_status: "disabled",
+      });
+    } catch (err) {
+      console.warn(`[oysterun-host] Could not persist Local only downgrade (${reason}): ${err?.message || err}`);
+    }
+  }
+  if (clearBindingSummary) {
+    try {
+      clearAccountBindingSummary();
+    } catch {
+      // Ignore clear errors.
+    }
+  }
+  if (revokeAccountSessions) {
+    try {
+      dashboardSessions.revokeBySource("account");
+    } catch {
+      // Ignore session revocation errors.
+    }
+  }
+  const activeAgent = tunnelAgent;
+  tunnelAgent = null;
+  const activeIngress = managedTunnelIngress;
+  managedTunnelIngress = null;
+  managedIngressError = null;
+  if (activeAgent) {
+    try {
+      await activeAgent.stop();
+    } catch (err) {
+      console.warn(`[oysterun-host] Tunnel stop during ${reason}: ${err?.message || err}`);
+    }
+  }
+  if (activeIngress) {
+    try {
+      await activeIngress.close();
+    } catch (err) {
+      console.warn(`[oysterun-host] Ingress close during ${reason}: ${err?.message || err}`);
+    }
+  }
+  if (managedWebRtcSignalingService) {
+    try {
+      await managedWebRtcSignalingService.stop(reason);
+    } catch (err) {
+      console.warn(`[oysterun-host] WebRTC teardown during ${reason}: ${err?.message || err}`);
+    }
+  }
+  notifyHostSettingsChanged("host_preferences");
+  console.log(
+    `[oysterun-host] P849 Layer-3 immediate remote teardown complete (reason=${reason}, local work intact, pid=${process.pid}).`
+  );
+}
+
+async function handleRemoteRevocation({ code = "remote_revoked", status = 403, message = "" } = {}) {
+  if (remoteRevocationInFlight) return;
+  remoteRevocationInFlight = true;
+  try {
+    console.warn(
+      `[oysterun-host] P849 immediate revocation triggered (code=${code}, status=${status}): ${message || "remote access revoked"}`
+    );
+    const shouldClearBinding = [
+      "account_required_for_managed_tunnel",
+      "verified_account_binding_required",
+      "connectivity_credential_revoked",
+    ].includes(code);
+    await teardownManagedTunnelRuntime({
+      reason: code,
+      downgradeConfig: true,
+      revokeAccountSessions: true,
+      clearBindingSummary: shouldClearBinding,
+    });
+  } finally {
+    remoteRevocationInFlight = false;
+  }
+}
+
+async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
+  await ensureHostCloudRegistration({ connectionMode: "local" });
+  if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
+    return { activated: false, reason: "cloud_identity_missing" };
+  }
+  MANAGED_TUNNEL_ENABLED = true;
+  try {
+    writeConfig({
+      tunnel_provider: "frp",
+      managed_tunnel_enabled: true,
+      managed_tunnel_status: tunnelAgent?.alive ? "ready" : "pending",
+    });
+  } catch (err) {
+    console.warn(`[oysterun-host] Could not persist managed_tunnel_enabled=true: ${err?.message || err}`);
+  }
+
+  if (!managedWebRtcSignalingService) {
+    managedWebRtcSignalingService = createManagedWebRtcSignalingService();
+    managedWebRtcSignalingService?.startStoredUsageRetries();
+  } else {
+    managedWebRtcSignalingService.updateCredentials({
+      backendUrl: BACKEND_URL,
+      backendStage: BACKEND_STAGE,
+      deviceId: DEVICE_ID,
+      deviceToken: DEVICE_TOKEN,
+    });
+    managedWebRtcSignalingService.startStoredUsageRetries();
+  }
+
+  if (!tunnelAgent) {
+    const tunnelOpts = buildTunnelAgentOpts("frp");
+    if (tunnelOpts) {
+      if (!managedTunnelIngress) {
+        try {
+          managedTunnelIngress = await openManagedTunnelIngress(
+            server,
+            SITE_PORT === null ? null : siteServer,
+            () => tunnelAgent?.routeNames,
+            getConfigPath()
+          );
+          managedIngressError = null;
+        } catch (error) {
+          managedIngressError = managedIngressFailure(error);
+          console.error(`[oysterun-host] Managed tunnel ingress unavailable: ${error.message}`);
+          notifyHostSettingsChanged("host_preferences");
+          return { activated: false, reason: "ingress_unavailable", error: error.message };
+        }
+      }
+      tunnelOpts.tunnelSockets = managedTunnelIngress.paths;
+      tunnelAgent = createTunnelAgent("frp", tunnelOpts);
+      tunnelAgent.on("ready", (url) => {
+        console.log(`[oysterun-host] Tunnel ready (frp, dynamic ${reason}): ${url}`);
+        notifyHostSettingsChanged("host_preferences");
+      });
+      tunnelAgent.on("exit", (code) => {
+        console.error(`[oysterun-host] Tunnel exited (frp, code=${code}). Tunnel is down.`);
+      });
+      tunnelAgent.on("start_error", (err) => {
+        console.error(`[oysterun-host] Managed Tunnel start error: ${err.message}`);
+      });
+      Promise.resolve(tunnelAgent.start()).catch((err) => {
+        console.error(`[oysterun-host] Dynamic tunnel start failed: ${err.message}`);
+      });
+    }
+  }
+  notifyHostSettingsChanged("host_preferences");
+  console.log(
+    `[oysterun-host] P849 dynamic zero-restart remote activation initiated (reason=${reason}, pid=${process.pid}).`
+  );
+  return { activated: true, pid: process.pid };
+}
+
+// P699 D1 / P849: sync the Host's account binding with Cloud; unbind, account
+// deletion, suspension, or remote ineligibility immediately triggers Layer-3
+// teardown without interrupting local work; cross-account rebind pauses shared Websites.
 async function refreshHostAccountBindingAndApply() {
   const synced = await refreshHostAccountBinding({
-    onUnbound: () => dashboardSessions.revokeBySource("account"),
+    onUnbound: () => {
+      void teardownManagedTunnelRuntime({
+        reason: "cloud_sync_unbound",
+        downgradeConfig: true,
+        revokeAccountSessions: true,
+        clearBindingSummary: true,
+      });
+    },
+    onOwnerChanged: () => {
+      pauseSharedWebsitesOnOwnerChange();
+      dashboardSessions.revokeBySource("account");
+    },
+    onRemoteIneligible: ({ reason }) => {
+      if (MANAGED_TUNNEL_ENABLED || tunnelAgent) {
+        void teardownManagedTunnelRuntime({
+          reason: reason || "remote_ineligible",
+          downgradeConfig: true,
+          revokeAccountSessions: true,
+          clearBindingSummary: false,
+        });
+      }
+    },
   });
-  if (synced.unbound) notifyHostSettingsChanged("host_preferences");
+  if (synced.unbound || synced.owner_changed_on_rebind) {
+    notifyHostSettingsChanged("host_preferences");
+  }
   return synced;
 }
 
@@ -21910,6 +22147,83 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // ── P849 §2.1: Step 2B Phone QR Pairing (authenticated dashboard only) ──
+    if (
+      (req.method === "POST" && path === "/setup/phone-pair/start") ||
+      (req.method === "GET" && path === "/setup/phone-pair/status")
+    ) {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        if (req.method === "POST" && path === "/setup/phone-pair/start") {
+          // On-demand minimal Cloud device identity ONLY (connection_mode: "local", zero FRP startup).
+          await ensureHostCloudRegistration({ connectionMode: "local" });
+          const started = await startHostAccountBinding({
+            clientKind: "app",
+            qrOnly: true,
+            localUrl: `http://localhost:${PORT}`,
+          });
+          const qrSvgDataUri = started.qr_payload
+            ? buildQrSvgDataUri(JSON.stringify(started.qr_payload))
+            : null;
+          return respond(res, 200, {
+            bind_code: started.bind_code,
+            host_id: started.host_id,
+            host_display_name: started.host_display_name,
+            expires_at: started.expires_at,
+            expires_in_seconds: started.expires_in_seconds,
+            qr_payload: started.qr_payload,
+            qr_svg_data_uri: qrSvgDataUri,
+          });
+        }
+        if (req.method === "GET" && path === "/setup/phone-pair/status") {
+          const bindCode = normalizeString(url.searchParams.get("bind_code"));
+          if (!bindCode) {
+            return respond(res, 400, {
+              error: "bind_code query parameter is required.",
+              error_code: "bind_code_missing",
+            });
+          }
+          const polled = await pollHostBindCodeStatus({ bindCode });
+          if (polled.status === "bound" && polled.bound) {
+            if (polled.owner_changed_on_rebind) {
+              pauseSharedWebsitesOnOwnerChange();
+              dashboardSessions.revokeBySource("account");
+            }
+            if (!MANAGED_TUNNEL_ENABLED || !tunnelAgent) {
+              await activateManagedTunnelRuntime({ reason: "phone_qr_bind" });
+            }
+          }
+          const currentConfig = readConfig();
+          const remoteState = readHostRemoteState(currentConfig);
+          const remoteReady = remoteState === "remote_ready";
+          const addresses = readHostAddresses();
+          return respond(res, 200, {
+            status: polled.status,
+            host_id: polled.host_id,
+            expires_at: polled.expires_at,
+            bound: polled.bound,
+            bound_provider: polled.bound_provider,
+            bound_email_display: polled.bound_email_display,
+            claimed_at: polled.claimed_at,
+            owner_changed_on_rebind: polled.owner_changed_on_rebind,
+            remote_state: remoteState,
+            remote_ready: remoteReady,
+            remote_url: remoteReady ? addresses.host_address : null,
+            pid: process.pid,
+          });
+        }
+      } catch (err) {
+        const statusCode =
+          Number.isInteger(err?.httpStatus) && err.httpStatus >= 400 && err.httpStatus < 600
+            ? err.httpStatus
+            : 500;
+        return respond(res, statusCode, {
+          error: err?.message || "Phone pairing request failed",
+          error_code: err?.code || "phone_pair_failed",
+        });
+      }
+    }
+
     if (
       path === "/dev/preferences/account" ||
       path === "/dev/preferences/account/bind-start" ||
@@ -21945,6 +22259,8 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === "POST" && path === "/dev/preferences/account/bind-start") {
           const body = await readBody(req).catch(() => ({}));
+          // P849 §2.1: allow never-registered Local only Host to register minimal Cloud identity on demand.
+          await ensureHostCloudRegistration({ connectionMode: "local" });
           const reqHost = normalizeString(req.headers?.host);
           const reqProto =
             normalizeString(req.headers?.["x-forwarded-proto"]) || "http";
@@ -21959,18 +22275,45 @@ const server = createServer(async (req, res) => {
           return respond(res, 200, result);
         }
         if (req.method === "POST" && path === "/dev/preferences/account/bind-complete") {
-          const account = await syncHostAccountBinding();
+          const detailed = await syncHostAccountBindingDetailed();
+          const account = detailed.account;
           if (!account.bound) {
-            dashboardSessions.revokeBySource("account");
+            await teardownManagedTunnelRuntime({
+              reason: "bind_complete_unbound",
+              downgradeConfig: true,
+              revokeAccountSessions: true,
+              clearBindingSummary: true,
+            });
+          } else {
+            if (detailed.owner_changed_on_rebind) {
+              pauseSharedWebsitesOnOwnerChange();
+              dashboardSessions.revokeBySource("account");
+            }
+            if (detailed.remote_eligible !== false) {
+              await activateManagedTunnelRuntime({ reason: "browser_bind" });
+            }
           }
           notifyHostSettingsChanged("host_preferences");
-          return respond(res, 200, { status: account.bound ? "bound" : "unbound", account });
+          return respond(res, 200, {
+            status: account.bound ? "bound" : "unbound",
+            account,
+            owner_changed_on_rebind: detailed.owner_changed_on_rebind,
+            remote_state: readHostRemoteState(),
+          });
         }
         if (req.method === "POST" && path === "/dev/preferences/account/unbind") {
           const result = await unbindHostAccount();
-          dashboardSessions.revokeBySource("account");
+          await teardownManagedTunnelRuntime({
+            reason: "host_unbind",
+            downgradeConfig: true,
+            revokeAccountSessions: true,
+            clearBindingSummary: true,
+          });
           notifyHostSettingsChanged("host_preferences");
-          return respond(res, 200, result);
+          return respond(res, 200, {
+            ...result,
+            remote_state: readHostRemoteState(),
+          });
         }
         return respond(res, 405, { error: "Method not allowed" });
       } catch (err) {
@@ -28814,6 +29157,24 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // P849 §2.6: Dashboard-only Bug Report email context (NEVER unauthenticated, NEVER runtime capability/Agent).
+    if (req.method === "GET" && path === "/bug-reports/context") {
+      if (isRuntimeCapabilityOnly(claims)) {
+        return respond(res, 403, {
+          error: "Agents cannot read Host account email context.",
+          code: "bug_report_agent_context_forbidden",
+        });
+      }
+      if (!requireDashboardMode(claims, res)) return;
+      const summary = readAccountBindingSummary();
+      const bound = summary?.bound === true;
+      const boundEmail = bound ? normalizeString(summary?.bound_email_display) : null;
+      return respond(res, 200, {
+        bound,
+        bound_email_display: boundEmail,
+      });
+    }
+
     if (req.method === "POST" && path === "/bug-reports/submit") {
       // Hard protocol guard: Agents / runtime capability tokens can NEVER submit bug reports.
       if (isRuntimeCapabilityOnly(claims)) {
@@ -28827,11 +29188,11 @@ const server = createServer(async (req, res) => {
         const body = await readBoundedJsonBody(req, 64 * 1024);
         const { metadata, attachments } = bugReportStore.validateSubmitPayload(body);
         let delivery = resolveCloudDeliveryConfig(readConfig());
-        // P848 §2.6.5: Keep Bug Reports account-free. On a never-registered Local only Host,
-        // obtain minimal Cloud device identity on demand ONLY upon explicit user submission,
-        // without enabling or starting Managed Tunnel and without Apple/Google login.
+        // P848 §2.6.5 / P849 §2.1: Keep Bug Reports account-free. On a never-registered Local only Host,
+        // obtain minimal Cloud device identity (connection_mode: "local") on demand ONLY upon explicit
+        // user submission, without enabling or starting Managed Tunnel and without Apple/Google login.
         if (!delivery?.backendUrl || !delivery?.deviceToken) {
-          await ensureHostCloudRegistration();
+          await ensureHostCloudRegistration({ connectionMode: "local" });
           delivery = resolveCloudDeliveryConfig(readConfig());
         }
         if (!delivery?.backendUrl || !delivery?.deviceToken) {
@@ -30515,6 +30876,9 @@ function buildTunnelAgentOpts(provider) {
       bootstrapHost: MANAGED_TUNNEL_BOOTSTRAP_HOST,
       managedDomain: MANAGED_TUNNEL_DOMAIN,
       sitePort: SITE_PORT,
+      onRevoked: (info) => {
+        void handleRemoteRevocation(info);
+      },
     };
   }
 
@@ -30537,7 +30901,7 @@ function buildTunnelAgentOpts(provider) {
 // cloud_identity.json so later boots skip it, and refreshes the in-process
 // identity so push status and dispatch payloads see the token without a restart.
 // Bounded by a timeout so an unreachable Cloud cannot block startup.
-async function ensureHostCloudRegistration() {
+async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
   if (normalizeString(DEVICE_TOKEN)) return; // already provisioned
   const backendUrl = normalizeString(BACKEND_URL);
   if (!backendUrl) return; // nothing to register against
@@ -30552,6 +30916,7 @@ async function ensureHostCloudRegistration() {
         device_type: "macmini",
         display_name: normalizeString(readConfig().display_name) || "Oysterun Host",
         app_version: "0.1.0",
+        connection_mode: connectionMode,
         local_service_port: PORT,
         capabilities: HOST_ADVERTISED_CAPABILITIES,
         ...registrationRequest,
@@ -30587,8 +30952,14 @@ async function ensureHostCloudRegistration() {
     DEVICE_TOKEN = hostCredential;
     DEVICE_SIGNING_PUBLIC_KEY = data.device_signing_public_key;
     DEVICE_SIGNING_KID = data.device_signing_kid;
+    managedWebRtcSignalingService?.updateCredentials({
+      backendUrl: BACKEND_URL,
+      backendStage: BACKEND_STAGE,
+      deviceId: DEVICE_ID,
+      deviceToken: DEVICE_TOKEN,
+    });
     console.log(
-      `[oysterun-host] Auto-registered with Cloud at ${backendUrl} (host ${hostId})`
+      `[oysterun-host] Auto-registered with Cloud at ${backendUrl} (host ${hostId}, mode=${connectionMode})`
     );
   } catch (err) {
     console.warn(
@@ -31417,8 +31788,9 @@ ensureLocalHostId();
 if (MANAGED_TUNNEL_ENABLED && !normalizeString(DEVICE_TOKEN) && normalizeString(BACKEND_URL)) {
   void ensureHostCloudRegistration();
 }
-if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
-  managedWebRtcSignalingService = new ManagedWebRtcSignalingService({
+function createManagedWebRtcSignalingService() {
+  if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) return null;
+  return new ManagedWebRtcSignalingService({
     backendUrl: BACKEND_URL,
     backendStage: BACKEND_STAGE,
     deviceId: DEVICE_ID,
@@ -31430,6 +31802,9 @@ if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
       ? "relay"
       : "all",
     cloudDiagnosticReportingEnabled: true,
+    onRevoked: (info) => {
+      void handleRemoteRevocation(info);
+    },
     transportUsageCircuitStore: new TransportUsageCircuitStore({
       path: hostStoragePath(getConfigDir(), "connectivity", "transport-usage-circuits.json"),
       // P616: a store change (a batch dropped, full / has room again) is one record and
@@ -31472,6 +31847,10 @@ if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
       }
     },
   });
+}
+
+if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
+  managedWebRtcSignalingService = createManagedWebRtcSignalingService();
 }
 managedWebRtcSignalingService?.startStoredUsageRetries();
 hostTelemetryScheduler = startHostTelemetryScheduler({ logger: console });
@@ -31815,6 +32194,7 @@ async function runHostShutdownSequence(signal) {
     await MESSAGE_SEARCH_INDEX.shutdown();
     wss.close();
     await tunnelStopped;
+    await managedWebRtcSignalingService?.stop("host_shutdown");
     const closingIngress = managedTunnelIngress?.close();
     siteServer.close();
     siteServer.closeAllConnections();

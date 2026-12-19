@@ -3223,6 +3223,33 @@ export async function fetchOysterunBugReportUploadBlob(uploadId: string): Promis
   return response.blob();
 }
 
+export type OysterunBugReportContext = {
+  bound: boolean;
+  bound_provider: 'apple' | 'google' | null;
+  bound_email_display: string | null;
+};
+
+export async function fetchOysterunBugReportContext(): Promise<OysterunBugReportContext> {
+  const response = await requestOysterunSessionSurface<{
+    bound?: boolean;
+    bound_provider?: string | null;
+    bound_email_display?: string | null;
+  }>('/bug-reports/context', { method: 'GET' });
+  const provider =
+    response?.bound_provider === 'apple' || response?.bound_provider === 'google'
+      ? response.bound_provider
+      : null;
+  const email =
+    typeof response?.bound_email_display === 'string' && response.bound_email_display.trim()
+      ? response.bound_email_display.trim()
+      : null;
+  return {
+    bound: response?.bound === true,
+    bound_provider: provider,
+    bound_email_display: email,
+  };
+}
+
 export async function fetchOysterunBugReportDiagnosticsPreview(params: {
   surface: string;
   viewport: string;

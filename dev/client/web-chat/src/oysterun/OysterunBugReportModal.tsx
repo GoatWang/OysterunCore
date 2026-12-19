@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   clearOysterunBugReportDraft,
   deleteOysterunBugReportUpload,
+  fetchOysterunBugReportContext,
   fetchOysterunBugReportDiagnosticsPreview,
   fetchOysterunBugReportDraftWithMeta,
   fetchOysterunBugReportUploadBlob,
@@ -196,6 +197,10 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
   const [stepsToReproduce, setStepsToReproduce] = useState('');
   const [expectedBehavior, setExpectedBehavior] = useState('');
   const [contactEmail, setContactEmail] = useState('');
+  // P849 §2.6 (Design B, Default ON): bound Host email toggle + optional override link.
+  const [boundAccountEmail, setBoundAccountEmail] = useState<string | null>(null);
+  const [includeAccountEmail, setIncludeAccountEmail] = useState(true);
+  const [useDifferentEmail, setUseDifferentEmail] = useState(false);
   const [environmentNotes, setEnvironmentNotes] = useState('');
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [draftSource, setDraftSource] = useState<'manual' | 'agent'>('manual');
@@ -361,6 +366,8 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
         setStepsToReproduce('');
         setExpectedBehavior('');
         setContactEmail('');
+        setIncludeAccountEmail(true);
+        setUseDifferentEmail(false);
         setEnvironmentNotes('');
         setIncludeDiagnostics(true);
         setDraftSource('manual');
@@ -619,6 +626,38 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
     };
   }, [open, sidebarOpen, phone]);
 
+  // P849 §2.6: Fetch authenticated Host binding context for Design B contact email toggle.
+  // Fail-soft to null (unbound / empty email) so the manual Contact email box always works.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void fetchOysterunBugReportContext()
+      .then((ctx) => {
+        if (cancelled) return;
+        const nextEmail = ctx.bound && ctx.bound_email_display ? ctx.bound_email_display : null;
+        setBoundAccountEmail(nextEmail);
+        if (nextEmail) {
+          const existingManual = localFieldsRef.current.contact_email.trim();
+          if (existingManual && existingManual !== nextEmail) {
+            setUseDifferentEmail(true);
+          }
+        } else {
+          setUseDifferentEmail(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBoundAccountEmail(null);
+          setUseDifferentEmail(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const hasBoundAccountEmail = Boolean(boundAccountEmail);
+
   const hasUploading = useMemo(() => rows.some((r) => r.status === 'uploading'), [rows]);
   const hasUploadError = useMemo(() => rows.some((r) => r.status === 'error'), [rows]);
 
@@ -637,9 +676,10 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
   );
 
   const emailInvalid = useMemo(() => {
+    if (hasBoundAccountEmail && !useDifferentEmail) return false;
     const trimmed = contactEmail.trim();
     return Boolean(trimmed) && (trimmed.length > 254 || !BASIC_EMAIL_RE.test(trimmed));
-  }, [contactEmail]);
+  }, [contactEmail, hasBoundAccountEmail, useDifferentEmail]);
 
   const canSubmit = useMemo(
     () =>
@@ -1066,13 +1106,20 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
     persistenceRef.current?.invalidate();
     setSubmitting(true);
     try {
+      const effectiveContactEmail = hasBoundAccountEmail
+        ? useDifferentEmail
+          ? contactEmail.trim()
+          : includeAccountEmail
+            ? boundAccountEmail || ''
+            : ''
+        : contactEmail.trim();
       const res = await submitOysterunBugReport({
         title: title.trim(),
         affected_surface: affectedSurface,
         what_happened: whatHappened.trim(),
         steps_to_reproduce: stepsToReproduce.trim(),
         expected_behavior: expectedBehavior.trim(),
-        contact_email: contactEmail.trim(),
+        contact_email: effectiveContactEmail,
         environment_notes: environmentNotes.trim(),
         include_diagnostics: includeDiagnostics,
         attachments: uploadedAttachments.map((a) => a.upload_id),
@@ -1117,6 +1164,10 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
     stepsToReproduce,
     expectedBehavior,
     contactEmail,
+    hasBoundAccountEmail,
+    boundAccountEmail,
+    includeAccountEmail,
+    useDifferentEmail,
     environmentNotes,
     includeDiagnostics,
     uploadedAttachments,
@@ -1346,35 +1397,116 @@ export const OysterunBugReportModal = React.memo(function OysterunBugReportModal
             />
           </label>
 
-          <label className="oysterun-bug-field">
-            <span className="oysterun-bug-label-row">
-              <span className="oysterun-bug-label">Contact email</span>
-              <span className="oysterun-bug-hint">Optional · only if you want follow-up</span>
-            </span>
-            <input
-              type="email"
-              className={`oysterun-bug-input ${emailInvalid ? 'is-invalid' : ''}`.trim()}
-              data-testid="oysterun-bug-email"
-              value={contactEmail}
-              maxLength={254}
-              autoComplete="off"
-              placeholder="name@example.com"
-              onFocus={() => handleFieldFocus('contact_email')}
-              onBlur={() => handleFieldBlur('contact_email')}
-              onChange={(e) => {
-                const next = e.target.value;
-                localFieldsRef.current = { ...localFieldsRef.current, contact_email: next };
-                latestPayloadRef.current = { ...latestPayloadRef.current, contact_email: next };
-                markUserEdited('contact_email');
-                setContactEmail(next);
-              }}
-            />
-            {emailInvalid && (
-              <span className="oysterun-bug-field-error">
-                Enter a valid email address or leave this field blank.
+          {hasBoundAccountEmail ? (
+            <div className="oysterun-bug-section-card oysterun-bug-email-toggle-card" data-testid="oysterun-bug-email-toggle-card">
+              <div className="oysterun-bug-email-toggle-row">
+                <label className="oysterun-bug-diag-toggle oysterun-bug-email-toggle-label">
+                  <input
+                    type="checkbox"
+                    data-testid="oysterun-bug-email-toggle"
+                    checked={!useDifferentEmail && includeAccountEmail}
+                    disabled={useDifferentEmail}
+                    onChange={(e) => {
+                      setIncludeAccountEmail(e.target.checked);
+                    }}
+                  />
+                  <span className="oysterun-bug-diag-copy">
+                    <span className="oysterun-bug-label">
+                      Include account email for follow-up ({boundAccountEmail})
+                    </span>
+                    <span className="oysterun-bug-diag-desc">
+                      {useDifferentEmail
+                        ? 'Using the custom email entered below for this submission.'
+                        : includeAccountEmail
+                          ? 'Your bound account email will be included with this report.'
+                          : 'Turned off — this report will be submitted anonymously without an email.'}
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <div className="oysterun-bug-email-override-bar">
+                <button
+                  type="button"
+                  className="oysterun-bug-link-btn"
+                  data-testid="oysterun-bug-use-different-email"
+                  onClick={() => {
+                    if (useDifferentEmail) {
+                      setUseDifferentEmail(false);
+                      localFieldsRef.current = { ...localFieldsRef.current, contact_email: '' };
+                      latestPayloadRef.current = { ...latestPayloadRef.current, contact_email: '' };
+                      setContactEmail('');
+                      markUserEdited('contact_email');
+                    } else {
+                      setUseDifferentEmail(true);
+                    }
+                  }}
+                >
+                  {useDifferentEmail ? 'Use account email instead' : 'Use a different email'}
+                </button>
+              </div>
+              {useDifferentEmail && (
+                <label className="oysterun-bug-field">
+                  <span className="oysterun-bug-label-row">
+                    <span className="oysterun-bug-label">Different contact email</span>
+                    <span className="oysterun-bug-hint">Overrides account email for this report</span>
+                  </span>
+                  <input
+                    type="email"
+                    className={`oysterun-bug-input ${emailInvalid ? 'is-invalid' : ''}`.trim()}
+                    data-testid="oysterun-bug-email"
+                    value={contactEmail}
+                    maxLength={254}
+                    autoComplete="off"
+                    placeholder="name@example.com"
+                    onFocus={() => handleFieldFocus('contact_email')}
+                    onBlur={() => handleFieldBlur('contact_email')}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      localFieldsRef.current = { ...localFieldsRef.current, contact_email: next };
+                      latestPayloadRef.current = { ...latestPayloadRef.current, contact_email: next };
+                      markUserEdited('contact_email');
+                      setContactEmail(next);
+                    }}
+                  />
+                  {emailInvalid && (
+                    <span className="oysterun-bug-field-error">
+                      Enter a valid email address or leave this field blank.
+                    </span>
+                  )}
+                </label>
+              )}
+            </div>
+          ) : (
+            <label className="oysterun-bug-field">
+              <span className="oysterun-bug-label-row">
+                <span className="oysterun-bug-label">Contact email</span>
+                <span className="oysterun-bug-hint">Optional · only if you want follow-up</span>
               </span>
-            )}
-          </label>
+              <input
+                type="email"
+                className={`oysterun-bug-input ${emailInvalid ? 'is-invalid' : ''}`.trim()}
+                data-testid="oysterun-bug-email"
+                value={contactEmail}
+                maxLength={254}
+                autoComplete="off"
+                placeholder="name@example.com"
+                onFocus={() => handleFieldFocus('contact_email')}
+                onBlur={() => handleFieldBlur('contact_email')}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  localFieldsRef.current = { ...localFieldsRef.current, contact_email: next };
+                  latestPayloadRef.current = { ...latestPayloadRef.current, contact_email: next };
+                  markUserEdited('contact_email');
+                  setContactEmail(next);
+                }}
+              />
+              {emailInvalid && (
+                <span className="oysterun-bug-field-error">
+                  Enter a valid email address or leave this field blank.
+                </span>
+              )}
+            </label>
+          )}
 
           <div
             className={`oysterun-bug-section-card ${dragOver ? 'is-drag-over' : ''}`.trim()}
