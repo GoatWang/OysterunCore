@@ -1,6 +1,6 @@
 {
   "name": "oysterun-host-service",
-  "version": "1.6.0-beta.60",
+  "version": "1.6.0-beta.61",
   "type": "module",
   "description": "Oysterun host service — runs on Mac mini, manages Claude Code sessions",
   "scripts": {
