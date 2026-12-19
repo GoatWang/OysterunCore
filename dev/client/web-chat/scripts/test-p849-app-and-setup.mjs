@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import "../../../../host-service/production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -569,4 +570,116 @@ test("P849 Web T5: OysterunSetupSurface Step 2B and OysterunHostAuthBoundary rev
   assert.match(boundarySrc, /OYSTERUN_REMOTE_REVOCATION_ERROR_CODES/);
   assert.match(boundarySrc, /account_required_for_managed_tunnel/);
   assert.match(boundarySrc, /reason: 'remote_revoked'/);
+});
+
+test("P849 P0-2: parseUtcTimestampMs treats naive UTC ISO strings as UTC under TZ=Asia/Taipei and never falsely expires fresh Binding QRs", async (t) => {
+  assert.match(bootstrapHtml, /function parseUtcTimestampMs\(/);
+  assert.doesNotMatch(
+    bootstrapHtml.replace(/function parseUtcTimestampMs\([\s\S]*?\n        \}/, ""),
+    /\bDate\.parse\(/,
+    "All ISO timestamp parses in capacitor-bootstrap/index.html must go through parseUtcTimestampMs"
+  );
+
+  // Extract the exact parseUtcTimestampMs function from capacitor-bootstrap/index.html and run it under TZ=Asia/Taipei.
+  const fnMatch = bootstrapHtml.match(/function parseUtcTimestampMs\([\s\S]*?\n        \}/);
+  assert.ok(fnMatch, "parseUtcTimestampMs must be defined in capacitor-bootstrap/index.html");
+  const tzProbe = execFileSync(
+    process.execPath,
+    [
+      "-e",
+      `
+      ${fnMatch[0]}
+      const naive = "2026-12-19T12:22:13.735527";
+      const explicitZ = "2026-12-19T12:22:13.735527Z";
+      const spaceSep = "2026-12-19 12:22:13.735527";
+      const offsetPlus8 = "2026-12-19T20:22:13.735+08:00";
+      const expected = Date.parse(explicitZ);
+      const rawNaive = Date.parse(naive);
+      const parsedNaive = parseUtcTimestampMs(naive);
+      const parsedZ = parseUtcTimestampMs(explicitZ);
+      const parsedSpace = parseUtcTimestampMs(spaceSep);
+      const parsedOffset = parseUtcTimestampMs(offsetPlus8);
+      console.log(JSON.stringify({ expected, rawNaive, parsedNaive, parsedZ, parsedSpace, parsedOffset }));
+      `,
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, TZ: "Asia/Taipei" },
+    }
+  );
+  const parsed = JSON.parse(tzProbe.trim());
+  assert.notEqual(
+    parsed.rawNaive,
+    parsed.expected,
+    "Sanity check: under TZ=Asia/Taipei, raw Date.parse on naive ISO differs from UTC by 8 hours"
+  );
+  assert.equal(parsed.parsedNaive, parsed.expected, "Naive UTC ISO string must equal trailing-Z UTC timestamp");
+  assert.equal(parsed.parsedZ, parsed.expected);
+  assert.equal(parsed.parsedSpace, parsed.expected);
+  assert.equal(parsed.parsedOffset, parsed.expected);
+
+  // End-to-end JSDOM flow: a naive UTC expires_at 10 minutes ahead must open bind preview (NOT expire immediately).
+  const naiveFutureExp = new Date(Date.now() + 600_000).toISOString().replace(/Z$/, "");
+  const bindHostId = "h-p849naiveutc0001";
+  let previewCalled = false;
+  const app = mountBootstrap({
+    session: {
+      session_token: "sess-naive-utc",
+      user_id: "usr-naive-utc",
+      provider: "google",
+      email_display: "utc@example.com",
+    },
+    responder: (url) => {
+      if (url.pathname === "/v1/account/bind/preview") {
+        previewCalled = true;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            host_id: bindHostId,
+            host_display_name: "UTC Test Host",
+            expires_at: naiveFutureExp,
+            already_owned_by_you: false,
+            bound_hosts_count: 0,
+            max_hosts_per_account: 5,
+            quota_exceeded: false,
+          }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await app.finishColdStartPushReplay();
+
+  let scanned = JSON.stringify({
+    type: "oysterun_account_bind",
+    version: 1,
+    bind_code: "bind-naive-utc-1",
+    host_id: bindHostId,
+    host_display_name: "UTC Test Host",
+    expires_at: naiveFutureExp,
+  });
+  app.w.navigator.mediaDevices = {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  };
+  app.w.HTMLVideoElement.prototype.play = async () => {};
+  app.w.requestAnimationFrame = (cb) => {
+    void cb();
+    return 1;
+  };
+  app.w.cancelAnimationFrame = () => {};
+  app.w.BarcodeDetector = class {
+    async detect() {
+      const val = scanned;
+      scanned = "";
+      return val ? [{ rawValue: val }] : [];
+    }
+  };
+
+  app.el("empty-scan-qr-btn").click();
+  await flush(30);
+  assert.equal(previewCalled, true, "Naive UTC expires_at 10 min in future must NOT be rejected as expired");
+  assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
 });

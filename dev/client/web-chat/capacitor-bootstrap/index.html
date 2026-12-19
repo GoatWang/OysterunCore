@@ -1711,6 +1711,25 @@
           return fallbackMessage || 'Remote access to this Host was revoked.';
         }
 
+        function parseUtcTimestampMs(raw) {
+          if (typeof raw === 'number') {
+            return Number.isFinite(raw) ? raw : NaN;
+          }
+          if (typeof raw !== 'string') return NaN;
+          const trimmed = raw.trim();
+          if (!trimmed) return NaN;
+          // P849 P0-2: Naive UTC ISO strings without a trailing Z or ±HH:MM offset
+          // (e.g. "2026-12-19T12:22:13.735527") are parsed as local time by JS Date.parse,
+          // causing fresh 10-minute QRs to appear already expired in positive UTC offsets.
+          const hasExplicitTimezone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+          const normalized = hasExplicitTimezone
+            ? trimmed
+            : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+              ? `${trimmed.replace(' ', 'T')}Z`
+              : trimmed;
+          return Date.parse(normalized);
+        }
+
         function readPendingBindQr() {
           try {
             const raw = localStorage.getItem(ACCOUNT_PENDING_BIND_QR_KEY);
@@ -1720,7 +1739,7 @@
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
               return null;
             }
-            const expMs = parsed.expires_at ? Date.parse(parsed.expires_at) : NaN;
+            const expMs = parsed.expires_at ? parseUtcTimestampMs(parsed.expires_at) : NaN;
             const deadline = Number.isFinite(expMs) ? expMs : (Number(parsed.saved_at) || 0) + ACCOUNT_PENDING_BIND_QR_TTL_MS;
             if (Date.now() > deadline) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
@@ -3089,7 +3108,7 @@
             return;
           }
           if (bindQr.expires_at) {
-            const expMs = Date.parse(bindQr.expires_at);
+            const expMs = parseUtcTimestampMs(bindQr.expires_at);
             if (Number.isFinite(expMs) && Date.now() > expMs) {
               writePendingBindQr(null);
               setStatus(formatBindErrorMessage('bind_code_expired', null), 'error');
