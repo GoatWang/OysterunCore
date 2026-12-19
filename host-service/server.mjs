@@ -27963,20 +27963,39 @@ const server = createServer(async (req, res) => {
       if (!access) return;
       try {
         const uploadId = decodeURIComponent(bugReportUploadDeleteMatch[1]);
-        const { deleted, draft } = bugReportStore.deleteUpload(uploadId);
+        const actor = access.mode === "runtime_capability" ? "agent" : "user";
+        const clientId = normalizeString(url.searchParams.get("client_id")) || null;
+        const clientSeqRaw = url.searchParams.get("client_seq");
+        const clientSeq = clientSeqRaw ? Number(clientSeqRaw) : null;
+        const { deleted, draft, revision, updatedFields } = bugReportStore.deleteUpload(uploadId, {
+          clientId,
+          clientSeq,
+        });
         if (!draft) {
-          notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+          notifyBugReportEvent("bug_report.draft_cleared", {
+            has_draft: false,
+            revision,
+            origin_client_id: clientId,
+            actor,
+            updated_fields: updatedFields,
+          });
         } else {
           notifyBugReportEvent("bug_report.draft_ready", {
             open: false,
             has_draft: true,
             draft_source: draft.source,
+            drafted_by_session_name: draft.drafted_by_session_name,
+            revision,
+            origin_client_id: clientId,
+            actor,
+            updated_fields: updatedFields,
           });
         }
         return respond(res, 200, {
           status: "bug_report_upload_deleted",
           deleted,
           draft,
+          revision,
         });
       } catch (err) {
         const status = Number.isInteger(err?.status) ? err.status : 500;
@@ -27997,6 +28016,7 @@ const server = createServer(async (req, res) => {
         return respond(res, 200, {
           status: "bug_report_draft",
           draft,
+          revision: bugReportStore.currentRevision(),
         });
       } catch (err) {
         const status = Number.isInteger(err?.status) ? err.status : 500;
@@ -28017,6 +28037,8 @@ const server = createServer(async (req, res) => {
         const actor = access.mode === "runtime_capability" ? "agent" : "user";
         const openRequested = body?.open === true;
         const replaceRequested = body?.replace === true;
+        const clientId = typeof body?.client_id === "string" && body.client_id.trim() ? body.client_id.trim() : null;
+        const clientSeq = body?.client_seq ?? null;
         let sessionName = null;
         let sessionId = null;
         if (actor === "agent") {
@@ -28029,16 +28051,34 @@ const server = createServer(async (req, res) => {
             liveSess?.session_name ||
             (access.grant?.grant_kind === "scheduler_run" ? "Scheduler Run" : "Agent Session");
         }
-        const draft = bugReportStore.updateDraft(body, {
+        const { draft, revision, stale, updatedFields } = bugReportStore.updateDraftWithMeta(body, {
           actor,
           sessionName,
           sessionId,
           replace: replaceRequested,
+          clientId,
+          clientSeq,
         });
         const openTabs = countOpenSessionCollectionTabs();
+        if (stale) {
+          return respond(res, 200, {
+            status: "bug_report_draft_stale_ignored",
+            stale: true,
+            draft,
+            revision,
+            delivery: "stale_ignored",
+            active_browser_tabs: openTabs,
+          });
+        }
         let delivery = "saved";
         if (!draft) {
-          notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+          notifyBugReportEvent("bug_report.draft_cleared", {
+            has_draft: false,
+            revision,
+            origin_client_id: clientId,
+            actor,
+            updated_fields: updatedFields,
+          });
           delivery = "cleared";
         } else if (actor === "agent" && openRequested) {
           notifyBugReportEvent("bug_report.draft_ready", {
@@ -28046,6 +28086,10 @@ const server = createServer(async (req, res) => {
             has_draft: true,
             draft_source: draft.source,
             drafted_by_session_name: draft.drafted_by_session_name,
+            revision,
+            origin_client_id: clientId,
+            actor,
+            updated_fields: updatedFields,
           });
           delivery = openTabs > 0 ? "opened_in_browser" : "queued_pending_browser";
         } else {
@@ -28054,11 +28098,17 @@ const server = createServer(async (req, res) => {
             has_draft: true,
             draft_source: draft.source,
             drafted_by_session_name: draft.drafted_by_session_name,
+            revision,
+            origin_client_id: clientId,
+            actor,
+            updated_fields: updatedFields,
           });
         }
         return respond(res, 200, {
           status: "bug_report_draft_saved",
+          stale: false,
           draft,
+          revision,
           delivery,
           active_browser_tabs: openTabs,
         });
@@ -28077,8 +28127,25 @@ const server = createServer(async (req, res) => {
       });
       if (!access) return;
       try {
-        const result = bugReportStore.clearDraft();
-        notifyBugReportEvent("bug_report.draft_cleared", { has_draft: false });
+        const actor = access.mode === "runtime_capability" ? "agent" : "user";
+        let clientId = normalizeString(url.searchParams.get("client_id")) || null;
+        let clientSeq = url.searchParams.get("client_seq") ? Number(url.searchParams.get("client_seq")) : null;
+        if (!clientId && Number(req.headers["content-length"] || 0) > 0) {
+          try {
+            const body = await readBoundedJsonBody(req, 4 * 1024);
+            if (typeof body?.client_id === "string" && body.client_id.trim()) clientId = body.client_id.trim();
+            if (body?.client_seq != null) clientSeq = Number(body.client_seq);
+          } catch {
+            // ignore optional empty/non-JSON DELETE body
+          }
+        }
+        const result = bugReportStore.clearDraft({ clientId, clientSeq });
+        notifyBugReportEvent("bug_report.draft_cleared", {
+          has_draft: false,
+          revision: result.revision,
+          origin_client_id: clientId,
+          actor,
+        });
         return respond(res, 200, {
           status: "bug_report_draft_cleared",
           ...result,
@@ -28240,7 +28307,13 @@ const server = createServer(async (req, res) => {
           });
         }
 
-        bugReportStore.clearDraft();
+        const submitClientId =
+          typeof body?.client_id === "string" && body.client_id.trim() ? body.client_id.trim() : null;
+        const submitClientSeq = body?.client_seq ?? null;
+        const clearResult = bugReportStore.clearDraft({
+          clientId: submitClientId,
+          clientSeq: submitClientSeq,
+        });
         notificationHistoryStore.record({
           tone: "notice",
           title: "Bug report submitted",
@@ -28250,12 +28323,16 @@ const server = createServer(async (req, res) => {
         notifyBugReportEvent("bug_report.submitted", {
           has_draft: false,
           report_id: referenceId,
+          revision: clearResult.revision,
+          origin_client_id: submitClientId,
+          actor: "user",
         });
 
         return respond(res, 201, {
           status: "bug_report_submitted",
           report_id: referenceId,
           reference_id: referenceId,
+          revision: clearResult.revision,
           created_at: cloudBody?.created_at || new Date().toISOString(),
         });
       } catch (err) {

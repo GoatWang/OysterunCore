@@ -42,6 +42,10 @@ import {
 import { assertOysterunToolEventDetailResponseContract } from './OysterunToolDetailResponseContract';
 import { openOysterunAppPath } from './OysterunInAppNavigation';
 import { throwIfOysterunTrafficLimit } from './oysterunTrafficLimit';
+import {
+  getOysterunTabClientId,
+  nextOysterunDraftClientSeq,
+} from './oysterunHostDraftSync';
 
 export type {
   OysterunCompletedMessageNeighborEvent,
@@ -2926,23 +2930,8 @@ const oysterunSessionCollectionFeed = createHostNotificationFeedController({
       return;
     }
     if (Array.isArray(changeKinds)) {
-      const bugEventKind = changeKinds.find(
-        (k) =>
-          k === 'bug_report.draft_ready' ||
-          k === 'bug_report.draft_cleared' ||
-          k === 'bug_report.submitted'
-      );
-      if (bugEventKind) {
-        const record = payload as Record<string, unknown>;
-        const event: OysterunBugReportDraftEvent = {
-          kind: bugEventKind,
-          open: record.open === true,
-          has_draft: record.has_draft === true,
-          draft_source: record.draft_source === 'agent' ? 'agent' : record.draft_source === 'manual' ? 'manual' : null,
-          drafted_by_session_name:
-            typeof record.drafted_by_session_name === 'string' ? record.drafted_by_session_name : null,
-          report_id: typeof record.report_id === 'string' ? record.report_id : null,
-        };
+      const event = parseOysterunBugReportDraftEvent(payload);
+      if (event) {
         for (const listener of oysterunBugReportDraftListeners) {
           listener(event);
         }
@@ -2985,6 +2974,7 @@ export type OysterunBugReportDraft = {
   source: 'manual' | 'agent';
   drafted_by_session_name: string | null;
   drafted_by_session_id: string | null;
+  revision?: number;
   updated_at: string;
 };
 
@@ -2993,9 +2983,54 @@ export type OysterunBugReportDraftEvent = {
   open: boolean;
   has_draft: boolean;
   draft_source: 'manual' | 'agent' | null;
+  actor: 'user' | 'agent' | null;
   drafted_by_session_name: string | null;
   report_id: string | null;
+  revision: number | null;
+  origin_client_id: string | null;
+  updated_fields: string[];
+  is_self: boolean;
 };
+
+export function parseOysterunBugReportDraftEvent(payload: unknown): OysterunBugReportDraftEvent | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  const changeKinds = Array.isArray(record.change_kinds) ? record.change_kinds : [];
+  const bugEventKind = changeKinds.find(
+    (k): k is OysterunBugReportDraftEvent['kind'] =>
+      k === 'bug_report.draft_ready' ||
+      k === 'bug_report.draft_cleared' ||
+      k === 'bug_report.submitted'
+  );
+  if (!bugEventKind) return null;
+  const originClientId =
+    typeof record.origin_client_id === 'string' && record.origin_client_id.trim()
+      ? record.origin_client_id.trim()
+      : null;
+  const revision =
+    typeof record.revision === 'number' && Number.isFinite(record.revision)
+      ? record.revision
+      : null;
+  const actor = record.actor === 'agent' ? 'agent' : record.actor === 'user' ? 'user' : null;
+  const updatedFields = Array.isArray(record.updated_fields)
+    ? record.updated_fields.filter((f): f is string => typeof f === 'string')
+    : [];
+  return {
+    kind: bugEventKind,
+    open: record.open === true,
+    has_draft: record.has_draft === true,
+    draft_source:
+      record.draft_source === 'agent' ? 'agent' : record.draft_source === 'manual' ? 'manual' : null,
+    actor,
+    drafted_by_session_name:
+      typeof record.drafted_by_session_name === 'string' ? record.drafted_by_session_name : null,
+    report_id: typeof record.report_id === 'string' ? record.report_id : null,
+    revision,
+    origin_client_id: originClientId,
+    updated_fields: updatedFields,
+    is_self: Boolean(originClientId && originClientId === getOysterunTabClientId()),
+  };
+}
 
 const oysterunBugReportDraftListeners = new Set<(event: OysterunBugReportDraftEvent) => void>();
 
@@ -3006,38 +3041,92 @@ export function subscribeOysterunBugReportDraftEvent(
   return () => oysterunBugReportDraftListeners.delete(listener);
 }
 
+export async function fetchOysterunBugReportDraftWithMeta(): Promise<{
+  draft: OysterunBugReportDraft | null;
+  revision: number;
+}> {
+  const response = await requestOysterunSessionSurface<{
+    draft?: OysterunBugReportDraft | null;
+    revision?: number;
+  }>('/bug-reports/draft', { method: 'GET' });
+  const draft = response?.draft ?? null;
+  const revision =
+    typeof response?.revision === 'number' && Number.isFinite(response.revision)
+      ? response.revision
+      : typeof draft?.revision === 'number' && Number.isFinite(draft.revision)
+        ? draft.revision
+        : 0;
+  return { draft, revision };
+}
+
 export async function fetchOysterunBugReportDraft(): Promise<OysterunBugReportDraft | null> {
-  const response = await requestOysterunSessionSurface<{ draft?: OysterunBugReportDraft | null }>(
-    '/bug-reports/draft',
-    { method: 'GET' }
-  );
-  return response?.draft ?? null;
+  const { draft } = await fetchOysterunBugReportDraftWithMeta();
+  return draft;
+}
+
+export async function saveOysterunBugReportDraftWithMeta(
+  payload: Partial<Omit<OysterunBugReportDraft, 'attachments' | 'updated_at'>> & {
+    attachments?: string[];
+    replace?: boolean;
+  },
+  options?: { signal?: AbortSignal }
+): Promise<{ draft: OysterunBugReportDraft | null; revision: number; stale: boolean }> {
+  const body = {
+    ...payload,
+    client_id: getOysterunTabClientId(),
+    client_seq: nextOysterunDraftClientSeq(),
+  };
+  const response = await requestOysterunSessionSurface<{
+    draft?: OysterunBugReportDraft | null;
+    revision?: number;
+    stale?: boolean;
+  }>('/bug-reports/draft', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+    ...(options?.signal ? { signal: options.signal } : {}),
+  });
+  const draft = response?.draft ?? null;
+  const revision =
+    typeof response?.revision === 'number' && Number.isFinite(response.revision)
+      ? response.revision
+      : typeof draft?.revision === 'number' && Number.isFinite(draft.revision)
+        ? draft.revision
+        : 0;
+  return { draft, revision, stale: response?.stale === true };
 }
 
 export async function saveOysterunBugReportDraft(
   payload: Partial<Omit<OysterunBugReportDraft, 'attachments' | 'updated_at'>> & {
     attachments?: string[];
     replace?: boolean;
-  }
+  },
+  options?: { signal?: AbortSignal }
 ): Promise<OysterunBugReportDraft | null> {
-  const response = await requestOysterunSessionSurface<{ draft?: OysterunBugReportDraft | null }>(
-    '/bug-reports/draft',
-    {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }
-  );
-  return response?.draft ?? null;
+  const { draft } = await saveOysterunBugReportDraftWithMeta(payload, options);
+  return draft;
 }
 
-export async function clearOysterunBugReportDraft(): Promise<{ cleared: boolean; removed_attachments: number }> {
-  const response = await requestOysterunSessionSurface<{ cleared?: boolean; removed_attachments?: number }>(
-    '/bug-reports/draft',
-    { method: 'DELETE' }
-  );
+export async function clearOysterunBugReportDraft(): Promise<{
+  cleared: boolean;
+  removed_attachments: number;
+  revision: number;
+}> {
+  const qs = new URLSearchParams({
+    client_id: getOysterunTabClientId(),
+    client_seq: String(nextOysterunDraftClientSeq()),
+  });
+  const response = await requestOysterunSessionSurface<{
+    cleared?: boolean;
+    removed_attachments?: number;
+    revision?: number;
+  }>(`/bug-reports/draft?${qs.toString()}`, { method: 'DELETE' });
   return {
     cleared: Boolean(response?.cleared),
     removed_attachments: Number(response?.removed_attachments || 0),
+    revision:
+      typeof response?.revision === 'number' && Number.isFinite(response.revision)
+        ? response.revision
+        : 0,
   };
 }
 
@@ -3083,14 +3172,27 @@ export async function uploadOysterunBugReportFile(
 
 export async function deleteOysterunBugReportUpload(
   uploadId: string
-): Promise<{ deleted: boolean; draft: OysterunBugReportDraft | null }> {
+): Promise<{ deleted: boolean; draft: OysterunBugReportDraft | null; revision: number }> {
+  const qs = new URLSearchParams({
+    client_id: getOysterunTabClientId(),
+    client_seq: String(nextOysterunDraftClientSeq()),
+  });
   const response = await requestOysterunSessionSurface<{
     deleted?: boolean;
     draft?: OysterunBugReportDraft | null;
-  }>(`/bug-reports/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' });
+    revision?: number;
+  }>(`/bug-reports/uploads/${encodeURIComponent(uploadId)}?${qs.toString()}`, { method: 'DELETE' });
+  const draft = response?.draft ?? null;
+  const revision =
+    typeof response?.revision === 'number' && Number.isFinite(response.revision)
+      ? response.revision
+      : typeof draft?.revision === 'number' && Number.isFinite(draft.revision)
+        ? draft.revision
+        : 0;
   return {
     deleted: Boolean(response?.deleted),
-    draft: response?.draft ?? null,
+    draft,
+    revision,
   };
 }
 
@@ -3163,14 +3265,19 @@ export async function submitOysterunBugReport(payload: {
     platform: string;
     sidebar_state: string;
   };
-}): Promise<{ report_id: string; reference_id: string; created_at: string }> {
+}): Promise<{ report_id: string; reference_id: string; revision?: number; created_at: string }> {
   const response = await requestOysterunSessionSurface<{
     report_id: string;
     reference_id: string;
+    revision?: number;
     created_at: string;
   }>('/bug-reports/submit', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      client_id: getOysterunTabClientId(),
+      client_seq: nextOysterunDraftClientSeq(),
+    }),
   });
   return response;
 }

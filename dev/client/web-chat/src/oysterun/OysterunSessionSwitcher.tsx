@@ -45,6 +45,7 @@ import {
   refreshOysterunSessionDecoration,
   refreshOysterunSessionMetadata,
   subscribeOysterunBugReportDraftEvent,
+  type OysterunBugReportDraftEvent,
   subscribeOysterunSessionData,
   type OysterunSessionDataView,
   type OysterunSessionSwitcherRow,
@@ -516,7 +517,12 @@ export function OysterunSessionShellProvider({
   const [notificationHistoryOpen, setNotificationHistoryOpen] = useState(false);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [hasBugReportDraft, setHasBugReportDraft] = useState(false);
-  const [bugReportSyncVersion, setBugReportSyncVersion] = useState(0);
+  const [externalBugReportEvent, setExternalBugReportEvent] =
+    useState<OysterunBugReportDraftEvent | null>(null);
+  const handleCloseBugReport = useCallback(() => setBugReportOpen(false), []);
+  const handleBugReportDraftPresenceChange = useCallback((hasDraft: boolean) => {
+    setHasBugReportDraft((prev) => (prev === hasDraft ? prev : hasDraft));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -527,14 +533,16 @@ export function OysterunSessionShellProvider({
       .catch(() => undefined);
     const unsubscribe = subscribeOysterunBugReportDraftEvent((event) => {
       if (event.kind === 'bug_report.draft_ready') {
-        setHasBugReportDraft(event.has_draft);
-        setBugReportSyncVersion((v) => v + 1);
+        setHasBugReportDraft((prev) => (prev === event.has_draft ? prev : event.has_draft));
+        if (event.is_self) return;
+        setExternalBugReportEvent(event);
         if (event.open && typeof document !== 'undefined' && document.visibilityState === 'visible') {
           setBugReportOpen(true);
         }
       } else if (event.kind === 'bug_report.draft_cleared' || event.kind === 'bug_report.submitted') {
         setHasBugReportDraft(false);
-        setBugReportSyncVersion((v) => v + 1);
+        if (event.is_self) return;
+        setExternalBugReportEvent(event);
       }
     });
     return () => {
@@ -1693,11 +1701,11 @@ export function OysterunSessionShellProvider({
       />
       <OysterunBugReportModal
         open={bugReportOpen}
-        syncVersion={bugReportSyncVersion}
+        externalEvent={externalBugReportEvent}
         sidebarOpen={open}
         phone={phone}
-        onClose={() => setBugReportOpen(false)}
-        onDraftPresenceChange={setHasBugReportDraft}
+        onClose={handleCloseBugReport}
+        onDraftPresenceChange={handleBugReportDraftPresenceChange}
       />
       {/* P788 (Owner 2026-12-10 A): while the phone drawer is open the page-top notices sit behind it; they are
           not removed, dismissed or re-timed, and return on top when it closes (session-notice.css). */}

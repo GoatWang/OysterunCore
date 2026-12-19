@@ -1047,6 +1047,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-shared-draft-engine.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-sync-position-reset.mjs",
       "tier": "landing"
     },

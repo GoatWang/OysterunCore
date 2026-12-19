@@ -173,6 +173,10 @@ import { RouteCPathAutocomplete } from './RouteCPathAutocomplete';
 import { SessionReferenceAutocomplete } from './SessionReferenceAutocomplete';
 import { getSessionReferenceController } from './sessionReferenceController';
 import { getSessionReferenceInsertion } from '../../../../../session-data/composer-autocomplete-controller.mjs';
+import {
+  createDraftPersistenceController,
+  type DraftPersistenceController,
+} from '../../../oysterun/draftPersistenceController';
 import { subscribeSessionReferences } from '../../../../../session-data/session-reference-dispatch.mjs';
 import {
   selectComposerPrimaryAction,
@@ -1397,6 +1401,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     const clearMsgDraft = useCallback(() => {
+      if (typeof composerDraftPersistenceRef !== 'undefined') {
+        composerDraftPersistenceRef.current?.invalidate();
+      }
       releaseNativeComposerText('sent');
       setMsgDraft([]);
       if (routeCComposerDraftScope) deleteRouteCComposerDraft(routeCComposerDraftScope);
@@ -2177,6 +2184,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ReactEditor.focus(editor);
     }, [editor, location.search, roomId]);
 
+    const composerDraftPersistenceRef = useRef<DraftPersistenceController | null>(null);
     useEffect(() => {
       const persistCurrentDraft = () => {
         if (!isEmptyEditor(editor)) {
@@ -2213,9 +2221,34 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           deleteRouteCComposerDraft(routeCComposerDraftScope);
         }
       };
-      window.addEventListener('pagehide', persistCurrentDraft);
+      const draftController = createDraftPersistenceController(
+        {
+          getSnapshot: () => null,
+          save: () => {
+            persistCurrentDraft();
+          },
+        },
+        { debounceMs: 500, retryDelaysMs: [] }
+      );
+      composerDraftPersistenceRef.current = draftController;
+      const handlePageHide = () => {
+        draftController.invalidate();
+        persistCurrentDraft();
+      };
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          void draftController.flush({ force: true });
+        }
+      };
+      window.addEventListener('pagehide', handlePageHide);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
       return () => {
-        window.removeEventListener('pagehide', persistCurrentDraft);
+        window.removeEventListener('pagehide', handlePageHide);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        draftController.dispose();
+        if (composerDraftPersistenceRef.current === draftController) {
+          composerDraftPersistenceRef.current = null;
+        }
         persistCurrentDraft();
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -2914,14 +2947,21 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         // its association are left alone.
         const composerScopeKey = routeCComposerDraftScope?.storageKey;
         const composerEmpty = !getOysterunComposerPlainText(value, isMarkdown).trim();
-        if (!composerEmpty) composerTextScopeRef.current = composerScopeKey;
-        else if (
+        if (!composerEmpty) {
+          composerTextScopeRef.current = composerScopeKey;
+          if (contentChanged && typeof composerDraftPersistenceRef !== 'undefined') {
+            composerDraftPersistenceRef.current?.markDirty();
+          }
+        } else if (
           contentChanged &&
           routeCComposerDraftScope &&
           composerTextScopeRef.current === composerScopeKey &&
           !retainedVoiceDraftRef.current
         ) {
           composerTextScopeRef.current = undefined;
+          if (typeof composerDraftPersistenceRef !== 'undefined') {
+            composerDraftPersistenceRef.current?.invalidate();
+          }
           releaseNativeComposerText('cleared');
           setMsgDraft([]);
           deleteRouteCComposerDraft(routeCComposerDraftScope);
@@ -3173,6 +3213,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const handleCompositionStart: CompositionEventHandler<HTMLDivElement> = useCallback(() => {
       routeCCompositionActiveRef.current = true;
+      if (typeof composerDraftPersistenceRef !== 'undefined') {
+        composerDraftPersistenceRef.current?.setComposing(true);
+      }
       routeCPostCompositionEnterGuardRef.current.reset();
       clearRouteCPostCompositionFrame();
       clearRouteCCompositionProtection();
@@ -3190,6 +3233,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const handleCompositionEnd: CompositionEventHandler<HTMLDivElement> = useCallback(
       (evt) => {
         routeCCompositionActiveRef.current = false;
+        if (typeof composerDraftPersistenceRef !== 'undefined') {
+          composerDraftPersistenceRef.current?.setComposing(false);
+        }
         if (isOysterunAppleWebKitIME()) {
           routeCPostCompositionEnterGuardRef.current.record(evt.timeStamp);
         }

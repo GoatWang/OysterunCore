@@ -383,6 +383,61 @@ export class BugReportStore {
     }
     this.configDir = configDir;
     this.recentErrors = [];
+    this._lastRevision = 0;
+    this._clientSeqs = new Map();
+  }
+
+  _normalizeClientId(rawClientId) {
+    if (typeof rawClientId !== "string") return null;
+    const trimmed = rawClientId.trim();
+    if (!trimmed || trimmed.length > 64) return null;
+    return trimmed;
+  }
+
+  _normalizeClientSeq(rawClientSeq) {
+    if (rawClientSeq === undefined || rawClientSeq === null || rawClientSeq === "") return null;
+    const parsed = typeof rawClientSeq === "number" ? rawClientSeq : Number(rawClientSeq);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    return parsed;
+  }
+
+  isStaleClientSeq(rawClientId, rawClientSeq) {
+    const clientId = this._normalizeClientId(rawClientId);
+    const clientSeq = this._normalizeClientSeq(rawClientSeq);
+    if (!clientId || !clientSeq) return false;
+    const last = this._clientSeqs.get(clientId) || 0;
+    return clientSeq <= last;
+  }
+
+  recordClientSeq(rawClientId, rawClientSeq) {
+    const clientId = this._normalizeClientId(rawClientId);
+    const clientSeq = this._normalizeClientSeq(rawClientSeq);
+    if (!clientId || !clientSeq) return;
+    const prev = this._clientSeqs.get(clientId) || 0;
+    if (clientSeq > prev) {
+      this._clientSeqs.delete(clientId);
+      this._clientSeqs.set(clientId, clientSeq);
+      while (this._clientSeqs.size > 64) {
+        const oldestKey = this._clientSeqs.keys().next().value;
+        if (oldestKey === undefined) break;
+        this._clientSeqs.delete(oldestKey);
+      }
+    }
+  }
+
+  currentRevision() {
+    const raw = this._readRawDraft();
+    const rawRev = Number.isSafeInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 0;
+    if (rawRev > this._lastRevision) {
+      this._lastRevision = rawRev;
+    }
+    return this._lastRevision;
+  }
+
+  _nextRevision() {
+    const next = this.currentRevision() + 1;
+    this._lastRevision = next;
+    return next;
   }
 
   _draftFilePath() {
@@ -474,6 +529,10 @@ export class BugReportStore {
       const meta = this._readStagingMeta(uploadId);
       if (meta) hydratedAttachments.push(meta);
     }
+    const rawRev = Number.isSafeInteger(raw.revision) && raw.revision > 0 ? raw.revision : 0;
+    if (rawRev > this._lastRevision) {
+      this._lastRevision = rawRev;
+    }
     const draft = {
       title: typeof raw.title === "string" ? raw.title : "",
       affected_surface: AFFECTED_SURFACE_SET.has(raw.affected_surface) ? raw.affected_surface : "Chat",
@@ -493,6 +552,7 @@ export class BugReportStore {
         typeof raw.drafted_by_session_id === "string" && raw.drafted_by_session_id.trim()
           ? raw.drafted_by_session_id.trim()
           : null,
+      revision: rawRev || this._lastRevision,
       updated_at: typeof raw.updated_at === "string" ? raw.updated_at : new Date().toISOString(),
     };
     if (isDraftEmpty(draft)) return null;
@@ -591,21 +651,27 @@ export class BugReportStore {
     return { meta, buffer };
   }
 
-  deleteUpload(uploadId) {
+  deleteUpload(uploadId, { clientId = null, clientSeq = null } = {}) {
     const metaPath = this._stagingMetaPath(uploadId);
     const binPath = this._stagingBinPath(uploadId);
     const existed = fs.existsSync(metaPath) || fs.existsSync(binPath);
+    const existing = this.getDraft();
     fs.rmSync(metaPath, { force: true });
     fs.rmSync(binPath, { force: true });
+    this.recordClientSeq(clientId, clientSeq);
 
-    const existing = this.getDraft();
     let draft = existing;
+    let revision = this.currentRevision();
+    const updatedFields = [];
     if (existing) {
       const nextAttachments = existing.attachments.filter((item) => item.upload_id !== uploadId);
       if (nextAttachments.length !== existing.attachments.length) {
+        updatedFields.push("attachments");
+        revision = this._nextRevision();
         const nextRaw = {
           ...existing,
           attachments: nextAttachments.map((item) => item.upload_id),
+          revision,
           updated_at: new Date().toISOString(),
         };
         if (isDraftEmpty({ ...nextRaw, attachments: nextAttachments })) {
@@ -617,10 +683,17 @@ export class BugReportStore {
         }
       }
     }
-    return { deleted: existed, draft };
+    return { deleted: existed, draft, revision, updatedFields };
   }
 
-  updateDraft(input = {}, { actor = "user", sessionName = null, sessionId = null, replace = false } = {}) {
+  updateDraft(input = {}, options = {}) {
+    return this.updateDraftWithMeta(input, options).draft;
+  }
+
+  updateDraftWithMeta(
+    input = {},
+    { actor = "user", sessionName = null, sessionId = null, replace = false, clientId = null, clientSeq = null } = {}
+  ) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw createValidationError("Draft body must be a JSON object", "bug_report_invalid_draft", 400);
     }
@@ -633,7 +706,17 @@ export class BugReportStore {
       );
     }
 
-    const existing = replace ? null : this.getDraft();
+    if (this.isStaleClientSeq(clientId, clientSeq)) {
+      return {
+        draft: this.getDraft(),
+        revision: this.currentRevision(),
+        stale: true,
+        updatedFields: [],
+      };
+    }
+
+    const previousDraft = this.getDraft();
+    const existing = replace ? null : previousDraft;
     const previousAttachmentIds = (existing?.attachments || []).map((a) => a.upload_id);
 
     const pickString = (key, maxLen) => {
@@ -752,6 +835,7 @@ export class BugReportStore {
         ? (typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : existing?.drafted_by_session_id || null)
         : existing?.drafted_by_session_id || null;
 
+    const revision = this._nextRevision();
     const record = {
       title,
       affected_surface,
@@ -765,23 +849,50 @@ export class BugReportStore {
       source,
       drafted_by_session_name: nextSessionName,
       drafted_by_session_id: nextSessionId,
+      revision,
       updated_at: new Date().toISOString(),
     };
+
+    const updatedFields = [];
+    for (const key of [
+      "title",
+      "affected_surface",
+      "what_happened",
+      "steps_to_reproduce",
+      "expected_behavior",
+      "contact_email",
+      "environment_notes",
+      "include_diagnostics",
+    ]) {
+      const prevVal = previousDraft ? previousDraft[key] : key === "affected_surface" ? "Chat" : key === "include_diagnostics" ? true : "";
+      if (prevVal !== record[key]) updatedFields.push(key);
+    }
+    const prevIdsAll = (previousDraft?.attachments || []).map((a) => a.upload_id);
+    if (
+      prevIdsAll.length !== nextUploadIds.length ||
+      prevIdsAll.some((id, idx) => id !== nextUploadIds[idx])
+    ) {
+      updatedFields.push("attachments");
+    }
+
+    this.recordClientSeq(clientId, clientSeq);
 
     if (isDraftEmpty({ ...record, attachments: resolvedAttachments })) {
       fs.rmSync(this._draftFilePath(), { force: true });
       this.pruneOrphanedUploads();
-      return null;
+      return { draft: null, revision, stale: false, updatedFields };
     }
 
     writeAtomicJsonFile(this._draftFilePath(), record, { mode: 0o600 });
     this.pruneOrphanedUploads();
-    return this.getDraft();
+    return { draft: this.getDraft(), revision, stale: false, updatedFields };
   }
 
-  clearDraft() {
+  clearDraft({ clientId = null, clientSeq = null } = {}) {
+    this.recordClientSeq(clientId, clientSeq);
     const existing = this.getDraft();
     const attachmentIds = (existing?.attachments || []).map((a) => a.upload_id);
+    const revision = this._nextRevision();
     fs.rmSync(this._draftFilePath(), { force: true });
     for (const id of attachmentIds) {
       try {
@@ -792,7 +903,7 @@ export class BugReportStore {
       }
     }
     this.pruneOrphanedUploads();
-    return { cleared: Boolean(existing), removed_attachments: attachmentIds.length };
+    return { cleared: Boolean(existing), removed_attachments: attachmentIds.length, revision };
   }
 
   validateSubmitPayload(input = {}) {

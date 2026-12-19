@@ -349,7 +349,7 @@ test("P835 CLI & runtime capability contract: no submit command, confirm gate on
   }
 });
 
-test("P835 server.mjs & Skill wiring: 403 agent submit guard, P816 bell record, WS events, Skill index", () => {
+test("P835 server.mjs & Skill wiring: 403 agent submit guard, P816 bell record, WS events, revision/origin/stale-seq, Skill index", () => {
   const serverSource = fs.readFileSync(path.join(__dirname, "server.mjs"), "utf8");
   assert.match(serverSource, /path === "\/bug-reports\/submit"/);
   assert.match(serverSource, /bug_report_agent_submit_forbidden/);
@@ -357,6 +357,9 @@ test("P835 server.mjs & Skill wiring: 403 agent submit guard, P816 bell record, 
   assert.match(serverSource, /notifyBugReportEvent\("bug_report\.draft_ready"/);
   assert.match(serverSource, /notifyBugReportEvent\("bug_report\.draft_cleared"/);
   assert.match(serverSource, /notifyBugReportEvent\("bug_report\.submitted"/);
+  assert.match(serverSource, /bug_report_draft_stale_ignored/);
+  assert.match(serverSource, /origin_client_id:\s*clientId/);
+  assert.match(serverSource, /updated_fields:\s*updatedFields/);
   assert.match(serverSource, /Content-Security-Policy": "default-src 'none'; sandbox"/);
 
   const skillIndex = fs.readFileSync(path.join(repoRoot, "skills/Oysterun/SKILL.md"), "utf8");
@@ -364,4 +367,80 @@ test("P835 server.mjs & Skill wiring: 403 agent submit guard, P816 bell record, 
   const skillDoc = fs.readFileSync(path.join(repoRoot, "skills/oysterun-bug-report/SKILL.md"), "utf8");
   assert.match(skillDoc, /Human-in-the-Loop/i);
   assert.match(skillDoc, /403/);
+});
+
+test("Shared draft engine Host guard: monotonic revision, stale client_seq rejection, and post-Clear/Submit non-resurrection", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oysterun-p835-rev-"));
+  try {
+    const store = new BugReportStore({ configDir: dir });
+    assert.equal(store.currentRevision(), 0);
+
+    // Save #1 -> revision 1
+    const r1 = store.updateDraftWithMeta(
+      { title: "First", what_happened: "Detail 1" },
+      { actor: "user", clientId: "tab-A", clientSeq: 1 }
+    );
+    assert.equal(r1.stale, false);
+    assert.equal(r1.revision, 1);
+    assert.equal(r1.draft.revision, 1);
+    assert.ok(r1.updatedFields.includes("title"));
+
+    // Save #2 (seq 3) -> revision 2
+    const r2 = store.updateDraftWithMeta(
+      { title: "Newer", what_happened: "Detail 2" },
+      { actor: "user", clientId: "tab-A", clientSeq: 3 }
+    );
+    assert.equal(r2.stale, false);
+    assert.equal(r2.revision, 2);
+    assert.equal(r2.draft.title, "Newer");
+
+    // Delayed out-of-order PUT (seq 2 < 3) from same clientId -> stale no-op, disk & revision untouched
+    const stalePut = store.updateDraftWithMeta(
+      { title: "Stale older edit", what_happened: "Old" },
+      { actor: "user", clientId: "tab-A", clientSeq: 2 }
+    );
+    assert.equal(stalePut.stale, true);
+    assert.equal(stalePut.revision, 2);
+    assert.equal(stalePut.draft.title, "Newer");
+    assert.equal(store.getDraft().title, "Newer");
+
+    // Clear with seq 4 -> revision advances to 3 (never resets)
+    const cleared = store.clearDraft({ clientId: "tab-A", clientSeq: 4 });
+    assert.equal(cleared.cleared, true);
+    assert.equal(cleared.revision, 3);
+    assert.equal(store.getDraft(), null);
+
+    // Delayed pre-Clear/pre-Submit PUT (seq 3 <= 4) must NOT resurrect cleared draft!
+    const lateResurrect = store.updateDraftWithMeta(
+      { title: "Should not resurrect", what_happened: "Ghost" },
+      { actor: "user", clientId: "tab-A", clientSeq: 3 }
+    );
+    assert.equal(lateResurrect.stale, true);
+    assert.equal(lateResurrect.revision, 3);
+    assert.equal(lateResurrect.draft, null);
+    assert.equal(store.getDraft(), null);
+
+    // Next fresh save (seq 5) -> revision advances to 4 (strictly monotonic past Clear)
+    const r4 = store.updateDraftWithMeta(
+      { title: "After clear", what_happened: "Fresh" },
+      { actor: "user", clientId: "tab-A", clientSeq: 5 }
+    );
+    assert.equal(r4.stale, false);
+    assert.equal(r4.revision, 4);
+    assert.equal(r4.draft.revision, 4);
+
+    // Upload delete advances revision and records clientSeq
+    const img = store.saveUpload({ filename: "a.png", buffer: PNG_BYTES, uploadedBy: "user" });
+    const r5 = store.updateDraftWithMeta(
+      { title: "With img", attachments: [img.upload_id] },
+      { actor: "user", clientId: "tab-A", clientSeq: 6 }
+    );
+    assert.equal(r5.revision, 5);
+    const del = store.deleteUpload(img.upload_id, { clientId: "tab-A", clientSeq: 7 });
+    assert.equal(del.deleted, true);
+    assert.equal(del.revision, 6);
+    assert.deepEqual(del.updatedFields, ["attachments"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
