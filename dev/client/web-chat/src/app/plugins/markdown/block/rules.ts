@@ -85,11 +85,11 @@ const isTableDelimiterLine = (lineText: string): boolean => {
   );
 };
 
-const findTableMatch = (text: string): RegExpMatchArray | null => {
-  const lines = text.split('\n');
-  let offset = 0;
-
-  for (let index = 0; index < lines.length - 1; index += 1) {
+const findTableLineRange = (
+  lines: string[],
+  startIndex = 0
+): { start: number; end: number } | null => {
+  for (let index = startIndex; index < lines.length - 1; index += 1) {
     const headerLine = lines[index];
     const delimiterLine = lines[index + 1];
 
@@ -101,19 +101,29 @@ const findTableMatch = (text: string): RegExpMatchArray | null => {
         while (endIndex < lines.length && isTableContentLine(lines[endIndex])) {
           endIndex += 1;
         }
-
-        const tableText = lines.slice(index, endIndex).join('\n');
-        const match = [tableText] as RegExpMatchArray;
-        match.index = offset;
-        match.input = text;
-        return match;
+        return { start: index, end: endIndex };
       }
     }
-
-    offset += headerLine.length + 1;
   }
 
   return null;
+};
+
+const findTableMatch = (text: string): RegExpMatchArray | null => {
+  const lines = text.split('\n');
+  const range = findTableLineRange(lines);
+  if (!range) return null;
+
+  let offset = 0;
+  for (let index = 0; index < range.start; index += 1) {
+    offset += lines[index].length + 1;
+  }
+
+  const tableText = lines.slice(range.start, range.end).join('\n');
+  const match = [tableText] as RegExpMatchArray;
+  match.index = offset;
+  match.input = text;
+  return match;
 };
 
 const normalizeTableRowCells = (lineText: string, columnCount: number): string[] => {
@@ -164,7 +174,7 @@ export const TableRule: BlockMDRule = {
 // P355: `-` and `*` items are bullet lists (<ul>), `1.` (and the single-letter `a.` / `i.` forms) numbered lists
 // (<ol>). An item indented more than the previous one (2 or 4 spaces) starts a sub-list under it, and a later item
 // at the outer indent continues the outer list, so its numbering carries on. An indented line that is not an item
-// continues the previous item's text; a blank line keeps the list only when indented content follows.
+// continues the previous item's text; a blank line keeps the list when indented content or a same-kind item follows.
 const ORDERED_LIST_MD_1 = '-';
 const O_LIST_TYPE = /^([aAiI])\./;
 const LIST_ITEM_REG = /^( *)([-*]|\d{1,9}\.|[a-zA-Z]\.) +(\S.*)$/;
@@ -186,16 +196,33 @@ const stripListCodeIndent = (lineText: string, indent: number): string =>
 type ListItem = { parts: ListPart[] };
 type MarkdownList = { indent: number; marker: string; ordered: boolean; items: ListItem[] };
 
-const isTopLevelListItem = (lineText: string): boolean => {
-  const match = lineText.match(LIST_ITEM_REG);
-  return !!match && match[1].length <= 3;
+const isBlankContinuingListLine = (
+  lineText: string,
+  rootIndent: number,
+  rootMarker: string,
+  rootOrdered: boolean
+): boolean => {
+  if (LIST_INDENTED_CONTENT_REG.test(lineText)) return true;
+  const itemMatch = lineText.match(LIST_ITEM_REG);
+  if (!itemMatch) return false;
+  const indent = itemMatch[1].length;
+  const marker = itemMatch[2];
+  const ordered = !BULLET_MARKER_REG.test(marker);
+  if (indent < rootIndent) return false;
+  if (ordered !== rootOrdered) return false;
+  if (!ordered && marker !== rootMarker) return false;
+  return true;
 };
 
 const findListMatch = (text: string): RegExpMatchArray | null => {
   const lines = text.split('\n');
   let offset = 0;
   for (let index = 0; index < lines.length; index += 1) {
-    if (isTopLevelListItem(lines[index])) {
+    const startMatch = lines[index].match(LIST_ITEM_REG);
+    if (startMatch && startMatch[1].length <= 3) {
+      const rootIndent = startMatch[1].length;
+      const rootMarker = startMatch[2];
+      const rootOrdered = !BULLET_MARKER_REG.test(rootMarker);
       let endIndex = index + 1;
       while (endIndex < lines.length) {
         const lineText = lines[endIndex];
@@ -204,8 +231,14 @@ const findListMatch = (text: string): RegExpMatchArray | null => {
         } else if (LIST_BLANK_REG.test(lineText)) {
           let next = endIndex + 1;
           while (next < lines.length && LIST_BLANK_REG.test(lines[next])) next += 1;
-          if (next < lines.length && LIST_INDENTED_CONTENT_REG.test(lines[next])) endIndex = next;
-          else break;
+          if (
+            next < lines.length &&
+            isBlankContinuingListLine(lines[next], rootIndent, rootMarker, rootOrdered)
+          ) {
+            endIndex = next;
+          } else {
+            break;
+          }
         } else {
           break;
         }
@@ -308,6 +341,36 @@ const buildLists = (listText: string): MarkdownList[] => {
   return roots;
 };
 
+const renderListParagraph = (lines: string[], parseInline?: (txt: string) => string): string => {
+  const rendered = lines.map((line) => (parseInline ? parseInline(line) : line));
+  return `<p>${rendered.join('<br/>')}</p>`;
+};
+
+// P842: render valid Markdown tables inside a list item's non-code text parts via TableRule,
+// preserving surrounding paragraphs/inline formatting and P355 copy-as-Markdown metadata.
+const renderListTextLines = (lines: string[], parseInline?: (txt: string) => string): string => {
+  if (!lines.some((line) => line.includes('|'))) {
+    return renderListParagraph(lines, parseInline);
+  }
+  const htmlParts: string[] = [];
+  let cursor = 0;
+  while (cursor < lines.length) {
+    const range = findTableLineRange(lines, cursor);
+    if (!range) {
+      htmlParts.push(renderListParagraph(lines.slice(cursor), parseInline));
+      break;
+    }
+    if (range.start > cursor) {
+      htmlParts.push(renderListParagraph(lines.slice(cursor, range.start), parseInline));
+    }
+    const tableText = lines.slice(range.start, range.end).join('\n');
+    const tableMatch = [tableText] as RegExpMatchArray;
+    htmlParts.push(TableRule.html(tableMatch, parseInline));
+    cursor = range.end;
+  }
+  return htmlParts.join('');
+};
+
 const renderList = (list: MarkdownList, parseInline?: (txt: string) => string): string => {
   const items = list.items
     .map((item) => {
@@ -317,8 +380,7 @@ const renderList = (list: MarkdownList, parseInline?: (txt: string) => string): 
           if (part.kind === 'code') {
             return renderCodeBlock(part.info, part.lines.map((line) => `${line}\n`).join(''));
           }
-          const lines = part.lines.map((line) => (parseInline ? parseInline(line) : line));
-          return `<p>${lines.join('<br/>')}</p>`;
+          return renderListTextLines(part.lines, parseInline);
         })
         .join('');
       return `<li>${parts}</li>`;
@@ -377,6 +439,45 @@ const findListWithCodeMatch = (text: string): RegExpMatchArray | null => {
 };
 export const ListCodeRule: BlockMDRule = {
   match: findListWithCodeMatch,
+  html: ListRule.html,
+};
+
+const listPartsHaveTable = (lists: MarkdownList[]): boolean =>
+  lists.some((list) =>
+    list.items.some((item) =>
+      item.parts.some(
+        (part) =>
+          (part.kind === 'text' && findTableLineRange(part.lines) !== null) ||
+          (part.kind === 'list' && listPartsHaveTable([part.list]))
+      )
+    )
+  );
+
+// P842 list-table: the first list whose non-code item text contains a valid
+// Markdown table. It runs after CodeBlockRule and before TableRule so an
+// indented table inside a list stays inside its <li> without breaking list
+// numbering, while top-level tables and tables inside code fences stay untouched.
+const findListWithTableMatch = (text: string): RegExpMatchArray | null => {
+  if (!text.includes('|')) return null;
+  let offset = 0;
+  while (offset < text.length) {
+    const rest = text.slice(offset);
+    const match = findListMatch(rest);
+    if (!match || match.index === undefined) return null;
+    const start = offset + match.index;
+    if (match[0].includes('|') && listPartsHaveTable(buildLists(match[0]))) {
+      const found = [match[0]] as RegExpMatchArray;
+      found.index = start;
+      found.input = text;
+      return found;
+    }
+    offset = start + Math.max(match[0].length, 1);
+  }
+  return null;
+};
+
+export const ListTableRule: BlockMDRule = {
+  match: findListWithTableMatch,
   html: ListRule.html,
 };
 

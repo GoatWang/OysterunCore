@@ -6,6 +6,7 @@ import {
   HeadingRule,
   ListCodeRule,
   ListRule,
+  ListTableRule,
   TableRule,
 } from './rules';
 import { runBlockRule } from './runner';
@@ -25,6 +26,8 @@ export const parseBlockMD: BlockMDParser = (text, parseInline) => {
   // R1109 list-code: a list whose items open fenced code blocks, before CodeBlockRule.
   if (!result) result = runBlockRule(text, ListCodeRule, parseBlockMD, parseInline);
   if (!result) result = runBlockRule(text, CodeBlockRule, parseBlockMD, parseInline);
+  // P842 list-table: a list whose items embed a Markdown table, before TableRule.
+  if (!result) result = runBlockRule(text, ListTableRule, parseBlockMD, parseInline);
   if (!result) result = runBlockRule(text, TableRule, parseBlockMD, parseInline);
   if (!result) result = runBlockRule(text, BlockQuoteRule, parseBlockMD, parseInline);
   if (!result) result = runBlockRule(text, ListRule, parseBlockMD, parseInline);

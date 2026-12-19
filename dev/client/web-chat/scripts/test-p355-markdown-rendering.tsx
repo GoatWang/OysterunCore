@@ -269,6 +269,90 @@ await check('tables without Chat Markdown lines (file preview, older Owner messa
   await view.unmount();
 });
 
+// --- D2. P842 list-embedded tables ---------------------------------------------------------------------------
+const p842TableMarkdown = [
+  '| 欄位 | 填入值 |',
+  '|---|---|',
+  '| `Title` | `Walk test manual bug report draft` |',
+  '| `Contact email` | *保持空白* |',
+  '| `Include sanitized diagnostic report` | *保持勾選* |',
+].join('\n');
+
+const p842ListWithCodeAndTable = [
+  '1. **環境**',
+  '   - 密碼讀取：',
+  '     ```bash',
+  '     cat "/tmp/example-password.txt"',
+  '     ```',
+  '',
+  '2. **步驟**',
+  '   1. 開啟表單。',
+  '   2. 依下表填入欄位：',
+  '',
+  ...p842TableMarkdown.split('\n').map((line) => `      ${line}`),
+  '',
+  '      可複製輸入文字：',
+  '      ```text',
+  '      Walk test manual bug report draft',
+  '      ```',
+  '   3. 上傳附件並確認。',
+].join('\n');
+
+await check('P842: nested table inside list with fenced code blocks renders interactive Chat table inside <li>', async () => {
+  clipboard.length = 0;
+  const rawHtml = agentHtml(p842ListWithCodeAndTable);
+  const parsed = fragment(rawHtml);
+  const tableEl = parsed.querySelector('ol > li > ol > li > table');
+  assert(tableEl, 'table is rendered directly inside nested <li>');
+  assert.equal(tableEl.getAttribute('data-oysterun-md'), p842TableMarkdown);
+  assert.equal(parsed.querySelectorAll(':scope > ol').length, 1, 'outer list stays one <ol>');
+  assert.equal(parsed.querySelector('ol > li > ol')?.children.length, 3, 'inner list keeps 3 numbered items');
+  assert.equal(parsed.textContent?.includes('|---|---|'), false, 'no raw table delimiter text');
+
+  const view = await mount(rawHtml);
+  const tableBlock = view.host.querySelector('ol > li > ol > li [data-oysterun-markdown-table]');
+  assert(tableBlock, 'MarkdownTable wrapper renders inside nested <li>');
+  assert.equal(tableBlock.querySelectorAll('tbody tr').length, 3);
+  assert.equal(tableBlock.querySelector('tbody td code')?.textContent, 'Title');
+  assert.equal(tableBlock.querySelector('tbody td i')?.textContent, '保持空白');
+  const copy = tableBlock.querySelector<HTMLButtonElement>('[data-oysterun-markdown-table-copy]')!;
+  await act(async () => copy.click());
+  assert.deepEqual(clipboard, [p842TableMarkdown], 'copy-as-Markdown strips list indent cleanly');
+  const codeBlocks = view.host.querySelectorAll('pre code');
+  assert.equal(codeBlocks.length, 2, 'both bash and text code blocks render as code');
+  await view.unmount();
+});
+
+await check('P842: non-code numbered list with indented table keeps table inside <li> and does not break numbering', () => {
+  const markdown = [
+    '1. First',
+    '2. Second:',
+    '',
+    '   | Key | Val |',
+    '   |---|---|',
+    '   | `a` | **b** |',
+    '',
+    '3. Third',
+  ].join('\n');
+  for (const rendered of [agentHtml(markdown), ownerHtml(markdown)]) {
+    const html = fragment(rendered);
+    assert.equal(html.querySelectorAll(':scope > ol').length, 1);
+    const ol = html.querySelector('ol')!;
+    assert.equal(ol.children.length, 3);
+    assert(ol.children[1].querySelector(':scope > table'), 'table is inside item 2 <li>');
+    assert.equal(ol.children[1].querySelector('table')?.getAttribute('data-oysterun-md'), '| Key | Val |\n|---|---|\n| `a` | **b** |');
+    assert.equal(ol.children[2].textContent, 'Third');
+  }
+});
+
+await check('P842: pipe table inside a list fenced code block stays literal code and is not turned into <table>', () => {
+  const markdown = '1. Syntax:\n   ```markdown\n   | a | b |\n   |---|---|\n   | 1 | 2 |\n   ```\n2. Next';
+  const html = fragment(agentHtml(markdown));
+  assert.equal(html.querySelectorAll('table').length, 0);
+  assert.equal(html.querySelector('ol > li > pre > code')?.textContent, '| a | b |\n|---|---|\n| 1 | 2 |\n');
+  assert.equal(html.querySelectorAll('ol > li').length, 2);
+});
+
 // --- E. Owner messages (composer) ----------------------------------------------------------------------------
 await check('an Owner Markdown message is stored with the same bold, list and table result', () => {
   const html = fragment(
