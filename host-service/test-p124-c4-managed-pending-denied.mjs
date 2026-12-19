@@ -60,6 +60,7 @@ async function runSetup({
       [
         cliPath,
         "setup",
+        "--enable-cloud",
         "--non-interactive",
         "--backend-url",
         backendUrl,
@@ -259,7 +260,7 @@ try {
   assert.equal(denied.setup.code, 1);
   assert.match(denied.setup.stderr, /Cloud registration failed \(403\)/);
   assert.match(denied.setup.stderr, /registration_denied/);
-  assert.match(denied.setup.stderr, /its Tunnel URL is not reachable yet/);
+  assert.match(denied.setup.stderr, /its (Managed )?Tunnel URL is not reachable yet/);
   assert.equal(denied.config.connection_mode, undefined);
   assert.equal(denied.config.managed_tunnel_enabled, false);
   assert.equal(denied.config.managed_tunnel_status, "denied");

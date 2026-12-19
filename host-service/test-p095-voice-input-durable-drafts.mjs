@@ -42,10 +42,14 @@ const serverSource=readFileSync(new URL('./server.mjs',import.meta.url),'utf8');
 const begin=serverSource.indexOf("    if ((req.method === 'GET' && path === '/session/voice-input/receipt')");
 const end=serverSource.indexOf('    if (\n      req.method === "POST" &&\n      path === "/session/voice-input/transcribe"',begin);
 assert.ok(begin>0&&end>begin);
+const voiceMatchStart=serverSource.indexOf('function isMatchingVoiceHostIdentity(');
+const voiceMatchEnd=serverSource.indexOf('\n}\n',voiceMatchStart)+3;
+assert.ok(voiceMatchStart>0&&voiceMatchEnd>voiceMatchStart);
 const { default: vm }=await import('node:vm');
 let reads=0,releases=0;
 const context={
  normalizeString:x=>typeof x==='string'?x.trim():null, readJsonBody:async req=>req.body,
+ resolveLocalHostIdentity:()=>null,
  readCloudIdentity:()=>({host_id:'host'}),
  sessionManager:{getSession:id=>id==='live'?{agentId:'agent'}:null},
  getSessionHistory:()=>[{session_id:'stopped',agent_id:'agent'}],
@@ -53,7 +57,7 @@ const context={
  respond:(res,status,value)=>{res.status=status;res.value=value;return value},
  voiceInputReceipts:{get:()=>{reads++;return {state:'succeeded',result:{transcript:'cached'}}},release:()=>{releases++;return {state:'released'}}},
 };
-const handler=vm.runInNewContext(`(async (req,res,url,claims)=>{const path=url.pathname;${serverSource.slice(begin,end)}})`,context);
+const handler=vm.runInNewContext(`${serverSource.slice(voiceMatchStart,voiceMatchEnd)}\n(async (req,res,url,claims)=>{const path=url.pathname;${serverSource.slice(begin,end)}})`,context);
 let response={};await handler({method:'GET'},response,new URL('https://task/session/voice-input/receipt?session_id=live&capture_id=c&host_identity=host'),{agent:'other'});assert.equal(response.status,403);assert.equal(reads,0);
 response={};await handler({method:'GET'},response,new URL('https://task/session/voice-input/receipt?session_id=live&capture_id=c&host_identity=wrong'),{agent:'agent'});assert.equal(response.status,409);assert.equal(reads,0);
 response={};await handler({method:'GET'},response,new URL('https://task/session/voice-input/receipt?session_id=stopped&capture_id=c&host_identity=host'),{agent:'agent'});assert.equal(response.status,200);assert.equal(reads,1);

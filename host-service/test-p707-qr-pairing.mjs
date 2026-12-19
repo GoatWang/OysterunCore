@@ -78,7 +78,7 @@ test("Host Preferences and terminal QRs use the same payload with the permanent 
   const calls = setup.match(/^ +printManagedHostLoginQr\(\{[\s\S]*?\n +\}\);/gm) || [];
   assert.equal(calls.length, 2);
   for (const call of calls) assert.match(call, /customHostUrl: await readRunningHostCustomAddress\(/);
-  assert.match(setup, /readRunningHostCustomAddress\(\{\n      port,\n      device_id: data\.device_id,\n      managed_endpoint: allocation\.route\.managed_endpoint,\n    \}\)/);
+  assert.match(setup, /readRunningHostCustomAddress\(\{\s*port,\s*device_id: data\.device_id,\s*managed_endpoint: allocation\.route\.managed_endpoint,\s*\}\)/);
   // P707 + P797: QR pairing saves under the permanent payload.origin with verified pin and synced custom_host_url.
   assert.match(page, /saveTarget\(payload\.origin, displayName, qrPairing, pin\);/);
 });

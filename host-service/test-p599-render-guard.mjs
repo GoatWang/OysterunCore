@@ -276,7 +276,7 @@ test("retention keeps the day files through the size budget and removes them onl
 });
 
 test("Host: a signed-in render record is written to the durable day file after the P482 budget is used up", async () => {
-  const { writeConfig } = await import("./config.mjs");
+  const { writeCloudIdentity, writeConfig } = await import("./config.mjs");
   const { hashDashboardPassword } = await import("./dashboard-password.mjs");
   const port = await new Promise((resolve) => {
     const server = createServer();
@@ -292,6 +292,14 @@ test("Host: a signed-in render record is written to the durable day file after t
     dashboard_password_hash: hashDashboardPassword(password),
     managed_tunnel_enabled: true,
     default_browse_path: root,
+  });
+  writeCloudIdentity({
+    device_id: "p599-host",
+    host_id: "p599-host",
+    device_token: "p599-isolated-token",
+    host_credential: "p599-isolated-token",
+    backend_url: "http://127.0.0.1:1",
+    cloud_registration_state: "registered",
   });
   const env = { ...process.env, OYSTERUN_PORT: String(port), OYSTERUN_BOUNDARY_TEST: "1", OYSTERUN_REPO_ROOT: join(here, "..") };
   const child = spawn(process.execPath, ["server.mjs"], { cwd: here, env, stdio: ["ignore", "pipe", "pipe"] });

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "p676-log-"));
 process.env.OYSTERUN_CONFIG_DIR = join(root, "host");
-const { writeConfig } = await import("./config.mjs");
+const { writeCloudIdentity, writeConfig } = await import("./config.mjs");
 const { hashDashboardPassword } = await import("./dashboard-password.mjs");
 const { normalizeBrowserTransportDiagnostic } = await import("./connectivity/webrtc-signaling-service.mjs");
 const { sanitizeBrowserTransportDiagnostic } = await import("../dev/client/connectivity/managed-host-browser.mjs");
@@ -64,6 +64,14 @@ test("P676 the Host log line of a restart trigger carries decision and rtt_ms", 
     dashboard_password_hash: hashDashboardPassword(password),
     managed_tunnel_enabled: true,
     default_browse_path: root,
+  });
+  writeCloudIdentity({
+    device_id: "p676-host",
+    host_id: "p676-host",
+    device_token: "p676-isolated-token",
+    host_credential: "p676-isolated-token",
+    backend_url: "http://127.0.0.1:1",
+    cloud_registration_state: "registered",
   });
   const env = { ...process.env, OYSTERUN_PORT: String(port), OYSTERUN_BOUNDARY_TEST: "1", OYSTERUN_REPO_ROOT: join(here, "..") };
   const child = spawn(process.execPath, ["server.mjs"], { cwd: here, env, stdio: ["ignore", "pipe", "pipe"] });

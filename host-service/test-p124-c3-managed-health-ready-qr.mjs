@@ -158,6 +158,7 @@ try {
     [
       cliPath,
       "setup",
+      "--enable-cloud",
       "--non-interactive",
       "--backend-url",
       backendUrl,
@@ -193,13 +194,30 @@ try {
   );
 
   assert.match(setup.stdout, /Managed Tunnel is ready/);
-  assert.match(setup.stdout, /Managed Host login QR/);
-  assert.match(setup.stdout, /Scan the JSON login QR above/);
+  // P848/P850: non-interactive fresh setup skips printing a terminal QR; `oysterun show-qr` prints it on demand.
+  assert.match(setup.stdout, /Skipped phone QR output/);
+  assert.doesNotMatch(setup.stdout, /Managed Host login QR/);
+
+  const showQr = await execFileAsync(process.execPath, [cliPath, "show-qr"], {
+    cwd: repoRoot,
+    env: {
+      ...cleanEnv,
+      HOME: configDir,
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      NODE_ENV: "test",
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix/db"),
+    },
+    encoding: "utf8",
+    maxBuffer: 2 * 1024 * 1024,
+    timeout: 10_000,
+  });
+  assert.match(showQr.stdout, /Managed Host login QR/);
   assert.match(
-    setup.stdout,
+    showQr.stdout,
     /Managed Endpoint: https:\/\/h-p124-c3-ready\.tunnel\.oysterun\.com/
   );
-  assert.match(setup.stdout, /QR expires at:/);
+  assert.match(showQr.stdout, /QR expires at:/);
 
   const config = JSON.parse(readFileSync(hostStoragePath(configDir, "config.json"), "utf8"));
   // P296 (1c0d71c26): connection_mode is retired and no longer written.

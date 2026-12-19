@@ -77,7 +77,7 @@ const configDir = realpathSync(mkdtempSync(join(tmpdir(), "oysterun-p707-qr-")))
 const browseRoot = join(configDir, "projects");
 const env = extra => ({ ...cleanEnv, HOME: configDir, NODE_ENV: "test", OYSTERUN_CONFIG_DIR: configDir,
   OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix/db"), ...extra });
-const setup = () => execFileAsync(process.execPath, [cliPath, "setup", "--non-interactive", "--release-setup",
+const setup = () => execFileAsync(process.execPath, [cliPath, "setup", "--enable-cloud", "--non-interactive", "--release-setup",
   "--setup-input-file", join(configDir, "setup-input"), "--backend-url", backendUrl, "--port", String(hostPort), "--default-browse-root", browseRoot],
 { cwd: repoRoot, encoding: "utf8", maxBuffer: 4 << 20, env: env({
   PATH: `${writeFakeCodexProvider(configDir)}:/usr/bin:/bin:/usr/sbin:/sbin`, NODE_OPTIONS: `--import=${join(configDir, "boundary.mjs")}`,
@@ -96,9 +96,10 @@ try {
   writeFileSync(join(configDir, "service.sh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$OYSTERUN_SETUP_SERVICE_CALLS"\n[ "\${1:-}" = status ] && printf '%s\\n' loaded=no pid=- health=no url=http://localhost:${hostPort}\nexit 0\n`);
   chmodSync(join(configDir, "service.sh"), 0o755);
 
-  // First Setup: no custom name yet, so the QR has no n.
+  // First Setup: non-interactive fresh setup skips printing a terminal QR (P848/P850); show-qr prints it with no n yet.
   const first = await setup();
-  const firstQr = decodeTerminalQr(first.stdout);
+  assert.match(first.stdout, /Skipped phone QR output/);
+  const firstQr = decodeTerminalQr((await showQr()).stdout);
   hostId = firstQr.h;
   assert.deepEqual(Object.keys(firstQr), ["t", "h", "u", "b", "e"]);
   assert.equal(firstQr.u, permanent);

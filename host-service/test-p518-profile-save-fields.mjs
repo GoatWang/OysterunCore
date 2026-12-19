@@ -34,10 +34,10 @@ const RUNTIME_KEYS = ["provider", "model", "reasoning_effort"];
   assert.deepEqual(list("MODEL_SWITCH_FOLDER_FIELDS"), ["provider", "model", "reasoning_effort"]);
   const calls = [...server.matchAll(/persistAgentConfigUpdates\(\s*[\s\S]*?\{\s*fields: ([A-Z_]+)/g)].map((entry) => entry[1]);
   const callCount = server.split("persistAgentConfigUpdates(").length - 2; // minus the definition
-  assert.equal(callCount, 5, "five folder-config callers");
+  assert.equal(callCount, 6, "six folder-config callers (including P849 cross-account Website safety reset)");
   assert.deepEqual(calls.sort(), [
     "ALL_FOLDER_CONFIG_FIELDS", "ALL_FOLDER_CONFIG_FIELDS", "MODEL_SWITCH_FOLDER_FIELDS",
-    "SESSION_PROFILE_FOLDER_FIELDS", "WEBSITE_FOLDER_FIELDS",
+    "SESSION_PROFILE_FOLDER_FIELDS", "WEBSITE_FOLDER_FIELDS", "WEBSITE_FOLDER_FIELDS",
   ]);
   const profileCall = server.slice(server.indexOf("persistAgentConfigUpdates(\n              session.cwd"));
   assert.match(profileCall.slice(0, 600), /fields: SESSION_PROFILE_FOLDER_FIELDS,\s*scaffoldRuntimeDefaults: false/);

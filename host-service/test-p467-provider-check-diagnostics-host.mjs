@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'p467-http-'));
 process.env.OYSTERUN_CONFIG_DIR = join(root, 'host');
-const { getDefaultConfig, readConfig, writeConfig, writeDebugConfig } = await import('./config.mjs');
+const { getDefaultConfig, readConfig, writeCloudIdentity, writeConfig, writeDebugConfig } = await import('./config.mjs');
 const { hashDashboardPassword } = await import('./dashboard-password.mjs');
 const { buildDebugOptionsPayload, updateDebugOptions } = await import('./debug-options.mjs');
 const { BROWSER_DIAGNOSTIC_EVENT_TYPES, ManagedWebRtcSignalingService, hashBrowserClientReference, normalizeBrowserTransportDiagnostic } =
@@ -34,6 +34,14 @@ writeConfig({
   dashboard_password_hash: hashDashboardPassword(password),
   managed_tunnel_enabled: true,
   default_browse_path: root,
+});
+writeCloudIdentity({
+  device_id: 'p467-host',
+  host_id: 'p467-host',
+  device_token: 'p467-isolated-token',
+  host_credential: 'p467-isolated-token',
+  backend_url: 'http://127.0.0.1:1',
+  cloud_registration_state: 'registered',
 });
 
 // The flag defaults to off and has no Preferences control.

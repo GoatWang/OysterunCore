@@ -283,8 +283,8 @@ try {
   const setupSource = readFileSync(join(hostDir, "setup.mjs"), "utf8");
   assert.equal(
     (setupSource.match(/\.\.\.providerCommandUpdates/g) || []).length,
-    2,
-    "both Managed persistence branches (registered and pending) must use the merge helper (P296 removed the Direct paths)"
+    3,
+    "all setup persistence branches (Local-first and Managed registered/pending) must use the merge helper (P296/P848)"
   );
   assert.equal(
     setupSource.includes("claude_command: detectedCommands.claude_command"),

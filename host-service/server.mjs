@@ -18590,8 +18590,9 @@ const server = createServer(async (req, res) => {
       try {
         const identityPath = getNodeNpmRuntimeIdentityPath(getConfigDir());
         if (!existsSync(identityPath)) {
+          const explicitNodeBin = normalizeString(process.env.OYSTERUN_NODE_BIN);
           const resolvedIdentity = resolveNodeNpmRuntimeIdentity({
-            nodeBin: process.execPath,
+            ...(explicitNodeBin ? { nodeBin: explicitNodeBin } : {}),
             env: process.env,
           });
           writeNodeNpmRuntimeIdentity(getConfigDir(), resolvedIdentity);

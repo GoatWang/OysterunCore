@@ -299,7 +299,7 @@ try {
     ["host-folder-access-card", "Optional. Enable if macOS blocks file access in Desktop, Documents, Downloads, or external disks."],
     ["host-preferences-connection-section", "Managed Relay Usage tracks Bootstrap and TURN egress for the current UTC billing month. More info\n\nRestart Host restarts only Oysterun, and all existing Sessions will be auto-restored."],
     ["host-preferences-voice-input-section", "Dictate in Chat using OpenAI transcription. Test & Save checks your API token on the sample clip and enables Voice Input if it passes.\n\nNeed a key? Create one at OpenAI API Keys (starts with sk-, e.g. sk-proj-...)."],
-    ["host-preferences-update-section", "Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection."],
+    ["host-preferences-update-section", "Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection & QR."],
     ["host-oysterun-skills-section", "Oysterun Skills teach AI agents how to use this Host. Updates only top-level project folders under Default Browse Root that already have Skills installed. More info"],
     ["host-preferences-workspace-restore-section", "Restore previously running Sessions after Oysterun stops."],
     ["host-notification-card", "Notifications are allowed for this site. Sound switches mute alert sounds only without disabling notifications."],
@@ -404,17 +404,17 @@ try {
   );
   await expect(page.locator("#host-preferences-update-section #host-restart-btn")).toHaveCount(0);
 
-  // 7b. Account Unbound retains Unbound pill and Unbound ⓘ verbatim copy; Notification Blocked retains Blocked pill (without summary).
+  // 7b. Account Unbound shows Local only pill (P848/P849 mandatory binding) and Unbound ⓘ verbatim copy; Notification Blocked retains Blocked pill (without summary).
   accountState = { bound: false, cloud_registered: true };
   await page.addInitScript(() => {
     window.Notification.permission = "denied";
   });
   await page.reload();
-  await expect(page.locator("#host-account-status-pill")).toHaveText("Unbound");
+  await expect(page.locator("#host-account-status-pill")).toHaveText("Local only");
   const unboundAccPop = await assertPopoverInViewportAndNearTrigger("host-preferences-account-section", 1280, 900);
   assert.equal(
     (await unboundAccPop.innerText()).trim(),
-    "Bind an Apple or Google account for passwordless sign-in, sharing password or public websites, and multi-device Host access."
+    "Use Oysterun locally without an account, or enable Remote Access to pair your phone, share websites, and access this Host from anywhere."
   );
   await page.keyboard.press("Escape");
   await expect(unboundAccPop).toHaveCount(0);

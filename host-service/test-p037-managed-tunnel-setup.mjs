@@ -58,6 +58,7 @@ async function runSetup({
       [
         cliPath,
         "setup",
+        "--enable-cloud",
         "--non-interactive",
         "--release-setup",
         "--setup-input-file",
@@ -422,7 +423,7 @@ esac
     ],
   });
   assert.equal(explicitDirect.code, 1, explicitDirect.stderr);
-  assert.match(explicitDirect.stderr, /--enable-cloud-direct.*setup always registers this Host with Oysterun Managed Tunnel/);
+  assert.match(explicitDirect.stderr, /--enable-cloud-direct.*remote access uses Oysterun Managed Tunnel/);
   assert.equal(requests.length, beforeDirect);
 
   if(process.env.P262_RECEIPT_DIR)writeFileSync(join(process.env.P262_RECEIPT_DIR,"pending-route-receipt.json"),JSON.stringify({scope:"offline official setup HTTP client + synthetic route/native service",pending_exit:pending.code,resume_exit:continued.code,same_identity_endpoint_credential:true,new_registration_or_allocation_on_resume:false,false_consent_and_protected_inputs_preserved:true,route_id:"p037-route",continuation_requests:requests.slice(beforeContinuation).filter(r=>r.kind==="route_health").length}));

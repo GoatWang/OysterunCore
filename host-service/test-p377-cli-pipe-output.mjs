@@ -128,7 +128,7 @@ test("small JSON and removed setup argument retain output and exit codes", async
   const output = await run(["setup", "--local"]);
   assert.equal(output.code, 2);
   assert.equal(output.stdout, "");
-  assert.equal(output.stderr, "oysterun: setup --local was removed; `oysterun setup` registers this Host with Oysterun Managed Tunnel.\n");
+  assert.equal(output.stderr, "oysterun: setup --local was removed; `oysterun setup` is already Local-first by default (or pass --local-only).\n");
 });
 
 test("plain-text product output also drains without changing its format", async () => {
