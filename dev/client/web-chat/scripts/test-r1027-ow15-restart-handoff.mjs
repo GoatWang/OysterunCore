@@ -822,6 +822,7 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
     exports: capacitorAuth.exports,
     window,
     URL,
+    URLSearchParams,
     console,
     require(id) {
       if (id === './device/OysterunDevice') return {
@@ -834,7 +835,7 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
   });
   const module = { exports: {} };
   vm.runInNewContext(boundarySource, {
-    module, exports: module.exports, console, window, fetch: fakeFetch, AbortController, CustomEvent, PopStateEvent, FormData: class {
+    module, exports: module.exports, console, window, fetch: fakeFetch, AbortController, CustomEvent, PopStateEvent, URL, URLSearchParams, FormData: class {
       constructor(form) { this.form = form; }
       get(name) { return this.form.values[name]; }
     },
@@ -846,6 +847,11 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
       };
       if (id === '../../../connectivity/managed-host-unavailable-response.mjs') return { isManagedHostUnavailableResponse };
       if (id === './OysterunHostAuthBoundary.css') return {};
+      if (id === './device/OysterunDevice') return {
+        isOysterunNativeApp: () => window.Capacitor?.isNativePlatform?.() === true,
+        getOysterunAppStartPageUrl: () =>
+          window.Capacitor?.getPlatform?.() === 'android' ? 'https://localhost/index.html' : 'capacitor://localhost/index.html',
+      };
       if (id === './OysterunPageLoadingCard') return loadingCardModule(React);
       if (id === './OysterunStaleSessionNotice') return { OYSTERUN_STALE_SESSION_NOTICE_PARAM: 'stale_clean_chat', queueOysterunStaleSessionNotice() {} };
       if (id === './OysterunCapacitorDashboardAuth') return capacitorAuth.exports;

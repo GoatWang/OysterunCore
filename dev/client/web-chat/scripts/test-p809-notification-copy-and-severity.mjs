@@ -155,7 +155,7 @@ test('P809 #18-#22, #26-#36: Profile, SessionSetup, HostPreferences, Account, Br
   assert.match(account, /Couldn't open the sign-in page\. Try again in a moment\./);
   assert.match(
     account,
-    /Account disconnected\. Your local files, chats, and Host password are unchanged\./
+    /Account disconnected\. Remote access stopped immediately \(Local only\)\. Your local files, chats, and Host password are unchanged\./
   );
 
   // #32, #33 (P821 H26): BrowserSurface.

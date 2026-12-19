@@ -46,8 +46,18 @@ try {
       assert.doesNotMatch(text, /google\s*play|android/iu, "account deletion must not mention Google Play or Android");
     }
     const scope = locale === "en"
-      ? ["Cloud account record", "email", "unbound", "Host, local files, chats, and Host password are not touched"]
-      : ["Cloud 帳號紀錄", "Email", "解除綁定", "Host、本機檔案、對話與 Host 密碼都不會被動到"];
+      ? [
+          "Cloud account record",
+          "email",
+          "unbound",
+          "Your Host, local files, active and past Sessions, Scheduler, Loops, Telegram bridge, local Website preview, and Host password stay completely intact on your computer",
+        ]
+      : [
+          "Cloud 帳號紀錄",
+          "Email",
+          "解除綁定",
+          "你的 Host、本機檔案、進行中與過去的 Sessions、Scheduler、Loops、Telegram 橋接、本機網站預覽與 Host 密碼都會完整保留在你的電腦上",
+        ];
     for (const phrase of scope) assert(deletion.includes(phrase), `account deletion ${locale} says ${phrase}`);
 
     // Report abuse: a prefilled mailto, no form, no sign-in.
@@ -72,8 +82,18 @@ try {
     assert(privacy.includes(`href="/account-deletion/${locale}/index.html"`));
     assert(privacy.includes(`href="/report-abuse/${locale}/index.html"`));
     const privacyFacts = locale === "en"
-      ? ["sign in with Apple or Google", "The email is only shown to you", "unbinds every Host", "Last updated: December 17, 2026"]
-      : ["以 Apple 或 Google 登入", "Email 只用來顯示給你看", "解除所有 Host 的綁定", "最後更新：2026 年 12 月 17 日"];
+      ? [
+          "verified Apple or Google Oysterun account",
+          "opt-out toggle (default on) to include that email for follow-up",
+          "unbinds every Host",
+          "Last updated: December 19, 2026",
+        ]
+      : [
+          "已驗證的 Apple 或 Google Oysterun 帳號",
+          "預設開啟的聯絡 Email 勾選項目",
+          "解除所有 Host 的綁定",
+          "最後更新：2026 年 12 月 19 日",
+        ];
     assert(privacy.includes("mailto:privacy@oysterun.com"), `privacy ${locale} uses privacy@oysterun.com`);
     assert(deletion.includes("mailto:privacy@oysterun.com"), `account-deletion ${locale} uses privacy@oysterun.com`);
     for (const phrase of privacyFacts) assert(privacy.includes(phrase), `privacy ${locale} says ${phrase}`);

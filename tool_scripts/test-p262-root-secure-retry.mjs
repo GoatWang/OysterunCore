@@ -38,19 +38,20 @@ function fixture(t) {
  return{root,cfg,agent,input,uid,calls,secret,content,run};
 }
 function protectedRepeat(f) {
- const before=fs.readFileSync(configPath(f)),identity=fs.readFileSync(identityPath(f));
- const r=f.run();assert.equal(r.status,0,r.stdout+r.stderr);assert.deepEqual(fs.readFileSync(configPath(f)),before);assert.deepEqual(fs.readFileSync(identityPath(f)),identity);assert.equal((r.stdout+r.stderr).includes(f.secret),false);assert.equal(fs.readFileSync(f.input,'utf8'),f.content);
+ const before=fs.readFileSync(configPath(f)),grantBefore=fs.readFileSync(grantPath(f));
+ assert.equal(fs.existsSync(identityPath(f)),false,'P848 Local-first unattended setup must not create cloud_identity.json');
+ const r=f.run();assert.equal(r.status,0,r.stdout+r.stderr);assert.deepEqual(fs.readFileSync(configPath(f)),before);assert.deepEqual(fs.readFileSync(grantPath(f)),grantBefore);assert.equal(fs.existsSync(identityPath(f)),false);assert.equal((r.stdout+r.stderr).includes(f.secret),false);assert.equal(fs.readFileSync(f.input,'utf8'),f.content);
  for(const entry of fs.readdirSync(f.root,{recursive:true})) { const file=path.join(f.root,entry);if(file!==f.input&&fs.statSync(file).isFile())assert.equal(fs.readFileSync(file).includes(Buffer.from(f.secret)),false,'raw secret persisted outside caller source'); }
- const calls=fs.readFileSync(f.calls,'utf8');assert.equal((calls.match(/"path":"\/api\/device\/register"/g)||[]).length,1);assert.equal((calls.match(/^useradd$/gm)||[]).length,1);assert.doesNotMatch(calls,/userdel|"secret_in_argv":true|"secret_in_env":true/);assert.equal(calls.includes(f.secret),false);
- const config=runtimeConfig(f);assert.equal(verifyDashboardPassword(f.secret,config.dashboard_password_hash),true);assert.equal(config.daily_telemetry_enabled,false);assert.ok(config.daily_telemetry_consent_recorded_at);
- return{outer_exit:r.status,protected_config_identity:true,one_useradd:true,no_userdel:true,secret_absent:true,source_unchanged:true};
+ const calls=fs.readFileSync(f.calls,'utf8');assert.equal((calls.match(/"path":"\/api\/device\/register"/g)||[]).length,0,'P848 Local-first unattended setup must not auto-register with Cloud');assert.equal((calls.match(/^useradd$/gm)||[]).length,1);assert.doesNotMatch(calls,/userdel|"secret_in_argv":true|"secret_in_env":true/);assert.equal(calls.includes(f.secret),false);
+ const config=runtimeConfig(f);assert.equal(verifyDashboardPassword(f.secret,config.dashboard_password_hash),true);assert.equal(config.daily_telemetry_enabled,false);assert.ok(config.daily_telemetry_consent_recorded_at);assert.equal(config.managed_tunnel_enabled,false);assert.equal(config.tunnel_provider,'none');assert.ok(config.local_host_id);
+ return{outer_exit:r.status,protected_config_identity:true,local_only_no_cloud_register:true,one_useradd:true,no_userdel:true,secret_absent:true,source_unchanged:true};
 }
 test('same root FILE command: account creation then failure, existing-account no-config resume, complete-config repeat',t=>{
  const f=fixture(t),first=f.run({failAfterAccount:true});assert.equal(first.status,73,first.stderr);assert.equal(fs.existsSync(f.uid),true);assert.equal(fs.existsSync(f.cfg),false);
  const second=f.run();assert.equal(second.status,0,second.stdout+second.stderr);const receipt=protectedRepeat(f);
  // Partial protected config repair keeps the original credential/consent/identity with the same root source.
  // P296: dashboard_user no longer gates readiness; repair a readiness field instead.
- const c=runtimeConfig(f),identity=fs.readFileSync(identityPath(f)),partial=JSON.parse(fs.readFileSync(configPath(f)));delete partial.default_browse_path;fs.writeFileSync(configPath(f),JSON.stringify(partial));const repaired=f.run();assert.equal(repaired.status,0,repaired.stdout+repaired.stderr);const after=runtimeConfig(f);assert.equal(after.default_browse_path,f.agent);for(const key of ['dashboard_password_hash','display_name','daily_telemetry_enabled','daily_telemetry_consent_recorded_at'])assert.deepEqual(after[key],c[key]);assert.deepEqual(fs.readFileSync(identityPath(f)),identity);
+ const c=runtimeConfig(f),grantBefore=fs.readFileSync(grantPath(f)),partial=JSON.parse(fs.readFileSync(configPath(f)));delete partial.default_browse_path;fs.writeFileSync(configPath(f),JSON.stringify(partial));const repaired=f.run();assert.equal(repaired.status,0,repaired.stdout+repaired.stderr);const after=runtimeConfig(f);assert.equal(after.default_browse_path,f.agent);for(const key of ['dashboard_password_hash','display_name','daily_telemetry_enabled','daily_telemetry_consent_recorded_at','local_host_id','managed_tunnel_enabled','tunnel_provider'])assert.deepEqual(after[key],c[key]);assert.deepEqual(fs.readFileSync(grantPath(f)),grantBefore);assert.equal(fs.existsSync(identityPath(f)),false);
  if(process.env.P262_RECEIPT_DIR)fs.writeFileSync(path.join(process.env.P262_RECEIPT_DIR,'root-same-command.json'),JSON.stringify({first_exit:first.status,resume_exit:second.status,...receipt,partial_repair_exit:repaired.status,scope:'canonical shell gates and actual onboard/setup; account/privilege/procfs/service/Cloud stubbed'}));
 });
 test('root FILE success-first repeat and target-owned existing-source control',t=>{

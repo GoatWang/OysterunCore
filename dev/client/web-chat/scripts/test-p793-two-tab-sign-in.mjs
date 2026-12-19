@@ -21,6 +21,17 @@ const fn = (name) => {
   assert.ok(node, name);
   return node.getText(boundaryAst).replace(/^export /, '');
 };
+const varDecl = (name) => {
+  const node = boundaryAst.statements.find(
+    (n) =>
+      ts.isVariableStatement(n) &&
+      n.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)
+  );
+  assert.ok(node, name);
+  return node.getText(boundaryAst).replace(/^export /, '');
+};
+const revocationHelpers = () =>
+  `${varDecl('OYSTERUN_REMOTE_REVOCATION_ERROR_CODES')}\n${fn('extractRemoteRevocationCode')}`;
 const run = (code, ctx) => {
   const plain = code.replace(/^export /gm, '');
   vm.runInNewContext(ts.transpileModule(plain, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText, ctx);
@@ -28,7 +39,7 @@ const run = (code, ctx) => {
 };
 
 test('1: no stored sign-in left + the Host says the restart recovery expired = signed out', () => {
-  const ctx = run(`${fn('decideOysterunDashboardAuthentication')}\nglobalThis.decide = decideOysterunDashboardAuthentication;`, {});
+  const ctx = run(`${revocationHelpers()}\n${fn('decideOysterunDashboardAuthentication')}\nglobalThis.decide = decideOysterunDashboardAuthentication;`, {});
   const expired = { error: 'Dashboard sign-in recovery expired after Host restart', code: 'dashboard_restart_recovery_expired' };
   const decide = (sentToken, currentToken) =>
     ctx.decide({ sentToken, currentToken, responseStatus: 401, responseOk: false, payload: expired });
@@ -69,7 +80,7 @@ function classifier({ token, statusAnswer, changeTokenDuringCheck = null }) {
   let current = token;
   const asked = [];
   const ctx = run(
-    `let hostSignInCheck = null;\n${fn('decideOysterunDashboardAuthentication')}\n${fn('askSharedHostSignInDecision')}\n` +
+    `let hostSignInCheck = null;\n${revocationHelpers()}\n${fn('decideOysterunDashboardAuthentication')}\n${fn('askSharedHostSignInDecision')}\n` +
       `${fn('askHostSignInDecision')}\n${fn('classifyOysterunHostRequestAuthRejection')}\n` +
       'globalThis.classify = classifyOysterunHostRequestAuthRejection;',
     {
