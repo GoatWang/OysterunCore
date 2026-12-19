@@ -371,7 +371,7 @@ async function verifyCanonicalBuildMigration() {
     const release = await verifyStaticSiteRelease({ siteRoot: root });
     assert.equal(release.published.docs_articles, 5);
     assert.equal(release.published.blog_articles, 2);
-    assert.equal(release.published_page_pairs, 33);
+    assert.equal(release.published_page_pairs, 34);
     assert.equal(release.tutorial_routes, 0);
     const server = await startStaticServer(root, 0);
     const port = server.address().port;

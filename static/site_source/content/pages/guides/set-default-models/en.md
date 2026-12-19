@@ -1,54 +1,48 @@
 ---
-title: Set the default model for each AI tool
-description: How do I choose the model used by new Claude, Codex, Grok, Antigravity, or OpenCode Sessions?
+title: Choose your default AI tool and Session model
+description: How do I set the default AI runtime in Host Preferences and pick or refresh a model in Session Setup?
 section: guides
 group: your-host
 order: 3
 features: [provider-model-defaults]
 sources:
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
+  - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx
 screens:
-  - { screen: "Host Preferences", section: "Claude Runtime Defaults", heading: "choose-default-model", order: 80 }
-  - { screen: "Host Preferences", section: "Claude Runtime Defaults", heading: "refresh-model-list", order: 80 }
-  - { screen: "Host Preferences", section: "Codex Runtime Defaults", heading: "choose-default-model", order: 81 }
-  - { screen: "Host Preferences", section: "Codex Runtime Defaults", heading: "refresh-model-list", order: 81 }
-  - { screen: "Host Preferences", section: "Grok Runtime Defaults", heading: "choose-default-model", order: 82 }
-  - { screen: "Host Preferences", section: "Grok Runtime Defaults", heading: "refresh-model-list", order: 82 }
-  - { screen: "Host Preferences", section: "Antigravity Runtime Defaults", heading: "choose-default-model", order: 83 }
-  - { screen: "Host Preferences", section: "Antigravity Runtime Defaults", heading: "refresh-model-list", order: 83 }
-  - { screen: "Host Preferences", section: "OpenCode Runtime Defaults", heading: "choose-default-model", order: 84 }
-  - { screen: "Host Preferences", section: "OpenCode Runtime Defaults", heading: "refresh-model-list", order: 84 }
-product_version: 1.6.0-beta.42
-updated: 2026-11-17
+  - { screen: "Host Preferences", section: "Default Runtime", heading: "choose-default-model", order: 80 }
+  - { screen: "Session Setup", section: "Model", heading: "refresh-model-list", order: 81 }
+product_version: 1.6.0-beta.60
+updated: 2026-12-19
 ---
 
-Choose which model new Sessions use for each AI tool. A model is the AI version an AI tool uses to answer and work.
+In Oysterun, you choose your **Default Runtime** (default AI tool) in **Host Preferences**, and pick or refresh the **Model** inside **Session Setup** when starting a conversation.
 
-This applies to new Sessions only; a Session that is already running keeps its model.
+## Choose a default AI tool and model {#choose-default-model}
 
-![The Codex Model field and refresh button](media/default-model.webp "Each installed AI tool has a Model field and a ↻ button for refreshing its model list.")
-
-## Choose a default model {#choose-default-model}
+### 1. Set your default AI tool (Host Preferences) {#default-runtime}
 
 1. Choose **Host Preferences** under **OYSTERUN**. On a phone, open the top-left **>|** drawer first.
-2. Find the matching runtime defaults: **Claude**, **Codex**, **Grok**, **Antigravity**, or **OpenCode**.
-3. In that section's **Model** field, choose the model you want.
-4. Choose **Save**.
+2. Under **Default Runtime**, pick the default tool for new Sessions (**Claude**, **Codex**, **Grok**, **Antigravity**, or **OpenCode**).
+3. Choose **Save**.
 
-The saved model is selected when you start a new Session with that AI tool. Repeat these steps for each installed tool you use.
+### 2. Choose the model for a new Session (Session Setup) {#session-model}
+
+1. Select **New Session** to open **Session Setup**.
+2. Pick your **Agent Runtime**, then choose the **Model** you want from the dropdown (and reasoning effort, if supported by that model).
+3. Start the Session. For supported providers, you can also switch models mid-session from Chat.
 
 ## Refresh a missing model list {#refresh-model-list}
 
-If the list is empty or a newly installed model is missing:
+If the **Model** list in **Session Setup** is empty or a new model is missing:
 
-1. Press the **↻** button beside the Model field.
-2. Choose the model, then save.
+1. Press the **↻** (refresh) button beside the Model field in **Session Setup**.
+2. Wait for the list to reload, then select your model.
 
 | You see | What to do |
 |---|---|
-| A time after **Last successful refresh** | Refresh worked; the Model list is selectable |
-| **Not installed** | Install and sign in to the tool, then press ↻ again |
-| **Update required** | Update the tool, then press ↻ again |
+| Updated model list | Select the model and start the Session |
+| **Not installed** | Install and sign in to the tool on this Host, then press ↻ again |
+| **Update required** | Update the tool in **Host Preferences**, then return to Session Setup and press ↻ |
 
 <details>
 <summary>More details</summary>
