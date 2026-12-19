@@ -130,6 +130,7 @@ function loadWebChatHostClient() {
     // P506: the pure settings sync rules run as they are.
     "./OysterunSettingsSync": loadSettingsSync(),
     "./oysterunWebsiteTargetStore": loadWebsiteTargetStore(),
+    "./oysterunHostDraftSync": { getOysterunTabClientId: () => "p333-tab", nextOysterunDraftClientSeq: () => 1 },
     "../../../connectivity/sha256.mjs": { sha256Hex },
   };
   vm.runInNewContext(compileCommonJs("dev/client/web-chat/src/oysterun/OysterunHostClient.ts"), {
