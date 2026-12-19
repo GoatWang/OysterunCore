@@ -29,6 +29,11 @@ assert.doesNotMatch(setupSrc, /\/dev\/login-qr/, "Step 2B must not call nonexist
 const routerSrc = readSrc("app/pages/Router.tsx");
 assert.match(routerSrc, /path="\/app\/setup"/, "Router must register /app/setup");
 const authBoundarySrc = readSrc("oysterun/OysterunHostAuthBoundary.tsx");
+assert.match(
+  authBoundarySrc,
+  /import\s*\{[^}]*\bisOysterunNativeApp\b[^}]*\}\s*from\s*['"]\.\/device\/OysterunDevice['"]/,
+  "AuthBoundary must import isOysterunNativeApp from ./device/OysterunDevice (prevents unauthenticated /app/setup ReferenceError)"
+);
 assert.match(authBoundarySrc, /\/setup\/status/, "AuthBoundary must check /setup/status for uninitialized /app/setup");
 assert.match(authBoundarySrc, /setState\('setup'\)/, "AuthBoundary must allow uninitialized /app/setup without LoginScreen");
 
@@ -43,6 +48,14 @@ assert.match(hpSrc, /tocUpdateSectionIds\.add\(HOST_PREFERENCES_UPDATE_SECTION_I
 assert.match(hpSrc, /isLocalOnly/, "Host Preferences must conditionally hide remote-only rows in Local only");
 assert.match(hpSrc, /host-connection-enable-remote-btn/, "Local only Connection & QR must show clickable Enable Remote Access");
 assert.doesNotMatch(hpSrc, /Stop Oysterun Host|Stop Host/, "Web Host Preferences must NOT render a Stop Host button");
+
+// 3b. P848 §2.3.1: 3-level Host Preferences TOC indentation (0 / 11 / 23px) at every width.
+const sharedFrameSrc = readSrc("oysterun/surfaces/shared/SharedHostFrame.tsx");
+const subIndentMatches = [...sharedFrameSrc.matchAll(/\.hp-toc-item-sub\s*\{\s*margin-left:\s*(\d+)px;/g)];
+assert.ok(subIndentMatches.length >= 4, "SharedHostFrame must define .hp-toc-item-sub margin-left across breakpoints");
+for (const m of subIndentMatches) {
+  assert.equal(m[1], "23", `All .hp-toc-item-sub rules must keep 23px level-3 indent (got ${m[1]}px)`);
+}
 
 // 4. HostAccountSection supports Local only pill + clickable Enable Remote Access.
 const accountSrc = readSrc("oysterun/surfaces/settings/HostAccountSection.tsx");
@@ -59,9 +72,19 @@ assert.match(customAddrSrc, /showOysterunShellNotice/, "ManagedCustomAddress mus
 const updateRemSrc = readSrc("oysterun/OysterunUpdateReminder.tsx");
 assert.match(updateRemSrc, /\/app\/settings#host-preferences-update-section/, "Update reminder must anchor to Host Update section");
 
-// 7. SessionsSurface 3-state provider detection onboarding with Re-check (zero provider mutation).
+// 7. SessionsSurface 3-state provider detection onboarding with Re-check (zero provider mutation)
+// and single inline paragraph wrapper so "Re-check." never splits onto separate lines.
 const sessionsSrc = readSrc("oysterun/surfaces/sessions/SessionsSurface.tsx");
 assert.match(sessionsSrc, /onboardingState[\s\S]*signed_out[\s\S]*missing/, "SessionsSurface must distinguish missing, signed_out, and ready providers");
 assert.match(sessionsSrc, /Re-check/, "SessionsSurface must provide Re-check button");
+assert.match(
+  sessionsSrc,
+  /<p style=\{\{\s*margin:\s*0\s*\}\}>[\s\S]*then click[\s\S]*<strong style=\{\{[^}]*display:\s*'inline'[^}]*\}\}>Re-check<\/strong>\.\s*<\/p>/,
+  "0-CLI onboarding copy must keep 'then click Re-check.' inside one inline paragraph"
+);
 
-console.log("PASS test-p848-setup-and-preferences (all 7 P848 Web UI contract checks)");
+// 8. macOS menu bar icon script extracts silhouette alpha from white qlmanage canvas.
+const macBuildScript = readFileSync(resolve(webChatRoot, "../../..", "tool_scripts/build_macos_desktop_app.sh"), "utf8");
+assert.match(macBuildScript, /255 - lum/, "build_macos_desktop_app.sh must convert black-on-white silhouette luminance to alpha");
+
+console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI regression checks)");

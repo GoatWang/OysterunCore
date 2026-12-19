@@ -199,9 +199,12 @@ export function OysterunNoSessionScreen() {
             ))}
           </div>
         ) : onboardingState === 'missing' ? (
-          <div className="field-hint" style={{ maxWidth: '460px', marginBottom: '12px' }}>
-            Install Claude Code (<code>https://claude.ai/code</code>) or Codex CLI (
-            <code>npm i -g @openai/codex</code>) in your terminal, then click <strong>Re-check</strong>.
+          <div className="field-hint" style={{ maxWidth: '460px', marginBottom: '12px', display: 'block' }}>
+            <p style={{ margin: 0 }}>
+              Install Claude Code (<code>https://claude.ai/code</code>) or Codex CLI (
+              <code>npm i -g @openai/codex</code>) in your terminal, then click{' '}
+              <strong style={{ display: 'inline', fontSize: 'inherit', margin: 0 }}>Re-check</strong>.
+            </p>
           </div>
         ) : null}
         <div className="surface-action-row sessions-empty-actions">

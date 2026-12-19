@@ -632,7 +632,7 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
     gap: 5px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub {
-    margin-left: 8px;
+    margin-left: 23px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub .hp-toc-link {
     font-size: 11.5px;
@@ -680,7 +680,7 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
     gap: 7px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub {
-    margin-left: 10px;
+    margin-left: 23px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub .hp-toc-link {
     font-size: 12px;
@@ -712,7 +712,7 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
     gap: 8px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub {
-    margin-left: 12px;
+    margin-left: 23px;
   }
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc .hp-toc-item-sub .hp-toc-link {
     font-size: 12.5px;

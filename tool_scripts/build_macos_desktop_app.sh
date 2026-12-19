@@ -71,10 +71,14 @@ done
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 
 echo "[4/6] Rasterizing monochrome transparent menu bar template icons (18px & 36px)..."
-# Rasterize favilcon_lowpoly_noneye_transparent.svg and normalize RGB to pure black (#000000)
-# while preserving transparent alpha so macOS renders a crisp template icon with zero background box.
-qlmanage -t -s 144 -o "${WORK_TMP}" "${MENU_SVG}" >/dev/null 2>&1 || true
-RASTER_SRC="${WORK_TMP}/$(basename "${MENU_SVG}").png"
+# qlmanage -t renders SVGs onto an opaque white canvas. Normalize all SVG path fills
+# to pure black (#000000) first so every interior oyster facet is solid black and
+# every exterior background pixel is pure white, then map (255 - luminance) -> alpha
+# at 144px before high-quality downsampling to 18px and 36px template PNGs.
+SILHOUETTE_SVG="${WORK_TMP}/menu_bar_silhouette.svg"
+sed -E 's/fill="[^"]+"/fill="#000000"/g' "${MENU_SVG}" > "${SILHOUETTE_SVG}"
+qlmanage -t -s 144 -o "${WORK_TMP}" "${SILHOUETTE_SVG}" >/dev/null 2>&1 || true
+RASTER_SRC="${WORK_TMP}/$(basename "${SILHOUETTE_SVG}").png"
 if [[ ! -f "${RASTER_SRC}" ]]; then
   echo "ERROR: Failed to rasterize ${MENU_SVG} via qlmanage." >&2
   exit 1
@@ -96,9 +100,50 @@ guard let srcImage = NSImage(contentsOfFile: srcPath),
   exit(1)
 }
 
+// Step 1: Extract true alpha from the 144px black-on-white silhouette raster.
+let srcW = cgSrc.width
+let srcH = cgSrc.height
+let colorSpace = CGColorSpaceCreateDeviceRGB()
+let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+guard let srcCtx = CGContext(
+  data: nil,
+  width: srcW,
+  height: srcH,
+  bitsPerComponent: 8,
+  bytesPerRow: srcW * 4,
+  space: colorSpace,
+  bitmapInfo: bitmapInfo
+) else {
+  fputs("Failed to create source CGContext\n", stderr)
+  exit(1)
+}
+srcCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+srcCtx.fill(CGRect(x: 0, y: 0, width: srcW, height: srcH))
+srcCtx.draw(cgSrc, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+
+if let ptr = srcCtx.data?.assumingMemoryBound(to: UInt8.self) {
+  let pixelCount = srcW * srcH
+  for i in 0..<pixelCount {
+    let base = i * 4
+    let r = Int(ptr[base])
+    let g = Int(ptr[base + 1])
+    let b = Int(ptr[base + 2])
+    let lum = (299 * r + 587 * g + 114 * b + 500) / 1000
+    let alpha = max(0, min(255, 255 - lum))
+    // Premultiplied pure black (#000000) with extracted silhouette alpha.
+    ptr[base] = 0
+    ptr[base + 1] = 0
+    ptr[base + 2] = 0
+    ptr[base + 3] = UInt8(alpha)
+  }
+}
+
+guard let alphaSilhouette = srcCtx.makeImage() else {
+  fputs("Failed to create transparent silhouette CGImage\n", stderr)
+  exit(1)
+}
+
 func renderTemplatePng(size: Int, destPath: String) {
-  let colorSpace = CGColorSpaceCreateDeviceRGB()
-  let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
   guard let ctx = CGContext(
     data: nil,
     width: size,
@@ -112,22 +157,19 @@ func renderTemplatePng(size: Int, destPath: String) {
     exit(1)
   }
   ctx.interpolationQuality = .high
-  let inset = CGFloat(size) * 0.06
+  let inset = CGFloat(size) * 0.08
   let drawRect = CGRect(x: inset, y: inset, width: CGFloat(size) - inset * 2, height: CGFloat(size) - inset * 2)
   ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
-  ctx.draw(cgSrc, in: drawRect)
+  ctx.draw(alphaSilhouette, in: drawRect)
 
-  // Convert any opaque/anti-aliased pixel to pure black monochrome while preserving alpha.
+  // Ensure pure black monochrome RGB on every non-transparent pixel.
   if let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) {
     let pixelCount = size * size
     for i in 0..<pixelCount {
       let base = i * 4
-      let alpha = ptr[base + 3]
-      if alpha > 0 {
-        ptr[base] = 0
-        ptr[base + 1] = 0
-        ptr[base + 2] = 0
-      }
+      ptr[base] = 0
+      ptr[base + 1] = 0
+      ptr[base + 2] = 0
     }
   }
 

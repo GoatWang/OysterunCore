@@ -6,6 +6,7 @@ import {
 } from '../../../connectivity/managed-host-browser.mjs';
 import { isManagedHostUnavailableResponse } from '../../../connectivity/managed-host-unavailable-response.mjs';
 import './OysterunHostAuthBoundary.css';
+import { isOysterunNativeApp } from './device/OysterunDevice';
 import { OysterunChevron } from './OysterunControls';
 import { OysterunPageLoadingCard } from './OysterunPageLoadingCard';
 import {
