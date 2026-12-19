@@ -24,6 +24,8 @@ assert.match(setupSrc, /setup-phone-back-btn/, "Step 2A must include Back button
 assert.match(setupSrc, /setup-phone-skip-btn/, "Step 2A must include Skip & Open Oysterun button");
 assert.match(setupSrc, /\/auth\/bootstrap-token/, "Step 2B must use /auth/bootstrap-token when remote_ready");
 assert.doesNotMatch(setupSrc, /\/dev\/login-qr/, "Step 2B must not call nonexistent /dev/login-qr");
+assert.match(setupSrc, /public\/res\/oysterun\/avatars\/oysterun\.png/, "Setup header logo must import bundled oysterun.png asset");
+assert.doesNotMatch(setupSrc, /\/static\/oysterun_logo_v5\.PNG/, "Setup header logo must not reference unserved /static/oysterun_logo_v5.PNG");
 
 // 2. Router & AuthBoundary include /app/setup cleanly.
 const routerSrc = readSrc("app/pages/Router.tsx");

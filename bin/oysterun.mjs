@@ -22,6 +22,10 @@ import {
 } from "../host-service/config.mjs";
 import { DEFAULT_USER_HOST_PORT } from "../host-service/host-port-resolution.mjs";
 import {
+  getNodeNpmRuntimeIdentityPath,
+  readNodeNpmRuntimeIdentity,
+} from "../host-service/node-npm-runtime-identity.mjs";
+import {
   PRODUCT_CLI_MODULES,
   runProductCli,
 } from "../host-service/cli/product-cli.mjs";
@@ -254,18 +258,47 @@ async function runHostStart(args = []) {
   const logPath = join(logsDir, "oysterun-host.log");
   const pidPath = resolveDesktopPidPath(configDir);
 
+  const spawnEnv = {
+    ...process.env,
+    OYSTERUN_CONFIG_DIR: configDir,
+    OYSTERUN_PORT: String(port),
+  };
+  let spawnNodeBin = process.execPath;
+  try {
+    const identityPath = getNodeNpmRuntimeIdentityPath(configDir);
+    if (existsSync(identityPath)) {
+      const identity = readNodeNpmRuntimeIdentity(configDir);
+      spawnEnv.OYSTERUN_NODE_NPM_IDENTITY_PATH = identityPath;
+      const persistedNodePath =
+        typeof identity?.node_path === "string" && identity.node_path.trim()
+          ? identity.node_path.trim()
+          : process.execPath;
+      spawnEnv.OYSTERUN_NODE_BIN = persistedNodePath;
+      if (existsSync(persistedNodePath)) {
+        spawnNodeBin = persistedNodePath;
+      }
+      if (typeof identity?.npm_cli_path === "string" && identity.npm_cli_path.trim()) {
+        spawnEnv.OYSTERUN_NPM_CLI = identity.npm_cli_path.trim();
+      }
+      if (
+        typeof identity?.toolchain_identity_digest === "string" &&
+        identity.toolchain_identity_digest.trim()
+      ) {
+        spawnEnv.OYSTERUN_NODE_NPM_IDENTITY_DIGEST = identity.toolchain_identity_digest.trim();
+      }
+    }
+  } catch {
+    // Keep server.mjs fail-closed if a persisted runtime identity file is corrupt.
+  }
+
   const logFd = openSync(logPath, "a", 0o600);
   let child;
   let exitedEarly = false;
   let earlyExitCode = null;
   try {
-    child = spawn(process.execPath, [hostServerScript], {
+    child = spawn(spawnNodeBin, [hostServerScript], {
       cwd: repoRoot,
-      env: {
-        ...process.env,
-        OYSTERUN_CONFIG_DIR: configDir,
-        OYSTERUN_PORT: String(port),
-      },
+      env: spawnEnv,
       detached: true,
       stdio: ["ignore", logFd, logFd],
     });

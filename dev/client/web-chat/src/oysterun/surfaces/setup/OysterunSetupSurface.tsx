@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { OYSTERUN_HOST_AUTH_CHANGED_EVENT } from '../../OysterunHostAuthBoundary';
 import { showOysterunShellNotice } from '../../OysterunShellNotice';
+import OysterunAvatarUrl from '../../../../public/res/oysterun/avatars/oysterun.png';
 import './OysterunSetupSurface.css';
 
 export type SetupStep = 'step1' | 'step2' | 'step2a' | 'step2b';
@@ -237,7 +238,7 @@ export function OysterunSetupSurface({
     <div className="oysterun-setup-page" data-oysterun-setup-page={step}>
       <header className="oysterun-setup-header">
         <div className="oysterun-setup-brand">
-          <img src="/static/oysterun_logo_v5.PNG" alt="Oysterun Host" />
+          <img src={OysterunAvatarUrl} alt="Oysterun Host" />
           <span className="oysterun-setup-brand-title">Oysterun Host</span>
         </div>
         <span className="oysterun-setup-step-badge" id="oysterun-setup-step-badge">

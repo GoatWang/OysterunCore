@@ -2,12 +2,12 @@
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { ensureLocalHostId, resolveLocalHostIdentity } from "./config.mjs";
 import { DashboardSessionStore } from "./dashboard-session-store.mjs";
@@ -28,6 +28,7 @@ import {
 import { readSetupInputFile } from "./setup-input-file.mjs";
 import { buildWebsiteCanonicalUrlPayload } from "./website-canonical-url.mjs";
 import { selectHostRoute } from "./cli/host-route.mjs";
+import { getNodeNpmRuntimeIdentityPath } from "./node-npm-runtime-identity.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -480,6 +481,100 @@ try {
     const rootRes = await fetch(`http://127.0.0.1:${cleanHostPort}/`, { redirect: "manual" });
     assert.equal(rootRes.status, 302);
     assert.equal(rootRes.headers.get("location"), "/app/setup");
+
+    // Polish 2: Verify bundled Oysterun logo asset in web-chat/dist/assets loads HTTP 200 image/png.
+    const distAssetsDir = join(repoRoot, "dev/client/web-chat/dist/assets");
+    if (existsSync(distAssetsDir)) {
+      const logoAsset = readdirSync(distAssetsDir).find((name) => /^oysterun-.*\.png$/i.test(name));
+      assert.ok(logoAsset, "Bundled oysterun-*.png logo asset must exist in dev/client/web-chat/dist/assets");
+      const logoRes = await fetch(`http://127.0.0.1:${cleanHostPort}/app/chat-assets/assets/${logoAsset}`);
+      assert.equal(logoRes.status, 200, "Bundled /app/chat-assets/assets/oysterun-*.png logo must return HTTP 200");
+      assert.match(logoRes.headers.get("content-type") || "", /image\/png/i);
+    }
+
+    // P0-D: Complete /setup/complete -> confirm node-npm-runtime-identity.json written + session cookie returned ->
+    // oysterun stop -> oysterun start (initialized!) -> /health setup_required=false + /auth/status 200 with pre-restart cookie!
+    const cleanProjectsDir = join(cleanHome, "OysterunAgents");
+    mkdirSync(cleanProjectsDir, { recursive: true });
+    const issuedInit = issueSetupInitToken({ configDir: cleanConfigDir });
+    const completeRes = await fetch(`http://127.0.0.1:${cleanHostPort}/setup/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        init_token: issuedInit.token,
+        display_name: "P848 Restart Test Host",
+        default_browse_root: cleanProjectsDir,
+        password: "p848-strong-test-password",
+        daily_telemetry_enabled: true,
+      }),
+    });
+    assert.equal(completeRes.status, 200, `POST /setup/complete failed: ${await completeRes.clone().text()}`);
+    const setCookies =
+      typeof completeRes.headers.getSetCookie === "function"
+        ? completeRes.headers.getSetCookie()
+        : [completeRes.headers.get("set-cookie")].filter(Boolean);
+    const cookieHeader = setCookies.map((raw) => raw.split(";")[0]).filter(Boolean).join("; ");
+    assert.ok(cookieHeader.length > 0, "POST /setup/complete must issue a session cookie");
+
+    const identityPath = getNodeNpmRuntimeIdentityPath(cleanConfigDir);
+    assert.ok(existsSync(identityPath), "POST /setup/complete must persist node-npm-runtime-identity.json");
+
+    const authBeforeRestart = await fetch(`http://127.0.0.1:${cleanHostPort}/auth/status`, {
+      headers: { Cookie: cookieHeader, Connection: "close" },
+    });
+    assert.equal(authBeforeRestart.status, 200);
+    const authBeforeJson = await authBeforeRestart.json();
+    assert.equal(authBeforeJson.authenticated, true);
+
+    const midStopOut = execFileSync(process.execPath, [binPath, "stop"], {
+      encoding: "utf8",
+      env: cleanEnv,
+      timeout: 15_000,
+    });
+    assert.match(midStopOut, /Oysterun Host stopped/);
+    assert.equal(existsSync(pidFile), false);
+
+    // Post-setup restart via `oysterun start` MUST pass strict runtime identity verification!
+    const restartOut = execFileSync(process.execPath, [binPath, "start"], {
+      encoding: "utf8",
+      env: cleanEnv,
+      timeout: 25_000,
+    });
+    assert.match(restartOut, /Oysterun Host started/);
+
+    // Use a fresh non-pooled HTTP request after restart so undici's keep-alive pool
+    // cannot reuse a closed TCP socket from the pre-restart Host PID.
+    const httpGetFresh = (reqPath, headers = {}) =>
+      new Promise((resolveReq, rejectReq) => {
+        const req = httpRequest(
+          { hostname: "127.0.0.1", port: cleanHostPort, path: reqPath, method: "GET", headers, agent: false },
+          (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () =>
+              resolveReq({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") })
+            );
+          }
+        );
+        req.on("error", rejectReq);
+        req.end();
+      });
+
+    const postRestartHealth = await httpGetFresh("/health");
+    assert.equal(postRestartHealth.status, 200);
+    const postRestartHealthJson = JSON.parse(postRestartHealth.body);
+    assert.equal(postRestartHealthJson.host_local_ready, true);
+    assert.equal(postRestartHealthJson.setup_required, false);
+    assert.equal(postRestartHealthJson.remote_state, "local_only");
+
+    const authAfterRestart = await httpGetFresh("/auth/status", { Cookie: cookieHeader });
+    assert.equal(
+      authAfterRestart.status,
+      200,
+      "Pre-restart session cookie must remain valid after oysterun stop -> oysterun start"
+    );
+    const authAfterJson = JSON.parse(authAfterRestart.body);
+    assert.equal(authAfterJson.authenticated, true);
   } finally {
     const stopOut = execFileSync(process.execPath, [binPath, "stop"], {
       encoding: "utf8",

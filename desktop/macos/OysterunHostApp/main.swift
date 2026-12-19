@@ -221,7 +221,8 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
 
     ensureHostRunningAndPoll()
     pollTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-      self?.pollHealth(openOnFirstReachable: false)
+      guard let self else { return }
+      self.pollHealth(openOnFirstReachable: !self.noAutoOpen && !self.didAutoOpenBrowser)
     }
   }
 
