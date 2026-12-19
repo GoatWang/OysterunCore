@@ -3,6 +3,12 @@ import { hasOysterunInAppNavigation } from '../../OysterunInAppNavigation';
 import { isOysterunNativeApp } from '../../device/OysterunDevice';
 import { OysterunEntryNotices } from '../../OysterunEntryNotices';
 import { OysterunWeeklyUpdatePrompt } from '../../OysterunProviderUpdates';
+import {
+  classifyProviderOnboarding,
+  mergeProviderAuthStatus,
+  type ProviderAuthStatusPayload,
+  type ProviderOnboardingItem,
+} from './providerOnboarding';
 /* eslint-disable no-nested-ternary */
 // P421 (Owner 2026-11-11 Q2 "A", Q3 "A"): the separate Sessions list page is
 // gone; the sidebar is the Session list. /app/sessions (and /app, sign-in)
@@ -94,16 +100,7 @@ function SessionsEntryFrame({ children }: { children: React.ReactNode }) {
   );
 }
 
-type ProviderOnboardingItem = {
-  id: string;
-  label: string;
-  available?: boolean;
-  authenticated?: boolean | null;
-  installation?: {
-    state?: string;
-    reason?: string;
-  };
-};
+export { classifyProviderOnboarding, mergeProviderAuthStatus };
 
 const PROVIDER_SIGNIN_HINTS: Record<string, { label: string; installHint: string; signInHint: string }> = {
   claude: {
@@ -145,7 +142,23 @@ export function OysterunNoSessionScreen() {
         '/providers',
         { method: 'GET' }
       );
-      setProviders(Array.isArray(payload?.providers) ? payload.providers : []);
+      const rawProviders = Array.isArray(payload?.providers) ? payload.providers : [];
+      const enrichedProviders = await Promise.all(
+        rawProviders.map(async (item) => {
+          const isInstalled = item.installation?.state === 'installed' || item.available === true;
+          if (!isInstalled || !item.id) return item;
+          try {
+            const authPayload = await requestOysterunSessionSurface<ProviderAuthStatusPayload>(
+              `/provider-auth/status?provider=${encodeURIComponent(item.id)}`,
+              { method: 'GET' }
+            );
+            return mergeProviderAuthStatus(item, authPayload);
+          } catch {
+            return item;
+          }
+        })
+      );
+      setProviders(enrichedProviders);
     } catch {
       setProviders(null);
     } finally {
@@ -157,19 +170,7 @@ export function OysterunNoSessionScreen() {
     void checkProviders();
   }, [checkProviders]);
 
-  const installedProviders = (providers ?? []).filter(
-    (item) => item.installation?.state === 'installed' || item.available === true
-  );
-  const readyProviders = installedProviders.filter((item) => item.authenticated !== false);
-  const signedOutProviders = installedProviders.filter((item) => item.authenticated === false);
-  const onboardingState: 'loading' | 'ready' | 'signed_out' | 'missing' =
-    providers === null
-      ? 'loading'
-      : readyProviders.length > 0
-        ? 'ready'
-        : signedOutProviders.length > 0
-          ? 'signed_out'
-          : 'missing';
+  const { readyProviders, signedOutProviders, onboardingState } = classifyProviderOnboarding(providers);
 
   return (
     <SessionsEntryFrame>

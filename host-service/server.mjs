@@ -429,8 +429,11 @@ import { boundedDiagnosticErrorMessage } from "../dev/client/connectivity/diagno
 import {
   buildBoundedNodeNpmProvenance,
   buildNodeNpmChildEnvironment,
+  getNodeNpmRuntimeIdentityPath,
   loadVerifiedActiveHostNodeNpmLifecycleToolchainBundle,
   nodeNpmRuntimeReinstallFix,
+  resolveNodeNpmRuntimeIdentity,
+  writeNodeNpmRuntimeIdentity,
 } from "./node-npm-runtime-identity.mjs";
 import {
   evaluateOysterunUpdateSupport,
@@ -18347,6 +18350,20 @@ const server = createServer(async (req, res) => {
         managed_endpoint: null,
       });
       ensureLocalHostId();
+      try {
+        const identityPath = getNodeNpmRuntimeIdentityPath(getConfigDir());
+        if (!existsSync(identityPath)) {
+          const resolvedIdentity = resolveNodeNpmRuntimeIdentity({
+            nodeBin: process.execPath,
+            env: process.env,
+          });
+          writeNodeNpmRuntimeIdentity(getConfigDir(), resolvedIdentity);
+        }
+      } catch (identityErr) {
+        console.warn(
+          `[setup] Could not persist Node/npm runtime identity during /setup/complete: ${identityErr?.message || identityErr}`
+        );
+      }
       issueDashboardLoginSession(res);
       console.log(`[setup] Local-first setup completed via /app/setup for "${displayName}"`);
       return;
@@ -31471,9 +31488,16 @@ if (!normalizeString(DEVICE_TOKEN)) {
 
 const STARTUP_NODE_NPM_LIFECYCLE_TOOLCHAIN = (() => {
   if (isBoundaryTestRuntime()) return null;
+  const setupRequiredAtBoot = !Boolean(getDashboardCredentialConfig()?.passwordHash);
   try {
     return loadActiveHostLifecycleToolchainBundle();
   } catch (err) {
+    if (setupRequiredAtBoot && err?.code === "OYSTERUN_RUNTIME_IDENTITY_MISSING") {
+      console.log(
+        "[oysterun-host] Host is uninitialized (setup_required=true); deferring strict Node/npm runtime identity enforcement until setup completes."
+      );
+      return null;
+    }
     appendHostRuntimeDiagnostic({
       level: "error",
       kind: "host_startup_node_npm_identity_failed",

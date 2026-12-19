@@ -75,6 +75,9 @@ assert.match(updateRemSrc, /\/app\/settings#host-preferences-update-section/, "U
 // 7. SessionsSurface 3-state provider detection onboarding with Re-check (zero provider mutation)
 // and single inline paragraph wrapper so "Re-check." never splits onto separate lines.
 const sessionsSrc = readSrc("oysterun/surfaces/sessions/SessionsSurface.tsx");
+assert.match(sessionsSrc, /\/provider-auth\/status\?provider=/, "SessionsSurface must query /provider-auth/status?provider=<id> for installed CLIs (P0-A)");
+assert.match(sessionsSrc, /mergeProviderAuthStatus/, "SessionsSurface must use mergeProviderAuthStatus");
+assert.match(sessionsSrc, /classifyProviderOnboarding/, "SessionsSurface must use classifyProviderOnboarding");
 assert.match(sessionsSrc, /onboardingState[\s\S]*signed_out[\s\S]*missing/, "SessionsSurface must distinguish missing, signed_out, and ready providers");
 assert.match(sessionsSrc, /Re-check/, "SessionsSurface must provide Re-check button");
 assert.match(

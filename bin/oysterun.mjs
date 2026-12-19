@@ -1,7 +1,16 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -11,6 +20,7 @@ import {
   readDashboardCredentials,
   readCloudIdentity,
 } from "../host-service/config.mjs";
+import { DEFAULT_USER_HOST_PORT } from "../host-service/host-port-resolution.mjs";
 import {
   PRODUCT_CLI_MODULES,
   runProductCli,
@@ -32,6 +42,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 const setupScript = join(repoRoot, "host-service", "setup.mjs");
 const onboardScript = join(repoRoot, "host-service", "onboard.mjs");
+const hostServerScript = join(repoRoot, "host-service", "server.mjs");
 const releaseServiceScript = join(
   repoRoot,
   "tool_scripts",
@@ -109,6 +120,258 @@ function runService(command, args = []) {
     return;
   }
   process.exitCode = result.status ?? 0;
+}
+
+const START_USAGE = `Usage: oysterun start
+
+Starts the local Oysterun Host. When a LaunchAgent/systemd service is installed
+for this config directory, delegates to service:start; otherwise starts the
+local Host directly in the background (supporting clean first-launch /app/setup).
+`;
+
+const STOP_USAGE = `Usage: oysterun stop
+
+Stops the local Oysterun Host (either a desktop-launched background Host or the
+installed LaunchAgent/systemd service for this config directory).
+`;
+
+function resolveDesktopPidPath(configDir) {
+  return join(configDir, "runtime", "desktop-host.pid");
+}
+
+function readDesktopPidRecord(configDir) {
+  const pidPath = resolveDesktopPidPath(configDir);
+  if (!existsSync(pidPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(pidPath, "utf8"));
+    const pid = Number(parsed?.pid);
+    if (Number.isInteger(pid) && pid > 1) {
+      return { pidPath, pid, port: Number(parsed?.port) || null };
+    }
+  } catch {
+    // Ignore malformed PID file; caller cleans up stale state.
+  }
+  return { pidPath, pid: null, port: null };
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function resolveHostStartPort(configDir) {
+  const envPort = Number(process.env.OYSTERUN_PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) {
+    return envPort;
+  }
+  for (const candidate of [
+    join(configDir, "config", "host.json"),
+    join(configDir, "config.json"),
+  ]) {
+    if (!existsSync(candidate)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, "utf8"));
+      const port = Number(parsed?.port);
+      if (Number.isInteger(port) && port > 0 && port < 65536) {
+        return port;
+      }
+    } catch {
+      // Ignore unreadable config; fall through to default port.
+    }
+  }
+  return DEFAULT_USER_HOST_PORT;
+}
+
+function hasInstalledManagedService(configDir) {
+  const defaultConfigDir = resolve(join(homedir(), ".oysterun"));
+  if (resolve(configDir) !== defaultConfigDir && !process.env.OYSTERUN_RELEASE_STACK) {
+    return false;
+  }
+  if (!existsSync(getConfigPath())) {
+    return false;
+  }
+  const stackName = process.env.OYSTERUN_RELEASE_STACK || "production";
+  if (process.platform === "darwin") {
+    const label =
+      stackName === "production" ? "com.oysterun.host" : `com.oysterun.host.${stackName}`;
+    return existsSync(join(homedir(), "Library", "LaunchAgents", `${label}.plist`));
+  }
+  if (process.platform === "linux") {
+    const unit =
+      stackName === "production"
+        ? "oysterun-host.service"
+        : `oysterun-host-${stackName}.service`;
+    return existsSync(join(homedir(), ".config", "systemd", "user", unit));
+  }
+  return false;
+}
+
+async function isLocalHostHealthy(port) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: controller.signal,
+    });
+    return response.status === 200;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function delayMs(ms) {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+async function runHostStart(args = []) {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(START_USAGE);
+    return;
+  }
+  const configDir = getConfigDir();
+  if (hasInstalledManagedService(configDir)) {
+    runService("start", args);
+    return;
+  }
+
+  const port = resolveHostStartPort(configDir);
+  if (await isLocalHostHealthy(port)) {
+    console.log(`Oysterun Host is already running at http://localhost:${port}`);
+    return;
+  }
+
+  const runtimeDir = join(configDir, "runtime");
+  const logsDir = join(configDir, "logs");
+  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+  const logPath = join(logsDir, "oysterun-host.log");
+  const pidPath = resolveDesktopPidPath(configDir);
+
+  const logFd = openSync(logPath, "a", 0o600);
+  let child;
+  let exitedEarly = false;
+  let earlyExitCode = null;
+  try {
+    child = spawn(process.execPath, [hostServerScript], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        OYSTERUN_CONFIG_DIR: configDir,
+        OYSTERUN_PORT: String(port),
+      },
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+    child.on("exit", (code) => {
+      exitedEarly = true;
+      earlyExitCode = code;
+    });
+  } finally {
+    closeSync(logFd);
+  }
+
+  if (!child?.pid) {
+    console.error("oysterun start: failed to spawn Host process.");
+    process.exitCode = 1;
+    return;
+  }
+
+  writeFileSync(
+    pidPath,
+    `${JSON.stringify(
+      {
+        pid: child.pid,
+        port,
+        config_dir: configDir,
+        started_at: new Date().toISOString(),
+      },
+      null,
+      2
+    )}\n`,
+    { encoding: "utf8", mode: 0o600 }
+  );
+  child.unref();
+
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (await isLocalHostHealthy(port)) {
+      console.log(`Oysterun Host started (pid ${child.pid}) at http://localhost:${port}`);
+      return;
+    }
+    if (exitedEarly || !isPidAlive(child.pid)) {
+      try {
+        unlinkSync(pidPath);
+      } catch {
+        // Best-effort cleanup.
+      }
+      console.error(
+        `oysterun start: Host exited before listening (code=${earlyExitCode ?? "unknown"}). See ${logPath}`
+      );
+      process.exitCode = 1;
+      return;
+    }
+    await delayMs(150);
+  }
+
+  console.error(
+    `oysterun start: Host (pid ${child.pid}) did not become healthy on port ${port} within 15s. See ${logPath}`
+  );
+  process.exitCode = 1;
+}
+
+async function runHostStop(args = []) {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(STOP_USAGE);
+    return;
+  }
+  const configDir = getConfigDir();
+  const record = readDesktopPidRecord(configDir);
+  let stoppedDesktopPid = false;
+
+  if (record?.pid && isPidAlive(record.pid)) {
+    try {
+      process.kill(record.pid, "SIGTERM");
+    } catch {
+      // Process may have exited concurrently.
+    }
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && isPidAlive(record.pid)) {
+      await delayMs(100);
+    }
+    if (isPidAlive(record.pid)) {
+      try {
+        process.kill(record.pid, "SIGKILL");
+      } catch {
+        // Ignore if already gone.
+      }
+    }
+    stoppedDesktopPid = true;
+    console.log(`Oysterun Host stopped (pid ${record.pid}).`);
+  }
+
+  if (record?.pidPath) {
+    try {
+      unlinkSync(record.pidPath);
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+
+  if (hasInstalledManagedService(configDir)) {
+    runService("stop", args);
+    return;
+  }
+
+  if (!stoppedDesktopPid) {
+    console.log("Oysterun Host is not running.");
+  }
 }
 
 function parseUninstallArgs(args = []) {
@@ -237,6 +500,8 @@ Usage:
   oysterun onboard [--package-changed] [--channel latest|beta]
   oysterun show-qr
   oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
+  oysterun start
+  oysterun stop
   oysterun service:start
   oysterun service:stop
   oysterun service:restart [--restore-sessions]
@@ -442,6 +707,8 @@ function printConfiguredStatus(status) {
   console.log(`Web:    ${url}/app/sessions`);
   console.log("");
   console.log("Common commands:");
+  console.log("  oysterun start");
+  console.log("  oysterun stop");
   console.log("  oysterun service:start");
   console.log("  oysterun service:restart");
   console.log("  oysterun service:restart --restore-sessions");
@@ -477,6 +744,12 @@ switch (command) {
       }
       printConfiguredStatus(status);
     }
+    break;
+  case "start":
+    await runHostStart(rest);
+    break;
+  case "stop":
+    await runHostStop(rest);
     break;
   case "setup":
     runSetup(rest);

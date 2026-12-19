@@ -99,13 +99,17 @@ def dump_menu_state(mode):
 
 def read_port():
     cfg_dir = os.environ.get("OYSTERUN_CONFIG_DIR") or os.path.expanduser("~/.oysterun")
-    cfg_path = os.path.join(cfg_dir, "config.json")
-    try:
-        with open(cfg_path, "r", encoding="utf-8") as fh:
-            port = int(json.load(fh).get("port") or 4402)
-            return port if 0 < port < 65536 else 4402
-    except Exception:
-        return 4402
+    for cfg_path in (
+        os.path.join(cfg_dir, "config", "host.json"),
+        os.path.join(cfg_dir, "config.json"),
+    ):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                port = int(json.load(fh).get("port") or 8802)
+                return port if 0 < port < 65536 else 8802
+        except Exception:
+            continue
+    return 8802
 
 
 def poll_health(port):

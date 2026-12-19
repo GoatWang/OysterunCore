@@ -31,20 +31,25 @@ resolve_oysterun_bin() {
 }
 
 read_port() {
-  local cfg="${CONFIG_DIR}/config.json"
-  if [[ -f "${cfg}" ]] && command -v python3 >/dev/null 2>&1; then
+  local cfg=""
+  if [[ -f "${CONFIG_DIR}/config/host.json" ]]; then
+    cfg="${CONFIG_DIR}/config/host.json"
+  elif [[ -f "${CONFIG_DIR}/config.json" ]]; then
+    cfg="${CONFIG_DIR}/config.json"
+  fi
+  if [[ -n "${cfg}" ]] && command -v python3 >/dev/null 2>&1; then
     python3 - "${cfg}" <<'PY'
 import json, sys
 try:
     data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
-    port = int(data.get("port") or 4402)
-    print(port if 0 < port < 65536 else 4402)
+    port = int(data.get("port") or 8802)
+    print(port if 0 < port < 65536 else 8802)
 except Exception:
-    print(4402)
+    print(8802)
 PY
     return
   fi
-  echo 4402
+  echo 8802
 }
 
 fetch_health() {

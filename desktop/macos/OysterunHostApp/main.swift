@@ -8,8 +8,8 @@ struct HostMenuState: Equatable {
   var setupRequired: Bool = false
   var remoteReady: Bool = false
   var remoteState: String = "local_only"
-  var port: Int = 4402
-  var localUrl: String = "http://localhost:4402"
+  var port: Int = 8802
+  var localUrl: String = "http://localhost:8802"
   var remoteUrl: String? = nil
   var updateAvailable: Bool = false
   var newestVersion: String? = nil
@@ -147,19 +147,24 @@ func resolveConfigDir() -> URL {
 }
 
 func readConfiguredPort(configDir: URL) -> Int {
-  let configPath = configDir.appendingPathComponent("config.json")
-  guard let data = try? Data(contentsOf: configPath),
-        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-  else {
-    return 4402
+  let candidates = [
+    configDir.appendingPathComponent("config/host.json"),
+    configDir.appendingPathComponent("config.json"),
+  ]
+  for configPath in candidates {
+    guard let data = try? Data(contentsOf: configPath),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else {
+      continue
+    }
+    if let port = obj["port"] as? Int, port > 0 && port < 65536 {
+      return port
+    }
+    if let portStr = obj["port"] as? String, let port = Int(portStr), port > 0 && port < 65536 {
+      return port
+    }
   }
-  if let port = obj["port"] as? Int, port > 0 && port < 65536 {
-    return port
-  }
-  if let portStr = obj["port"] as? String, let port = Int(portStr), port > 0 && port < 65536 {
-    return port
-  }
-  return 4402
+  return 8802
 }
 
 func issueSetupInitToken(configDir: URL) -> String? {
@@ -286,13 +291,13 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  private func resolveHostLauncherCommand() -> (String, [String])? {
+  private func resolveHostLauncherCommand(subcommand: String = "start") -> (String, [String])? {
     // 1. Optional bundled runtime inside .app Resources (never touches user PATH or ~/.npmrc).
     if let resourceURL = Bundle.main.resourceURL {
       let bundledNode = resourceURL.appendingPathComponent("runtime/node")
       let bundledCli = resourceURL.appendingPathComponent("runtime/bin/oysterun.mjs")
       if FileManager.default.isExecutableFile(atPath: bundledNode.path) && FileManager.default.fileExists(atPath: bundledCli.path) {
-        return (bundledNode.path, [bundledCli.path, "start"])
+        return (bundledNode.path, [bundledCli.path, subcommand])
       }
     }
     // 2. Existing installed oysterun CLI (read-only lookup; never modifies PATH or npm config).
@@ -305,7 +310,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
     ].filter { !$0.isEmpty }
     for path in candidates {
       if FileManager.default.isExecutableFile(atPath: path) {
-        return (path, ["start"])
+        return (path, [subcommand])
       }
     }
     return nil
@@ -465,10 +470,11 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
 
     if let proc = hostProcess, proc.isRunning {
       proc.terminate()
-    } else if let (exe, _) = resolveHostLauncherCommand() {
+    }
+    if let (exe, args) = resolveHostLauncherCommand(subcommand: "stop") {
       let stopProc = Process()
       stopProc.executableURL = URL(fileURLWithPath: exe)
-      stopProc.arguments = ["stop"]
+      stopProc.arguments = args
       var env = ProcessInfo.processInfo.environment
       env["OYSTERUN_CONFIG_DIR"] = configDir.path
       stopProc.environment = env
@@ -484,7 +490,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate {
 // Deterministic CLI self-test mode for automated verification of Override 1 menu structure.
 if let idx = CommandLine.arguments.firstIndex(of: "--dump-menu-state"), idx + 1 < CommandLine.arguments.count {
   let mode = CommandLine.arguments[idx + 1]
-  var sample = HostMenuState(reachable: true, setupRequired: false, remoteReady: false, remoteState: "local_only", port: 4402, localUrl: "http://localhost:4402", remoteUrl: nil, updateAvailable: false, newestVersion: nil, activeSessionsCount: 0)
+  var sample = HostMenuState(reachable: true, setupRequired: false, remoteReady: false, remoteState: "local_only", port: 8802, localUrl: "http://localhost:8802", remoteUrl: nil, updateAvailable: false, newestVersion: nil, activeSessionsCount: 0)
   if mode == "remote-ready" {
     sample.remoteReady = true
     sample.remoteState = "remote_ready"

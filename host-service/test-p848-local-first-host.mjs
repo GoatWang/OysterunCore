@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { ensureLocalHostId, resolveLocalHostIdentity } from "./config.mjs";
 import { DashboardSessionStore } from "./dashboard-session-store.mjs";
 import { buildHostAddresses } from "./host-addresses.mjs";
@@ -401,7 +402,103 @@ try {
   assert.match(installSrc, /setup_config_ready/);
   assert.equal(installSrc.includes("managed_endpoint must be set"), false);
 
-  console.log("PASS test-p848-local-first-host (all 12 P848 backend/CLI/security/desktop checks)");
+  // 13. P0-B: macOS and Linux desktop launchers default to port 8802 (never 4402) and check v2 config/host.json first.
+  for (const rel of [
+    "desktop/macos/OysterunHostApp/main.swift",
+    "desktop/linux/oysterun-host-launcher.sh",
+    "desktop/linux/oysterun-host-tray.py",
+  ]) {
+    const src = readFileSync(join(repoRoot, rel), "utf8");
+    assert.ok(src.includes("8802"), `${rel} must default to port 8802`);
+    assert.equal(src.includes("4402"), false, `${rel} must not hardcode stale port 4402`);
+    const v2Idx = src.indexOf("host.json");
+    const legacyIdx = src.indexOf("config.json");
+    assert.ok(v2Idx !== -1 && (legacyIdx === -1 || v2Idx < legacyIdx), `${rel} must check config/host.json before config.json`);
+  }
+
+  // 14. P0-B + P0-C: Clean-machine `oysterun start` / `oysterun stop` & real server.mjs cold boot
+  // WITHOUT OYSTERUN_BOUNDARY_TEST=1 and WITHOUT node-npm-runtime-identity.json.
+  const reserveFreePort = () =>
+    new Promise((resolvePort, rejectPort) => {
+      const srv = createNetServer();
+      srv.once("error", rejectPort);
+      srv.listen(0, "127.0.0.1", () => {
+        const { port } = srv.address();
+        srv.close(() => resolvePort(port));
+      });
+    });
+
+  const cleanHostPort = await reserveFreePort();
+  const cleanSitePort = await reserveFreePort();
+  const cleanHome = join(tmp, "clean-home");
+  const cleanConfigDir = join(cleanHome, ".oysterun");
+  mkdirSync(cleanHome, { recursive: true });
+  const cleanEnv = {
+    ...process.env,
+    HOME: cleanHome,
+    OYSTERUN_CONFIG_DIR: cleanConfigDir,
+    OYSTERUN_PORT: String(cleanHostPort),
+    OYSTERUN_SITE_PORT: String(cleanSitePort),
+    OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(cleanHome, "matrix", "homeserver.db"),
+    OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(cleanHome, "matrix", "media"),
+  };
+  delete cleanEnv.OYSTERUN_BOUNDARY_TEST;
+  delete cleanEnv.OYSTERUN_RELEASE_STACK;
+
+  const binPath = join(repoRoot, "bin/oysterun.mjs");
+  // Read-only --help for start/stop must exit 0 without creating configDir.
+  const startHelp = execFileSync(process.execPath, [binPath, "start", "--help"], {
+    encoding: "utf8",
+    env: cleanEnv,
+  });
+  assert.match(startHelp, /Usage: oysterun start/);
+  const stopHelp = execFileSync(process.execPath, [binPath, "stop", "--help"], {
+    encoding: "utf8",
+    env: cleanEnv,
+  });
+  assert.match(stopHelp, /Usage: oysterun stop/);
+  assert.equal(existsSync(cleanConfigDir), false, "--help must not create ~/.oysterun");
+
+  try {
+    const startOut = execFileSync(process.execPath, [binPath, "start"], {
+      encoding: "utf8",
+      env: cleanEnv,
+      timeout: 25_000,
+    });
+    assert.match(startOut, /Oysterun Host started/);
+    const pidFile = join(cleanConfigDir, "runtime", "desktop-host.pid");
+    assert.ok(existsSync(pidFile), "oysterun start must record desktop-host.pid");
+
+    const healthRes = await fetch(`http://127.0.0.1:${cleanHostPort}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.host_local_ready, true);
+    assert.equal(healthJson.setup_required, true);
+    assert.equal(healthJson.remote_state, "local_only");
+    assert.equal(healthJson.remote_ready, false);
+
+    const rootRes = await fetch(`http://127.0.0.1:${cleanHostPort}/`, { redirect: "manual" });
+    assert.equal(rootRes.status, 302);
+    assert.equal(rootRes.headers.get("location"), "/app/setup");
+  } finally {
+    const stopOut = execFileSync(process.execPath, [binPath, "stop"], {
+      encoding: "utf8",
+      env: cleanEnv,
+      timeout: 15_000,
+    });
+    assert.match(stopOut, /Oysterun Host (stopped|is not running)/);
+  }
+  assert.equal(existsSync(join(cleanConfigDir, "runtime", "desktop-host.pid")), false);
+  let reachableAfterStop = false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${cleanHostPort}/health`);
+    reachableAfterStop = res.status === 200;
+  } catch {
+    reachableAfterStop = false;
+  }
+  assert.equal(reachableAfterStop, false, "Host must not remain reachable after oysterun stop");
+
+  console.log("PASS test-p848-local-first-host (all 14 P848 backend/CLI/security/desktop/P0-B/P0-C checks)");
 } finally {
   if (origConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
   else process.env.OYSTERUN_CONFIG_DIR = origConfigDir;

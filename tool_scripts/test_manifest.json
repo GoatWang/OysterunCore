@@ -951,6 +951,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p848-provider-auth-onboarding.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p848-setup-and-preferences.mjs",
       "tier": "landing"
     },
