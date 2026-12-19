@@ -90,7 +90,7 @@ const testBoundaryPlugin = {
     });
     builder.onResolve({ filter: /.*/ }, (args) => {
       if (!args.importer.endsWith('ManagedCustomAddress.tsx')) return undefined;
-      if (!/(?:OysterunHostClient|OysterunDevice)$/.test(args.path)) return undefined;
+      if (!/(?:OysterunHostClient|OysterunDevice|OysterunShellNotice)$/.test(args.path)) return undefined;
       return { path: path.join(webChat, 'src/oysterun/surfaces/settings/ManagedCustomAddress.test-support.tsx') };
     });
     // P218: the notification module's runtime, Capacitor, Host-client, renderer and predicate imports.

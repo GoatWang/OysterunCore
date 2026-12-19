@@ -91,8 +91,19 @@ export function attachHostListenerIdentity(server, { root, port, registration, a
   let pending;
   function binding() {
     const registered = registration();
-    return { version: 1, config_dir: assertStorageRoot(root), generation: process.pid, host_id: registered?.deviceId || "local-" + pin, pin, port,
-      origins: addresses().host_origins.filter(origin => origin.startsWith("https://")) };
+    const localHostId = "local-" + pin;
+    return {
+      version: 1,
+      config_dir: assertStorageRoot(root),
+      generation: process.pid,
+      host_id: registered?.deviceId || localHostId,
+      // P848: preserve local_host_id across first-time Cloud binding so active
+      // Sessions, Agents, and Schedulers keep verified CLI listener continuity.
+      local_host_id: localHostId,
+      pin,
+      port,
+      origins: addresses().host_origins.filter(origin => origin.startsWith("https://")),
+    };
   }
   function renew() {
     const current = binding();

@@ -93,7 +93,7 @@ import {
 } from "./routec-link-annotation-policy.mjs";
 import { getSessionHistory } from "./session-history.mjs";
 import { oysterunProductSkillRoot } from "./provider-skill-roots.mjs";
-import { readConfig, readCloudIdentity } from "./config.mjs";
+import { ensureLocalHostId, readConfig, readCloudIdentity } from "./config.mjs";
 import { areRouteCViewportGeometryDiagnosticsEnabled } from "./routec-viewport-geometry-diagnostics.mjs";
 import { isClaimedProviderAuthFailureCompletion } from "./provider-auth-required.mjs";
 import {
@@ -5172,7 +5172,7 @@ export function createRouteCMatrixFacade({
       });
       return respond(res, 200, {
         route: "oysterun_matrix_bootstrap",
-        host_identity: readCloudIdentity()?.host_id || null,
+        host_identity: ensureLocalHostId(),
         session: {
           baseUrl: credential.baseUrl,
           accessToken: credential.accessToken,
@@ -5313,7 +5313,7 @@ export function createRouteCMatrixFacade({
         });
         return respond(res, 200, {
           route: OYSTERUN_HOST_SCOPED_CINNY_SESSION_BOOTSTRAP_ROUTE,
-          host_identity: readCloudIdentity()?.host_id || null,
+          host_identity: ensureLocalHostId(),
           status: "ok",
           bootstrap_success: true,
           host_scoped_bootstrap_success: true,
@@ -5470,7 +5470,7 @@ export function createRouteCMatrixFacade({
         body?.completed_turn_projection?.transport === "matrix_unsigned";
       return respond(res, 200, {
         route: OYSTERUN_HOST_SCOPED_CINNY_SESSION_BOOTSTRAP_ROUTE,
-        host_identity: readCloudIdentity()?.host_id || null,
+        host_identity: ensureLocalHostId(),
         status: "ok",
         bootstrap_success: true,
         host_scoped_bootstrap_success: true,

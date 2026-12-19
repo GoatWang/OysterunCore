@@ -11,11 +11,11 @@ function objectFile(file) {
   try {const value=JSON.parse(fs.readFileSync(file,'utf8'));if(value && typeof value==='object' && !Array.isArray(value))return value;} catch {}
   throw new Error('Existing configuration is invalid JSON; preserve it before retrying');
 }
-function ready(raw,identity) {
+function ready(raw) {
   const port=Number(raw.port);
-  // Ready means registered with a formal Tunnel URL; there is no Direct mode.
-  return Number.isInteger(port)&&port>0&&port<=65535&&hasText(raw.dashboard_password_hash)&&hasText(raw.default_browse_path)&&
-    hasText(raw.managed_endpoint)&&hasText(identity.device_id||identity.host_id||raw.device_id||raw.host_id)&&hasText(identity.device_token||identity.host_credential||raw.device_token||raw.host_credential);
+  // P848: Local-first readiness requires local port, Host password, and Default Browse Root.
+  // Remote access / Managed Tunnel is optional and decoupled from local readiness.
+  return Number.isInteger(port)&&port>0&&port<=65535&&hasText(raw.dashboard_password_hash)&&hasText(raw.default_browse_path);
 }
 function validateValues(values) {
   if (values.daily_telemetry_enabled!==undefined && !['true','false'].includes(values.daily_telemetry_enabled)) throw new Error('Setup telemetry consent must be true or false');
@@ -38,14 +38,14 @@ export function parseSetupInputSnapshot(bytes,{configDir}) {
   }
   validateValues(values);
   const layout=resolveHostStorage(configDir);
-  const raw={...objectFile(layout.path('config.json')),...(layout.version===2?objectFile(path.join(configDir,'credentials/dashboard.json')):{})},identity=objectFile(layout.path('cloud_identity.json'));
-  if (!ready(raw,identity)) {
+  const raw={...objectFile(layout.path('config.json')),...(layout.version===2?objectFile(path.join(configDir,'credentials/dashboard.json')):{})};
+  if (!ready(raw)) {
     const missing=[];
     if(!hasText(raw.display_name)&&!hasText(values.display_name))missing.push('display_name');
     if(!hasText(raw.default_browse_path)&&!hasText(values.default_browse_root))missing.push('default_browse_root');
     if(!hasText(raw.dashboard_password_hash)&&!hasText(values.dashboard_password))missing.push('dashboard_password');
     if(!(typeof raw.daily_telemetry_enabled==='boolean'&&hasText(raw.daily_telemetry_consent_recorded_at))&&values.daily_telemetry_enabled===undefined)missing.push('daily_telemetry_enabled');
-    if(missing.length)throw new Error(`Missing onboarding inputs: ${missing.join(' ')}. Resume the same command from a terminal or with --setup-input-file /absolute/private-file`);
+    if(missing.length)throw new Error(`Missing onboarding inputs: ${missing.join(' ')}. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (0600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false)`);
   }
   return values;
 }

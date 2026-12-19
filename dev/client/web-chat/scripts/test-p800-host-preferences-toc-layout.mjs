@@ -318,7 +318,7 @@ test('P800 TOC lists 15 permanent sections with Account first and dynamically in
   const permanent = buildHostPreferencesTocItems({ folderAccessVisible: false, debugOptionsVisible: false });
   assert.equal(permanent.length, 15);
   assert.equal(permanent[0].id, 'host-preferences-account-section');
-  assert.equal(permanent[0].label, 'Account');
+  assert.equal(permanent[0].label, 'Account & Remote');
   assert.equal(permanent[1].id, 'host-preferences-connection-section');
   assert.deepEqual(
     Array.from(permanent.filter((item) => item.sub), (item) => item.label),
@@ -370,7 +370,7 @@ test('P800 TOC click updates active highlight, scrolls target smoothly, and coll
 
   assert.equal(tocAside().props['data-open'], 'false');
   assert.equal(summaryBtn().props['aria-expanded'], false);
-  assert.equal(currentLabel(), 'Account');
+  assert.equal(currentLabel(), 'Account & Remote');
 
   await act(async () => {
     summaryBtn().props.onClick();

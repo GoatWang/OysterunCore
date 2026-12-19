@@ -10,10 +10,12 @@ export const SETUP_USAGE = `Oysterun setup
 Usage:
   oysterun setup [options]
 
-Registers this Host with Oysterun Managed Tunnel (reusing an existing Host
-identity), writes the Host config in OYSTERUN_CONFIG_DIR (default ~/.oysterun),
-then installs and starts the Host service. Without a terminal it runs
-unattended with the retained or default answers.
+Sets up this Host locally first (Host name, default project folder, Host
+password, and optional daily telemetry), writes the Host config in
+OYSTERUN_CONFIG_DIR (default ~/.oysterun), and installs/starts the Host
+service. Remote access / phone pairing is optional and can be enabled during
+setup or anytime later from Host Preferences. Without a terminal it runs
+unattended and stops cleanly at Local only.
 
 Options:
   --port <port>                     Local Host port
@@ -23,6 +25,8 @@ Options:
   --backend-url <url>               Cloud backend URL
   --setup-input-file <path>         Unattended answers file (absolute path)
   --service-stack <stack>           Service stack (default production)
+  --local-only                      Complete Local only without Cloud pairing
+  --enable-cloud                    Register with Oysterun Managed Tunnel now
   --non-interactive                 Accept defaults without prompting
   --no-start-service                Install the service without starting it
   --defer-service-activation        Install without activating the service
@@ -62,7 +66,8 @@ const RETIRED_SETUP_FLAGS = Object.freeze({
 });
 
 const SETUP_FLAGS = Object.freeze({
-  "--enable-cloud": { enableCloud: true }, // accepted for older scripts
+  "--enable-cloud": { enableCloud: true, explicitEnableCloud: true },
+  "--local-only": { localOnly: true },
   "--show-qr": { showQr: true },
   "--non-interactive": { nonInteractive: true },
   "--reset": { reset: true },
@@ -118,9 +123,15 @@ export function parseSetupArgs(args) {
   if (help) return { help: true, showQr: opts.showQr === true };
   if (error) throw error;
   if (opts.setupInputFile && !opts.releaseSetup) throw new Error("--setup-input-file is for release onboarding; use onboard --setup-input-file PATH");
-  // P296: one setup path. Every Host registers with Oysterun Managed Tunnel
-  // and uses its registered Tunnel URL as its formal address.
-  opts.enableCloud = true;
+  // P848: Local-first by default; --enable-cloud opts into immediate Managed Tunnel registration.
+  if (opts.localOnly) {
+    opts.enableCloud = false;
+    opts.explicitEnableCloud = false;
+  } else if (opts.explicitEnableCloud === true) {
+    opts.enableCloud = true;
+  } else {
+    opts.enableCloud = false;
+  }
   return opts;
 }
 

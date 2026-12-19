@@ -157,20 +157,25 @@ function recoverRetainedLifecycleWithStagedDriver() {
   run(process.execPath, [stagedRecoveryScript]);
 }
 
-function isConfigReady(raw, identity) {
+function isConfigReady(raw) {
   const port = Number(raw.port);
-  const common =
-    Number.isInteger(port) &&
-    port > 0 &&
-    normalizeString(raw.dashboard_password_hash) &&
-    normalizeString(raw.default_browse_path);
-  if (!common) return false;
-  // Ready means registered with a formal Tunnel URL; there is no Direct mode.
+  // P848: Local-first readiness requires local port, Host password, and Default Browse Root.
+  // Remote access / Managed Tunnel is optional and never gates local onboarding.
   return Boolean(
-    normalizeString(raw.managed_endpoint) &&
-      normalizeString(identity.device_id || identity.host_id) &&
-      normalizeString(identity.device_token || identity.host_credential)
+    Number.isInteger(port) &&
+      port > 0 &&
+      normalizeString(raw.dashboard_password_hash) &&
+      normalizeString(raw.default_browse_path)
   );
+}
+
+function isSshSessionEnv() {
+  return Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT);
+}
+
+function formatSshForwardHint(port) {
+  const user = process.env.USER || process.env.LOGNAME || "<user>";
+  return `ssh -L ${port}:127.0.0.1:${port} ${user}@<this-server-host>`;
 }
 
 function parseJsonOutput(value) {
@@ -424,19 +429,37 @@ async function main() {
 
   await waitForLocalHealth();
   const config = readConfig();
+  const rawAfter = readRawConfigSource();
   identity = readCloudIdentity();
-  await verifyManagedRoute(config, identity);
+  const localPort = Number(config.port) || 8802;
+  const localSessionsUrl = `http://localhost:${localPort}/app/sessions`;
+  const hasActiveRemote =
+    rawAfter?.managed_tunnel_enabled !== false &&
+    Boolean(normalizeString(config.managed_endpoint)) &&
+    Boolean(normalizeString(identity.device_token || identity.host_credential));
+  if (hasActiveRemote) {
+    await verifyManagedRoute(config, identity);
+  }
   writeConfig({ oysterun_update_channel: options.channel });
 
   console.log("\nOysterun is ready.");
   console.log(`Config: ${configPath}`);
-  console.log(
-    `Host URL: ${config.managed_endpoint}`
-  );
+  if (hasActiveRemote) {
+    console.log(`Host URL: ${config.managed_endpoint}`);
+  } else {
+    console.log(`Open Oysterun: ${localSessionsUrl}`);
+    console.log("Mode: Local only (Remote Access can be enabled anytime in Host Preferences)");
+    if (isSshSessionEnv()) {
+      console.log(`SSH port forward: ${formatSshForwardHint(localPort)}`);
+      console.log(`Then open ${localSessionsUrl} in your local browser.`);
+    }
+  }
   console.log(
     hadReadyConfig
-      ? "Existing Cloud identity and settings were preserved."
-      : "Host configuration, Cloud identity, service health, and endpoint were verified."
+      ? "Existing Host configuration, identity and settings were preserved."
+      : hasActiveRemote
+        ? "Host configuration, Cloud identity, service health, and endpoint were verified."
+        : "Local Host configuration and service health were verified."
   );
   // P494: Linux start-at-boot result (absent on macOS, which uses launchd).
   const bootAutostart = bootAutostartStatus();

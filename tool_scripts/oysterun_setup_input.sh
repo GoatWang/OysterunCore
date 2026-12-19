@@ -80,14 +80,12 @@ setup_storage_paths() {
 }
 # END generated storage layout validator
 setup_config_ready() {
-  local dir="$1" cfg grant identity
+  local dir="$1" cfg grant
   setup_storage_paths "$dir" || return 1
-  cfg="$SETUP_CONFIG_PATH"; grant="$SETUP_DASHBOARD_PATH"; identity="$SETUP_IDENTITY_PATH"
-  setup_config_has "$cfg" port integer && setup_config_has "$grant" dashboard_password_hash string && setup_config_has "$cfg" default_browse_path string || return 1
-  # Ready means registered with a formal Tunnel URL; there is no Direct mode.
-  setup_config_has "$cfg" managed_endpoint string &&
-    { setup_config_has "$identity" device_id string || setup_config_has "$identity" host_id string || setup_config_has "$cfg" device_id string || setup_config_has "$cfg" host_id string; } &&
-    { setup_config_has "$identity" device_token string || setup_config_has "$identity" host_credential string || setup_config_has "$cfg" device_token string || setup_config_has "$cfg" host_credential string; }
+  cfg="$SETUP_CONFIG_PATH"; grant="$SETUP_DASHBOARD_PATH"
+  # P848: Local-first readiness requires local port, Host password, and Default Browse Root.
+  # Remote access / Managed Tunnel registration is optional and never blocks local readiness.
+  setup_config_has "$cfg" port integer && setup_config_has "$grant" dashboard_password_hash string && setup_config_has "$cfg" default_browse_path string
 }
 setup_input_validate() {
   set +x
@@ -146,7 +144,7 @@ setup_input_validate() {
   setup_config_has "$cfg" default_browse_path string || [[ -n "$root" ]] || missing="$missing default_browse_root"
   setup_config_has "$grant" dashboard_password_hash string || [[ "$password" =~ [^[:space:]] ]] || missing="$missing dashboard_password"
   if ! { setup_config_has "$cfg" daily_telemetry_enabled bool && setup_config_has "$cfg" daily_telemetry_consent_recorded_at string; } && [[ -z "$consent" ]]; then missing="$missing daily_telemetry_enabled"; fi
-  [[ -z "$missing" ]] || { setup_input_error "Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file"; return 1; }
+  [[ -z "$missing" ]] || { setup_input_error "Missing onboarding inputs:$missing. Resume the same command from a terminal or with --setup-input-file /absolute/private-file (0600, with display_name, default_browse_root, dashboard_password, daily_telemetry_enabled=true|false)"; return 1; }
 }
 
 # Only the invoking-root account-creation branch may emit this memory snapshot.

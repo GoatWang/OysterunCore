@@ -502,6 +502,7 @@ const DEFAULT_CONFIG = Object.freeze({
   // backend must use OYSTERUN_BACKEND_URL or an explicit setup --backend-url
   // override; this does not define a second product Cloud.
   backend_url: PRODUCT_CLOUD_BACKEND_URL,
+  local_host_id: null,
   host_id: null,
   host_credential: null,
   device_id: null,
@@ -954,9 +955,11 @@ function normalizeBooleanWithDefault(value, fallback = false) {
   return normalizeBoolean(value);
 }
 
-function normalizeManagedTunnelEnabled(value) {
+function normalizeManagedTunnelEnabled(value, managedEndpoint = null) {
   if (value === undefined || value === null) {
-    return DEFAULT_CONFIG.managed_tunnel_enabled;
+    // Pre-P848 registered Hosts with managed_endpoint already stored keep
+    // Managed Tunnel enabled; fresh Local-first Hosts default to false.
+    return managedEndpoint ? true : DEFAULT_CONFIG.managed_tunnel_enabled;
   }
   if (typeof value !== "boolean") {
     throw new Error("managed_tunnel_enabled must be boolean");
@@ -1739,6 +1742,50 @@ export function resolveTelemetryCloudBackendStage(config = null) {
   return { ok: true, stage: PRODUCT_CLOUD_BACKEND_STAGE };
 }
 
+export function normalizeLocalHostId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  return trimmed;
+}
+
+export function ensureLocalHostId() {
+  return withStorageLock(hostStorageLockPath(getConfigDir()), () => {
+    const current = readConfig();
+    const existing = normalizeLocalHostId(current.local_host_id);
+    if (existing) return existing;
+    const identity = readCloudIdentity();
+    const seeded =
+      normalizeLocalHostId(identity?.host_id) ||
+      normalizeLocalHostId(identity?.device_id) ||
+      normalizeLocalHostId(current.host_id) ||
+      normalizeLocalHostId(current.device_id) ||
+      `local-${randomUUID().toLowerCase()}`;
+    writeConfigUnlocked({ local_host_id: seeded });
+    const verified = normalizeLocalHostId(readConfig().local_host_id);
+    if (verified !== seeded) {
+      throw new Error("local_host_id_persist_failed");
+    }
+    return seeded;
+  });
+}
+
+export function resolveLocalHostIdentity(config = null) {
+  const fromArg = normalizeLocalHostId(config?.local_host_id);
+  if (fromArg) return fromArg;
+  const current = config && isPlainObject(config) ? config : readConfig();
+  const fromConfig = normalizeLocalHostId(current.local_host_id);
+  if (fromConfig) return fromConfig;
+  const identity = readCloudIdentity();
+  return (
+    normalizeLocalHostId(identity?.host_id) ||
+    normalizeLocalHostId(identity?.device_id) ||
+    normalizeLocalHostId(current.host_id) ||
+    normalizeLocalHostId(current.device_id) ||
+    null
+  );
+}
+
 export function ensureHostTelemetryId() {
   return withStorageLock(hostStorageLockPath(getConfigDir()), () => {
     const current = readConfig();
@@ -2201,11 +2248,12 @@ function normalizeConfig(config) {
   for (const retiredKey of RETIRED_HOST_ADDRESS_CONFIG_KEYS) {
     delete migratedCredentialConfig[retiredKey];
   }
-  const managedTunnelEnabled = normalizeManagedTunnelEnabled(
-    migratedCredentialConfig.managed_tunnel_enabled
-  );
   const managedEndpoint = normalizeStoredPublicBaseUrl(
     migratedCredentialConfig.managed_endpoint
+  );
+  const managedTunnelEnabled = normalizeManagedTunnelEnabled(
+    migratedCredentialConfig.managed_tunnel_enabled,
+    managedEndpoint
   );
   const normalizedProviderCommands = {
     claude: normalizeProviderCommand(
@@ -2303,6 +2351,7 @@ function normalizeConfig(config) {
     daily_telemetry_consent_recorded_at: normalizeString(
       migratedCredentialConfig.daily_telemetry_consent_recorded_at
     ),
+    local_host_id: normalizeLocalHostId(migratedCredentialConfig.local_host_id),
     telemetry_id: normalizeTelemetryId(migratedCredentialConfig.telemetry_id),
     environment_lifecycle: normalizeEnvironmentLifecycle(
       migratedCredentialConfig.environment_lifecycle

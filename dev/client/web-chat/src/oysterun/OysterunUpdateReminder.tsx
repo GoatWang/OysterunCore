@@ -123,7 +123,7 @@ export function OysterunUpdateReminderBox() {
           id="update-reminder-host-preferences-btn"
           onClick={() => {
             dismissOysterunUpdateReminder();
-            navigate('/app/settings');
+            navigate('/app/settings#host-preferences-update-section');
           }}
         >
           Host Preferences

@@ -13,10 +13,12 @@ import { resolveStartupSqliteStorePaths } from "./sqlite-schema-compatibility.mj
 
 export function resolveContinuityQualificationOrigin({
   managedEndpoint,
+  managedTunnelEnabled,
   loopbackOrigin,
 }) {
-  // The retained route is the Host's formal URL (its registered Tunnel URL);
-  // a Host with none qualifies through its exact loopback listener.
+  // P848: When Local only (managedTunnelEnabled === false) or no formal
+  // Tunnel URL is configured, qualify through the exact loopback listener.
+  if (managedTunnelEnabled === false) return loopbackOrigin;
   const retainedRoute = managedEndpoint;
   const retainedOrigin = retainedRoute ? new URL(retainedRoute).origin : null;
   if (!retainedOrigin) return loopbackOrigin;
@@ -116,6 +118,7 @@ export async function qualifyLifecycleContinuity({
   // their normal authenticated user-path qualification.
   const expectedOrigin = resolveContinuityQualificationOrigin({
     managedEndpoint: baseline.host.managed_endpoint,
+    managedTunnelEnabled: baseline.host.managed_tunnel_enabled,
     loopbackOrigin,
   });
   const result = {};

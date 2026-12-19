@@ -269,13 +269,43 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-heading {
   display: none;
-  font-size: 11.5px;
-  font-weight: 850;
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  opacity: 0.78;
+  padding: 0 2px 9px;
+  margin: 0 0 10px;
+  border-bottom: 1px solid rgba(62, 47, 31, 0.12);
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-group-heading {
+  font-size: 10.5px;
+  font-weight: 800;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--ink-soft);
-  padding: 0 8px 8px;
+  padding: 4px 2px 4px 0;
   margin: 0;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-group-divider {
+  margin: 10px 0 8px;
+  border: 0;
+  border-top: 1px solid rgba(62, 47, 31, 0.12);
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-section-group-heading {
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  padding: 4px 2px 2px;
+  margin: 0;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-section-group-divider {
+  margin: 10px 0 6px;
+  border: 0;
+  border-top: 1px solid rgba(62, 47, 31, 0.14);
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-list {
   list-style: none;
@@ -284,6 +314,9 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-item-primary {
+  margin-left: 11px;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-link {
   display: flex;
@@ -314,7 +347,7 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
   font-weight: 800;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-item-sub {
-  margin-left: 12px;
+  margin-left: 23px;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-toc-item-sub .hp-toc-link {
   font-size: 12.5px;

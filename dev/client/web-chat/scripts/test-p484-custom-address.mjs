@@ -24,6 +24,7 @@ function loadField({ app = false } = {}) {
       if (id === '../../OysterunHostClient') return { requestOysterunSessionSurface: async () => ({}) };
       if (id === '../../oysterunUserError') return { oysterunTranslateUserError: (e, opts) => (e instanceof Error ? e.message : opts?.fallback || String(e || '')), oysterunHostActionErrorText: (a, e) => `${a}: ${e instanceof Error ? e.message : String(e || '')}` };
       if (id === '../../device/OysterunDevice') return { isOysterunNativeApp: () => app, getOysterunAppStartPageUrl: () => 'capacitor://localhost/index.html' };
+      if (id === '../../OysterunShellNotice') return { showOysterunShellNotice: () => undefined };
       throw Error('unexpected ' + id);
     },
   });

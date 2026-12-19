@@ -586,8 +586,20 @@ export function qualifyContinuityHost(baseline, observed, { version, runtimeIden
     "host_qualification", "node_identity", "Running Host Node 22 identity differs from the retained runtime.");
   // P296 retired connection_mode and the Direct URL: a receipt taken before
   // the upgrade may still hold them, but they are no longer Host identity.
-  for (const key of ["device_id", "config_dir", "browser_root", "host_folder", "port", "stack", "managed_endpoint"]) {
+  for (const key of ["config_dir", "browser_root", "host_folder", "port", "stack"]) {
     requireValue(Object.hasOwn(baseline, key) && baseline[key] === observed[key],
+      "host_qualification", `host_${key}`, `Retained Host ${key} changed.`);
+  }
+  // P848: Local-only / unbound Hosts may legitimately have absent or cleared
+  // remote URLs and/or absent device_id. A non-null replacement to a different
+  // device_id or managed_endpoint still fails closed.
+  for (const key of ["device_id", "managed_endpoint"]) {
+    const baseVal = baseline[key] ?? null;
+    const obsVal = observed[key] ?? null;
+    const allowedLocalClear = key === "managed_endpoint" && obsVal === null && observed.managed_tunnel_enabled === false;
+    const allowedAbsentOnLocal = baseVal === null && obsVal === null;
+    const exactMatch = Object.hasOwn(baseline, key) && baseVal === obsVal;
+    requireValue(exactMatch || allowedAbsentOnLocal || allowedLocalClear,
       "host_qualification", `host_${key}`, `Retained Host ${key} changed.`);
   }
   requireValue(Number.isInteger(observed.pid) && observed.pid > 0 && (!expectNewPid || observed.pid !== baseline.pid),
@@ -653,7 +665,9 @@ export function qualifyContinuityRestoreResult(expected, restoreResult) {
 }
 
 export function qualifyContinuityTunnel(expected, observed) {
-  requireValue(expected?.origin && observed?.origin === expected.origin && observed.device_id === expected.device_id,
+  const expectedDeviceId = expected?.device_id ?? null;
+  const observedDeviceId = observed?.device_id ?? null;
+  requireValue(expected?.origin && observed?.origin === expected.origin && observedDeviceId === expectedDeviceId,
     "tunnel_qualification", "route_identity", "Existing authenticated Host route identity changed.");
   requireValue(observed.authenticated === true && observed.http_status === 200 && observed.operation_id === expected.operation_id,
     "tunnel_qualification", "authenticated_path", "The existing authenticated user route has not qualified for this operation.");

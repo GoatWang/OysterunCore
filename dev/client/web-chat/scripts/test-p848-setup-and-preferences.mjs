@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+import "../../../../host-service/production-isolation-test-guard.mjs";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const webChatRoot = resolve(__dirname, "..");
+
+const readSrc = (rel) => readFileSync(join(webChatRoot, "src", rel), "utf8");
+
+// 1. /app/setup surface contract: 4 questions, default-ON telemetry (Override 2),
+// Step 2 localhost ZERO QR, Step 2A download QR + Back/Skip ZERO Step 2B QR.
+const setupSrc = readSrc("oysterun/surfaces/setup/OysterunSetupSurface.tsx");
+assert.match(setupSrc, /useState\(true\)/, "Step 1 telemetry toggle must default ON (Override 2)");
+assert.match(setupSrc, /setup-display-name/, "Step 1 must include Host name field");
+assert.match(setupSrc, /setup-browse-root/, "Step 1 must include Default project browse root field");
+assert.match(setupSrc, /setup-password/, "Step 1 must include Host password field");
+assert.match(setupSrc, /setup-telemetry-toggle/, "Step 1 must include Help improve Oysterun? toggle");
+assert.match(setupSrc, /setup-choose-localhost-btn/, "Step 2 must include localhost choice");
+assert.match(setupSrc, /https:\/\/oysterun\.com\/download/, "Step 2A must link to smart download URL");
+assert.match(setupSrc, /setup-phone-back-btn/, "Step 2A must include Back button");
+assert.match(setupSrc, /setup-phone-skip-btn/, "Step 2A must include Skip & Open Oysterun button");
+assert.match(setupSrc, /\/auth\/bootstrap-token/, "Step 2B must use /auth/bootstrap-token when remote_ready");
+assert.doesNotMatch(setupSrc, /\/dev\/login-qr/, "Step 2B must not call nonexistent /dev/login-qr");
+
+// 2. Router & AuthBoundary include /app/setup cleanly.
+const routerSrc = readSrc("app/pages/Router.tsx");
+assert.match(routerSrc, /path="\/app\/setup"/, "Router must register /app/setup");
+const authBoundarySrc = readSrc("oysterun/OysterunHostAuthBoundary.tsx");
+assert.match(authBoundarySrc, /\/setup\/status/, "AuthBoundary must check /setup/status for uninitialized /app/setup");
+assert.match(authBoundarySrc, /setState\('setup'\)/, "AuthBoundary must allow uninitialized /app/setup without LoginScreen");
+
+// 3. Single layered Host Preferences (2 groups, default expanded, Local only hiding, zero Stop Host on Web).
+const hpSrc = readSrc("oysterun/surfaces/settings/HostPreferencesSurface.tsx");
+assert.match(hpSrc, /group: 'host-management'/, "TOC must include Host Management group");
+assert.match(hpSrc, /group: 'advanced-ai'/, "TOC must include Advanced & AI group");
+assert.match(hpSrc, /label: 'Account & Remote'/, "TOC must rename Account to Account & Remote");
+assert.match(hpSrc, /label: 'Connection & QR'/, "TOC must rename Connection to Connection & QR");
+assert.match(hpSrc, /label: 'Host Identity & Folder'/, "TOC must rename Host Identity to Host Identity & Folder");
+assert.match(hpSrc, /tocUpdateSectionIds\.add\(HOST_PREFERENCES_UPDATE_SECTION_ID\)/, "TOC must show update dot on Host Update");
+assert.match(hpSrc, /isLocalOnly/, "Host Preferences must conditionally hide remote-only rows in Local only");
+assert.match(hpSrc, /host-connection-enable-remote-btn/, "Local only Connection & QR must show clickable Enable Remote Access");
+assert.doesNotMatch(hpSrc, /Stop Oysterun Host|Stop Host/, "Web Host Preferences must NOT render a Stop Host button");
+
+// 4. HostAccountSection supports Local only pill + clickable Enable Remote Access.
+const accountSrc = readSrc("oysterun/surfaces/settings/HostAccountSection.tsx");
+assert.match(accountSrc, /Account &amp; Remote|Account & Remote/, "Account section title must be Account & Remote");
+assert.match(accountSrc, /Local only/, "Account section must render Local only state");
+assert.match(accountSrc, /Enable Remote Access/, "Account section must offer clickable Enable Remote Access");
+
+// 5. ManagedCustomAddress stays on localhost/LAN and emits P449 notice instead of redirecting to remote URL.
+const customAddrSrc = readSrc("oysterun/surfaces/settings/ManagedCustomAddress.tsx");
+assert.match(customAddrSrc, /isLocalOrLanBrowserOrigin/, "ManagedCustomAddress must detect localhost/LAN origins");
+assert.match(customAddrSrc, /showOysterunShellNotice/, "ManagedCustomAddress must emit P449 shell notice on localhost/LAN");
+
+// 6. Update reminder jumps directly to #host-preferences-update-section.
+const updateRemSrc = readSrc("oysterun/OysterunUpdateReminder.tsx");
+assert.match(updateRemSrc, /\/app\/settings#host-preferences-update-section/, "Update reminder must anchor to Host Update section");
+
+// 7. SessionsSurface 3-state provider detection onboarding with Re-check (zero provider mutation).
+const sessionsSrc = readSrc("oysterun/surfaces/sessions/SessionsSurface.tsx");
+assert.match(sessionsSrc, /onboardingState[\s\S]*signed_out[\s\S]*missing/, "SessionsSurface must distinguish missing, signed_out, and ready providers");
+assert.match(sessionsSrc, /Re-check/, "SessionsSurface must provide Re-check button");
+
+console.log("PASS test-p848-setup-and-preferences (all 7 P848 Web UI contract checks)");

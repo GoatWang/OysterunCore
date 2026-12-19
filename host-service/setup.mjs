@@ -43,6 +43,7 @@ import {
   getCloudIdentityPath,
   readCloudIdentity,
   clearCloudIdentity,
+  ensureLocalHostId,
   ensureCloudRegistrationRequest,
   writeCloudIdentity,
   getConfigValue,
@@ -305,7 +306,11 @@ function isInteractiveSetup() {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
-export async function promptDailyTelemetryConsentForSetup(config = {}, opts = {}) {
+export async function promptDailyTelemetryConsentForSetup(
+  config = {},
+  opts = {},
+  { stepNumber = 5 } = {}
+) {
   if (
     typeof config.daily_telemetry_enabled === "boolean" &&
     typeof config.daily_telemetry_consent_recorded_at === "string" &&
@@ -325,7 +330,7 @@ export async function promptDailyTelemetryConsentForSetup(config = {}, opts = {}
     return {};
   }
   if (!isInteractiveSetup()) return {};
-  printSetupStep(5, "Help improve Oysterun?");
+  printSetupStep(stepNumber, "Help improve Oysterun?");
   console.log(
     "  Oysterun can send a small daily telemetry report directly to Oysterun Cloud (no third-party analytics) to help improve reliability and understand which features are used."
   );
@@ -1403,6 +1408,134 @@ async function configureCloudMode(
   console.log("  Use --reset only when you intend to replace this Host identity.\n");
 }
 
+function isSshOrHeadlessSetupEnv() {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) return true;
+  return process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+}
+
+function printLocalOnlyReadySummary({ port, localHostUrl }) {
+  const sessionsUrl = `${localHostUrl}/app/sessions`;
+  console.log("\n  ✓ Oysterun Host is running");
+  console.log("  ✓ Local access is ready");
+  console.log(`\n  Open Oysterun\n  ${sessionsUrl}`);
+  if (isSshOrHeadlessSetupEnv()) {
+    const user = process.env.USER || process.env.LOGNAME || "<user>";
+    console.log("\n  Accessing over SSH? Run this on your local computer:");
+    console.log(`  ssh -L ${port}:127.0.0.1:${port} ${user}@<this-server-host>`);
+    console.log(`  Then open ${sessionsUrl} in your local browser.`);
+  }
+}
+
+async function configureLocalFirstMode(opts, config, providerState) {
+  const { detectedCommands, configUpdates: providerCommandUpdates } = providerState;
+  const directSetupDefaults = getDirectSetupDefaults();
+  const defaultConfig = getDefaultConfig();
+
+  if (isInteractiveSetup()) {
+    console.log("\n  Welcome to Oysterun Host");
+    console.log("  Local-first setup: works immediately on localhost without an Oysterun account.\n");
+  }
+
+  printSetupStep(1, "Host name");
+  const displayNameDefault = config.display_name || directSetupDefaults.display_name;
+  const displayName = (
+    opts.displayName !== undefined
+      ? opts.displayName
+      : opts.nonInteractive || (opts.releaseSetup && opts.retainedSetupConfig?.display_name)
+        ? displayNameDefault
+        : await promptWithDefault("Name this Host", displayNameDefault)
+  ).trim() || null;
+
+  const port = await managedSetupPort(opts, config, defaultConfig);
+  const sitePort = await managedSetupSitePort(port, config);
+
+  printSetupStep(2, "Default project folder");
+  const defaultBrowseRoot = await promptDefaultBrowseRootForSetup(opts, config);
+
+  printSetupStep(3, "Host password");
+  const dashboardPasswordHash = await managedSetupPasswordHash(opts, config);
+  const dashboardUser = config.dashboard_user || "admin";
+  const localHostUrl = managedSetupLocalHostUrl(port);
+
+  const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config, opts, {
+    stepNumber: 4,
+  });
+
+  const taskBinding = taskEnvironmentRegistrationBinding();
+  const taskLifecycleUpdate =
+    taskBinding.environment_lifecycle === "disposable_task"
+      ? { environment_lifecycle: "disposable_task" }
+      : {};
+
+  const preserveRemote =
+    opts.localOnly !== true &&
+    config.managed_tunnel_enabled === true &&
+    Boolean(normalizePublicBaseUrlInput(config.managed_endpoint));
+
+  writeConfig(
+    withOptionalDefaultBrowseRoot(
+      {
+        port,
+        ...(sitePort !== null ? { site_port: sitePort } : {}),
+        display_name: displayName,
+        dashboard_user: dashboardUser,
+        dashboard_password_hash: dashboardPasswordHash,
+        tunnel_provider: preserveRemote ? config.tunnel_provider || "frp" : "none",
+        managed_tunnel_enabled: preserveRemote ? true : false,
+        managed_tunnel_status: preserveRemote ? config.managed_tunnel_status || "ready" : "disabled",
+        managed_endpoint: preserveRemote ? config.managed_endpoint : null,
+        ...providerCommandUpdates,
+        ...taskLifecycleUpdate,
+        ...telemetryUpdates,
+      },
+      defaultBrowseRoot
+    )
+  );
+  ensureLocalHostId();
+
+  console.log(`\n  Default Browse Root: ${defaultBrowseRoot || config.default_browse_path || resolveDefaultBrowsePath()}`);
+  printDetectedProviderStatus(detectedCommands);
+  console.log(`\n  Config saved to ${getConfigPath()}`);
+
+  const serviceResult = await maybeInstallOrStartReleaseService(opts, {
+    hostUrl: localHostUrl,
+    openBrowserUrl: null,
+  });
+  if (serviceResult.deferred) return;
+
+  printLocalOnlyReadySummary({ port, localHostUrl });
+
+  // Unattended / --setup-input-file / --local-only stops cleanly at Local only with ZERO QR codes.
+  if (
+    opts.nonInteractive ||
+    opts.setupInputFile ||
+    opts.localOnly ||
+    !isInteractiveSetup() ||
+    !process.stdin.isTTY ||
+    !process.stdout.isTTY
+  ) {
+    return;
+  }
+
+  console.log("\n  Optional — Enable remote access on your phone");
+  const pairPhoneNow = await promptYesNoDefaultNo(
+    "Enable remote access on your phone now?"
+  );
+  if (!pairPhoneNow) {
+    console.log(
+      "  Skipped phone pairing (Local only). You can enable Remote Access anytime in Host Preferences.\n"
+    );
+    return;
+  }
+
+  console.log("\n  Step 2A — Download Oysterun App");
+  console.log("  Open https://oysterun.com/download on your phone (or scan below):");
+  qrcode.generate("https://oysterun.com/download", { small: true });
+  console.log(
+    `  Then open ${localHostUrl}/app/setup?step=phone in your browser to pair your phone.\n`
+  );
+}
+
 // ── Main ─────────────────────────────────────────────────────
 
 async function main() {
@@ -1510,13 +1643,18 @@ async function main() {
   }
   const confirmedProviderState = resolveSetupProviderState(config);
 
-  await configureCloudMode(
-    opts,
-    config,
-    backendUrl,
-    backendStage,
-    confirmedProviderState
-  );
+  const useCloudSetup = opts.explicitEnableCloud === true;
+  if (useCloudSetup) {
+    await configureCloudMode(
+      opts,
+      config,
+      backendUrl,
+      backendStage,
+      confirmedProviderState
+    );
+  } else {
+    await configureLocalFirstMode(opts, config, confirmedProviderState);
+  }
 }
 
 main().catch((err) => {

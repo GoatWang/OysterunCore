@@ -486,9 +486,12 @@ const HOST_PREFERENCES_UPDATE_SECTION_ID = 'host-preferences-update-section';
 const HOST_PREFERENCES_ACCOUNT_SECTION_ID = 'host-preferences-account-section';
 const HOST_PREFERENCES_SKILLS_SECTION_ID = 'host-oysterun-skills-section';
 
+export type HostPreferencesTocGroup = 'host-management' | 'advanced-ai';
+
 export type HostPreferencesTocItem = {
   id: string;
   label: string;
+  group: HostPreferencesTocGroup;
   sub?: boolean;
   conditional?: 'folder-access' | 'debug-options';
   tag?: string;
@@ -499,36 +502,38 @@ export function buildHostPreferencesTocItems(options: {
   debugOptionsVisible: boolean;
 }): HostPreferencesTocItem[] {
   const items: HostPreferencesTocItem[] = [
-    { id: HOST_PREFERENCES_ACCOUNT_SECTION_ID, label: 'Account' },
+    { id: HOST_PREFERENCES_ACCOUNT_SECTION_ID, label: 'Account & Remote', group: 'host-management' },
   ];
   if (options.folderAccessVisible) {
     items.push({
       id: 'host-folder-access-card',
       label: 'macOS Folder Access',
+      group: 'host-management',
       conditional: 'folder-access',
       tag: 'macOS',
     });
   }
   items.push(
-    { id: 'host-preferences-connection-section', label: 'Connection' },
-    { id: 'host-preferences-voice-input-section', label: 'Voice Input' },
-    { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update' },
-    { id: HOST_PREFERENCES_SKILLS_SECTION_ID, label: 'Oysterun Skills' },
-    { id: 'host-preferences-workspace-restore-section', label: 'Session Workspace Restore' },
-    { id: 'host-notification-card', label: 'Browser Notifications' },
-    { id: 'host-preferences-telemetry-section', label: 'Help improve Oysterun?' },
-    { id: 'host-preferences-identity-section', label: 'Host Identity & Browse Root' },
-    { id: 'host-preferences-session-defaults-section', label: 'Session Defaults' },
-    { id: 'host-preferences-provider-claude-section', label: 'Claude', sub: true },
-    { id: 'host-preferences-provider-codex-section', label: 'Codex', sub: true },
-    { id: 'host-preferences-provider-xai-section', label: 'Grok', sub: true },
-    { id: 'host-preferences-provider-agy-section', label: 'Antigravity', sub: true },
-    { id: 'host-preferences-provider-opencode-section', label: 'OpenCode', sub: true }
+    { id: 'host-preferences-connection-section', label: 'Connection & QR', group: 'host-management' },
+    { id: 'host-preferences-identity-section', label: 'Host Identity & Folder', group: 'host-management' },
+    { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update', group: 'host-management' },
+    { id: 'host-preferences-voice-input-section', label: 'Voice Input', group: 'advanced-ai' },
+    { id: HOST_PREFERENCES_SKILLS_SECTION_ID, label: 'Oysterun Skills', group: 'advanced-ai' },
+    { id: 'host-preferences-workspace-restore-section', label: 'Session Workspace Restore', group: 'advanced-ai' },
+    { id: 'host-notification-card', label: 'Browser Notifications', group: 'advanced-ai' },
+    { id: 'host-preferences-telemetry-section', label: 'Help improve Oysterun?', group: 'advanced-ai' },
+    { id: 'host-preferences-session-defaults-section', label: 'Session Defaults', group: 'advanced-ai' },
+    { id: 'host-preferences-provider-claude-section', label: 'Claude', group: 'advanced-ai', sub: true },
+    { id: 'host-preferences-provider-codex-section', label: 'Codex', group: 'advanced-ai', sub: true },
+    { id: 'host-preferences-provider-xai-section', label: 'Grok', group: 'advanced-ai', sub: true },
+    { id: 'host-preferences-provider-agy-section', label: 'Antigravity', group: 'advanced-ai', sub: true },
+    { id: 'host-preferences-provider-opencode-section', label: 'OpenCode', group: 'advanced-ai', sub: true }
   );
   if (options.debugOptionsVisible) {
     items.push({
       id: 'host-debug-options',
       label: 'Debug options',
+      group: 'advanced-ai',
       conditional: 'debug-options',
       tag: 'Debug',
     });
@@ -2019,7 +2024,14 @@ export function HostPreferencesSurface() {
   };
 
   const activeTocItem = tocItems.find((item) => item.id === activeSectionId) || tocItems[0];
+  const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
+  const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
+  const isLocalOnly = preferences?.managed_tunnel_enabled === false;
+  const openRemoteSetup = () => navigate('/app/setup?step=phone');
   const tocUpdateSectionIds = new Set<string>();
+  if (update?.update_available === true) {
+    tocUpdateSectionIds.add(HOST_PREFERENCES_UPDATE_SECTION_ID);
+  }
   if ((oysterunSkills?.status?.updatable ?? 0) > 0) {
     tocUpdateSectionIds.add(HOST_PREFERENCES_SKILLS_SECTION_ID);
   }
@@ -2108,11 +2120,35 @@ export function HostPreferencesSurface() {
             </button>
             <nav id="host-preferences-toc-nav" className="hp-toc-nav" aria-label="Host Preferences sections">
               <p className="hp-toc-heading">On this page</p>
-              <ol className="hp-toc-list" id="host-preferences-toc-list">
-                {tocItems.map((item) => (
+              <p className="hp-toc-group-heading" data-oysterun-toc-group="host-management">Host Management</p>
+              <ol className="hp-toc-list" id="host-preferences-toc-list" data-oysterun-toc-group-list="host-management">
+                {hostManagementTocItems.map((item) => (
                   <li
                     key={item.id}
-                    className={item.sub ? 'hp-toc-item-sub' : undefined}
+                    className={item.sub ? 'hp-toc-item-sub' : 'hp-toc-item-primary'}
+                    data-toc-conditional={item.conditional || undefined}
+                  >
+                    <a
+                      className="hp-toc-link"
+                      href={`#${item.id}`}
+                      data-toc-target={item.id}
+                      aria-current={activeSectionId === item.id ? 'location' : undefined}
+                      onClick={(event) => handleTocClick(event, item.id)}
+                    >
+                      <span>{item.label}</span>
+                      {item.tag ? <span className="hp-toc-tag">{item.tag}</span> : null}
+                      {tocUpdateSectionIds.has(item.id) ? <span className="hp-toc-update-dot" data-oysterun-toc-update-dot={item.id} aria-hidden="true" /> : null}
+                    </a>
+                  </li>
+                ))}
+              </ol>
+              <hr className="hp-toc-group-divider" />
+              <p className="hp-toc-group-heading" data-oysterun-toc-group="advanced-ai">Advanced &amp; AI</p>
+              <ol className="hp-toc-list" id="host-preferences-toc-list-advanced" data-oysterun-toc-group-list="advanced-ai">
+                {advancedAiTocItems.map((item) => (
+                  <li
+                    key={item.id}
+                    className={item.sub ? 'hp-toc-item-sub' : 'hp-toc-item-primary'}
                     data-toc-conditional={item.conditional || undefined}
                   >
                     <a
@@ -2134,20 +2170,23 @@ export function HostPreferencesSurface() {
         ) : null}
         <div className="hp-main-col">
         {trafficLimited && !loaded ? <Section title={OYSTERUN_TRAFFIC_LIMIT_TITLE} role="alert" data-oysterun-host-preferences-traffic-limit="oysterun"><Field label="Managed Relay" full><div className="value-stack"><div id="host-preferences-traffic-limit-text">{OYSTERUN_TRAFFIC_LIMIT_TEXT}<TrafficLimitIncreaseLine bucket="oysterun" hostUrl={getOysterunTrafficLimitHostUrl()} /></div></div></Field></Section> : null}
-        <div className={`host-preferences-table-stack settings-list-stack${trafficLimited && !loaded ? ' hidden' : ''}`} data-oysterun-p75-shared-settings-list="host-preferences">
+        <div className={`host-preferences-table-stack settings-list-stack${trafficLimited && !loaded ? ' hidden' : ''}`} data-oysterun-p75-shared-settings-list="host-preferences" data-oysterun-p848-layered="true">
+          <p className="hp-section-group-heading" id="host-preferences-group-host-management" data-oysterun-section-group="host-management">Host Management</p>
           <HostAccountSection
             account={preferences?.account ?? null}
             disabled={disabled}
+            localOnly={isLocalOnly}
+            onEnableRemote={openRemoteSetup}
             onAccountChanged={(next) =>
               setPreferences((prev) => (prev ? { ...prev, account: next } : prev))
             }
             titleInfo={renderInfo(
               HOST_PREFERENCES_ACCOUNT_SECTION_ID,
-              'Account',
+              'Account & Remote',
               <p>
                 {preferences?.account?.bound
                   ? 'Enables passwordless sign-in, website sharing, and multi-device Host access.'
-                  : 'Bind an Apple or Google account for passwordless sign-in, sharing password or public websites, and multi-device Host access.'}
+                  : 'Use Oysterun locally without an account, or enable Remote Access to pair your phone, share websites, and access this Host from anywhere.'}
               </p>
             )}
           />
@@ -2170,10 +2209,10 @@ export function HostPreferencesSurface() {
           </div>
           <Section
             id="host-preferences-connection-section"
-            title="Connection"
+            title="Connection & QR"
             info={renderInfo(
               'host-preferences-connection-section',
-              'Connection',
+              'Connection & QR',
               <>
                 <p>Managed Relay Usage tracks Bootstrap and TURN egress for the current UTC billing month.{' '}<a href={MANAGED_RELAY_USAGE_DOC_URL} target="_blank" rel="noreferrer">More info<ExternalLinkIcon /></a></p>
                 <p>Restart Host restarts only Oysterun, and all existing Sessions will be auto-restored.</p>
@@ -2181,21 +2220,92 @@ export function HostPreferencesSurface() {
             )}
           >
             <Field label="Local address (this computer)"><div className="settings-copy-url-control"><input id="host-preferences-local-url" type="url" readOnly disabled value={preferences?.local_url || ''} placeholder={preferences?.local_url ? '' : '--'} data-oysterun-p75-copyable-url-control="local-url" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-preferences-local-url-copy-btn" type="button" disabled={!preferences?.local_url} onClick={() => void copyValue(clean(preferences?.local_url), 'Local URL')}>Copy</button></div></Field>
-            <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
-            {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} /></Field> : null}
-            <Field label="Managed Tunnel Status"><div className="value-stack"><div id="host-managed-tunnel-status">{managedStatus === 'ready' ? 'Ready' : managedStatus === 'denied' ? 'Denied' : managedStatus === 'pending' ? 'Pending' : 'Disabled'}</div><div className="field-hint" id="host-managed-tunnel-status-hint">{managedStatusHint}</div></div></Field>
-            <Field label="Managed Relay Usage"><div className="value-stack"><div id="host-managed-relay-usage">{managedQuotaSplit.length ? managedQuotaSplit.map((line) => <div key={line}>{line}</div>) : managedQuotaUsage}</div><div className={`field-hint${['warning', 'relay_suspended'].includes(managedQuota?.state || '') || ['warning', 'site_suspended'].includes(managedQuota?.site?.state || '') ? ' field-warning' : ''}`} id="host-managed-relay-usage-status">{managedQuotaStatus}</div></div></Field>
-            <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Connection Diagnostics</span></summary><div className="detail-content value-stack">
-              {diagnosticRows.map(([label, key, value]) => <div className="meta-text" key={key}>{label}:<strong id={`host-managed-diagnostics-${key}`}>{value}</strong></div>)}
-              <div id="host-managed-diagnostics-error" className="field-hint">{diagnosticsLoading ? 'Loading connection diagnostics...' : ''}</div>
-              <div className="toolbar">
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-managed-diagnostics-refresh-btn" disabled={diagnosticsLoading} onClick={() => void loadDiagnostics(preferences?.managed_endpoint || null)}>Refresh</button>
-                <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-managed-diagnostics-copy-btn" disabled={!diagnostics} onClick={() => { if (!diagnostics) { showOysterunShellNotice('Connection diagnostics are unavailable.', { error: true, durationMs: 3200 }); return; } void navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)).then(() => showOysterunShellNotice('Copied connection diagnostics'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not copy connection diagnostics.', { error: true, durationMs: 4200 })); }}>Copy Debug Info</button>
-              </div>
-            </div></details></Field>
-            <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
+            {isLocalOnly ? (
+              <Field label="Remote Access">
+                <div className="value-stack" data-oysterun-local-only-remote-row="true">
+                  <div id="host-remote-access-local-only-status">Local only</div>
+                  <div className="field-hint">This Host is running locally on this computer. Enable Remote Access to get a Managed Endpoint and pair your phone.</div>
+                  <div className="toolbar">
+                    <button className="btn-primary settings-row-action-btn" type="button" id="host-connection-enable-remote-btn" disabled={disabled} onClick={openRemoteSetup}>Enable Remote Access</button>
+                  </div>
+                </div>
+              </Field>
+            ) : (
+              <>
+                <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
+                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} /></Field> : null}
+                <Field label="Managed Tunnel Status"><div className="value-stack"><div id="host-managed-tunnel-status">{managedStatus === 'ready' ? 'Ready' : managedStatus === 'denied' ? 'Denied' : managedStatus === 'pending' ? 'Pending' : 'Disabled'}</div><div className="field-hint" id="host-managed-tunnel-status-hint">{managedStatusHint}</div></div></Field>
+                <Field label="Managed Relay Usage"><div className="value-stack"><div id="host-managed-relay-usage">{managedQuotaSplit.length ? managedQuotaSplit.map((line) => <div key={line}>{line}</div>) : managedQuotaUsage}</div><div className={`field-hint${['warning', 'relay_suspended'].includes(managedQuota?.state || '') || ['warning', 'site_suspended'].includes(managedQuota?.site?.state || '') ? ' field-warning' : ''}`} id="host-managed-relay-usage-status">{managedQuotaStatus}</div></div></Field>
+                <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Connection Diagnostics</span></summary><div className="detail-content value-stack">
+                  {diagnosticRows.map(([label, key, value]) => <div className="meta-text" key={key}>{label}:<strong id={`host-managed-diagnostics-${key}`}>{value}</strong></div>)}
+                  <div id="host-managed-diagnostics-error" className="field-hint">{diagnosticsLoading ? 'Loading connection diagnostics...' : ''}</div>
+                  <div className="toolbar">
+                    <button className="btn-primary p442-primary-row-action" type="button" id="host-managed-diagnostics-refresh-btn" disabled={diagnosticsLoading} onClick={() => void loadDiagnostics(preferences?.managed_endpoint || null)}>Refresh</button>
+                    <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-managed-diagnostics-copy-btn" disabled={!diagnostics} onClick={() => { if (!diagnostics) { showOysterunShellNotice('Connection diagnostics are unavailable.', { error: true, durationMs: 3200 }); return; } void navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)).then(() => showOysterunShellNotice('Copied connection diagnostics'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not copy connection diagnostics.', { error: true, durationMs: 4200 })); }}>Copy Debug Info</button>
+                  </div>
+                </div></details></Field>
+                <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
+              </>
+            )}
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
+          <Section
+            id="host-preferences-identity-section"
+            title="Host Identity & Folder"
+            info={renderInfo(
+              'host-preferences-identity-section',
+              'Host Identity & Folder',
+              <>
+                <p><strong>Host Display Name:</strong> Identifies this Host across your devices.</p>
+                <p><strong>Default Browse Root:</strong> Top-level folder where your projects live on this Host.</p>
+              </>
+            )}
+          >
+            <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
+            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft(); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
+            <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
+          </Section>
+          <Section
+            id={HOST_PREFERENCES_UPDATE_SECTION_ID}
+            title="Update"
+            info={renderInfo(
+              HOST_PREFERENCES_UPDATE_SECTION_ID,
+              'Update',
+              <p>Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection &amp; QR.</p>
+            )}
+            pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
+          >
+            <Field label="Current Version"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div></Field>
+            {(update?.update_available === true || updateRunning || updateRecoveryVisible) ? (
+              <Field label="Newest Version"><div className="value-stack"><div className="mono-path" id="host-update-newest">{update?.update_available === true && update?.current_version && updateNewest ? `${update.current_version} → ${updateNewest}` : updateNewest || '--'}</div><div className="mono-path hidden" id="host-update-latest" data-oysterun-p77-legacy-latest-alias="newest_version">{updateNewest || '--'}</div><div className="field-hint" id="host-update-status">{updateStatusCopy}</div></div></Field>
+            ) : null}
+            {betaUpdateVisible ? <Field label="Latest Beta"><div className="value-stack" data-oysterun-p021-beta-update-gate="config-debug-only">
+              <div className="mono-path" id="host-update-beta-version">{betaVersion || '--'}</div>
+              <div className="field-hint host-preferences-section-status" id="host-update-beta-status-row" role="status" aria-live="polite"><span className={`host-preferences-section-spinner${betaRefreshing ? '' : ' hidden'}`} id="host-update-beta-spinner" aria-hidden="true" /><span id="host-update-beta-status">{betaStatusCopy}</span></div>
+              <div className="control-cell host-update-beta-actions">
+                <button className="btn-ghost" type="button" id="host-update-beta-check-btn" disabled={disabled || betaPending || updateRunning || updateOperationBlocking || updateConfirmationVisible} onClick={() => void checkBeta()}>{betaPending ? (betaRefreshing ? 'Refreshing...' : 'Checking...') : betaError ? 'Retry' : 'Check Beta'}</button>
+                <button className="btn-ghost host-update-beta-run-action" type="button" id="host-update-beta-run-btn" disabled={disabled || betaChecking || updateRunning || updateOperationBlocking || updateConfirmationVisible || !betaUpdateCanRun} onClick={openBetaConfirmation}><span className={`host-preferences-section-spinner${betaChecking ? '' : ' hidden'}`} id="host-update-beta-run-spinner" aria-hidden="true" /><span id="host-update-beta-run-label">{betaChecking ? 'Checking Beta...' : updateRunning ? 'Installing...' : 'Install Beta & Restart'}</span></button>
+              </div>
+            </div></Field> : null}
+            <Field label="Action"><div className="control-cell">
+              <button className="btn-primary p442-primary-row-action" type="button" id="host-update-check-btn" disabled={disabled || updateChecking || updateRunning || updateOperationBlocking || updateConfirmationVisible} onClick={() => void checkUpdate()}>{updateChecking ? 'Checking...' : 'Check for updates'}</button>
+              {(update?.update_available === true || updateCanRun || updateRunning) ? (
+                <button className="btn-primary p442-primary-row-action" type="button" id="host-update-run-btn" disabled={disabled || updateChecking || updateRunning || updateConfirmationVisible || updateOperationBlocking || !updateCanRun} onClick={openUpdateConfirmation}>{updateRunning ? 'Installing...' : 'Update & Restart'}</button>
+              ) : null}
+              {updateOperationRunning && !lifecycleOverlay ? (
+                <span className="host-update-progress-spinner" id="host-update-progress-spinner" aria-hidden="true" />
+              ) : null}
+              {!restartOperation && updateOperationRunning && updatePhase ? (
+                <div className="field-hint host-update-phase" id="host-update-phase">{updatePhase}</div>
+              ) : null}
+              {updateRecoveryVisible ? <>{recoveryAction?.kind === 'restore_and_restart' && recoveryAction.web_action !== 'copy_recovery_prompt' ? <button className="btn-primary p442-primary-row-action" type="button" id="host-update-recovery-btn" disabled={disabled || updateOperationRunning || lifecycle.running} onClick={runCardRecovery}>{recoveryAction.label}</button> : null}<button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-update-card-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-update-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint host-update-recovery-status" id="host-update-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}
+              {update?.checked_at ? (
+                <div className="field-hint host-update-last-checked" id="host-update-last-checked">{formatUpdateCheckedAt(update)}</div>
+              ) : null}
+            </div></Field>
+          </Section>
+          <hr className="hp-section-group-divider" />
+          <p className="hp-section-group-heading" id="host-preferences-group-advanced-ai" data-oysterun-section-group="advanced-ai">Advanced &amp; AI</p>
           <Section
             id="host-preferences-voice-input-section"
             title={voiceModel ? `Voice Input (${voiceModel})` : 'Voice Input'}
@@ -2242,45 +2352,6 @@ export function HostPreferencesSurface() {
                 <button className="btn-ghost voice-input-usage-detail-link" id="host-voice-input-usage-detail-btn" type="button" disabled={usageLoading} onClick={() => { rememberDraft(); navigate('/app/host-preferences/voice-input-usage'); }}>View Usage Stats Detail</button>
               </div>
             </Field>
-          </Section>
-          <Section
-            id={HOST_PREFERENCES_UPDATE_SECTION_ID}
-            title="Update"
-            info={renderInfo(
-              HOST_PREFERENCES_UPDATE_SECTION_ID,
-              'Update',
-              <p>Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection.</p>
-            )}
-            pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
-          >
-            <Field label="Current Version"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div></Field>
-            {(update?.update_available === true || updateRunning || updateRecoveryVisible) ? (
-              <Field label="Newest Version"><div className="value-stack"><div className="mono-path" id="host-update-newest">{update?.update_available === true && update?.current_version && updateNewest ? `${update.current_version} → ${updateNewest}` : updateNewest || '--'}</div><div className="mono-path hidden" id="host-update-latest" data-oysterun-p77-legacy-latest-alias="newest_version">{updateNewest || '--'}</div><div className="field-hint" id="host-update-status">{updateStatusCopy}</div></div></Field>
-            ) : null}
-            {betaUpdateVisible ? <Field label="Latest Beta"><div className="value-stack" data-oysterun-p021-beta-update-gate="config-debug-only">
-              <div className="mono-path" id="host-update-beta-version">{betaVersion || '--'}</div>
-              <div className="field-hint host-preferences-section-status" id="host-update-beta-status-row" role="status" aria-live="polite"><span className={`host-preferences-section-spinner${betaRefreshing ? '' : ' hidden'}`} id="host-update-beta-spinner" aria-hidden="true" /><span id="host-update-beta-status">{betaStatusCopy}</span></div>
-              <div className="control-cell host-update-beta-actions">
-                <button className="btn-ghost" type="button" id="host-update-beta-check-btn" disabled={disabled || betaPending || updateRunning || updateOperationBlocking || updateConfirmationVisible} onClick={() => void checkBeta()}>{betaPending ? (betaRefreshing ? 'Refreshing...' : 'Checking...') : betaError ? 'Retry' : 'Check Beta'}</button>
-                <button className="btn-ghost host-update-beta-run-action" type="button" id="host-update-beta-run-btn" disabled={disabled || betaChecking || updateRunning || updateOperationBlocking || updateConfirmationVisible || !betaUpdateCanRun} onClick={openBetaConfirmation}><span className={`host-preferences-section-spinner${betaChecking ? '' : ' hidden'}`} id="host-update-beta-run-spinner" aria-hidden="true" /><span id="host-update-beta-run-label">{betaChecking ? 'Checking Beta...' : updateRunning ? 'Installing...' : 'Install Beta & Restart'}</span></button>
-              </div>
-            </div></Field> : null}
-            <Field label="Action"><div className="control-cell">
-              <button className="btn-primary p442-primary-row-action" type="button" id="host-update-check-btn" disabled={disabled || updateChecking || updateRunning || updateOperationBlocking || updateConfirmationVisible} onClick={() => void checkUpdate()}>{updateChecking ? 'Checking...' : 'Check for updates'}</button>
-              {(update?.update_available === true || updateCanRun || updateRunning) ? (
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-update-run-btn" disabled={disabled || updateChecking || updateRunning || updateConfirmationVisible || updateOperationBlocking || !updateCanRun} onClick={openUpdateConfirmation}>{updateRunning ? 'Installing...' : 'Update & Restart'}</button>
-              ) : null}
-              {updateOperationRunning && !lifecycleOverlay ? (
-                <span className="host-update-progress-spinner" id="host-update-progress-spinner" aria-hidden="true" />
-              ) : null}
-              {!restartOperation && updateOperationRunning && updatePhase ? (
-                <div className="field-hint host-update-phase" id="host-update-phase">{updatePhase}</div>
-              ) : null}
-              {updateRecoveryVisible ? <>{recoveryAction?.kind === 'restore_and_restart' && recoveryAction.web_action !== 'copy_recovery_prompt' ? <button className="btn-primary p442-primary-row-action" type="button" id="host-update-recovery-btn" disabled={disabled || updateOperationRunning || lifecycle.running} onClick={runCardRecovery}>{recoveryAction.label}</button> : null}<button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-update-card-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-update-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint host-update-recovery-status" id="host-update-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}
-              {update?.checked_at ? (
-                <div className="field-hint host-update-last-checked" id="host-update-last-checked">{formatUpdateCheckedAt(update)}</div>
-              ) : null}
-            </div></Field>
           </Section>
           <OysterunSkillsSection
             skills={oysterunSkills}
@@ -2428,22 +2499,6 @@ export function HostPreferencesSurface() {
               <p>Sends one daily anonymous usage summary. Never sends chats, prompts, files, paths, terminal output, project names, or secrets.</p>
             )}
           ><Field label="Daily report"><label className="toggle-row"><span><strong>Send daily report</strong></span><OysterunSwitch id="host-daily-telemetry-toggle" checked={draft.dailyTelemetryEnabled} disabled={disabled} onChange={(event) => patch({ dailyTelemetryEnabled: event.target.checked })} /></label></Field></Section>
-          <Section
-            id="host-preferences-identity-section"
-            title="Host Identity And Browse Root"
-            info={renderInfo(
-              'host-preferences-identity-section',
-              'Host Identity And Browse Root',
-              <>
-                <p><strong>Host Display Name:</strong> Identifies this Host across your devices.</p>
-                <p><strong>Default Browse Root:</strong> Top-level folder where your projects live on this Host.</p>
-              </>
-            )}
-          >
-            <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
-            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft(); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
-            <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
-          </Section>
           <Section
             id="host-preferences-session-defaults-section"
             title="Session Defaults"

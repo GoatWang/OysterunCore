@@ -4,3 +4,4 @@ const runtime = () => (globalThis as typeof globalThis & { __p484Runtime: Runtim
 export const requestOysterunSessionSurface = (path: string, init?: RequestInit) => runtime().request(path, init);
 export const isOysterunNativeApp = () => runtime().app === true;
 export const getOysterunAppStartPageUrl = () => 'capacitor://localhost/index.html';
+export const showOysterunShellNotice = () => undefined;

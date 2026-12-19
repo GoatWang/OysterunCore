@@ -118,6 +118,7 @@ import { SessionsSurface } from '../../oysterun/surfaces/sessions/SessionsSurfac
 import { SessionSetupSurface } from '../../oysterun/surfaces/sessions/SessionSetupSurface';
 import { FolderSessionsSurface } from '../../oysterun/surfaces/sessions/FolderSessionsSurface';
 import { SchedulerSurface } from '../../oysterun/surfaces/scheduler/SchedulerSurface';
+import { OysterunSetupSurface } from '../../oysterun/surfaces/setup/OysterunSetupSurface';
 import { HostPreferencesSurface } from '../../oysterun/surfaces/settings/HostPreferencesSurface';
 import { VoiceInputUsageSurface } from '../../oysterun/surfaces/settings/VoiceInputUsageSurface';
 import { UsageSurface } from '../../oysterun/surfaces/usage/UsageSurface';
@@ -466,6 +467,7 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
         />
         <Route path="/app/agent-profile" element={<OysterunLegacySessionAliasRoute />} />
         <Route path="/app/session-loop" element={<OysterunLegacySessionAliasRoute />} />
+        <Route path="/app/setup" element={<OysterunSetupSurface />} />
         <Route path="/app/session-setup" element={<SessionSetupSurface />} />
         <Route path="/app/settings" element={<HostPreferencesSurface />} />
         <Route path="/app/host-preferences" element={<HostPreferencesSurface />} />

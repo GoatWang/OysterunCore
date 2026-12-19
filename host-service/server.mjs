@@ -137,6 +137,11 @@ import { resolveProductRuntimeHostOrigin } from "./product-runtime-host-origin.m
 import { createTunnelAgent } from "./tunnel-agent-factory.mjs";
 import { buildWebsiteCanonicalUrlPayload } from "./website-canonical-url.mjs";
 import {
+  clearSetupInitToken,
+  consumeSetupInitToken,
+  verifySetupInitToken,
+} from "./setup-init-token.mjs";
+import {
   buildInitialSharedAgentConfig,
   getConfigDir,
   getConfigPath,
@@ -163,9 +168,11 @@ import {
   resolveCloudDeliveryConfig,
   resolveCloudBackendStage,
   resolveCloudBackendUrl,
+  ensureLocalHostId,
   ensureCloudRegistrationRequest,
   readAccountBindingSummary,
   readCloudIdentity,
+  resolveLocalHostIdentity,
 } from "./config.mjs";
 import {
   ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
@@ -10338,14 +10345,114 @@ function respondWebsitesAddressUnavailable(req, res, path = "", search = "") {
   });
 }
 
+function isHostRemoteEnabled(config = readConfig()) {
+  return Boolean(
+    (MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true) &&
+      (tunnelAgent?.alive || normalizeString(config?.managed_endpoint))
+  );
+}
+
+function readHostRemoteState(config = readConfig()) {
+  const remoteEnabled = MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true;
+  if (!remoteEnabled) return "local_only";
+  if (tunnelAgent?.alive && normalizeString(tunnelAgent?.publicEndpoint || tunnelAgent?.publicUrl || config?.managed_endpoint)) {
+    return "remote_ready";
+  }
+  if (managedIngressError) return "error";
+  return "connecting";
+}
+
 function readHostAddresses() {
+  const config = readConfig();
+  const remoteEnabled = MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true;
   return buildHostAddresses({
     publicEndpoint: tunnelAgent?.publicEndpoint,
-    configManagedEndpoint: readConfig().managed_endpoint,
+    configManagedEndpoint: config.managed_endpoint,
     publicUrl: tunnelAgent?.publicUrl,
     routeNames: tunnelAgent?.routeNames || null,
     port: PORT,
+    remoteEnabled,
   });
+}
+
+function isLocalOrLanHostname(hostname) {
+  const host = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  return false;
+}
+
+function isLocalOrLanRequestOrigin(req) {
+  if (normalizeString(req.headers["x-forwarded-host"])) return false;
+  const originHeader = normalizeString(req.headers.origin);
+  if (originHeader) {
+    try {
+      return isLocalOrLanHostname(new URL(originHeader).hostname);
+    } catch {
+      return false;
+    }
+  }
+  const hostHeader = normalizeString(req.headers.host);
+  if (!hostHeader) return false;
+  try {
+    return isLocalOrLanHostname(new URL(`http://${hostHeader}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackSetupRequest(req) {
+  const remoteAddress = String(req.socket?.remoteAddress || "");
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remoteAddress)) {
+    return false;
+  }
+  if (normalizeString(req.headers["x-forwarded-host"])) {
+    return false;
+  }
+  const hostHeader = normalizeString(req.headers.host);
+  if (!hostHeader) return false;
+  let hostUrl;
+  try {
+    hostUrl = new URL(`http://${hostHeader}`);
+  } catch {
+    return false;
+  }
+  const hostname = hostUrl.hostname.toLowerCase();
+  if (!["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname)) {
+    return false;
+  }
+  const reqPort = hostUrl.port ? Number(hostUrl.port) : 80;
+  if (reqPort !== PORT) return false;
+  const originHeader = normalizeString(req.headers.origin);
+  if (originHeader) {
+    try {
+      const originUrl = new URL(originHeader);
+      const originPort = originUrl.port ? Number(originUrl.port) : originUrl.protocol === "https:" ? 443 : 80;
+      if (
+        originUrl.protocol !== "http:" ||
+        !["localhost", "127.0.0.1", "[::1]", "::1"].includes(originUrl.hostname.toLowerCase()) ||
+        originPort !== PORT
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isMatchingVoiceHostIdentity(candidate) {
+  if (!candidate) return true;
+  const localId = resolveLocalHostIdentity();
+  const cloudId = readCloudIdentity()?.host_id || null;
+  if (localId && candidate === localId) return true;
+  if (cloudId && candidate === cloudId) return true;
+  return false;
 }
 
 function recordContinuityAuthenticatedUserPath(req) {
@@ -16962,16 +17069,19 @@ async function buildP86WebsiteUrlPayload(agentId, folder, requestedPath = "") {
     error.httpStatus = 409;
     throw error;
   }
+  const localSiteOrigin = siteServerListening ? `http://localhost:${SITE_PORT}` : null;
+  let routeReadback = null;
   if (
-    !tunnelAgent?.alive ||
-    typeof tunnelAgent.readRegisteredManagedRoute !== "function"
+    tunnelAgent?.alive &&
+    typeof tunnelAgent.readRegisteredManagedRoute === "function"
   ) {
-    throw managedRouteReadbackUnavailableError();
+    try {
+      routeReadback = await tunnelAgent.readRegisteredManagedRoute();
+    } catch {
+      routeReadback = null;
+    }
   }
-  let routeReadback;
-  try {
-    routeReadback = await tunnelAgent.readRegisteredManagedRoute();
-  } catch {
+  if (!routeReadback && !localSiteOrigin) {
     throw managedRouteReadbackUnavailableError();
   }
   const site = resolveSiteRoot(folder, agentId);
@@ -16981,6 +17091,7 @@ async function buildP86WebsiteUrlPayload(agentId, folder, requestedPath = "") {
       siteRoot: site.rootPath,
       requestedPath,
       routeReadback,
+      localSiteOrigin,
     }),
     contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
     agent_id: agentId,
@@ -17998,10 +18109,42 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/health") {
       const matrixStorage = checkRouteCMatrixStorageHealth();
       const healthy = matrixStorage.status === "ok";
+      const currentConfig = readConfig();
+      const setupRequired = !Boolean(getDashboardCredentialConfig()?.passwordHash);
+      const addresses = readHostAddresses();
+      const remoteState = readHostRemoteState(currentConfig);
+      const remoteReady = remoteState === "remote_ready";
+      const localHostId = resolveLocalHostIdentity(currentConfig);
+      let cachedNewestVersion = null;
+      let cachedUpdateAvailable = false;
+      try {
+        cachedNewestVersion = selectOysterunDisplayedNewestVersion({
+          currentVersion: P233_RUNNING_PACKAGE_VERSION,
+          checkedVersion: "",
+          cachedCandidates: getCachedNewestVersions("status"),
+        }) || null;
+        cachedUpdateAvailable = Boolean(
+          cachedNewestVersion &&
+            compareOysterunSemver(cachedNewestVersion, P233_RUNNING_PACKAGE_VERSION) === 1
+        );
+      } catch {
+        cachedNewestVersion = null;
+        cachedUpdateAvailable = false;
+      }
 
       return respond(res, 200, {
         status: healthy ? "ok" : "degraded",
+        host_local_ready: healthy,
+        setup_required: setupRequired,
+        remote_state: remoteState,
+        remote_ready: remoteReady,
+        local_host_id: localHostId,
+        local_url: `http://localhost:${PORT}`,
+        remote_url: remoteReady ? addresses.host_address : null,
         sessions: sessionManager.sessions.size,
+        active_sessions_count: sessionManager.sessions.size,
+        update_available: cachedUpdateAvailable,
+        newest_version: cachedNewestVersion,
         tunnel: tunnelAgent ? {
           provider: MANAGED_TUNNEL_ENABLED ? "frp" : TUNNEL_PROVIDER,
           alive: tunnelAgent.alive,
@@ -18010,12 +18153,203 @@ const server = createServer(async (req, res) => {
           status: tunnelAgent.status || null,
         } : managedIngressError ? { provider: "frp", alive: false, publicUrl: null, managed: true, status: managedIngressError } : null,
         device_id: DEVICE_ID,
-        ...readHostAddresses(),
+        ...addresses,
         // P744: this Host's websites addresses (not App addresses: no sign-in is sent there).
         site_origins: readSiteOrigins(),
         ...(url.searchParams.has("cli_identity") ? { cli_listener: cliListener.describe() } : {}),
         matrix_storage: matrixStorage,
       });
+    }
+
+    // ── P848: Root `/` redirect (never dead-end on raw 404/401) ────
+    if ((req.method === "GET" || req.method === "HEAD") && path === "/") {
+      const needsSetup = !Boolean(getDashboardCredentialConfig()?.passwordHash);
+      return redirect(res, 302, needsSetup ? "/app/setup" : "/app/sessions", {
+        "Cache-Control": "no-store",
+      });
+    }
+
+    // ── P848: First-run /app/setup local-only init-token API ───────
+    if (req.method === "GET" && path === "/setup/status") {
+      const currentConfig = readConfig();
+      const setupRequired = !Boolean(getDashboardCredentialConfig()?.passwordHash);
+      const remoteState = readHostRemoteState(currentConfig);
+      const addresses = readHostAddresses();
+      const isLoopback = isLoopbackSetupRequest(req);
+      const presentedInitToken = normalizeString(url.searchParams.get("init_token"));
+      const initTokenCheck =
+        setupRequired && isLoopback && presentedInitToken
+          ? verifySetupInitToken({ configDir: getConfigDir(), token: presentedInitToken })
+          : { ok: false, reason: setupRequired ? "missing_token" : "already_initialized" };
+      const authenticatedToken = getDashboardSessionToken(req);
+      const canSeeDefaults = (setupRequired && initTokenCheck.ok) || Boolean(authenticatedToken);
+      return respond(
+        res,
+        200,
+        {
+          initialized: !setupRequired,
+          setup_required: setupRequired,
+          local_only: remoteState === "local_only",
+          remote_state: remoteState,
+          remote_ready: remoteState === "remote_ready",
+          local_origin: `http://localhost:${PORT}`,
+          remote_url: remoteState === "remote_ready" ? addresses.host_address : null,
+          download_url: "https://oysterun.com/download",
+          download_qr_svg_data_uri: buildQrSvgDataUri("https://oysterun.com/download"),
+          init_token_valid: initTokenCheck.ok,
+          ...(canSeeDefaults
+            ? {
+                default_display_name:
+                  normalizeString(currentConfig.display_name) || getDefaultHostDisplayName(),
+                default_browse_root:
+                  normalizeString(currentConfig.default_browse_path) || resolveDefaultBrowsePath(),
+                default_telemetry_enabled:
+                  typeof currentConfig.daily_telemetry_enabled === "boolean" &&
+                  Boolean(normalizeString(currentConfig.daily_telemetry_consent_recorded_at))
+                    ? currentConfig.daily_telemetry_enabled
+                    : true,
+              }
+            : {}),
+        },
+        { "Cache-Control": "no-store" }
+      );
+    }
+
+    if (req.method === "POST" && path === "/setup/browse-folders") {
+      const setupRequired = !Boolean(getDashboardCredentialConfig()?.passwordHash);
+      if (!isLoopbackSetupRequest(req)) {
+        return respond(res, 403, {
+          error: "Setup folder browsing is allowed from localhost only.",
+          code: "setup_loopback_required",
+        });
+      }
+      const body = await readBody(req);
+      const authenticatedToken = getDashboardSessionToken(req);
+      if (setupRequired) {
+        const check = verifySetupInitToken({
+          configDir: getConfigDir(),
+          token: normalizeString(body.init_token),
+        });
+        if (!check.ok) {
+          return respond(res, 403, {
+            error: "A valid local setup token is required.",
+            code: "setup_init_token_invalid",
+            reason: check.reason,
+          });
+        }
+      } else if (!authenticatedToken) {
+        return respond(res, 401, { error: "Authentication required" });
+      }
+      try {
+        const targetDir = resolveDirectoryPath(
+          normalizeString(body.path) || homedir(),
+          "Folder path"
+        );
+        const entries = existsSync(targetDir)
+          ? readdirSync(targetDir, { withFileTypes: true })
+              .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+              .map((entry) => ({ name: entry.name, path: join(targetDir, entry.name) }))
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .slice(0, 200)
+          : [];
+        return respond(res, 200, {
+          current_path: targetDir,
+          parent_path: dirname(targetDir) !== targetDir ? dirname(targetDir) : null,
+          directories: entries,
+        });
+      } catch (err) {
+        return respond(res, 400, { error: err?.message || "Unable to list folders" });
+      }
+    }
+
+    if (req.method === "POST" && path === "/setup/complete") {
+      if (!isLoopbackSetupRequest(req)) {
+        return respond(res, 403, {
+          error: "First-run setup can only be completed from localhost.",
+          code: "setup_loopback_required",
+        });
+      }
+      if (getDashboardCredentialConfig()?.passwordHash) {
+        return respond(res, 409, {
+          error: "This Host is already set up. Sign in normally to change settings.",
+          code: "setup_already_initialized",
+        });
+      }
+      const body = await readBody(req);
+      const presentedToken = normalizeString(body.init_token);
+      const verified = verifySetupInitToken({
+        configDir: getConfigDir(),
+        token: presentedToken,
+      });
+      if (!verified.ok) {
+        return respond(res, 403, {
+          error: "Invalid, expired, or already-used setup token. Re-open setup from the Oysterun Host launcher.",
+          code: "setup_init_token_invalid",
+          reason: verified.reason,
+        });
+      }
+      const displayName =
+        normalizeString(body.display_name) || getDefaultHostDisplayName();
+      const password = typeof body.password === "string" ? body.password : "";
+      if (!password.trim()) {
+        return respond(res, 400, {
+          error: "Host password cannot be empty.",
+          code: "setup_password_required",
+        });
+      }
+      const requestedBrowseRoot =
+        normalizeString(body.default_browse_root) || resolveDefaultBrowsePath();
+      let resolvedBrowseRoot;
+      try {
+        resolvedBrowseRoot = resolveDirectoryPath(requestedBrowseRoot, "Default Browse Root");
+        if (!existsSync(resolvedBrowseRoot)) {
+          mkdirSync(resolvedBrowseRoot, { recursive: true });
+        } else if (!statSync(resolvedBrowseRoot).isDirectory()) {
+          return respond(res, 400, {
+            error: "Default Browse Root must be a directory.",
+            code: "setup_browse_root_invalid",
+          });
+        }
+      } catch (err) {
+        return respond(res, 400, {
+          error: err?.message || "Invalid Default Browse Root.",
+          code: "setup_browse_root_invalid",
+        });
+      }
+      // P848 Override 2: Help improve Oysterun? defaults to ON (true) unless explicitly toggled false.
+      const telemetryEnabled =
+        typeof body.daily_telemetry_enabled === "boolean"
+          ? body.daily_telemetry_enabled
+          : true;
+      const consumed = consumeSetupInitToken({
+        configDir: getConfigDir(),
+        token: presentedToken,
+      });
+      if (!consumed.ok) {
+        return respond(res, 403, {
+          error: "Setup token was already consumed.",
+          code: "setup_init_token_invalid",
+          reason: consumed.reason,
+        });
+      }
+      clearSetupInitToken({ configDir: getConfigDir() });
+
+      writeConfig({
+        display_name: displayName,
+        default_browse_path: resolvedBrowseRoot,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(password),
+        daily_telemetry_enabled: telemetryEnabled,
+        daily_telemetry_consent_recorded_at: new Date().toISOString(),
+        tunnel_provider: "none",
+        managed_tunnel_enabled: false,
+        managed_tunnel_status: "disabled",
+        managed_endpoint: null,
+      });
+      ensureLocalHostId();
+      issueDashboardLoginSession(res);
+      console.log(`[setup] Local-first setup completed via /app/setup for "${displayName}"`);
+      return;
     }
 
     if (STARTUP_MATRIX_STORAGE_DEGRADED) {
@@ -21527,15 +21861,21 @@ const server = createServer(async (req, res) => {
           const state = req.method === "PUT"
             ? await tunnelAgent.setCustomName(body.name)
             : await tunnelAgent.releaseCustomName();
+          const stayOnLocalPage = isLocalOrLanRequestOrigin(req);
           let handoff = null;
-          if (state?.changed === true) {
+          if (state?.changed === true && !stayOnLocalPage) {
             const dashboardToken = getDashboardSessionToken(req);
             const code = dashboardToken
               ? createAppDashboardHandoffCode(dashboardToken, body.target_path || "/app/settings", CUSTOM_NAME_SWITCH_HANDOFF_TTL_MS)
               : null;
             if (code) handoff = { code: code.code, target_path: code.targetPath, expires_in_ms: CUSTOM_NAME_SWITCH_HANDOFF_TTL_MS };
           }
-          respond(res, 200, { state, switch_to: state?.changed === true ? { origin: state.public_endpoint, handoff } : null });
+          // P848 UI-Q2=A: editing Custom Address from localhost/LAN stays on the local page
+          // (switch_to = null) and updates in place with a P449 notice; only remote origins redirect.
+          respond(res, 200, {
+            state,
+            switch_to: state?.changed === true && !stayOnLocalPage ? { origin: state.public_endpoint, handoff } : null,
+          });
           if (state?.changed === true && state.reconnect_required === true) {
             // Answer first: this request may travel through the tunnel that is about to be replaced.
             setTimeout(() => {
@@ -22410,7 +22750,7 @@ const server = createServer(async (req, res) => {
         (req.method === 'POST' && path === '/session/voice-input/release')) {
       const body = req.method === 'POST' ? await readJsonBody(req) : null;
       const expectedHost = normalizeString(body?.host_identity || url.searchParams.get('host_identity'));
-      if (expectedHost && expectedHost !== readCloudIdentity()?.host_id) return respond(res,409,{error:'Recording belongs to a different Host.',code:'voice_input_host_mismatch'});
+      if (expectedHost && !isMatchingVoiceHostIdentity(expectedHost)) return respond(res,409,{error:'Recording belongs to a different Host.',code:'voice_input_host_mismatch'});
       const sessionId = normalizeString(body?.session_id || url.searchParams.get('session_id'));
       const target = sessionManager.getSession(sessionId) || getSessionHistory().find(row => row.session_id === sessionId);
       if (!target) return respond(res,404,{error:'Session not found'});
@@ -22432,7 +22772,7 @@ const server = createServer(async (req, res) => {
       try {
         const { fields, file } = await parseVoiceInputMultipart(req);
         sessionId = normalizeString(fields.session_id);
-        if (fields.host_identity && fields.host_identity !== readCloudIdentity()?.host_id) return respond(res,409,{error:'Recording belongs to a different Host.',code:'voice_input_host_mismatch'});
+        if (fields.host_identity && !isMatchingVoiceHostIdentity(fields.host_identity)) return respond(res,409,{error:'Recording belongs to a different Host.',code:'voice_input_host_mismatch'});
         const session = requireSessionCapability(
           claims,
           sessionId,
@@ -28469,11 +28809,18 @@ const server = createServer(async (req, res) => {
       try {
         const body = await readBoundedJsonBody(req, 64 * 1024);
         const { metadata, attachments } = bugReportStore.validateSubmitPayload(body);
-        const delivery = resolveCloudDeliveryConfig(readConfig());
+        let delivery = resolveCloudDeliveryConfig(readConfig());
+        // P848 §2.6.5: Keep Bug Reports account-free. On a never-registered Local only Host,
+        // obtain minimal Cloud device identity on demand ONLY upon explicit user submission,
+        // without enabling or starting Managed Tunnel and without Apple/Google login.
+        if (!delivery?.backendUrl || !delivery?.deviceToken) {
+          await ensureHostCloudRegistration();
+          delivery = resolveCloudDeliveryConfig(readConfig());
+        }
         if (!delivery?.backendUrl || !delivery?.deviceToken) {
           bugReportStore.recordErrorCode("bug_report_cloud_unregistered");
           return respond(res, 503, {
-            error: "This Host is not registered with Oysterun Cloud. Complete Host Cloud registration to submit bug reports.",
+            error: "Unable to reach Oysterun Cloud to submit this bug report right now. Your draft and attachments are saved locally so you can retry once online.",
             code: "bug_report_cloud_unregistered",
           });
         }
@@ -31046,7 +31393,13 @@ if (!STARTUP_MATRIX_STORAGE_DEGRADED) {
   schedulerRunner.start();
 }
 
-await ensureHostCloudRegistration();
+ensureLocalHostId();
+// P848 §2.5: Never block local port binding waiting on Cloud auto-registration.
+// Local only Hosts start cleanly offline; when Managed Tunnel is enabled and
+// credentials are still absent, register asynchronously in the background.
+if (MANAGED_TUNNEL_ENABLED && !normalizeString(DEVICE_TOKEN) && normalizeString(BACKEND_URL)) {
+  void ensureHostCloudRegistration();
+}
 if (MANAGED_TUNNEL_ENABLED && DEVICE_ID && DEVICE_TOKEN && BACKEND_URL) {
   managedWebRtcSignalingService = new ManagedWebRtcSignalingService({
     backendUrl: BACKEND_URL,

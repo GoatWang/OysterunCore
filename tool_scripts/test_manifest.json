@@ -951,6 +951,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p848-setup-and-preferences.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
       "tier": "landing"
     },
@@ -3444,6 +3448,10 @@
     },
     {
       "path": "host-service/test-p847-single-hop-host-open.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p848-local-first-host.mjs",
       "tier": "landing"
     },
     {

@@ -94,19 +94,131 @@ function SessionsEntryFrame({ children }: { children: React.ReactNode }) {
   );
 }
 
+type ProviderOnboardingItem = {
+  id: string;
+  label: string;
+  available?: boolean;
+  authenticated?: boolean | null;
+  installation?: {
+    state?: string;
+    reason?: string;
+  };
+};
+
+const PROVIDER_SIGNIN_HINTS: Record<string, { label: string; installHint: string; signInHint: string }> = {
+  claude: {
+    label: 'Claude Code',
+    installHint: 'Install Claude Code in your terminal (https://claude.ai/code), then click Re-check.',
+    signInHint: 'Run `claude` in your terminal to sign in, then click Re-check.',
+  },
+  codex: {
+    label: 'Codex',
+    installHint: 'Install OpenAI Codex CLI in your terminal (`npm i -g @openai/codex`), then click Re-check.',
+    signInHint: 'Run `codex login` in your terminal to sign in, then click Re-check.',
+  },
+  xai: {
+    label: 'Grok',
+    installHint: 'Install Grok CLI in your terminal, then click Re-check.',
+    signInHint: 'Sign in with your Grok CLI credentials in your terminal, then click Re-check.',
+  },
+  agy: {
+    label: 'Antigravity',
+    installHint: 'Install Antigravity CLI in your terminal, then click Re-check.',
+    signInHint: 'Sign in with `agy` in your terminal, then click Re-check.',
+  },
+  opencode: {
+    label: 'OpenCode',
+    installHint: 'Install OpenCode CLI in your terminal, then click Re-check.',
+    signInHint: 'Configure your OpenCode provider in your terminal, then click Re-check.',
+  },
+};
+
 export function OysterunNoSessionScreen() {
   const navigate = useNavigate();
+  const [providers, setProviders] = useState<ProviderOnboardingItem[] | null>(null);
+  const [checkingProviders, setCheckingProviders] = useState(false);
+
+  const checkProviders = useCallback(async () => {
+    setCheckingProviders(true);
+    try {
+      const payload = await requestOysterunSessionSurface<{ providers?: ProviderOnboardingItem[] }>(
+        '/providers',
+        { method: 'GET' }
+      );
+      setProviders(Array.isArray(payload?.providers) ? payload.providers : []);
+    } catch {
+      setProviders(null);
+    } finally {
+      setCheckingProviders(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkProviders();
+  }, [checkProviders]);
+
+  const installedProviders = (providers ?? []).filter(
+    (item) => item.installation?.state === 'installed' || item.available === true
+  );
+  const readyProviders = installedProviders.filter((item) => item.authenticated !== false);
+  const signedOutProviders = installedProviders.filter((item) => item.authenticated === false);
+  const onboardingState: 'loading' | 'ready' | 'signed_out' | 'missing' =
+    providers === null
+      ? 'loading'
+      : readyProviders.length > 0
+        ? 'ready'
+        : signedOutProviders.length > 0
+          ? 'signed_out'
+          : 'missing';
+
   return (
     <SessionsEntryFrame>
-      <div className="empty-state sessions-empty-state" data-testid="oysterun-no-session-screen">
+      <div
+        className="empty-state sessions-empty-state"
+        data-testid="oysterun-no-session-screen"
+        data-oysterun-provider-onboarding-state={onboardingState}
+      >
         <div className="sessions-empty-icon" aria-hidden="true" />
         <strong>No sessions yet</strong>
         <OysterunEntryNotices><OysterunWeeklyUpdatePrompt /></OysterunEntryNotices>
-        <div className="empty-copy">Start from an existing project folder.</div>
+        <div className="empty-copy">
+          {onboardingState === 'ready'
+            ? `Ready with ${readyProviders.map((p) => PROVIDER_SIGNIN_HINTS[p.id]?.label || p.label || p.id).join(', ')}. Start your first chat from a project folder.`
+            : onboardingState === 'signed_out'
+              ? `${signedOutProviders.map((p) => PROVIDER_SIGNIN_HINTS[p.id]?.label || p.label || p.id).join(', ')} is installed but needs sign-in in your terminal before starting a chat.`
+              : onboardingState === 'missing'
+                ? 'No AI CLI was detected on this computer yet. Oysterun runs the AI CLI you install in your own terminal (never auto-installs).'
+                : 'Start from an existing project folder.'}
+        </div>
+        {onboardingState === 'signed_out' ? (
+          <div className="field-hint" style={{ maxWidth: '460px', marginBottom: '12px' }}>
+            {signedOutProviders.slice(0, 2).map((p) => (
+              <div key={p.id}>
+                {PROVIDER_SIGNIN_HINTS[p.id]?.signInHint || `Sign in to ${p.label || p.id} in your terminal, then click Re-check.`}
+              </div>
+            ))}
+          </div>
+        ) : onboardingState === 'missing' ? (
+          <div className="field-hint" style={{ maxWidth: '460px', marginBottom: '12px' }}>
+            Install Claude Code (<code>https://claude.ai/code</code>) or Codex CLI (
+            <code>npm i -g @openai/codex</code>) in your terminal, then click <strong>Re-check</strong>.
+          </div>
+        ) : null}
         <div className="surface-action-row sessions-empty-actions">
           <button className="btn-primary" type="button" onClick={() => navigate('/app/session-setup')}>
-            New Session
+            {onboardingState === 'ready' ? 'Start your first chat' : 'New Session'}
           </button>
+          {onboardingState === 'signed_out' || onboardingState === 'missing' ? (
+            <button
+              className="btn-secondary"
+              type="button"
+              id="sessions-recheck-providers-btn"
+              disabled={checkingProviders}
+              onClick={() => void checkProviders()}
+            >
+              {checkingProviders ? 'Checking…' : 'Re-check'}
+            </button>
+          ) : null}
           <button className="btn-secondary" type="button" onClick={() => navigate('/app/explorer')}>
             Open Explorer
           </button>

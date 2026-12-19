@@ -33,6 +33,10 @@ export class DashboardSessionStore {
     log = console,
     inactivityTtlMs = DASHBOARD_SESSION_INACTIVITY_TTL_MS,
     renewalPersistIntervalMs = DASHBOARD_SESSION_RENEWAL_PERSIST_INTERVAL_MS,
+    // P848 §2.4.3: Trusted local/browser sessions retain their full 30-day sliding
+    // window across Host restarts and OS reboots (no 10-minute post-restart eviction).
+    // Callers may still pass an explicit positive integer window for legacy/unit checks.
+    restartRecoveryWindowMs = null,
   } = {}) {
     if (!configDir) throw new Error("Dashboard session store configDir is required");
     if (!Number.isInteger(inactivityTtlMs) || inactivityTtlMs <= 0) {
@@ -41,11 +45,18 @@ export class DashboardSessionStore {
     if (!Number.isInteger(renewalPersistIntervalMs) || renewalPersistIntervalMs < 0) {
       throw new Error("Dashboard session renewalPersistIntervalMs must be a non-negative integer");
     }
+    if (
+      restartRecoveryWindowMs !== null &&
+      (!Number.isInteger(restartRecoveryWindowMs) || restartRecoveryWindowMs <= 0)
+    ) {
+      throw new Error("Dashboard session restartRecoveryWindowMs must be null or a positive integer");
+    }
     this.path = join(configDir, DASHBOARD_SESSION_STORE_FILE);
     this.now = now;
     this.log = log;
     this.inactivityTtlMs = inactivityTtlMs;
     this.renewalPersistIntervalMs = renewalPersistIntervalMs;
+    this.restartRecoveryWindowMs = restartRecoveryWindowMs;
     this.active = new Map();
     this.recovered = new Map();
     this.expiredRecovery = new Set();
@@ -92,18 +103,21 @@ export class DashboardSessionStore {
   }
 
   activateRecovered({ readyAtMs = this.now() } = {}) {
-    const expiresAtMs = readyAtMs + DASHBOARD_RESTART_RECOVERY_WINDOW_MS;
+    const windowExpiresAtMs =
+      this.restartRecoveryWindowMs !== null ? readyAtMs + this.restartRecoveryWindowMs : null;
     for (const [hash, record] of this.pending) {
       if (Number.isInteger(record.expiresAtMs) && readyAtMs >= record.expiresAtMs) {
         continue;
       }
-      // P751 (Q3=A): upgraded legacy tokens keep their 30-day grace window across the
-      // upgrade restart instead of being evicted by the 10-minute restart recovery window.
-      const recoveryExpiresAtMs = record.legacyGrace === true
-        ? record.expiresAtMs
-        : Number.isInteger(record.recoveryExpiresAtMs)
-          ? record.recoveryExpiresAtMs
-          : expiresAtMs;
+      // P848 §2.4.3 & P751: Persisted sessions keep their full 30-day sliding window
+      // across Host restarts and OS reboots unless an explicit shorter recovery window
+      // was configured.
+      const recoveryExpiresAtMs =
+        record.legacyGrace === true || windowExpiresAtMs === null
+          ? record.expiresAtMs
+          : Number.isInteger(record.recoveryExpiresAtMs)
+            ? record.recoveryExpiresAtMs
+            : windowExpiresAtMs;
       if (readyAtMs < recoveryExpiresAtMs) {
         this.recovered.set(hash, {
           ...record,
@@ -114,7 +128,11 @@ export class DashboardSessionStore {
     }
     this.pending.clear();
     this.#persist();
-    return { count: this.recovered.size, readyAtMs, expiresAtMs };
+    return {
+      count: this.recovered.size,
+      readyAtMs,
+      expiresAtMs: windowExpiresAtMs ?? readyAtMs + this.inactivityTtlMs,
+    };
   }
 
   get(token, { touch = true } = {}) {

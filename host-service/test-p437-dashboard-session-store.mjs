@@ -69,12 +69,12 @@ test("P437 persists only login hashes in a 0600 file and restores them after rea
   assert.equal(restarted.get("secret-login-code")?.issuedAtMs, 1_000);
 });
 
-test("P437 recovery expires ten minutes after the Host readiness clock", () => {
+test("P437 recovery expires ten minutes after the Host readiness clock when explicit 10m window is configured", () => {
   const configDir = fixture();
   let now = 20_000;
-  new DashboardSessionStore({ configDir, now: () => now, log: quiet })
+  new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS })
     .set("restart-code", { issuedAtMs: 10_000 });
-  const restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet });
+  const restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS });
   restarted.activateRecovered({ readyAtMs: now });
   now += DASHBOARD_RESTART_RECOVERY_WINDOW_MS;
   assert.equal(
@@ -90,6 +90,18 @@ test("P437 recovery expires ten minutes after the Host readiness clock", () => {
   );
   assert.equal(restarted.wasRestartRecoveryExpired("different-code"), false);
   assert.equal(restarted.wasRestartRecoveryExpired(""), false);
+});
+
+test("P848 default restart continuity keeps full 30-day sliding session valid beyond 10 minutes", () => {
+  const configDir = fixture();
+  let now = 20_000;
+  new DashboardSessionStore({ configDir, now: () => now, log: quiet })
+    .set("sliding-code", { issuedAtMs: 10_000 });
+  const restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet });
+  restarted.activateRecovered({ readyAtMs: now });
+  now += DASHBOARD_RESTART_RECOVERY_WINDOW_MS + 3_600_000;
+  assert.equal(restarted.wasRestartRecoveryExpired("sliding-code"), false);
+  assert.equal(restarted.get("sliding-code")?.issuedAtMs, 10_000);
 });
 
 test("P437 auth-status reports restart expiry before the generic authentication 401", () => {
@@ -111,9 +123,9 @@ test("P437 auth-status reports restart expiry before the generic authentication 
 test("P437 login, logout and password change clear a retained expiry reason", () => {
   const expiredStore = (configDir, token) => {
     let now = 1_000;
-    new DashboardSessionStore({ configDir, now: () => now, log: quiet })
+    new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS })
       .set(token, { issuedAtMs: 1 });
-    const store = new DashboardSessionStore({ configDir, now: () => now, log: quiet });
+    const store = new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS });
     store.activateRecovered({ readyAtMs: now });
     now += DASHBOARD_RESTART_RECOVERY_WINDOW_MS;
     assert.equal(store.get(token), undefined);
@@ -137,15 +149,15 @@ test("P437 login, logout and password change clear a retained expiry reason", ()
   assert.equal(afterPasswordChange.wasRestartRecoveryExpired("password-code"), false);
 });
 
-test("P437 repeated restart cannot renew an unused recovery hash", () => {
+test("P437 repeated restart cannot renew an unused recovery hash when explicit 10m window is configured", () => {
   const configDir = fixture();
   let now = 5_000;
-  new DashboardSessionStore({ configDir, now: () => now, log: quiet })
+  new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS })
     .set("unused-code", { issuedAtMs: 1_000 });
-  let restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet });
+  let restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS });
   restarted.activateRecovered({ readyAtMs: now });
   now += DASHBOARD_RESTART_RECOVERY_WINDOW_MS;
-  restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet });
+  restarted = new DashboardSessionStore({ configDir, now: () => now, log: quiet, restartRecoveryWindowMs: DASHBOARD_RESTART_RECOVERY_WINDOW_MS });
   assert.equal(restarted.activateRecovered({ readyAtMs: now }).count, 0);
   assert.equal(restarted.get("unused-code"), undefined);
 });

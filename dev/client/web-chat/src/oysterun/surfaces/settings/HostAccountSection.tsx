@@ -99,6 +99,8 @@ const defaultBindRuntime: HostAccountBindRuntime = {
 type Props = {
   account?: HostAccountSummary | null;
   disabled?: boolean;
+  localOnly?: boolean;
+  onEnableRemote?: () => void;
   onAccountChanged?: (next: HostAccountSummary) => void;
   bindRuntime?: HostAccountBindRuntime;
   titleInfo?: React.ReactNode;
@@ -170,6 +172,8 @@ const cleanBindReturnParamsFromUrl = () => {
 export function HostAccountSection({
   account,
   disabled = false,
+  localOnly = false,
+  onEnableRemote,
   onAccountChanged,
   bindRuntime = defaultBindRuntime,
   titleInfo,
@@ -449,12 +453,12 @@ export function HostAccountSection({
         <div className="table-title">
           <div className="table-title-main">
             <span className="hp-title-with-info">
-              <strong>Account</strong>
+              <strong>Account &amp; Remote</strong>
               {titleInfo}
             </span>
             {!isBound ? (
               <span className="pill" id="host-account-status-pill">
-                Unbound
+                {localOnly ? 'Local only' : 'Unbound'}
               </span>
             ) : null}
           </div>
@@ -512,17 +516,33 @@ export function HostAccountSection({
                     </div>
                   ) : null}
                   <div className="toolbar">
-                    <button
-                      className="btn-primary settings-row-action-btn"
-                      type="button"
-                      id="host-account-bind-btn"
-                      disabled={busy || current.cloud_registered === false}
-                      onClick={() => void startBind()}
-                    >
-                      {binding ? 'Starting sign-in...' : 'Bind this Host'}
-                    </button>
+                    {current.cloud_registered === false && onEnableRemote ? (
+                      <button
+                        className="btn-primary settings-row-action-btn"
+                        type="button"
+                        id="host-account-enable-remote-btn"
+                        disabled={busy}
+                        onClick={onEnableRemote}
+                      >
+                        Enable Remote Access
+                      </button>
+                    ) : (
+                      <button
+                        className="btn-primary settings-row-action-btn"
+                        type="button"
+                        id="host-account-bind-btn"
+                        disabled={busy || current.cloud_registered === false}
+                        onClick={() => void startBind()}
+                      >
+                        {binding
+                          ? 'Starting sign-in...'
+                          : localOnly
+                            ? 'Sign in to Enable Remote'
+                            : 'Bind this Host'}
+                      </button>
+                    )}
                   </div>
-                  {current.cloud_registered === false ? (
+                  {current.cloud_registered === false && !onEnableRemote ? (
                     <div className="field-hint" id="host-account-cloud-unavailable-hint">
                       Complete Oysterun Cloud registration before binding an account.
                     </div>

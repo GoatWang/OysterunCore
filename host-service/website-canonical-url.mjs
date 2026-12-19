@@ -198,24 +198,68 @@ export function buildWebsiteCanonicalUrlPayload({
   siteRoot,
   requestedPath = "",
   routeReadback,
+  localSiteOrigin = null,
 }) {
   const normalizedProjectId = normalizedString(projectId);
   if (!normalizedProjectId) {
     fail("website_project_id_missing", "Website project id is required.", 400);
   }
-  // P744: website links name the Host's websites address (<name>--sites), never the Oysterun page address.
-  const canonicalOrigin = websitesOriginForManagedOrigin(validateRegisteredManagedRouteReadback(routeReadback));
+  const normalizedLocalSiteOrigin = normalizedString(localSiteOrigin).replace(/\/+$/, "");
   const deliverable = resolveWebsiteDeliverable({ siteRoot, requestedPath });
   const indexPath = `/sites/${encodeURIComponent(normalizedProjectId)}/`;
   const canonicalPath = `${indexPath}${deliverable.relative_route}`;
+  const localPreviewUrl = normalizedLocalSiteOrigin
+    ? new URL(canonicalPath, `${normalizedLocalSiteOrigin}/`).toString()
+    : null;
+  const localIndexUrl = normalizedLocalSiteOrigin
+    ? new URL(indexPath, `${normalizedLocalSiteOrigin}/`).toString()
+    : null;
+
+  let validatedManagedOrigin = null;
+  try {
+    // P744: website links name the Host's websites address (<name>--sites), never the Oysterun page address.
+    validatedManagedOrigin = websitesOriginForManagedOrigin(
+      validateRegisteredManagedRouteReadback(routeReadback)
+    );
+  } catch (err) {
+    // P848: When Local only (no active Managed Tunnel) and a local preview origin is available,
+    // separate local preview URL from shareable remote URL instead of failing with 503.
+    if (!normalizedLocalSiteOrigin) throw err;
+    return {
+      status: "website_url",
+      origin_kind: "local_preview_only",
+      remote_ready: false,
+      canonical_origin: null,
+      canonical_path: canonicalPath,
+      canonical_url: null,
+      index_url: null,
+      open_path: canonicalPath,
+      local_preview_origin: normalizedLocalSiteOrigin,
+      local_preview_url: localPreviewUrl,
+      local_index_url: localIndexUrl,
+      deliverable_kind: deliverable.route_kind,
+      raw_local_path_returned: false,
+      message:
+        "This Host is in Local only mode. Use local_preview_url on this computer; enable Remote Access to get a shareable remote URL.",
+    };
+  }
 
   return {
     status: "website_url",
     origin_kind: MANAGED_ORIGIN_KIND,
-    canonical_origin: canonicalOrigin,
+    canonical_origin: validatedManagedOrigin,
     canonical_path: canonicalPath,
-    canonical_url: new URL(canonicalPath, `${canonicalOrigin}/`).toString(),
-    index_url: new URL(indexPath, `${canonicalOrigin}/`).toString(),
+    canonical_url: new URL(canonicalPath, `${validatedManagedOrigin}/`).toString(),
+    index_url: new URL(indexPath, `${validatedManagedOrigin}/`).toString(),
+    ...(normalizedLocalSiteOrigin
+      ? {
+          remote_ready: true,
+          open_path: canonicalPath,
+          local_preview_origin: normalizedLocalSiteOrigin,
+          local_preview_url: localPreviewUrl,
+          local_index_url: localIndexUrl,
+        }
+      : {}),
     deliverable_kind: deliverable.route_kind,
     raw_local_path_returned: false,
   };

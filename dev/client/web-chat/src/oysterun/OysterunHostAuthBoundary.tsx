@@ -1237,7 +1237,7 @@ function LoginScreen({
 }
 
 export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
+  const [state, setState] = useState<'checking' | 'authenticated' | 'unauthenticated' | 'setup'>('checking');
   // P539 follow-up: whether this tab shows the login, read by the refused-request listener.
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -1346,6 +1346,30 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     }
     const loggedOut = () => {
       clearReconnectUnknown();
+      if (!isOysterunNativeApp() && window.location.pathname === '/app/setup') {
+        void fetch('/setup/status', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((payload: { setup_required?: unknown } | null) => {
+            if (generation !== browserCheckGeneration.current) return;
+            if (payload?.setup_required === true) {
+              setState('setup');
+              return;
+            }
+            setState('unauthenticated');
+            void initializeLoggedOutLoginAvailability();
+          })
+          .catch(() => {
+            if (generation !== browserCheckGeneration.current) return;
+            setState('unauthenticated');
+            void initializeLoggedOutLoginAvailability();
+          });
+        return;
+      }
       // A StrictMode remount or overlapping auth-change check can receive a
       // generic 401 after the first request consumed the Host's recovery hash.
       // Preserve a specific expiry reason until a successful sign-in clears it.

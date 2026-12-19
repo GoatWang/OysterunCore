@@ -236,7 +236,10 @@ export async function selectHostRoute(target, { fetchFn = fetch, list = ownedLis
           let identity;
           if (binding) {
             if (listenerPin(description.certificate) !== binding.pin) return null;
-            if (id && id !== binding.host_id) throw new HostIdentityError("Host binding conflicts with saved login");
+            const localAlias = binding.local_host_id || ("local-" + binding.pin);
+            if (id && id !== binding.host_id && id !== localAlias) {
+              throw new HostIdentityError("Host binding conflicts with saved login");
+            }
             identity = { hostId: binding.host_id, permanent: binding.origins.find(isPermanent) || permanent };
           } else {
             if (!health.host_origins?.includes(origin)) return null;

@@ -67,6 +67,7 @@ export const npmRequiredPackagePaths = Object.freeze([
   "host-service/config-storage-shape.mjs",
   "host-service/onboard.mjs",
   "host-service/setup-cli-args.mjs",
+  "host-service/setup-init-token.mjs",
   "host-service/host-port-resolution.mjs",
   "host-service/host-process-identity.mjs",
   "host-service/installer-recovery-guidance.mjs",

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { requestOysterunSessionSurface } from '../../OysterunHostClient';
 import { getOysterunAppStartPageUrl, isOysterunNativeApp } from '../../device/OysterunDevice';
 import { oysterunTranslateUserError } from '../../oysterunUserError';
+import { showOysterunShellNotice } from '../../OysterunShellNotice';
 
 // P484: a custom Managed address (<name>.<managed domain>) as a second name of this Host's route, next to the
 // permanent h-<token> address (Owner answers 1-6). Cloud is the authority for the name rules; the page pre-checks
@@ -135,6 +136,22 @@ export function waitForOysterunHostAt(origin: string, win: Window = window): Pro
  * where the user enters the new address or scans its QR code (P620, Owner 2026-11-20: the start screen takes no Host
  * from its URL).
  */
+export function isLocalOrLanBrowserOrigin(origin: string): boolean {
+  try {
+    const hostname = new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname.endsWith('.local')) {
+      return true;
+    }
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function switchToNewOysterunAddress(switchTo: SwitchTo, win: Window = window): Promise<'stayed' | 'moved' | 'app'> {
   if (!switchTo?.origin) return 'stayed';
   const current = win.location.origin;
@@ -143,7 +160,9 @@ export async function switchToNewOysterunAddress(switchTo: SwitchTo, win: Window
     win.location.replace(getOysterunAppStartPageUrl());
     return 'app';
   }
-  if (current === switchTo.origin) return 'stayed';
+  // P848 UI-Q2=A: editing Custom Address from localhost or LAN stays on the current
+  // local Host Preferences page instead of forcing navigation to the remote Tunnel URL.
+  if (current === switchTo.origin || isLocalOrLanBrowserOrigin(current)) return 'stayed';
   await waitForOysterunHostAt(switchTo.origin, win);
   const handoff = switchTo.handoff;
   const target = handoff
@@ -277,12 +296,21 @@ export function ManagedCustomAddressField({
       setName('');
       setAvailability(null);
       setAvailabilityError(null);
-      if (result.switch_to?.origin && result.switch_to.origin !== globalThis.location?.origin) {
+      const staysLocal = isLocalOrLanBrowserOrigin(globalThis.location?.origin || '');
+      if (!staysLocal && result.switch_to?.origin && result.switch_to.origin !== globalThis.location?.origin) {
         setSwitching(result.switch_to.origin);
       }
-      const outcome = await switchToNewOysterunAddress(result.switch_to);
+      const outcome = await switchToNewOysterunAddress(staysLocal ? null : result.switch_to);
       if (mountedRef.current && seq === applySeq.current && outcome === 'stayed') {
-        setStatus(method === 'PUT' ? 'Custom address saved.' : 'Custom address removed.');
+        const message =
+          method === 'PUT'
+            ? result.state?.custom_endpoint
+              ? `Custom address updated to ${result.state.custom_endpoint}.`
+              : 'Custom address saved.'
+            : 'Custom address removed.';
+        setStatus(message);
+        // P848 UI-Q2=A: standard P449 page-top beige OysterunNotice when staying on localhost/LAN.
+        showOysterunShellNotice(message);
       }
     } catch (reason) {
       if (!mountedRef.current || seq !== applySeq.current) return;
