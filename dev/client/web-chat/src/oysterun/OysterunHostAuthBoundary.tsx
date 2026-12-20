@@ -375,6 +375,7 @@ export const OYSTERUN_REMOTE_REVOCATION_ERROR_CODES = new Set([
   'verified_account_binding_required',
   'account_suspended',
   'host_abuse_suspended',
+  'connectivity_route_suspended',
   'connectivity_credential_revoked',
 ]);
 

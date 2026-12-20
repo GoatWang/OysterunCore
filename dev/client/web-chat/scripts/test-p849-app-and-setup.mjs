@@ -746,3 +746,30 @@ test("P849 S1-A5 T5: OysterunSetupSurface checks local UTC expires_at deadline s
   assert.ok(beforeFetchIdx > 0 && beforeFetchIdx < fetchIdx, "pollOnce must guard local expiry before fetch");
   assert.ok(afterCatchIdx > fetchIdx && afterCatchIdx < nextTimerIdx, "pollOnce must guard local expiry after failed/pending fetch before scheduling next timer");
 });
+
+test("P849 S0-A3 T6 (UAT-11 Ledger 4): Web AuthBoundary and Capacitor App treat connectivity_route_suspended as Host suspension revocation", () => {
+  const authBoundarySrc = readFileSync(
+    join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"),
+    "utf8"
+  );
+  assert.match(
+    authBoundarySrc,
+    /'connectivity_route_suspended'/,
+    "OysterunHostAuthBoundary.tsx must include connectivity_route_suspended in OYSTERUN_REMOTE_REVOCATION_ERROR_CODES"
+  );
+  assert.match(
+    bootstrapHtml,
+    /'connectivity_route_suspended'/,
+    "capacitor-bootstrap/index.html must include connectivity_route_suspended in REMOTE_REVOCATION_ERROR_CODES"
+  );
+  assert.match(
+    bootstrapHtml,
+    /code === 'host_abuse_suspended' \|\| code === 'connectivity_route_suspended'/,
+    "capacitor-bootstrap/index.html must show suspended copy for connectivity_route_suspended"
+  );
+  assert.match(
+    bootstrapHtml,
+    /host\.suspension === 'host_abuse_suspended' \|\|\s*host\.suspension === 'connectivity_route_suspended'/,
+    "capacitor-bootstrap/index.html My Hosts must mark connectivity_route_suspended hosts as suspended"
+  );
+});

@@ -1565,6 +1565,7 @@
           'verified_account_binding_required',
           'account_suspended',
           'host_abuse_suspended',
+          'connectivity_route_suspended',
           'connectivity_credential_revoked',
         ]);
         const ACCOUNT_CLOUD_ORIGIN = (
@@ -1699,7 +1700,7 @@
           if (code === 'account_suspended') {
             return 'This Oysterun account has been suspended. Remote access is disabled.';
           }
-          if (code === 'host_abuse_suspended') {
+          if (code === 'host_abuse_suspended' || code === 'connectivity_route_suspended') {
             return 'Remote access for this Host is suspended. Check your computer or contact support.';
           }
           if (code === 'account_required_for_managed_tunnel' || code === 'verified_account_binding_required') {
@@ -3262,6 +3263,7 @@
                   match.online === true &&
                   readyUrl &&
                   match.suspension !== 'host_abuse_suspended' &&
+                  match.suspension !== 'connectivity_route_suspended' &&
                   match.remote_eligible !== false
                 ) {
                   closeAccountBindOverlay();
@@ -3567,7 +3569,9 @@
             card.className = 'my-host-card';
             card.dataset.hostId = host.host_id;
 
-            const suspended = host.suspension === 'host_abuse_suspended';
+            const suspended =
+              host.suspension === 'host_abuse_suspended' ||
+              host.suspension === 'connectivity_route_suspended';
             const unboundOrIneligible = host.bound === false || host.remote_eligible === false;
             const online = host.online === true;
             const primaryUrl = String(host.custom_url || host.permanent_url || '').trim();

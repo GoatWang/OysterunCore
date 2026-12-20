@@ -28,6 +28,7 @@ import {
   writeConfig,
 } from "./config.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
+import { DashboardSessionStore } from "./dashboard-session-store.mjs";
 import {
   APP_ACCOUNT_BIND_RETURN_URL,
   buildHostAccountReturnUrl,
@@ -1326,6 +1327,312 @@ test("P849 A6 T11: `oysterun bind` stopped-daemon fallback & interactive app-dow
     assert.equal(boundSummary.bound, true);
     assert.equal(boundSummary.bound_user_id, "usr-stopped-owner");
   } finally {
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("P849 S0-A2 T12 (UAT-10 post-restart): stale owner_changed_on_rebind=true from Cloud never wipes Account B's newly published Website on Host restart", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-uat10-postrestart-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  const logPath = join(tempHome, "host.log");
+  const DASH_PASS = "p849-uat10-dash-pass";
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  // Cloud initially binds Account A, then rebinds Account B and KEEPS returning
+  // owner_changed_on_rebind: true for Account B on every subsequent host-binding poll/restart!
+  let cloudBinding = {
+    bound: true,
+    bound_provider: "apple",
+    bound_email_display: "owner-a@icloud.test",
+    bound_user_id: "usr-owner-a",
+    claimed_at: "2026-12-20T01:00:00Z",
+    owner_changed_on_rebind: false,
+    remote_eligible: true,
+  };
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/v1/account/host-binding" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(cloudBinding));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+
+  let child = null;
+  try {
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: false,
+        tunnel_provider: "none",
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-p849uat10host1",
+        device_id: "h-p849uat10host1",
+        device_token: "synthetic-uat10-token",
+        host_credential: "synthetic-uat10-token",
+        bound: false,
+      });
+    });
+
+    mkdirSync(join(browseRoot, "b-published", ".oysterun", "site"), { recursive: true });
+    writeFileSync(join(browseRoot, "b-published", ".oysterun", "site", "index.html"), "<!doctype html><h1>Account B Site</h1>");
+
+    child = spawnIsolatedHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+    await waitForHostReady(dash, sites, child, logPath);
+
+    const loginRes = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: dashToken } = await loginRes.json();
+
+    // 1. Bind Account A -> epoch 0.
+    assert.equal(
+      (await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      })).status,
+      200
+    );
+
+    // 2. Cross-account rebind to Account B -> epoch 1, owner_changed_on_rebind=true ONCE.
+    cloudBinding = {
+      bound: true,
+      bound_provider: "google",
+      bound_email_display: "owner-b@gmail.test",
+      bound_user_id: "usr-owner-b",
+      claimed_at: "2026-12-20T02:00:00Z",
+      owner_changed_on_rebind: true,
+      remote_eligible: true,
+    };
+    const rebindRes = await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(rebindRes.status, 200);
+    assert.equal((await rebindRes.json()).owner_changed_on_rebind, true);
+    assert.equal(withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig())), 1);
+
+    // 3. Account B publishes b-published as public (stamped epoch 1).
+    const pubRes = await fetch(`${dash}/website/init`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "b-published", access: "public" }),
+    });
+    assert.equal(pubRes.status, 201, await pubRes.clone().text());
+    assert.equal((await fetch(`${sites}/sites/b-published/`, { redirect: "manual" })).status, 200);
+
+    // 4. Restart Host while Cloud STILL returns owner_changed_on_rebind: true for the SAME Account B bind!
+    await stopIsolatedHost(child);
+    child = spawnIsolatedHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+    await waitForHostReady(dash, sites, child, logPath);
+
+    // Trigger sync on restarted Host (exact same path as startup / Host Preferences sync).
+    const resyncRes = await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(resyncRes.status, 200);
+    const resyncJson = await resyncRes.json();
+    assert.equal(
+      resyncJson.owner_changed_on_rebind,
+      false,
+      "subsequent sync/restart for already-processed (bound_user_id, claimed_at) must report owner_changed_on_rebind=false"
+    );
+    assert.equal(
+      withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig())),
+      1,
+      "account_owner_epoch must stay at 1 after restart under same Account B"
+    );
+
+    // Account B's newly published Website MUST remain public & serve HTTP 200!
+    const siteCfg = JSON.parse(readFileSync(join(browseRoot, "b-published", ".oysterun", "config.json"), "utf8"));
+    assert.equal(siteCfg.web.access, "public", "Account B's site must NOT be wiped to owner_only on restart");
+    assert.equal(siteCfg.web.shared_owner_epoch, 1);
+    const visitorAfterRestart = await fetch(`${sites}/sites/b-published/`, { redirect: "manual" });
+    assert.equal(visitorAfterRestart.status, 200, "Account B's published site must still serve HTTP 200 after restart");
+  } finally {
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("P849 S0-A3 T13 (UAT-11 Ledger 4): connectivity_route_suspended triggers immediate Layer-3 teardown to local_only and revokes account dashboard sessions", async () => {
+  assert.equal(
+    isRemoteRevocationErrorCode("connectivity_route_suspended"),
+    true,
+    "connectivity_route_suspended must be recognized as a remote revocation error code"
+  );
+  const derivedSuspended = deriveManagedTunnelRuntimeStatus({
+    enabled: true,
+    tunnelStatus: { revoked_code: "connectivity_route_suspended" },
+  });
+  assert.equal(derivedSuspended.status, "disabled");
+  assert.equal(derivedSuspended.reason, "connectivity_route_suspended");
+  assert.match(derivedSuspended.detail, /currently suspended/i);
+
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-uat11-suspend-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  const logPath = join(tempHome, "host.log");
+  const fakeFrpcPath = join(tempHome, "fake-frpc.sh");
+  const DASH_PASS = "p849-uat11-dash-pass";
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  writeFileSync(
+    fakeFrpcPath,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "${FRP_VERSION}"; exit 0; fi
+if [ "$1" = "verify" ]; then echo "ok"; exit 0; fi
+echo "login to server success"
+echo "[bootstrap] start proxy success"
+trap 'exit 0' TERM INT
+while true; do sleep 1; done
+`,
+    { encoding: "utf8", mode: 0o755 }
+  );
+  chmodSync(fakeFrpcPath, 0o755);
+
+  // Cloud returns 403 {"detail": "connectivity_route_suspended"} on route/credential requests (exact --level host wire payload).
+  let routeRequestCount = 0;
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (
+      u.pathname === "/api/connectivity/host/route" ||
+      u.pathname === "/api/connectivity/host/connector-credential"
+    ) {
+      routeRequestCount += 1;
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "connectivity_route_suspended" }));
+      return;
+    }
+    if (u.pathname === "/v1/account/host-binding") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bound: true,
+          host_id: "h-p849uat11host1",
+          bound_provider: "apple",
+          bound_email_display: "suspended@icloud.test",
+          bound_user_id: "usr-suspended",
+          claimed_at: "2026-12-20T03:00:00Z",
+          remote_eligible: false,
+          remote_ineligible_reason: "connectivity_route_suspended",
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+
+  let child = null;
+  try {
+    const accountSessionToken = "p849-uat11-account-derived-session-token";
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: true,
+        tunnel_provider: "frp",
+        backend_url: cloudUrl,
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-p849uat11host1",
+        device_id: "h-p849uat11host1",
+        device_token: "synthetic-uat11-token",
+        host_credential: "synthetic-uat11-token",
+        bound: true,
+        bound_provider: "apple",
+        bound_email_display: "suspended@icloud.test",
+        bound_user_id: "usr-suspended",
+        claimed_at: "2026-12-20T03:00:00Z",
+      });
+      const seededSessions = new DashboardSessionStore({ configDir });
+      seededSessions.set(accountSessionToken, { username: "admin", source: "account" });
+    });
+
+    child = spawnIsolatedHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+      extraEnv: { OYSTERUN_FRPC_PATH: fakeFrpcPath },
+    });
+    await waitForHostReady(dash, sites, child, logPath);
+
+    // Wait for Host's FrpAgent to receive 403 {"detail": "connectivity_route_suspended"} and execute Layer-3 teardown.
+    const deadline = Date.now() + 10_000;
+    let tornDown = false;
+    while (Date.now() < deadline) {
+      const health = await (await fetch(`${dash}/health`)).json();
+      const cfg = withIsolatedConfigDir(configDir, () => readConfig());
+      if (health.remote_state === "local_only" && health.remote_ready === false && cfg.managed_tunnel_enabled === false) {
+        tornDown = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(tornDown, true, `Host must tear down Managed Tunnel to local_only on connectivity_route_suspended. Log:\n${readFileSync(logPath, "utf8")}`);
+    assert.equal(routeRequestCount, 1, "FrpAgent must halt immediately with ZERO reconnect loop on connectivity_route_suspended");
+
+    // Account-derived dashboard session MUST be revoked (401)!
+    const acctRes = await fetch(`${dash}/sessions`, {
+      headers: { Authorization: `Bearer ${accountSessionToken}` },
+    });
+    assert.equal(acctRes.status, 401, "account-derived Host dashboard session must be invalidated (401) on connectivity_route_suspended");
+
+    // Local password login MUST still work (local access unbroken!).
+    const localLogin = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(localLogin.status, 200, "local password login must stay functional after Host suspension");
+    const { token: localToken } = await localLogin.json();
+    const localSessions = await fetch(`${dash}/sessions`, {
+      headers: { Authorization: `Bearer ${localToken}` },
+    });
+    assert.equal(localSessions.status, 200, "local dashboard session must stay 200 after Host suspension");
+  } finally {
+    await stopIsolatedHost(child);
     await new Promise((done) => fakeCloud.close(done));
     rmSync(tempHome, { recursive: true, force: true });
   }

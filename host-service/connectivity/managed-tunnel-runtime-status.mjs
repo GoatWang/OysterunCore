@@ -51,7 +51,9 @@ export function deriveManagedTunnelRuntimeStatus({
       status: "disabled",
       reason: revokedCode,
       detail:
-        revokedCode === "account_suspended" || revokedCode === "host_abuse_suspended"
+        revokedCode === "account_suspended" ||
+        revokedCode === "host_abuse_suspended" ||
+        revokedCode === "connectivity_route_suspended"
           ? "Remote access is currently suspended for this Host. Local access remains available."
           : "Remote access requires an active verified Apple or Google account binding. Host is running in Local only mode.",
       endpoint: null,

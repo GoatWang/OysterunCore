@@ -39,6 +39,7 @@ export const REMOTE_REVOCATION_ERROR_CODES = Object.freeze(
     "verified_account_binding_required",
     "account_suspended",
     "host_abuse_suspended",
+    "connectivity_route_suspended",
     "connectivity_credential_revoked",
   ])
 );
@@ -454,9 +455,7 @@ export async function pollHostBindCodeStatus({
       ownerChangedOnRebind,
       wasPreviouslyBound: before.bound === true,
     });
-    if (epochSync.ownerChanged) {
-      ownerChangedOnRebind = true;
-    }
+    ownerChangedOnRebind = epochSync.ownerChanged === true;
     account = writeAccountBindingSummary({
       bound_provider: payload.bound_provider,
       bound_email_display: payload.bound_email_display || null,
@@ -541,9 +540,7 @@ export async function syncHostAccountBindingDetailed({
       ownerChangedOnRebind,
       wasPreviouslyBound: before.bound === true,
     });
-    if (epochSync.ownerChanged) {
-      ownerChangedOnRebind = true;
-    }
+    ownerChangedOnRebind = epochSync.ownerChanged === true;
     account = writeAccountBindingSummary({
       bound_provider: payload.bound_provider,
       bound_email_display: payload.bound_email_display || null,
@@ -551,6 +548,7 @@ export async function syncHostAccountBindingDetailed({
       bound_user_id: payload.bound_user_id,
     });
   } else {
+    ownerChangedOnRebind = false;
     account = clearAccountBindingSummary();
   }
 
