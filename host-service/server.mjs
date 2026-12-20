@@ -18723,17 +18723,26 @@ const server = createServer(async (req, res) => {
       }
       const requestedBrowseRoot =
         normalizeString(body.default_browse_root) || resolveDefaultBrowsePath();
+      const expandedBrowseRoot =
+        requestedBrowseRoot === "~"
+          ? homedir()
+          : requestedBrowseRoot.startsWith("~/")
+            ? join(homedir(), requestedBrowseRoot.slice(2))
+            : requestedBrowseRoot;
       let resolvedBrowseRoot;
       try {
-        resolvedBrowseRoot = resolveDirectoryPath(requestedBrowseRoot, "Default Browse Root");
-        if (!existsSync(resolvedBrowseRoot)) {
-          mkdirSync(resolvedBrowseRoot, { recursive: true });
-        } else if (!statSync(resolvedBrowseRoot).isDirectory()) {
+        const candidateBrowseRoot = resolve(expandedBrowseRoot);
+        const existingStats = statSync(candidateBrowseRoot, { throwIfNoEntry: false });
+        if (existingStats && !existingStats.isDirectory()) {
           return respond(res, 400, {
-            error: "Default Browse Root must be a directory.",
+            error: `Default Browse Root is not a directory: ${candidateBrowseRoot}`,
             code: "setup_browse_root_invalid",
           });
         }
+        if (!existingStats) {
+          mkdirSync(candidateBrowseRoot, { recursive: true });
+        }
+        resolvedBrowseRoot = resolveDirectoryPath(candidateBrowseRoot, "Default Browse Root");
       } catch (err) {
         return respond(res, 400, {
           error: err?.message || "Invalid Default Browse Root.",

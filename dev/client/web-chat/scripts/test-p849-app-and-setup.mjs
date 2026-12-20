@@ -778,3 +778,111 @@ test("P849 S0-A3 T6 (UAT-11 Ledger 4): Web AuthBoundary and Capacitor App treat 
     "capacitor-bootstrap/index.html My Hosts must mark connectivity_route_suspended hosts as suspended"
   );
 });
+
+test("P849 S0-UAT11 T7: loadMyHosts 403 account_suspended (even with X-Oysterun-Error-Code: http_403) clears session & saved reconnect targets without offline fallback", async (t) => {
+  const activeOrigin = "https://h-suspacct00000001.tunnel.oysterun.com";
+  const session = {
+    session_token: "sess-suspended-acct",
+    user_id: "usr-suspended-acct",
+    provider: "google",
+    email_display: "suspended@example.com",
+  };
+
+  let myHostsCalls = 0;
+  const app = mountBootstrap({
+    session,
+    savedTargets: [
+      {
+        direct_host_url: activeOrigin,
+        display_name: "Suspended User Mac",
+        host_id: "h-suspacct00000001",
+      },
+    ],
+    dashboardTokens: { [activeOrigin]: "stale-acct-dash-tok" },
+    responder: (url) => {
+      if (url.pathname === "/v1/account/hosts") {
+        myHostsCalls += 1;
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "X-Oysterun-Error-Code": "http_403" }),
+          json: async () => ({ detail: "account_suspended" }),
+        };
+      }
+      if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ host_id: "h-suspacct00000001", origin: activeOrigin }),
+        };
+      }
+      if (url.origin === activeOrigin && url.pathname === "/auth/app-handoff") {
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          json: async () => ({ error: "Authentication required" }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+
+  app.w.localStorage.setItem(
+    "oysterun.account.active_host.v1",
+    JSON.stringify({
+      host_id: "h-suspacct00000001",
+      origin: activeOrigin,
+      saved_origin: activeOrigin,
+      cloud_origin: "https://api.oysterun.com",
+    })
+  );
+
+  await app.finishColdStartPushReplay();
+  await flush(60);
+
+  assert.ok(myHostsCalls >= 1, "Expected GET /v1/account/hosts to be called");
+
+  // Account session and active/saved remote Host targets MUST be cleared.
+  assert.equal(
+    app.w.localStorage.getItem(ACCOUNT_SESSION_KEY),
+    null,
+    "403 account_suspended must clear account session"
+  );
+  assert.equal(
+    app.w.localStorage.getItem("oysterun.account.active_host.v1"),
+    null,
+    "403 account_suspended must clear active remote Host target"
+  );
+  assert.deepEqual(
+    app.getSavedPairings(),
+    [],
+    "403 account_suspended must remove active remote Host from saved pairings"
+  );
+  assert.ok(
+    app.getClearedTokenOrigins().includes(activeOrigin),
+    "403 account_suspended must clear saved dashboard token"
+  );
+
+  // Status MUST show suspended notice, NOT offline fallback and NOT Retry My Hosts.
+  const statusText = app.el("status").textContent || "";
+  assert.match(statusText, /account has been suspended/i, `Expected suspended notice, got: ${statusText}`);
+  assert.doesNotMatch(statusText, /cannot be reached/i, "Must NOT misclassify 403 account_suspended as Cloud unreachable");
+  assert.doesNotMatch(
+    app.el("manual-back-label").textContent || "",
+    /Retry My Hosts/i,
+    "Must NOT show Retry My Hosts after 403 account_suspended"
+  );
+  assert.equal(
+    app.el("p449-notice-box").classList.contains("is-error"),
+    true,
+    "Suspended notice must render as error notice"
+  );
+  assert.equal(
+    app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 3000).length,
+    0,
+    "Must NOT schedule 3000ms auto-reconnect timers after account_suspended"
+  );
+});

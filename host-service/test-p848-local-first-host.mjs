@@ -557,11 +557,31 @@ try {
       assert.match(logoRes.headers.get("content-type") || "", /image\/png/i);
     }
 
-    // P0-D: Complete /setup/complete -> confirm node-npm-runtime-identity.json written + session cookie returned ->
-    // oysterun stop -> oysterun start (initialized!) -> /health setup_required=false + /auth/status 200 with pre-restart cookie!
-    const cleanProjectsDir = join(cleanHome, "OysterunAgents");
-    mkdirSync(cleanProjectsDir, { recursive: true });
+    // P0-D + UAT-01 browse-root auto-creation:
+    // (a) Reject an existing regular file path cleanly (400) without consuming init_token;
+    // (b) Auto-create a brand-new non-existent custom default_browse_root folder and succeed 200;
+    // (c) Confirm node-npm-runtime-identity.json written + session cookie returned ->
+    //     oysterun stop -> oysterun start (initialized!) -> /health setup_required=false + /auth/status 200!
     const issuedInit = issueSetupInitToken({ configDir: cleanConfigDir });
+    const regularFilePath = join(cleanHome, "not-a-directory.txt");
+    writeFileSync(regularFilePath, "plain file\n", "utf8");
+    const fileRejectRes = await fetch(`http://127.0.0.1:${cleanHostPort}/setup/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        init_token: issuedInit.token,
+        display_name: "P848 Restart Test Host",
+        default_browse_root: regularFilePath,
+        password: "p848-strong-test-password",
+        daily_telemetry_enabled: true,
+      }),
+    });
+    assert.equal(fileRejectRes.status, 400, "POST /setup/complete must reject an existing regular file as default_browse_root");
+    const fileRejectJson = await fileRejectRes.json();
+    assert.equal(fileRejectJson.code, "setup_browse_root_invalid");
+
+    const cleanProjectsDir = join(cleanHome, "CustomWorkspace", "AutoCreatedProjects");
+    assert.equal(existsSync(cleanProjectsDir), false, "Custom default_browse_root must not exist prior to /setup/complete");
     const completeRes = await fetch(`http://127.0.0.1:${cleanHostPort}/setup/complete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -574,6 +594,7 @@ try {
       }),
     });
     assert.equal(completeRes.status, 200, `POST /setup/complete failed: ${await completeRes.clone().text()}`);
+    assert.equal(existsSync(cleanProjectsDir) && statSync(cleanProjectsDir).isDirectory(), true, "POST /setup/complete must auto-create non-existent custom default_browse_root");
     const setCookies =
       typeof completeRes.headers.getSetCookie === "function"
         ? completeRes.headers.getSetCookie()
