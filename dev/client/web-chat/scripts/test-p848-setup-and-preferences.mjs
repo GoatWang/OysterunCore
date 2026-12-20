@@ -88,8 +88,11 @@ assert.match(
   "0-CLI onboarding copy must keep 'then click Re-check.' inside one inline paragraph"
 );
 
-// 8. macOS menu bar icon script extracts silhouette alpha from white qlmanage canvas.
+// 8. macOS menu bar icon script extracts monochrome cutout template alpha & ridge lines from white qlmanage canvas (S2 C1).
 const macBuildScript = readFileSync(resolve(webChatRoot, "../../..", "tool_scripts/build_macos_desktop_app.sh"), "utf8");
-assert.match(macBuildScript, /255 - lum/, "build_macos_desktop_app.sh must convert black-on-white silhouette luminance to alpha");
+assert.match(macBuildScript, /255 - sl/, "build_macos_desktop_app.sh must convert black-on-white silhouette luminance to alpha");
+assert.match(macBuildScript, /lumGrid/, "build_macos_desktop_app.sh must compute full-color luminance grid for inner cavity cutout");
+assert.match(macBuildScript, /Sobel luminance gradient/, "build_macos_desktop_app.sh must preserve crisp inner oyster ridge lines");
+assert.match(macBuildScript, /isTemplate=true/, "build_macos_desktop_app.sh must preserve macOS template icon contract");
 
 console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI regression checks)");

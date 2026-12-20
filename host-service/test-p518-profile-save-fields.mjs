@@ -25,13 +25,20 @@ const RUNTIME_KEYS = ["provider", "model", "reasoning_effort"];
     assert(match, `${name} is declared`);
     return [...match[1].matchAll(/"([a-z_]+)"/g)].map((entry) => entry[1]);
   };
-  assert.deepEqual(list("SESSION_PROFILE_FOLDER_FIELDS"), [
+  const sessionProfileFields = list("SESSION_PROFILE_FOLDER_FIELDS");
+  const websiteFields = list("WEBSITE_FOLDER_FIELDS");
+  const modelSwitchFields = list("MODEL_SWITCH_FOLDER_FIELDS");
+  assert.deepEqual(sessionProfileFields, [
     "notifications_enabled", "allowed_paths", "telegram_enabled",
     "telegram_send_tool_messages", "telegram_bot_token", "telegram_allowed_users",
   ]);
-  assert.deepEqual(list("WEBSITE_FOLDER_FIELDS"), ["web_enabled", "web_access", "web_password", "web_root"]);
+  assert.deepEqual(websiteFields, ["web_enabled", "web_access", "web_password", "web_root", "web_shared_owner_epoch"]);
   // P516: a confirmed live model switch may write only these.
-  assert.deepEqual(list("MODEL_SWITCH_FOLDER_FIELDS"), ["provider", "model", "reasoning_effort"]);
+  assert.deepEqual(modelSwitchFields, ["provider", "model", "reasoning_effort"]);
+  const websiteFieldSet = new Set(websiteFields);
+  for (const field of [...sessionProfileFields, ...modelSwitchFields]) {
+    assert.equal(websiteFieldSet.has(field), false, `${field} must remain disjoint from WEBSITE_FOLDER_FIELDS`);
+  }
   const calls = [...server.matchAll(/persistAgentConfigUpdates\(\s*[\s\S]*?\{\s*fields: ([A-Z_]+)/g)].map((entry) => entry[1]);
   const callCount = server.split("persistAgentConfigUpdates(").length - 2; // minus the definition
   assert.equal(callCount, 6, "six folder-config callers (including P849 cross-account Website safety reset)");
