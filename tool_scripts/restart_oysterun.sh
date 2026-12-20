@@ -43,6 +43,9 @@ EXPECTED_HOST_PID="$(pid_from_file "${HOST_PID_FILE}" || true)"
 if [[ -z "${EXPECTED_HOST_PID}" ]]; then
   EXPECTED_HOST_PID="$(origin_host_pid_from_file "${HOST_ORIGIN_FILE}" || true)"
 fi
+if [[ -z "${EXPECTED_HOST_PID}" ]]; then
+  EXPECTED_HOST_PID="$(desktop_host_pid_from_file "${CONFIG_DIR}" || true)"
+fi
 
 preflight_host_restart_readiness \
   "${EXPECTED_HOST_PID}" \

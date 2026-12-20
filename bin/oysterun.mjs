@@ -371,8 +371,47 @@ async function runHostStart(args = []) {
   );
   child.unref();
 
-  const deadline = Date.now() + 15_000;
+  const writeStackIdentityFiles = () => {
+    try {
+      mkdirSync(dirname(stackPidPath), { recursive: true, mode: 0o700 });
+      writeFileSync(stackPidPath, `${child.pid}\n`, { encoding: "utf8", mode: 0o600 });
+      const launchLabel = stackName === "production" ? "com.oysterun.host" : `com.oysterun.host.${stackName}`;
+      const startedAtUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      const originTsv = [
+        "key\tvalue",
+        `started_at_utc\t${startedAtUtc}`,
+        `repo_root\t${repoRoot}`,
+        `host_dir\t${hostDir}`,
+        `actual_cwd\t${hostDir}`,
+        `config_dir\t${configDir}`,
+        `host_port\t${port}`,
+        `host_pid\t${child.pid}`,
+        `launch_label\t${launchLabel}`,
+        "",
+      ].join("\n");
+      writeFileSync(stackOriginPath, originTsv, { encoding: "utf8", mode: 0o600 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  let stackIdentityWritten = false;
+  // Write standard stack PID/origin files immediately after spawn when config already exists
+  // (never before initial config.json creation so readRetainedConfigPort() stays clean on first boot).
+  if (existsSync(getConfigPath())) {
+    stackIdentityWritten = writeStackIdentityFiles();
+  }
+
+  const startTimeoutMs =
+    Number(process.env.OYSTERUN_START_HEALTH_TIMEOUT_MS) >= 5_000
+      ? Number(process.env.OYSTERUN_START_HEALTH_TIMEOUT_MS)
+      : 90_000;
+  const deadline = Date.now() + startTimeoutMs;
   while (Date.now() < deadline) {
+    if (!stackIdentityWritten && existsSync(getConfigPath())) {
+      stackIdentityWritten = writeStackIdentityFiles();
+    }
     if (await isLocalHostHealthy(port)) {
       if (pendingIdentityToPersist && !existsSync(identityPath)) {
         try {
@@ -381,35 +420,19 @@ async function runHostStart(args = []) {
           // Best-effort persistence after healthy boot.
         }
       }
-      try {
-        mkdirSync(dirname(stackPidPath), { recursive: true, mode: 0o700 });
-        writeFileSync(stackPidPath, `${child.pid}\n`, { encoding: "utf8", mode: 0o600 });
-        const launchLabel = stackName === "production" ? "com.oysterun.host" : `com.oysterun.host.${stackName}`;
-        const startedAtUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-        const originTsv = [
-          "key\tvalue",
-          `started_at_utc\t${startedAtUtc}`,
-          `repo_root\t${repoRoot}`,
-          `host_dir\t${hostDir}`,
-          `actual_cwd\t${hostDir}`,
-          `config_dir\t${configDir}`,
-          `host_port\t${port}`,
-          `host_pid\t${child.pid}`,
-          `launch_label\t${launchLabel}`,
-          "",
-        ].join("\n");
-        writeFileSync(stackOriginPath, originTsv, { encoding: "utf8", mode: 0o600 });
-      } catch {
-        // Best-effort standard stack PID/origin alignment for Host Preferences restart.
+      if (!stackIdentityWritten && existsSync(getConfigPath())) {
+        stackIdentityWritten = writeStackIdentityFiles();
       }
       console.log(`Oysterun Host started (pid ${child.pid}) at http://localhost:${port}`);
       return;
     }
     if (exitedEarly || !isPidAlive(child.pid)) {
-      try {
-        unlinkSync(pidPath);
-      } catch {
-        // Best-effort cleanup.
+      for (const cleanupPath of [pidPath, stackPidPath, stackOriginPath]) {
+        try {
+          if (existsSync(cleanupPath)) unlinkSync(cleanupPath);
+        } catch {
+          // Best-effort cleanup.
+        }
       }
       console.error(
         `oysterun start: Host exited before listening (code=${earlyExitCode ?? "unknown"}). See ${logPath}`
@@ -421,7 +444,7 @@ async function runHostStart(args = []) {
   }
 
   console.error(
-    `oysterun start: Host (pid ${child.pid}) did not become healthy on port ${port} within 15s. See ${logPath}`
+    `oysterun start: Host (pid ${child.pid}) did not become healthy on port ${port} within ${Math.round(startTimeoutMs / 1000)}s. See ${logPath}`
   );
   process.exitCode = 1;
 }

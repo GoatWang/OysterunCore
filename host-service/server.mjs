@@ -18759,6 +18759,7 @@ const server = createServer(async (req, res) => {
       clearSetupInitToken({ configDir: getConfigDir() });
 
       writeConfig({
+        port: PORT,
         display_name: displayName,
         default_browse_path: resolvedBrowseRoot,
         dashboard_user: "admin",
@@ -18775,8 +18776,10 @@ const server = createServer(async (req, res) => {
         const identityPath = getNodeNpmRuntimeIdentityPath(getConfigDir());
         if (!existsSync(identityPath)) {
           const explicitNodeBin = normalizeString(process.env.OYSTERUN_NODE_BIN);
+          const explicitNpmCli = normalizeString(process.env.OYSTERUN_NPM_CLI);
           const resolvedIdentity = resolveNodeNpmRuntimeIdentity({
             ...(explicitNodeBin ? { nodeBin: explicitNodeBin } : {}),
+            ...(explicitNpmCli ? { npmCli: explicitNpmCli } : {}),
             env: process.env,
           });
           writeNodeNpmRuntimeIdentity(getConfigDir(), resolvedIdentity);
@@ -18784,6 +18787,44 @@ const server = createServer(async (req, res) => {
       } catch (identityErr) {
         console.warn(
           `[setup] Could not persist Node/npm runtime identity during /setup/complete: ${identityErr?.message || identityErr}`
+        );
+      }
+      try {
+        const configDirNow = getConfigDir();
+        const activeStack = getActiveStackName();
+        const stackPidPath =
+          activeStack === "production"
+            ? hostStoragePath(configDirNow, "run/oysterun-host.pid")
+            : join(dirname(configDirNow), "run", `oysterun-host-${activeStack}.pid`);
+        const stackOriginPath =
+          activeStack === "production"
+            ? hostStoragePath(configDirNow, "run/oysterun-host.origin.tsv")
+            : join(dirname(configDirNow), "run", `oysterun-host-${activeStack}.origin.tsv`);
+        mkdirSync(dirname(stackPidPath), { recursive: true, mode: 0o700 });
+        if (!existsSync(stackPidPath)) {
+          writeFileSync(stackPidPath, `${process.pid}\n`, { encoding: "utf8", mode: 0o600 });
+        }
+        if (!existsSync(stackOriginPath)) {
+          const launchLabel =
+            activeStack === "production" ? "com.oysterun.host" : `com.oysterun.host.${activeStack}`;
+          const startedAtUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+          const originTsv = [
+            "key\tvalue",
+            `started_at_utc\t${startedAtUtc}`,
+            `repo_root\t${REPO_ROOT}`,
+            `host_dir\t${__dirname}`,
+            `actual_cwd\t${__dirname}`,
+            `config_dir\t${configDirNow}`,
+            `host_port\t${PORT}`,
+            `host_pid\t${process.pid}`,
+            `launch_label\t${launchLabel}`,
+            "",
+          ].join("\n");
+          writeFileSync(stackOriginPath, originTsv, { encoding: "utf8", mode: 0o600 });
+        }
+      } catch (pidErr) {
+        console.warn(
+          `[setup] Could not align stack PID/origin files during /setup/complete: ${pidErr?.message || pidErr}`
         );
       }
       issueDashboardLoginSession(res);

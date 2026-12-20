@@ -938,6 +938,14 @@ origin_host_pid_from_file() {
   fi
 }
 
+desktop_host_pid_from_file() {
+  local config_dir="${1:-${CONFIG_DIR:-}}"
+  local desktop_pid_file="${config_dir}/runtime/desktop-host.pid"
+  if [[ -n "${config_dir}" && -f "${desktop_pid_file}" ]]; then
+    sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "${desktop_pid_file}" | head -n 1
+  fi
+}
+
 macos_lsof_path() {
   local candidate=""
   for candidate in /usr/sbin/lsof /usr/bin/lsof; do
@@ -2452,6 +2460,9 @@ stop_managed_process() {
     pid="$(launchctl_pid_for_label "${launch_label}")"
   else
     pid="$(pid_from_file "${pid_file}")"
+    if [[ -z "${pid}" && -n "${CONFIG_DIR:-}" ]]; then
+      pid="$(desktop_host_pid_from_file "${CONFIG_DIR}" || true)"
+    fi
   fi
 
   if [[ -z "${pid}" ]]; then
@@ -2498,6 +2509,9 @@ stop_managed_process() {
   fi
 
   rm -f "${pid_file}"
+  if [[ -n "${CONFIG_DIR:-}" && -f "${CONFIG_DIR}/runtime/desktop-host.pid" ]]; then
+    rm -f "${CONFIG_DIR}/runtime/desktop-host.pid"
+  fi
 }
 
 cleanup_legacy_home_port_host_jobs_if_needed() {

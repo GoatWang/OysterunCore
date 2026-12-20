@@ -116,6 +116,14 @@ else
   wait_for_http "${HOST_URL}/health" "Host service" "${HOST_PID}" "${HOST_LOG}"
   verify_process_cwd "${HOST_PID}" "${HOST_DIR}" "Host service"
   write_host_origin_file "${HOST_PID}" "${HOST_LABEL}"
+  if [[ -d "${CONFIG_DIR}/runtime" ]]; then
+    "${NODE_BIN}" -e '
+      const fs = require("fs");
+      const out = process.argv[1];
+      const payload = { pid: Number(process.argv[2]), port: Number(process.argv[3]), config_dir: process.argv[4], started_at: new Date().toISOString() };
+      fs.writeFileSync(out, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
+    ' "${CONFIG_DIR}/runtime/desktop-host.pid" "${HOST_PID}" "${HOST_PORT}" "${CONFIG_DIR}" || true
+  fi
 fi
 
 write_current_routec_stack_readiness "tool_scripts/start_oysterun.sh" >/dev/null

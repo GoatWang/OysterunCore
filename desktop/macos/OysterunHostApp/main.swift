@@ -231,7 +231,6 @@ func issueSetupInitToken(configDir: URL) -> String? {
 // MARK: - Custom Native Menu Bar Popover Card (S2 · C1)
 
 private enum PopoverPalette {
-  static let terracotta = NSColor(calibratedRed: 0.725, green: 0.353, blue: 0.169, alpha: 1.0)
   static let statusGreen = NSColor(calibratedRed: 0.165, green: 0.545, blue: 0.306, alpha: 1.0)
   static let statusAmber = NSColor(calibratedRed: 0.851, green: 0.467, blue: 0.024, alpha: 1.0)
   static let statusRed = NSColor(calibratedRed: 0.788, green: 0.239, blue: 0.157, alpha: 1.0)
@@ -243,38 +242,120 @@ private enum PopoverPalette {
 
   static let cardBackground = NSColor(name: nil) { appearance in
     isDark(appearance)
-      ? NSColor(calibratedRed: 0.145, green: 0.137, blue: 0.129, alpha: 1.0)
-      : NSColor(calibratedRed: 0.980, green: 0.973, blue: 0.961, alpha: 1.0)
+      ? NSColor(calibratedRed: 0.122, green: 0.114, blue: 0.102, alpha: 1.0) // #1F1D1A
+      : NSColor(calibratedRed: 0.980, green: 0.969, blue: 0.949, alpha: 1.0) // #FAF7F2
+  }
+
+  static let cardBorder = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.247, green: 0.227, blue: 0.204, alpha: 1.0) // #3F3A34
+      : NSColor(calibratedWhite: 0.0, alpha: 0.08)
+  }
+
+  static let hoverFill = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.776, green: 0.384, blue: 0.196, alpha: 1.0)
+      : NSColor(calibratedRed: 0.725, green: 0.353, blue: 0.169, alpha: 1.0)
   }
 
   static let primaryText = NSColor(name: nil) { appearance in
     isDark(appearance)
-      ? NSColor(calibratedRed: 0.961, green: 0.953, blue: 0.941, alpha: 1.0)
+      ? NSColor(calibratedRed: 0.961, green: 0.949, blue: 0.925, alpha: 1.0) // #F5F2EC
       : NSColor(calibratedRed: 0.110, green: 0.098, blue: 0.090, alpha: 1.0)
   }
 
   static let secondaryText = NSColor(name: nil) { appearance in
     isDark(appearance)
-      ? NSColor(calibratedRed: 0.659, green: 0.635, blue: 0.620, alpha: 1.0)
+      ? NSColor(calibratedRed: 0.722, green: 0.686, blue: 0.647, alpha: 1.0) // #B8AFA5
       : NSColor(calibratedRed: 0.431, green: 0.404, blue: 0.380, alpha: 1.0)
   }
 
   static let divider = NSColor(name: nil) { appearance in
     isDark(appearance)
-      ? NSColor(calibratedWhite: 1.0, alpha: 0.10)
+      ? NSColor(calibratedRed: 0.227, green: 0.208, blue: 0.188, alpha: 1.0) // #3A3530
       : NSColor(calibratedWhite: 0.0, alpha: 0.09)
   }
 
   static let updateBannerBg = NSColor(name: nil) { appearance in
     isDark(appearance)
-      ? NSColor(calibratedRed: 0.757, green: 0.357, blue: 0.180, alpha: 0.24)
+      ? NSColor(calibratedRed: 0.776, green: 0.384, blue: 0.196, alpha: 0.24)
       : NSColor(calibratedRed: 0.757, green: 0.357, blue: 0.180, alpha: 0.13)
+  }
+
+  static let updateBannerBorder = NSColor(name: nil) { appearance in
+    isDark(appearance)
+      ? NSColor(calibratedRed: 0.969, green: 0.624, blue: 0.451, alpha: 0.30)
+      : NSColor(calibratedRed: 0.757, green: 0.357, blue: 0.180, alpha: 0.22)
   }
 
   static let updateBannerText = NSColor(name: nil) { appearance in
     isDark(appearance)
       ? NSColor(calibratedRed: 0.969, green: 0.624, blue: 0.451, alpha: 1.0)
       : NSColor(calibratedRed: 0.545, green: 0.216, blue: 0.086, alpha: 1.0)
+  }
+}
+
+final class AppearanceAwareSurfaceView: NSView {
+  var backgroundColorProvider: ((NSAppearance) -> NSColor)? {
+    didSet { refreshAppearance() }
+  }
+  var borderColorProvider: ((NSAppearance) -> NSColor)? {
+    didSet { refreshAppearance() }
+  }
+  var borderWidthValue: CGFloat = 0 {
+    didSet { refreshAppearance() }
+  }
+  var cornerRadiusValue: CGFloat = 0 {
+    didSet { refreshAppearance() }
+  }
+
+  override var wantsUpdateLayer: Bool { true }
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func updateLayer() {
+    super.updateLayer()
+    applyLayerColors()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    refreshAppearance()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    refreshAppearance()
+  }
+
+  func refreshAppearance() {
+    needsDisplay = true
+    applyLayerColors()
+  }
+
+  private func applyLayerColors() {
+    wantsLayer = true
+    let activeAppearance = window?.effectiveAppearance ?? effectiveAppearance
+    activeAppearance.performAsCurrentDrawingAppearance {
+      layer?.cornerRadius = cornerRadiusValue
+      if let bg = backgroundColorProvider?(activeAppearance) {
+        layer?.backgroundColor = bg.cgColor
+      }
+      if let border = borderColorProvider?(activeAppearance) {
+        layer?.borderColor = border.cgColor
+        layer?.borderWidth = borderWidthValue
+      } else {
+        layer?.borderColor = nil
+        layer?.borderWidth = 0
+      }
+    }
   }
 }
 
@@ -376,8 +457,27 @@ final class PopoverActionRow: NSView {
     trackingAreaRef = area
   }
 
+  override var wantsUpdateLayer: Bool { true }
+
+  override func updateLayer() {
+    super.updateLayer()
+    updateAppearance()
+  }
+
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+    updateAppearance()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    needsDisplay = true
+    updateAppearance()
+  }
+
+  func refreshAppearance() {
+    needsDisplay = true
     updateAppearance()
   }
 
@@ -400,9 +500,12 @@ final class PopoverActionRow: NSView {
   }
 
   private func updateAppearance() {
-    effectiveAppearance.performAsCurrentDrawingAppearance {
+    let activeAppearance = window?.effectiveAppearance ?? effectiveAppearance
+    activeAppearance.performAsCurrentDrawingAppearance {
       if isHovered && isEnabledRow {
-        layer?.backgroundColor = PopoverPalette.terracotta.cgColor
+        layer?.backgroundColor = PopoverPalette.hoverFill.cgColor
+        layer?.borderWidth = 0
+        layer?.borderColor = nil
         titleLabel.textColor = .white
         hintLabel.textColor = NSColor.white.withAlphaComponent(0.90)
         if isUpdateBanner {
@@ -410,11 +513,15 @@ final class PopoverActionRow: NSView {
         }
       } else if isUpdateBanner {
         layer?.backgroundColor = PopoverPalette.updateBannerBg.cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = PopoverPalette.updateBannerBorder.cgColor
         titleLabel.textColor = PopoverPalette.updateBannerText
         hintLabel.textColor = PopoverPalette.updateBannerText
         dotView.layer?.backgroundColor = PopoverPalette.statusRed.cgColor
       } else {
         layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.borderWidth = 0
+        layer?.borderColor = nil
         let alpha: CGFloat = isEnabledRow ? 1.0 : 0.42
         titleLabel.textColor = PopoverPalette.primaryText.withAlphaComponent(alpha)
         if accentHint && isEnabledRow {
@@ -442,9 +549,10 @@ final class HostMenuPopoverViewController: NSViewController {
   }
 
   override func loadView() {
-    let container = NSView(frame: NSRect(x: 0, y: 0, width: 284, height: 220))
-    container.wantsLayer = true
-    container.layer?.backgroundColor = PopoverPalette.cardBackground.cgColor
+    let container = AppearanceAwareSurfaceView(frame: NSRect(x: 0, y: 0, width: 284, height: 220))
+    container.backgroundColorProvider = { _ in PopoverPalette.cardBackground }
+    container.borderColorProvider = { _ in PopoverPalette.cardBorder }
+    container.borderWidthValue = 0.5
 
     rootStack.orientation = .vertical
     rootStack.alignment = .width
@@ -463,13 +571,25 @@ final class HostMenuPopoverViewController: NSViewController {
     self.view = container
   }
 
+  func refreshAppearance() {
+    func walk(_ current: NSView) {
+      if let surface = current as? AppearanceAwareSurfaceView {
+        surface.refreshAppearance()
+      } else if let row = current as? PopoverActionRow {
+        row.refreshAppearance()
+      }
+      for child in current.subviews {
+        walk(child)
+      }
+    }
+    if isViewLoaded {
+      walk(view)
+    }
+  }
+
   func update(state: HostMenuState) {
     currentState = state
     if !isViewLoaded { _ = view }
-
-    view.effectiveAppearance.performAsCurrentDrawingAppearance {
-      view.layer?.backgroundColor = PopoverPalette.cardBackground.cgColor
-    }
 
     for arranged in rootStack.arrangedSubviews {
       rootStack.removeArrangedSubview(arranged)
@@ -556,6 +676,7 @@ final class HostMenuPopoverViewController: NSViewController {
     )
 
     view.layoutSubtreeIfNeeded()
+    refreshAppearance()
     let fitting = view.fittingSize
     preferredContentSize = NSSize(width: 284, height: max(180, ceil(fitting.height)))
   }
@@ -564,17 +685,18 @@ final class HostMenuPopoverViewController: NSViewController {
     let header = NSView()
     header.translatesAutoresizingMaskIntoConstraints = false
 
-    let dot = NSView()
-    dot.wantsLayer = true
-    dot.layer?.cornerRadius = 4.5
+    let dot = AppearanceAwareSurfaceView()
+    dot.cornerRadiusValue = 4.5
     dot.translatesAutoresizingMaskIntoConstraints = false
+    let dotColor: NSColor
     if state.runtimeUnavailable {
-      dot.layer?.backgroundColor = PopoverPalette.statusRed.cgColor
+      dotColor = PopoverPalette.statusRed
     } else if state.reachable && !state.setupRequired {
-      dot.layer?.backgroundColor = PopoverPalette.statusGreen.cgColor
+      dotColor = PopoverPalette.statusGreen
     } else {
-      dot.layer?.backgroundColor = PopoverPalette.statusAmber.cgColor
+      dotColor = PopoverPalette.statusAmber
     }
+    dot.backgroundColorProvider = { _ in dotColor }
 
     let title = NSTextField(labelWithString: statusTitle(for: state))
     title.font = .systemFont(ofSize: 13.5, weight: .semibold)
@@ -614,12 +736,9 @@ final class HostMenuPopoverViewController: NSViewController {
   private func makeDivider() -> NSView {
     let wrapper = NSView()
     wrapper.translatesAutoresizingMaskIntoConstraints = false
-    let line = NSView()
-    line.wantsLayer = true
+    let line = AppearanceAwareSurfaceView()
+    line.backgroundColorProvider = { _ in PopoverPalette.divider }
     line.translatesAutoresizingMaskIntoConstraints = false
-    view.effectiveAppearance.performAsCurrentDrawingAppearance {
-      line.layer?.backgroundColor = PopoverPalette.divider.cgColor
-    }
     wrapper.addSubview(line)
     NSLayoutConstraint.activate([
       wrapper.heightAnchor.constraint(equalToConstant: 9),
@@ -657,6 +776,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     state.localUrl = "http://localhost:\(state.port)"
     state.hostName = readConfiguredHostName(configDir: configDir)
 
+    popover.appearance = nil
     popover.contentViewController = popoverViewController
     popover.behavior = .transient
     popover.animates = true
@@ -711,6 +831,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     popoverViewController.update(state: state)
     popover.contentSize = popoverViewController.preferredContentSize
     popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    popoverViewController.refreshAppearance()
     popover.contentViewController?.view.window?.makeKey()
     installPopoverMonitors()
     pollHealth(openOnFirstReachable: false)
@@ -899,7 +1020,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
       if reachable { return }
       self.startLocalHostProcess()
       // Poll briefly while booting so the browser opens as soon as /health is ready.
-      for delay in [1.0, 2.5, 4.5, 7.0, 10.0] {
+      for delay in [1.0, 2.5, 4.5, 7.0, 10.0, 15.0, 25.0] {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
           guard let self, !self.state.reachable, !self.state.runtimeUnavailable else { return }
           self.pollHealth(openOnFirstReachable: !self.noAutoOpen)
@@ -1101,6 +1222,75 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     }
     NSApp.terminate(nil)
   }
+}
+
+// Deterministic CLI self-test mode for automated verification of Dark/Light appearance resolution (UAT-02).
+if CommandLine.arguments.contains("--dump-appearance-check") {
+  _ = NSApplication.shared
+  func colorMetrics(_ cgColor: CGColor?) -> [String: Any] {
+    guard let cg = cgColor,
+          let rgb = NSColor(cgColor: cg)?.usingColorSpace(.sRGB) else {
+      return ["r": -1.0, "g": -1.0, "b": -1.0, "luminance": -1.0]
+    }
+    let r = Double(rgb.redComponent)
+    let g = Double(rgb.greenComponent)
+    let b = Double(rgb.blueComponent)
+    let lum = 0.299 * r + 0.587 * g + 0.114 * b
+    return [
+      "r": (r * 1000).rounded() / 1000,
+      "g": (g * 1000).rounded() / 1000,
+      "b": (b * 1000).rounded() / 1000,
+      "luminance": (lum * 1000).rounded() / 1000,
+    ]
+  }
+  let vc = HostMenuPopoverViewController { _ in }
+  var sample = HostMenuState()
+  sample.reachable = true
+  sample.setupRequired = false
+  sample.updateAvailable = true
+  sample.newestVersion = "2.0.0"
+  // Simulate detached loadView + update BEFORE attaching to a Dark Mode window!
+  vc.update(state: sample)
+
+  let win = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 320, height: 320),
+    styleMask: [.borderless],
+    backing: .buffered,
+    defer: false
+  )
+  win.contentView = vc.view
+
+  func snapshot(for appearanceName: NSAppearance.Name) -> [String: Any] {
+    let ap = NSAppearance(named: appearanceName)!
+    win.appearance = ap
+    vc.view.viewDidChangeEffectiveAppearance()
+    vc.view.updateLayer()
+    vc.refreshAppearance()
+    var primaryCg: CGColor?
+    var secondaryCg: CGColor?
+    var dividerCg: CGColor?
+    ap.performAsCurrentDrawingAppearance {
+      primaryCg = PopoverPalette.primaryText.cgColor
+      secondaryCg = PopoverPalette.secondaryText.cgColor
+      dividerCg = PopoverPalette.divider.cgColor
+    }
+    return [
+      "card_background": colorMetrics(vc.view.layer?.backgroundColor),
+      "primary_text": colorMetrics(primaryCg),
+      "secondary_text": colorMetrics(secondaryCg),
+      "divider": colorMetrics(dividerCg),
+    ]
+  }
+
+  let report: [String: Any] = [
+    "light": snapshot(for: .aqua),
+    "dark": snapshot(for: .darkAqua),
+  ]
+  if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),
+     let str = String(data: data, encoding: .utf8) {
+    print(str)
+  }
+  exit(0)
 }
 
 // Deterministic CLI self-test mode for automated verification of Override 1 menu structure & failure state.
