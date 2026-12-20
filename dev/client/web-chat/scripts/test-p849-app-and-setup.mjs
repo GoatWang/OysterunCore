@@ -683,3 +683,66 @@ test("P849 P0-2: parseUtcTimestampMs treats naive UTC ISO strings as UTC under T
   assert.equal(previewCalled, true, "Naive UTC expires_at 10 min in future must NOT be rejected as expired");
   assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
 });
+
+test("P849 S1-A5 T5: OysterunSetupSurface checks local UTC expires_at deadline so persistent poll errors stop polling and transition to expired", async () => {
+  const setupSrc = readFileSync(
+    join(chatDir, "src/oysterun/surfaces/setup/OysterunSetupSurface.tsx"),
+    "utf8"
+  );
+  // Extract and run the real TypeScript helpers via ts.transpileModule under TZ=Asia/Taipei.
+  const tsMod = await import(join(chatDir, "node_modules/typescript/lib/typescript.js"));
+  const ts = tsMod.default || tsMod;
+  const ast = ts.createSourceFile("OysterunSetupSurface.tsx", setupSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const extractFn = (name) => {
+    const node = ast.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === name);
+    assert.ok(node, `expected exported function ${name} in OysterunSetupSurface.tsx`);
+    return node.getText(ast).replace(/^export\s+/, "");
+  };
+  const helperCode = ts.transpileModule(
+    `${extractFn("parseUtcExpiryMs")}\n${extractFn("isStep2bBindExpiredLocally")}\nexport { parseUtcExpiryMs, isStep2bBindExpiredLocally };`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+  ).outputText;
+
+  // Verify UTC-safe parsing under TZ=Asia/Taipei (naive UTC ISO must NOT appear 8h expired).
+  const probe = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      const mod = await import("data:text/javascript;base64,${Buffer.from(helperCode).toString("base64")}");
+      const futureMs = Date.now() + 600_000;
+      const isoZ = new Date(futureMs).toISOString();
+      const isoNaive = isoZ.replace(/Z$/, "");
+      const parsedZ = mod.parseUtcExpiryMs(isoZ, 600, futureMs - 600_000);
+      const parsedNaive = mod.parseUtcExpiryMs(isoNaive, 600, futureMs - 600_000);
+      const beforeExpired = mod.isStep2bBindExpiredLocally(parsedNaive, false, futureMs - 1000);
+      const atExpired = mod.isStep2bBindExpiredLocally(parsedNaive, false, futureMs);
+      const boundPastDeadline = mod.isStep2bBindExpiredLocally(parsedNaive, true, futureMs + 5000);
+      console.log(JSON.stringify({ expected: Date.parse(isoZ), parsedZ, parsedNaive, beforeExpired, atExpired, boundPastDeadline }));
+      `,
+    ],
+    { encoding: "utf8", env: { ...process.env, TZ: "Asia/Taipei" } }
+  );
+  const res = JSON.parse(probe.trim());
+  assert.equal(res.parsedZ, res.expected);
+  assert.equal(res.parsedNaive, res.expected, "Naive UTC expires_at must parse as UTC in non-UTC timezones");
+  assert.equal(res.beforeExpired, false, "must not expire locally before deadline");
+  assert.equal(res.atExpired, true, "must expire locally at/after expires_at under persistent poll failures");
+  assert.equal(res.boundPastDeadline, false, "already-bound Host waiting for remote_ready must not spuriously expire QR");
+
+  // Verify pollOnce wiring in OysterunSetupSurface.tsx checks local expires_at both before and after failed fetches
+  // and emits standard P449 notice + stops timer on expiry.
+  const pollBlockStart = setupSrc.indexOf("const expireLocallyIfPastDeadline");
+  assert.ok(pollBlockStart > 0, "OysterunSetupSurface must define expireLocallyIfPastDeadline()");
+  const pollBlock = setupSrc.slice(pollBlockStart, setupSrc.indexOf("} catch (err) {", pollBlockStart));
+  assert.match(pollBlock, /isStep2bBindExpiredLocally\(bindExpiresAtMs,\s*sawBound\)/);
+  assert.match(pollBlock, /stopStep2bPolling\(\);\s*setStep2bState\('expired'\);/);
+  assert.match(pollBlock, /showOysterunShellNotice\(\s*'Pairing QR code expired\. Generate a new QR code to pair your phone\.',\s*\{\s*error:\s*true,\s*dedupeKey:\s*'setup-phone-pair-expired'\s*\}\s*\)/);
+  const beforeFetchIdx = pollBlock.indexOf("if (expireLocallyIfPastDeadline()) return;");
+  const fetchIdx = pollBlock.indexOf("await fetch(");
+  const afterCatchIdx = pollBlock.indexOf("if (expireLocallyIfPastDeadline()) return;", fetchIdx);
+  const nextTimerIdx = pollBlock.indexOf("step2bPollTimerRef.current = window.setTimeout(", afterCatchIdx);
+  assert.ok(beforeFetchIdx > 0 && beforeFetchIdx < fetchIdx, "pollOnce must guard local expiry before fetch");
+  assert.ok(afterCatchIdx > fetchIdx && afterCatchIdx < nextTimerIdx, "pollOnce must guard local expiry after failed/pending fetch before scheduling next timer");
+});

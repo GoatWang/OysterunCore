@@ -30,7 +30,7 @@ const LOCAL_INTERFACE_KEYS = new Set([
 ]);
 const LOCAL_PERMISSION_KEYS = new Set(["local_allowed_paths"]);
 const LOCAL_WEB_KEYS = new Set(["password"]);
-const SHARED_WEB_KEYS = new Set(["root", "access", "enabled"]);
+const SHARED_WEB_KEYS = new Set(["root", "access", "enabled", "shared_owner_epoch"]);
 const SHARED_NOTIFICATION_KEYS = new Set(["enabled"]);
 const LOCAL_TELEGRAM_KEYS = new Set(["bot_token", "allowed_users"]);
 const SHARED_TELEGRAM_KEYS = new Set(["enabled", "send_tool_messages"]);
@@ -167,6 +167,16 @@ export function validateSharedAgentConfig(sharedConfig, configPath) {
   if (Object.prototype.hasOwnProperty.call(webConfig, "enabled")) {
     if (typeof webConfig.enabled !== "boolean") {
       throw new Error(`web.enabled must be boolean in ${configPath}`);
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(webConfig, "shared_owner_epoch")) {
+    if (
+      !Number.isInteger(webConfig.shared_owner_epoch) ||
+      webConfig.shared_owner_epoch < 0
+    ) {
+      throw new Error(
+        `web.shared_owner_epoch must be a non-negative integer in ${configPath}`
+      );
     }
   }
 
@@ -543,12 +553,17 @@ function resolveAgentWebConfigFromLayers(layers) {
         (siteIndexPath) =>
           statSync(siteIndexPath, { throwIfNoEntry: false })?.isFile() === true
       );
+  const sharedOwnerEpoch =
+    Number.isInteger(sharedWeb.shared_owner_epoch) && sharedWeb.shared_owner_epoch >= 0
+      ? sharedWeb.shared_owner_epoch
+      : null;
   return {
     root,
     access,
     enabled,
     password,
     passwordConfigured: typeof password === "string" && password.length > 0,
+    shared_owner_epoch: sharedOwnerEpoch,
   };
 }
 

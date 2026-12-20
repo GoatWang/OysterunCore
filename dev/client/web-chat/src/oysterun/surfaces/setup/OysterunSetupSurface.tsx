@@ -52,6 +52,33 @@ type BrowseFoldersPayload = {
 const DOWNLOAD_URL = 'https://oysterun.com/download';
 const STEP2B_PAIR_POLL_INTERVAL_MS = 2000;
 
+export function parseUtcExpiryMs(
+  expiresAt: unknown,
+  expiresInSeconds?: unknown,
+  nowMs: number = Date.now()
+): number {
+  if (typeof expiresAt === 'string' && expiresAt.trim()) {
+    const raw = expiresAt.trim();
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    const parsed = Date.parse(hasTz ? raw : `${raw}Z`);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const fallbackSec =
+    typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+      ? expiresInSeconds
+      : 600;
+  return nowMs + fallbackSec * 1000;
+}
+
+export function isStep2bBindExpiredLocally(
+  expiresAtMs: number | null,
+  alreadyBound: boolean,
+  nowMs: number = Date.now()
+): boolean {
+  if (alreadyBound) return false;
+  return typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs) && nowMs >= expiresAtMs;
+}
+
 export function OysterunSetupSurface({
   onSetupCompleted,
 }: {
@@ -278,6 +305,8 @@ export function OysterunSetupSurface({
         throw new Error('Pairing QR code payload was incomplete.');
       }
       const bindCode = String(data.bind_code);
+      let bindExpiresAtMs = parseUtcExpiryMs(data.expires_at, data.expires_in_seconds);
+      let sawBound = false;
       setStep2bQr({
         mode: 'bind',
         bind_code: bindCode,
@@ -288,9 +317,21 @@ export function OysterunSetupSurface({
       });
       setStep2bState('waiting_scan');
 
+      const expireLocallyIfPastDeadline = (): boolean => {
+        if (!isStep2bBindExpiredLocally(bindExpiresAtMs, sawBound)) return false;
+        stopStep2bPolling();
+        setStep2bState('expired');
+        showOysterunShellNotice(
+          'Pairing QR code expired. Generate a new QR code to pair your phone.',
+          { error: true, dedupeKey: 'setup-phone-pair-expired' }
+        );
+        return true;
+      };
+
       const pollOnce = async () => {
         if (gen !== step2bGenRef.current) return;
         step2bPollTimerRef.current = null;
+        if (expireLocallyIfPastDeadline()) return;
         try {
           const pollRes = await fetch(
             `/setup/phone-pair/status?bind_code=${encodeURIComponent(bindCode)}`,
@@ -304,6 +345,9 @@ export function OysterunSetupSurface({
           const pollData = await pollRes.json().catch(() => ({}));
           if (gen !== step2bGenRef.current) return;
           if (pollRes.ok) {
+            if (pollData?.expires_at) {
+              bindExpiresAtMs = parseUtcExpiryMs(pollData.expires_at, data.expires_in_seconds);
+            }
             if (pollData?.bound_email_display) {
               setStep2bBoundEmail(String(pollData.bound_email_display));
             }
@@ -329,6 +373,7 @@ export function OysterunSetupSurface({
               return;
             }
             if (pollData?.status === 'bound' || pollData?.bound === true) {
+              sawBound = true;
               setStep2bState('connecting_remote');
             } else if (pollData?.status === 'cancelled') {
               stopStep2bPolling();
@@ -349,18 +394,21 @@ export function OysterunSetupSurface({
             }
           }
         } catch {
-          // Transient poll hiccup: keep waiting until expiry or user cancels.
+          // Transient poll hiccup: keep waiting until local expires_at deadline or user cancels.
         }
         if (gen !== step2bGenRef.current) return;
+        if (expireLocallyIfPastDeadline()) return;
         step2bPollTimerRef.current = window.setTimeout(
           () => void pollOnce(),
           STEP2B_PAIR_POLL_INTERVAL_MS
         );
       };
-      step2bPollTimerRef.current = window.setTimeout(
-        () => void pollOnce(),
-        STEP2B_PAIR_POLL_INTERVAL_MS
-      );
+      if (!expireLocallyIfPastDeadline()) {
+        step2bPollTimerRef.current = window.setTimeout(
+          () => void pollOnce(),
+          STEP2B_PAIR_POLL_INTERVAL_MS
+        );
+      }
     } catch (err) {
       if (gen !== step2bGenRef.current) return;
       const msg = err instanceof Error ? err.message : 'Could not prepare pairing QR code.';

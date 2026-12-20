@@ -1,7 +1,20 @@
 #!/usr/bin/env node
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -9,13 +22,18 @@ import { fileURLToPath } from "node:url";
 
 import {
   readAccountBindingSummary,
+  readCloudIdentity,
+  readConfig,
   writeCloudIdentity,
   writeConfig,
 } from "./config.mjs";
+import { hashDashboardPassword } from "./dashboard-password.mjs";
 import {
   extractCloudErrorCode,
   isRemoteRevocationErrorCode,
+  isWebsiteSharingBlockedByOwnerEpoch,
   pollHostBindCodeStatus,
+  readAccountOwnerEpoch,
   refreshHostAccountBinding,
   REMOTE_REVOCATION_ERROR_CODES,
   startHostAccountBinding,
@@ -321,4 +339,502 @@ test("P849 T6: server.mjs wires on-demand local registration, dynamic zero-resta
   assert.match(serverSrc, /\/bug-reports\/context/, "server.mjs must expose GET /bug-reports/context");
   assert.match(serverSrc, /isRuntimeCapabilityOnly[\s\S]{0,300}bug-reports\/context|bug-reports\/context[\s\S]{0,400}isRuntimeCapabilityOnly/, "GET /bug-reports/context must reject runtime-capability (Agent) callers");
   assert.match(serverSrc, /connectionMode\s*=\s*"local"/, "ensureHostCloudRegistration must default to connection_mode: local");
+});
+
+const REPO_ROOT = resolve(__dirname, "..");
+
+async function reserveFreePort() {
+  const srv = createNetServer();
+  await new Promise((done, fail) => {
+    srv.once("error", fail);
+    srv.listen(0, "127.0.0.1", done);
+  });
+  const { port } = srv.address();
+  await new Promise((done) => srv.close(done));
+  return port;
+}
+
+function withIsolatedConfigDir(configDir, fn) {
+  const prev = process.env.OYSTERUN_CONFIG_DIR;
+  process.env.OYSTERUN_CONFIG_DIR = configDir;
+  try {
+    return fn();
+  } finally {
+    if (prev === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+    else process.env.OYSTERUN_CONFIG_DIR = prev;
+  }
+}
+
+async function waitForHostReady(dashUrl, siteUrl, child, logPath, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const [dRes, sRes] = await Promise.all([
+        fetch(`${dashUrl}/health`),
+        fetch(`${siteUrl}/health`),
+      ]);
+      if (dRes.ok && sRes.ok) return;
+    } catch {}
+    if (child.exitCode !== null || Date.now() > deadline) {
+      throw new Error(`Isolated Host failed to become ready:\n${readFileSync(logPath, "utf8")}`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+function spawnIsolatedHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl, logPath, extraEnv = {} }) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith("OYSTERUN_")) env[k] = v;
+  }
+  Object.assign(env, {
+    HOME: tempHome,
+    OYSTERUN_CONFIG_DIR: configDir,
+    OYSTERUN_PORT: String(port),
+    OYSTERUN_SITE_PORT: String(sitePort),
+    OYSTERUN_REPO_ROOT: REPO_ROOT,
+    OYSTERUN_BOUNDARY_TEST: "1",
+    OYSTERUN_DEFAULT_BROWSE_PATH: browseRoot,
+    OYSTERUN_BACKEND_URL: backendUrl,
+    OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix", "homeserver.db"),
+    OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(configDir, "matrix", "media"),
+    ...extraEnv,
+  });
+  const logHandle = openSync(logPath, "a");
+  const child = spawn(process.execPath, ["server.mjs"], {
+    cwd: join(REPO_ROOT, "host-service"),
+    env,
+    stdio: ["ignore", logHandle, logHandle],
+  });
+  closeSync(logHandle);
+  return child;
+}
+
+async function stopIsolatedHost(child) {
+  if (!child || child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await new Promise((done) => {
+    const t = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      done();
+    }, 5000);
+    child.once("exit", () => {
+      clearTimeout(t);
+      done();
+    });
+  });
+}
+
+test("P849 S0-A2 T7: serve-time owner epoch blocks offline/unindexed/read-only public & password Websites after cross-account rebind until new owner re-enables", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-a2-epoch-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  const offlineVault = join(tempHome, "offline-vault");
+  const logPath = join(tempHome, "host.log");
+  const DASH_PASS = "p849-a2-dash-pass";
+  const SITE_PASS = "p849-a2-site-pass";
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+  mkdirSync(offlineVault, { recursive: true });
+
+  // Fake isolated Cloud returning Owner A first, then Owner B with owner_changed_on_rebind=true.
+  let cloudBinding = {
+    bound: true,
+    bound_provider: "apple",
+    bound_email_display: "owner-a@icloud.test",
+    bound_user_id: "usr-owner-a",
+    claimed_at: "2026-12-19T10:00:00Z",
+    owner_changed_on_rebind: false,
+    remote_eligible: true,
+  };
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/v1/account/host-binding" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(cloudBinding));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+
+  let child = null;
+  const pwConfigPath = join(browseRoot, "pw-readonly", ".oysterun", "config.json");
+  try {
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: false,
+        tunnel_provider: "none",
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-p849a2host0001",
+        device_id: "h-p849a2host0001",
+        device_token: "synthetic-a2-token",
+        host_credential: "synthetic-a2-token",
+        bound: false,
+      });
+    });
+
+    // Seed two Website project folders inside browseRoot.
+    for (const [slug, html] of [
+      ["pub-offline", "<!doctype html><h1>Offline Public Site</h1>"],
+      ["pw-readonly", "<!doctype html><h1>Readonly Password Site</h1>"],
+    ]) {
+      mkdirSync(join(browseRoot, slug, ".oysterun", "site"), { recursive: true });
+      writeFileSync(join(browseRoot, slug, ".oysterun", "site", "index.html"), html);
+    }
+
+    child = spawnIsolatedHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+    await waitForHostReady(dash, sites, child, logPath);
+
+    // Dashboard login as Host owner.
+    const loginRes = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: dashToken } = await loginRes.json();
+    const dashCookie = String(loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+    // Step 1: Owner A binds Host -> account_owner_epoch initializes to 0.
+    const bindARes = await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(bindARes.status, 200);
+    const epochAfterA = withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig()));
+    assert.equal(epochAfterA, 0, "first bind must initialize account_owner_epoch to 0");
+
+    // Step 2: Owner A publishes pub-offline (public) and pw-readonly (password).
+    const setPubRes = await fetch(`${dash}/website/init`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "pub-offline", access: "public" }),
+    });
+    assert.equal(setPubRes.status, 201, await setPubRes.clone().text());
+    const pubCfg = JSON.parse(readFileSync(join(browseRoot, "pub-offline", ".oysterun", "config.json"), "utf8"));
+    assert.equal(pubCfg.web.shared_owner_epoch, 0, "public website must be stamped with current owner epoch 0");
+
+    const initPwRes = await fetch(`${dash}/website/init`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "pw-readonly", access: "owner_only" }),
+    });
+    assert.equal(initPwRes.status, 201, await initPwRes.clone().text());
+    const setPwPassRes = await fetch(`${dash}/website/password`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "pw-readonly", password: SITE_PASS }),
+    });
+    assert.equal(setPwPassRes.status, 200, await setPwPassRes.clone().text());
+    const setPwRes = await fetch(`${dash}/website/access`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "pw-readonly", access: "password" }),
+    });
+    assert.equal(setPwRes.status, 200, await setPwRes.clone().text());
+    const pwCfg = JSON.parse(readFileSync(pwConfigPath, "utf8"));
+    assert.equal(pwCfg.web.shared_owner_epoch, 0, "password website must be stamped with current owner epoch 0");
+
+    // Verify both serve to visitors under Owner A.
+    const pubOpenA = await fetch(`${sites}/sites/pub-offline/`);
+    assert.equal(pubOpenA.status, 200);
+    assert.match(await pubOpenA.text(), /Offline Public Site/);
+
+    const pwAuthA = await fetch(`${sites}/sites/pw-readonly/__auth`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ password: SITE_PASS, next: "/sites/pw-readonly/" }).toString(),
+    });
+    assert.equal(pwAuthA.status, 302);
+    const visitorPwCookie = String(pwAuthA.headers.get("set-cookie") || "").split(";")[0];
+    assert.ok(visitorPwCookie);
+    const pwOpenA = await fetch(`${sites}/sites/pw-readonly/`, {
+      headers: { Cookie: visitorPwCookie },
+    });
+    assert.equal(pwOpenA.status, 200);
+    assert.match(await pwOpenA.text(), /Readonly Password Site/);
+
+    // Step 3: Move pub-offline offline (unindexed) & make pw-readonly config read-only so on-disk downgrade skips both!
+    renameSync(join(browseRoot, "pub-offline"), join(offlineVault, "pub-offline"));
+    chmodSync(pwConfigPath, 0o444);
+
+    // Step 4: Cross-account rebind to Owner B -> account_owner_epoch increments 1 -> 2.
+    cloudBinding = {
+      bound: true,
+      bound_provider: "google",
+      bound_email_display: "owner-b@gmail.test",
+      bound_user_id: "usr-owner-b",
+      claimed_at: "2026-12-19T11:00:00Z",
+      owner_changed_on_rebind: true,
+      remote_eligible: true,
+    };
+    const bindBRes = await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(bindBRes.status, 200);
+    const bindBJson = await bindBRes.json();
+    assert.equal(bindBJson.owner_changed_on_rebind, true);
+    const epochAfterB = withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig()));
+    assert.equal(epochAfterB, 1, "cross-account rebind must increment account_owner_epoch to 1");
+
+    // Step 5: Restore offline pub-offline & writable mode on pw-readonly; verify on-disk files/access/password stayed intact.
+    renameSync(join(offlineVault, "pub-offline"), join(browseRoot, "pub-offline"));
+    chmodSync(pwConfigPath, 0o644);
+    assert.equal(
+      JSON.parse(readFileSync(join(browseRoot, "pub-offline", ".oysterun", "config.json"), "utf8")).web.access,
+      "public"
+    );
+    assert.equal(
+      JSON.parse(readFileSync(join(browseRoot, "pw-readonly", ".oysterun", "local.json"), "utf8")).web.password,
+      SITE_PASS,
+      "local web.password must remain intact on disk"
+    );
+    // Trigger project index refresh via API read so pub-offline is discoverable again.
+    await fetch(`${dash}/agents`, { headers: { Authorization: `Bearer ${dashToken}` } });
+
+    // Step 6: HTTP serve-time enforcement MUST fail closed (treated as owner_only)!
+    // First visitor GET triggers owner handoff redirect (never 200); after failed handoff attempt it returns 401.
+    const pubHandoffTry = await fetch(`${sites}/sites/pub-offline/`, { redirect: "manual" });
+    assert.equal(pubHandoffTry.status, 302, "offline-restored public site from prior owner must redirect to owner handoff, never 200");
+    assert.match(String(pubHandoffTry.headers.get("location") || ""), /\/site-owner-handoff/);
+    const pubAttemptCookie = String(pubHandoffTry.headers.get("set-cookie") || "").split(";")[0];
+    const pubBlocked = await fetch(`${sites}/sites/pub-offline/`, {
+      redirect: "manual",
+      headers: { Cookie: pubAttemptCookie },
+    });
+    assert.equal(pubBlocked.status, 401, "offline-restored public site from prior owner must be denied (401) after failed handoff");
+
+    const pwLoginBlocked = await fetch(`${sites}/sites/pw-readonly/__login`, { redirect: "manual" });
+    assert.equal(pwLoginBlocked.status, 404, "stale-epoch password site __login must return 404");
+
+    const pwAuthBlocked = await fetch(`${sites}/sites/pw-readonly/__auth`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ password: SITE_PASS, next: "/sites/pw-readonly/" }).toString(),
+    });
+    assert.equal(pwAuthBlocked.status, 404, "stale-epoch password site __auth must return 404");
+
+    const pwCookieBlocked = await fetch(`${sites}/sites/pw-readonly/`, {
+      redirect: "manual",
+      headers: { Cookie: `${visitorPwCookie}; oysterun_site_handoff_attempt=1` },
+    });
+    assert.equal(pwCookieBlocked.status, 401, "prior owner visitor password cookie must be denied (401) after owner epoch change");
+
+    // Authenticated Owner B (via owner handoff) CAN still view locally.
+    const handoffStart = await fetch(`${sites}/sites/pub-offline/`, { redirect: "manual" });
+    assert.equal(handoffStart.status, 302);
+    const handoffLoc = handoffStart.headers.get("location");
+    const handoffResp = await fetch(handoffLoc, {
+      redirect: "manual",
+      headers: { Cookie: dashCookie },
+    });
+    assert.equal(handoffResp.status, 302);
+    const redeemResp = await fetch(handoffResp.headers.get("location"), { redirect: "manual" });
+    assert.equal(redeemResp.status, 302);
+    const ownerSiteCookie = String(redeemResp.headers.get("set-cookie") || "").split(";")[0];
+    const ownerView = await fetch(`${sites}/sites/pub-offline/`, {
+      headers: { Cookie: ownerSiteCookie },
+    });
+    assert.equal(ownerView.status, 200, "new owner must still be able to preview locally as owner");
+
+    // Step 7: New Owner B explicitly re-enables public sharing -> stamps epoch 2 -> unauthenticated visitor gets 200 again!
+    const reenableRes = await fetch(`${dash}/website/access`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: "pub-offline", access: "public" }),
+    });
+    assert.equal(reenableRes.status, 200, await reenableRes.clone().text());
+    const pubCfgAfter = JSON.parse(readFileSync(join(browseRoot, "pub-offline", ".oysterun", "config.json"), "utf8"));
+    assert.equal(pubCfgAfter.web.shared_owner_epoch, 1, "re-enabling sharing must stamp new owner epoch 1");
+    const pubOpenB = await fetch(`${sites}/sites/pub-offline/`, { redirect: "manual" });
+    assert.equal(pubOpenB.status, 200, "public site must be accessible again only after new owner explicitly re-enables");
+  } finally {
+    try {
+      chmodSync(pwConfigPath, 0o644);
+    } catch {}
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("P849 S1-A5 T8: Host-side background bind-code poller activates Managed Tunnel with ZERO browser status polls and cancels older pollers", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-a5-bgpoll-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  const logPath = join(tempHome, "host.log");
+  const DASH_PASS = "p849-a5-dash-pass";
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  let issuedCount = 0;
+  const pollsByCode = new Map();
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/v1/account/bind-code" && req.method === "POST") {
+      issuedCount += 1;
+      const code = `bind-bg-${issuedCount}`;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bind_code: code,
+          host_id: "h-p849a5host0001",
+          host_display_name: "BG Poller Mac",
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          expires_in_seconds: 600,
+        })
+      );
+      return;
+    }
+    if (u.pathname === "/v1/account/bind-code/status" && req.method === "GET") {
+      const code = u.searchParams.get("bind_code") || "";
+      const n = (pollsByCode.get(code) || 0) + 1;
+      pollsByCode.set(code, n);
+      // For bind-bg-1: always pending (we will supersede it with bind-bg-2).
+      if (code === "bind-bg-1") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "pending", bound: false, host_id: "h-p849a5host0001" }));
+        return;
+      }
+      // For bind-bg-2: 1st poll pending, 2nd poll transient 503 error, 3rd poll bound!
+      if (n === 1) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "pending", bound: false, host_id: "h-p849a5host0001" }));
+        return;
+      }
+      if (n === 2) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "transient cloud hiccup" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          status: "bound",
+          bound: true,
+          host_id: "h-p849a5host0001",
+          bound_provider: "apple",
+          bound_email_display: "bg-owner@icloud.test",
+          bound_user_id: "usr-bg-owner",
+          claimed_at: "2026-12-19T12:00:00Z",
+          owner_changed_on_rebind: false,
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+
+  let child = null;
+  try {
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: false,
+        tunnel_provider: "none",
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-p849a5host0001",
+        device_id: "h-p849a5host0001",
+        device_token: "synthetic-a5-token",
+        host_credential: "synthetic-a5-token",
+        bound: false,
+      });
+    });
+
+    child = spawnIsolatedHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+      extraEnv: { OYSTERUN_PHONE_PAIR_POLL_INTERVAL_MS: "200" },
+    });
+    await waitForHostReady(dash, sites, child, logPath);
+
+    const loginRes = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: dashToken } = await loginRes.json();
+
+    // Start first bind_code (bind-bg-1), then immediately supersede with second bind_code (bind-bg-2).
+    const start1 = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(start1.status, 200);
+    assert.equal((await start1.json()).bind_code, "bind-bg-1");
+
+    const start2 = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(start2.status, 200);
+    assert.equal((await start2.json()).bind_code, "bind-bg-2");
+
+    // ZERO browser GET /setup/phone-pair/status calls! Wait for Host's own background poller to activate tunnel.
+    const deadline = Date.now() + 10_000;
+    let activated = false;
+    while (Date.now() < deadline) {
+      const cfg = withIsolatedConfigDir(configDir, () => readConfig());
+      const id = withIsolatedConfigDir(configDir, () => readCloudIdentity());
+      if (cfg.managed_tunnel_enabled === true && id.bound_user_id === "usr-bg-owner") {
+        activated = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(activated, true, "Host background poller must activate Managed Tunnel without any browser status poll");
+    const countAfterBind = pollsByCode.get("bind-bg-2") || 0;
+    assert.ok(countAfterBind >= 3, `expected >= 3 background polls (pending -> 503 -> bound), got ${countAfterBind}`);
+
+    // Verify background poller stopped cleanly after reaching terminal bound state and older poller stayed cancelled.
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(pollsByCode.get("bind-bg-2"), countAfterBind, "background poller must stop after reaching bound");
+    assert.ok((pollsByCode.get("bind-bg-1") || 0) <= 1, "older bind_code poller must be cancelled when a new bind_code starts");
+  } finally {
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
 });

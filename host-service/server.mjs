@@ -193,8 +193,10 @@ import {
   extractCookieValue,
   generateHostLoginState,
   isWebsiteSharingAccess,
+  isWebsiteSharingBlockedByOwnerEpoch,
   normalizeHostAccountLoginNextPath,
   pollHostBindCodeStatus,
+  readAccountOwnerEpoch,
   startHostAccountBinding,
   startHostAccountWebLogin,
   refreshHostAccountBinding,
@@ -1210,7 +1212,11 @@ function pauseSharedWebsitesOnOwnerChange() {
     try {
       const web = resolveAgentWebConfig(folder);
       if (web && isWebsiteSharingAccess(web.access)) {
-        persistAgentConfigUpdates(folder, { web_access: "owner_only" }, { fields: WEBSITE_FOLDER_FIELDS });
+        persistAgentConfigUpdates(
+          folder,
+          { web_access: "owner_only", web_shared_owner_epoch: null },
+          { fields: WEBSITE_FOLDER_FIELDS }
+        );
         pausedCount += 1;
       }
     } catch {
@@ -1226,6 +1232,132 @@ function pauseSharedWebsitesOnOwnerChange() {
 }
 
 let remoteRevocationInFlight = false;
+let activateManagedTunnelInFlight = null;
+
+const PHONE_PAIR_BACKGROUND_POLL_INTERVAL_MS = Math.max(
+  200,
+  Number(process.env.OYSTERUN_PHONE_PAIR_POLL_INTERVAL_MS) || 3000
+);
+const PHONE_PAIR_EXPIRY_GRACE_MS = 15_000;
+let phonePairPollerGeneration = 0;
+let activePhonePairPoller = null;
+let activePhonePairPollInFlight = null;
+
+function parseUtcTimestampMs(value, fallbackMs) {
+  if (typeof value === "string" && value.trim()) {
+    const raw = value.trim();
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    const parsed = Date.parse(hasTz ? raw : `${raw}Z`);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+
+function stopPhonePairBackgroundPoller() {
+  phonePairPollerGeneration += 1;
+  if (activePhonePairPoller?.timer) {
+    clearTimeout(activePhonePairPoller.timer);
+  }
+  activePhonePairPoller = null;
+}
+
+async function pollAndApplyPhonePairBindStatus(bindCode) {
+  const normalizedCode = normalizeString(bindCode);
+  if (!normalizedCode) {
+    const err = new Error("bind_code query parameter is required.");
+    err.code = "bind_code_missing";
+    err.httpStatus = 400;
+    throw err;
+  }
+  if (activePhonePairPollInFlight?.bindCode === normalizedCode) {
+    return await activePhonePairPollInFlight.promise;
+  }
+  const run = (async () => {
+    const polled = await pollHostBindCodeStatus({ bindCode: normalizedCode });
+    if (polled.status === "bound" && polled.bound) {
+      stopPhonePairBackgroundPoller();
+      if (polled.owner_changed_on_rebind) {
+        pauseSharedWebsitesOnOwnerChange();
+        dashboardSessions.revokeBySource("account");
+      }
+      if (!MANAGED_TUNNEL_ENABLED || !tunnelAgent) {
+        await activateManagedTunnelRuntime({ reason: "phone_qr_bind" });
+      } else {
+        notifyHostSettingsChanged("host_preferences");
+      }
+    } else if (polled.status === "cancelled" || polled.status === "expired") {
+      stopPhonePairBackgroundPoller();
+    }
+    return polled;
+  })();
+  const entry = { bindCode: normalizedCode, promise: run };
+  activePhonePairPollInFlight = entry;
+  try {
+    return await run;
+  } finally {
+    if (activePhonePairPollInFlight === entry) {
+      activePhonePairPollInFlight = null;
+    }
+  }
+}
+
+function startPhonePairBackgroundPoller({
+  bindCode,
+  expiresAt = null,
+  expiresInSeconds = 600,
+} = {}) {
+  const normalizedCode = normalizeString(bindCode);
+  if (!normalizedCode) return;
+  stopPhonePairBackgroundPoller();
+  const generation = phonePairPollerGeneration;
+  const fallbackMs = Date.now() + (Number(expiresInSeconds) > 0 ? Number(expiresInSeconds) : 600) * 1000;
+  const expiresAtMs = parseUtcTimestampMs(expiresAt, fallbackMs);
+  const deadlineMs = expiresAtMs + PHONE_PAIR_EXPIRY_GRACE_MS;
+  const state = {
+    generation,
+    bindCode: normalizedCode,
+    expiresAtMs,
+    deadlineMs,
+    timer: null,
+  };
+  activePhonePairPoller = state;
+
+  const scheduleNext = () => {
+    if (generation !== phonePairPollerGeneration || activePhonePairPoller !== state) return;
+    if (Date.now() > state.deadlineMs) {
+      stopPhonePairBackgroundPoller();
+      return;
+    }
+    state.timer = setTimeout(() => {
+      void tick();
+    }, PHONE_PAIR_BACKGROUND_POLL_INTERVAL_MS);
+    state.timer.unref?.();
+  };
+
+  const tick = async () => {
+    if (generation !== phonePairPollerGeneration || activePhonePairPoller !== state) return;
+    state.timer = null;
+    if (Date.now() > state.deadlineMs) {
+      stopPhonePairBackgroundPoller();
+      return;
+    }
+    try {
+      const polled = await pollAndApplyPhonePairBindStatus(normalizedCode);
+      if (
+        polled.status === "bound" ||
+        polled.status === "cancelled" ||
+        polled.status === "expired"
+      ) {
+        return;
+      }
+    } catch {
+      // Tolerate transient Cloud/network errors until expiry deadline.
+    }
+    scheduleNext();
+  };
+
+  scheduleNext();
+}
 
 async function teardownManagedTunnelRuntime({
   reason = "remote_revoked",
@@ -1233,6 +1365,7 @@ async function teardownManagedTunnelRuntime({
   revokeAccountSessions = true,
   clearBindingSummary = false,
 } = {}) {
+  stopPhonePairBackgroundPoller();
   MANAGED_TUNNEL_ENABLED = false;
   if (downgradeConfig) {
     try {
@@ -1314,6 +1447,10 @@ async function handleRemoteRevocation({ code = "remote_revoked", status = 403, m
 }
 
 async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
+  if (activateManagedTunnelInFlight) {
+    return await activateManagedTunnelInFlight;
+  }
+  const run = (async () => {
   await ensureHostCloudRegistration({ connectionMode: "local" });
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
     return { activated: false, reason: "cloud_identity_missing" };
@@ -1383,6 +1520,15 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
     `[oysterun-host] P849 dynamic zero-restart remote activation initiated (reason=${reason}, pid=${process.pid}).`
   );
   return { activated: true, pid: process.pid };
+  })();
+  activateManagedTunnelInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (activateManagedTunnelInFlight === run) {
+      activateManagedTunnelInFlight = null;
+    }
+  }
 }
 
 // P699 D1 / P849: sync the Host's account binding with Cloud; unbind, account
@@ -14707,6 +14853,18 @@ function applySharedConfigUpdates(config, body = {}) {
     ensureConfigBranch(config, "web").access = body.web_access;
     changed = true;
   }
+  if (Object.prototype.hasOwnProperty.call(body, "web_shared_owner_epoch")) {
+    const webBranch = ensureConfigBranch(config, "web");
+    if (
+      Number.isInteger(body.web_shared_owner_epoch) &&
+      body.web_shared_owner_epoch >= 0
+    ) {
+      webBranch.shared_owner_epoch = body.web_shared_owner_epoch;
+    } else {
+      delete webBranch.shared_owner_epoch;
+    }
+    changed = true;
+  }
   if (Object.prototype.hasOwnProperty.call(body, "web_enabled")) {
     ensureConfigBranch(config, "web").enabled = body.web_enabled === true;
     changed = true;
@@ -14865,6 +15023,7 @@ const WEBSITE_FOLDER_FIELDS = Object.freeze([
   "web_access",
   "web_password",
   "web_root",
+  "web_shared_owner_epoch",
 ]);
 
 function persistAgentConfigUpdates(
@@ -15976,6 +16135,9 @@ function classifyWebsiteMetadataError(err) {
 
 function buildAvailableWebsiteMetadata(agentId, webConfig) {
   const entryPath = buildAgentSiteBasePath(agentId);
+  const pausedByOwnerEpoch = isWebsiteSharingBlockedByOwnerEpoch(webConfig, {
+    includeUnbound: false,
+  });
   return {
     enabled: true,
     configured: true,
@@ -15987,8 +16149,9 @@ function buildAvailableWebsiteMetadata(agentId, webConfig) {
     canonical_entry_path: entryPath,
     route_prefix: "/sites/",
     root: webConfig.root,
-    access: webConfig.access,
+    access: pausedByOwnerEpoch ? "owner_only" : webConfig.access,
     password_configured: webConfig.passwordConfigured === true,
+    ...(pausedByOwnerEpoch ? { sharing_paused_on_owner_change: true } : {}),
   };
 }
 
@@ -16744,10 +16907,13 @@ function readSiteVisitorAccess(req, site, agentId) {
   const { valid, ownerSession } = authenticateDeliverableSession(req, agentId, site);
   const ownerGateSatisfied = valid && ownerSession;
   const passwordGateSatisfied = valid;
+  const effectiveAccess = isWebsiteSharingBlockedByOwnerEpoch(site.web)
+    ? "owner_only"
+    : site.web.access;
   const canOpen =
-    site.web.access === "owner_only"
+    effectiveAccess === "owner_only"
       ? ownerGateSatisfied
-      : site.web.access === "password"
+      : effectiveAccess === "password"
         ? site.web.passwordConfigured === true && passwordGateSatisfied
         : true;
   return {
@@ -17521,8 +17687,18 @@ function persistBrowserRootWebsiteSettings({
   }
 
   const shouldInitialize = initialize || updates.web_enabled === true;
+  const currentOwnerEpoch = readAccountOwnerEpoch();
+  const explicitShareAction =
+    isWebsiteSharingAccess(updates.web_access) ||
+    (updates.web_enabled === true && isWebsiteSharingAccess(effectiveAccess));
+  const webSharedOwnerEpochUpdate = explicitShareAction
+    ? { web_shared_owner_epoch: currentOwnerEpoch }
+    : updates.web_access === "owner_only"
+      ? { web_shared_owner_epoch: null }
+      : {};
   const effectiveUpdates = {
     ...updates,
+    ...webSharedOwnerEpochUpdate,
     ...(shouldInitialize && !updates.web_root
       ? { web_root: ".oysterun/site" }
       : {}),
@@ -18024,8 +18200,20 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     return true;
   };
 
+  const bindingSummary = readAccountBindingSummary();
+  const hostConfigForSite = readConfig();
+  const pausedUnbound =
+    isWebsiteSharingAccess(site.web.access) && !bindingSummary.bound;
+  const pausedByOwnerEpoch = isWebsiteSharingBlockedByOwnerEpoch(site.web, {
+    binding: bindingSummary,
+    config: hostConfigForSite,
+    includeUnbound: false,
+  });
+  const effectiveSiteAccess =
+    pausedUnbound || pausedByOwnerEpoch ? "owner_only" : site.web.access;
+
   if (req.method === "GET" && isLoginPath) {
-    if (site.web.access !== "password") {
+    if (effectiveSiteAccess !== "password") {
       return respondText(
         res,
         404,
@@ -18049,7 +18237,7 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
   }
 
   if (req.method === "POST" && isAuthPath) {
-    if (site.web.access !== "password") {
+    if (effectiveSiteAccess !== "password") {
       return respondText(
         res,
         404,
@@ -18098,15 +18286,11 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     return respondText(res, 405, "Unsupported website auth method");
   }
 
-  if (site.web.access === "password" && !site.web.passwordConfigured) {
+  if (effectiveSiteAccess === "password" && !site.web.passwordConfigured) {
     return respondWebsiteError(res, 503, "password_not_configured", { requestedPath: path });
   }
 
-  if (
-    isWebsiteSharingAccess(site.web.access) &&
-    !ownerGateSatisfied &&
-    !readAccountBindingSummary().bound
-  ) {
+  if (pausedUnbound && !ownerGateSatisfied) {
     if (startOwnerHandoff()) return;
     return respondText(
       res,
@@ -18118,7 +18302,7 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     );
   }
 
-  if (site.web.access === "owner_only" && !ownerGateSatisfied) {
+  if (effectiveSiteAccess === "owner_only" && !ownerGateSatisfied) {
     if (startOwnerHandoff()) return;
     if (wantsDocument) {
       return respondHtml(res, 401, renderLoginRequiredPage(), {
@@ -18129,7 +18313,7 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     return respondText(res, 401, "Owner login required");
   }
 
-  if (site.web.access === "password" && !passwordGateSatisfied) {
+  if (effectiveSiteAccess === "password" && !passwordGateSatisfied) {
     if (startOwnerHandoff()) return;
     if (wantsDocument) {
       return redirect(
@@ -18158,9 +18342,9 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     }
     // P603: one byte range per request (206), 416 outside the file; access checks above are unchanged.
     const cacheControl =
-      isWebsiteSharingAccess(site.web.access) && !readAccountBindingSummary().bound
+      pausedUnbound || pausedByOwnerEpoch
         ? "private, no-cache"
-        : getDeliverableCacheControl(site.web.access);
+        : getDeliverableCacheControl(effectiveSiteAccess);
     const lastModified = new Date(asset.mtimeMs).toUTCString();
     const size = asset.size;
     const range = resolveSingleByteRange(req.headers.range, size);
@@ -18199,7 +18383,7 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
     // P803 (Q1=A): inject Shadow DOM bottom footer only into 2xx HTML responses of shared websites
     // (access === "public" || access === "password"), never owner_only or non-HTML assets.
     const injectSharedFooter =
-      isWebsiteSharingAccess(site.web.access) && isHtmlContentType(asset.contentType);
+      isWebsiteSharingAccess(effectiveSiteAccess) && isHtmlContentType(asset.contentType);
     const etagTag = `${bridge ? "f" : ""}${injectSharedFooter ? "s" : ""}`;
     const etag = etagTag
       ? siteAssetEtag(asset, encoding).replace(/"$/, `-${etagTag}"`)
@@ -22166,6 +22350,13 @@ const server = createServer(async (req, res) => {
           const qrSvgDataUri = started.qr_payload
             ? buildQrSvgDataUri(JSON.stringify(started.qr_payload))
             : null;
+          if (started.bind_code) {
+            startPhonePairBackgroundPoller({
+              bindCode: started.bind_code,
+              expiresAt: started.expires_at,
+              expiresInSeconds: started.expires_in_seconds,
+            });
+          }
           return respond(res, 200, {
             bind_code: started.bind_code,
             host_id: started.host_id,
@@ -22184,16 +22375,7 @@ const server = createServer(async (req, res) => {
               error_code: "bind_code_missing",
             });
           }
-          const polled = await pollHostBindCodeStatus({ bindCode });
-          if (polled.status === "bound" && polled.bound) {
-            if (polled.owner_changed_on_rebind) {
-              pauseSharedWebsitesOnOwnerChange();
-              dashboardSessions.revokeBySource("account");
-            }
-            if (!MANAGED_TUNNEL_ENABLED || !tunnelAgent) {
-              await activateManagedTunnelRuntime({ reason: "phone_qr_bind" });
-            }
-          }
+          const polled = await pollAndApplyPhonePairBindStatus(bindCode);
           const currentConfig = readConfig();
           const remoteState = readHostRemoteState(currentConfig);
           const remoteReady = remoteState === "remote_ready";
@@ -22286,6 +22468,7 @@ const server = createServer(async (req, res) => {
               clearBindingSummary: true,
             });
           } else {
+            stopPhonePairBackgroundPoller();
             if (detailed.owner_changed_on_rebind) {
               pauseSharedWebsitesOnOwnerChange();
               dashboardSessions.revokeBySource("account");

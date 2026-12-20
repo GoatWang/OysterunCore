@@ -22,6 +22,7 @@ import {
   resolveCloudBackendStage,
   resolveCloudBackendUrl,
   writeAccountBindingSummary,
+  writeConfig,
 } from "./config.mjs";
 
 export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE =
@@ -349,6 +350,15 @@ export async function pollHostBindCodeStatus({
     if (before.bound_user_id && before.bound_user_id !== payload.bound_user_id) {
       ownerChangedOnRebind = true;
     }
+    const epochSync = syncAccountOwnerEpochOnBind({
+      boundUserId: payload.bound_user_id,
+      claimedAt: payload.claimed_at || null,
+      ownerChangedOnRebind,
+      wasPreviouslyBound: before.bound === true,
+    });
+    if (epochSync.ownerChanged) {
+      ownerChangedOnRebind = true;
+    }
     account = writeAccountBindingSummary({
       bound_provider: payload.bound_provider,
       bound_email_display: payload.bound_email_display || null,
@@ -425,6 +435,15 @@ export async function syncHostAccountBindingDetailed({
   let account;
   if (payload.bound === true && payload.bound_user_id && payload.bound_provider) {
     if (before.bound_user_id && before.bound_user_id !== payload.bound_user_id) {
+      ownerChangedOnRebind = true;
+    }
+    const epochSync = syncAccountOwnerEpochOnBind({
+      boundUserId: payload.bound_user_id,
+      claimedAt: payload.claimed_at || null,
+      ownerChangedOnRebind,
+      wasPreviouslyBound: before.bound === true,
+    });
+    if (epochSync.ownerChanged) {
       ownerChangedOnRebind = true;
     }
     account = writeAccountBindingSummary({
@@ -507,6 +526,90 @@ export async function unbindHostAccount({
 
 export function isWebsiteSharingAccess(access) {
   return access === "password" || access === "public";
+}
+
+// S0 A2 (P849 cross-account Website safety): durable monotonic account_owner_epoch
+// in Host config. Initialized to 0 on first bind and incremented (0 -> 1 -> 2 ...)
+// on every cross-account owner change (owner_changed_on_rebind). Websites shared
+// before an owner change carry an older/missing web.shared_owner_epoch and fail
+// closed to owner_only at HTTP serve time — even if their project folder was
+// offline, unindexed, or read-only when the rebind occurred. Same-owner rebind
+// preserves the current epoch so existing shared websites are never falsely locked.
+export function readAccountOwnerEpoch(config = readConfig()) {
+  const raw = config?.account_owner_epoch;
+  return Number.isInteger(raw) && raw > 0 ? raw : 0;
+}
+
+export function syncAccountOwnerEpochOnBind({
+  boundUserId,
+  claimedAt = null,
+  ownerChangedOnRebind = false,
+  wasPreviouslyBound = false,
+} = {}) {
+  const normalizedUserId = normalizeString(boundUserId);
+  const normalizedClaimedAt = normalizeString(claimedAt);
+  const config = readConfig();
+  const currentEpoch = readAccountOwnerEpoch(config);
+  const storedUserId = normalizeString(config?.account_owner_epoch_user_id);
+  const storedClaimedAt = normalizeString(config?.account_owner_epoch_claimed_at);
+
+  const sameProcessedBind =
+    Boolean(normalizedUserId) &&
+    storedUserId === normalizedUserId &&
+    Boolean(normalizedClaimedAt) &&
+    storedClaimedAt === normalizedClaimedAt;
+
+  if (sameProcessedBind) {
+    return { epoch: currentEpoch, ownerChanged: false };
+  }
+
+  const detectedOwnerChange =
+    ownerChangedOnRebind === true ||
+    (Boolean(storedUserId) && Boolean(normalizedUserId) && storedUserId !== normalizedUserId);
+
+  if (detectedOwnerChange) {
+    const nextEpoch = currentEpoch + 1;
+    writeConfig({
+      account_owner_epoch: nextEpoch,
+      account_owner_epoch_user_id: normalizedUserId,
+      account_owner_epoch_claimed_at: normalizedClaimedAt,
+    });
+    return { epoch: nextEpoch, ownerChanged: true };
+  }
+
+  if (
+    !Object.prototype.hasOwnProperty.call(config || {}, "account_owner_epoch") ||
+    (normalizedUserId && storedUserId !== normalizedUserId) ||
+    (normalizedClaimedAt && storedClaimedAt !== normalizedClaimedAt)
+  ) {
+    writeConfig({
+      account_owner_epoch: currentEpoch,
+      account_owner_epoch_user_id: normalizedUserId,
+      account_owner_epoch_claimed_at: normalizedClaimedAt,
+    });
+  }
+  return { epoch: currentEpoch, ownerChanged: false };
+}
+
+export function isWebsiteSharingBlockedByOwnerEpoch(
+  webConfig,
+  {
+    binding = readAccountBindingSummary(),
+    config = readConfig(),
+    includeUnbound = true,
+  } = {}
+) {
+  if (!webConfig || !isWebsiteSharingAccess(webConfig.access)) return false;
+  if (includeUnbound && !binding?.bound) return true;
+  const currentOwnerEpoch = readAccountOwnerEpoch(config);
+  if (currentOwnerEpoch > 0) {
+    const siteEpoch =
+      Number.isInteger(webConfig.shared_owner_epoch) && webConfig.shared_owner_epoch >= 0
+        ? webConfig.shared_owner_epoch
+        : null;
+    if (siteEpoch !== currentOwnerEpoch) return true;
+  }
+  return false;
 }
 
 export function assertAccountBoundForWebsiteAccess(access, identity = readCloudIdentity()) {
