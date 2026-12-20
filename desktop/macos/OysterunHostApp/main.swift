@@ -686,6 +686,22 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     removePopoverMonitors()
   }
 
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    pollHealth(openOnFirstReachable: false)
+    if state.runtimeUnavailable {
+      if !popover.isShown {
+        togglePopover(nil)
+      }
+      return true
+    }
+    if state.reachable {
+      openDefaultDestination()
+    } else if !popover.isShown {
+      togglePopover(nil)
+    }
+    return true
+  }
+
   @objc private func togglePopover(_ sender: AnyObject?) {
     if popover.isShown {
       closePopover()

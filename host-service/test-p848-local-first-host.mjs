@@ -428,6 +428,10 @@ try {
   assert.match(macMainSrc, /reportRuntimeUnavailable/, "main.swift must surface visible NSAlert on runtime failure");
   assert.match(macMainSrc, /HostMenuPopoverViewController/, "main.swift must render custom NSPopover menu card");
   assert.match(macMainSrc, /NSPopover/, "main.swift must use NSPopover");
+  assert.match(macMainSrc, /applicationShouldHandleReopen/, "main.swift must handle Spotlight/Finder reopen cleanly (UAT-02)");
+  const binSrc = readFileSync(join(repoRoot, "bin/oysterun.mjs"), "utf8");
+  assert.match(binSrc, /OYSTERUN_ROUTEC_STACK_NAME/, "bin/oysterun.mjs start must populate stack env for Host Preferences Restart Host (UAT-03)");
+  assert.match(binSrc, /oysterun-host\.origin\.tsv/, "bin/oysterun.mjs start must write standard stack origin TSV for Host Preferences Restart Host (UAT-03)");
   const macBuildSrc = readFileSync(join(repoRoot, "tool_scripts/build_macos_desktop_app.sh"), "utf8");
   assert.match(macBuildSrc, /Contents\/Resources\/runtime/, "build_macos_desktop_app.sh must bundle private runtime/");
   assert.match(macBuildSrc, /sign_macho_file/, "build_macos_desktop_app.sh must sign nested Mach-O binaries");

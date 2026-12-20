@@ -24,7 +24,10 @@ import { DEFAULT_USER_HOST_PORT } from "../host-service/host-port-resolution.mjs
 import {
   getNodeNpmRuntimeIdentityPath,
   readNodeNpmRuntimeIdentity,
+  resolveNodeNpmRuntimeIdentity,
+  writeNodeNpmRuntimeIdentity,
 } from "../host-service/node-npm-runtime-identity.mjs";
+import { hostStoragePath } from "../host-service/storage-layout.mjs";
 import {
   PRODUCT_CLI_MODULES,
   runProductCli,
@@ -257,22 +260,56 @@ async function runHostStart(args = []) {
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const logPath = join(logsDir, "oysterun-host.log");
   const pidPath = resolveDesktopPidPath(configDir);
+  const stackName =
+    isNonEmptyString(process.env.OYSTERUN_ROUTEC_STACK_NAME)
+      ? process.env.OYSTERUN_ROUTEC_STACK_NAME.trim()
+      : isNonEmptyString(process.env.OYSTERUN_STACK_NAME)
+        ? process.env.OYSTERUN_STACK_NAME.trim()
+        : isNonEmptyString(process.env.OYSTERUN_STACK)
+          ? process.env.OYSTERUN_STACK.trim()
+          : "production";
+  const hostDir = join(repoRoot, "host-service");
+  const stackRoot = stackName === "production" ? configDir : dirname(configDir);
+  const stackRunDir = stackName === "production" ? dirname(hostStoragePath(configDir, "run/oysterun-host.pid")) : join(stackRoot, "run");
+  const stackPidPath = stackName === "production" ? hostStoragePath(configDir, "run/oysterun-host.pid") : join(stackRunDir, `oysterun-host-${stackName}.pid`);
+  const stackOriginPath = stackName === "production" ? hostStoragePath(configDir, "run/oysterun-host.origin.tsv") : join(stackRunDir, `oysterun-host-${stackName}.origin.tsv`);
 
   const spawnEnv = {
     ...process.env,
     OYSTERUN_CONFIG_DIR: configDir,
     OYSTERUN_PORT: String(port),
+    OYSTERUN_STACK: stackName,
+    OYSTERUN_STACK_NAME: stackName,
+    OYSTERUN_ROUTEC_STACK_NAME: stackName,
+    OYSTERUN_ROUTEC_STACK_ROOT: stackRoot,
+    OYSTERUN_REPO_ROOT: repoRoot,
   };
-  let spawnNodeBin = process.execPath;
+  let spawnNodeBin = isNonEmptyString(process.env.OYSTERUN_NODE_BIN) && existsSync(process.env.OYSTERUN_NODE_BIN.trim())
+    ? process.env.OYSTERUN_NODE_BIN.trim()
+    : process.execPath;
+  const identityPath = getNodeNpmRuntimeIdentityPath(configDir);
+  let pendingIdentityToPersist = null;
   try {
-    const identityPath = getNodeNpmRuntimeIdentityPath(configDir);
+    let identity = null;
     if (existsSync(identityPath)) {
-      const identity = readNodeNpmRuntimeIdentity(configDir);
+      identity = readNodeNpmRuntimeIdentity(configDir);
+    } else {
+      // Resolve in memory first; persist ONLY after server.mjs is healthy and has initialized config.json
+      // so host-port-resolution never mistakes an uninitialized Host for an existing service missing config.
+      const resolvedIdentity = resolveNodeNpmRuntimeIdentity({
+        nodeBin: spawnNodeBin,
+        npmCli: isNonEmptyString(process.env.OYSTERUN_NPM_CLI) ? process.env.OYSTERUN_NPM_CLI.trim() : null,
+        env: process.env,
+      });
+      identity = resolvedIdentity;
+      pendingIdentityToPersist = resolvedIdentity;
+    }
+    if (identity) {
       spawnEnv.OYSTERUN_NODE_NPM_IDENTITY_PATH = identityPath;
       const persistedNodePath =
         typeof identity?.node_path === "string" && identity.node_path.trim()
           ? identity.node_path.trim()
-          : process.execPath;
+          : spawnNodeBin;
       spawnEnv.OYSTERUN_NODE_BIN = persistedNodePath;
       if (existsSync(persistedNodePath)) {
         spawnNodeBin = persistedNodePath;
@@ -288,7 +325,7 @@ async function runHostStart(args = []) {
       }
     }
   } catch {
-    // Keep server.mjs fail-closed if a persisted runtime identity file is corrupt.
+    // Keep server.mjs fail-closed if a persisted runtime identity file is corrupt or npm is unavailable.
   }
 
   const logFd = openSync(logPath, "a", 0o600);
@@ -297,7 +334,7 @@ async function runHostStart(args = []) {
   let earlyExitCode = null;
   try {
     child = spawn(spawnNodeBin, [hostServerScript], {
-      cwd: repoRoot,
+      cwd: hostDir,
       env: spawnEnv,
       detached: true,
       stdio: ["ignore", logFd, logFd],
@@ -335,6 +372,34 @@ async function runHostStart(args = []) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (await isLocalHostHealthy(port)) {
+      if (pendingIdentityToPersist && !existsSync(identityPath)) {
+        try {
+          writeNodeNpmRuntimeIdentity(configDir, pendingIdentityToPersist);
+        } catch {
+          // Best-effort persistence after healthy boot.
+        }
+      }
+      try {
+        mkdirSync(dirname(stackPidPath), { recursive: true, mode: 0o700 });
+        writeFileSync(stackPidPath, `${child.pid}\n`, { encoding: "utf8", mode: 0o600 });
+        const launchLabel = stackName === "production" ? "com.oysterun.host" : `com.oysterun.host.${stackName}`;
+        const startedAtUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        const originTsv = [
+          "key\tvalue",
+          `started_at_utc\t${startedAtUtc}`,
+          `repo_root\t${repoRoot}`,
+          `host_dir\t${hostDir}`,
+          `actual_cwd\t${hostDir}`,
+          `config_dir\t${configDir}`,
+          `host_port\t${port}`,
+          `host_pid\t${child.pid}`,
+          `launch_label\t${launchLabel}`,
+          "",
+        ].join("\n");
+        writeFileSync(stackOriginPath, originTsv, { encoding: "utf8", mode: 0o600 });
+      } catch {
+        // Best-effort standard stack PID/origin alignment for Host Preferences restart.
+      }
       console.log(`Oysterun Host started (pid ${child.pid}) at http://localhost:${port}`);
       return;
     }
@@ -366,32 +431,60 @@ async function runHostStop(args = []) {
   }
   const configDir = getConfigDir();
   const record = readDesktopPidRecord(configDir);
-  let stoppedDesktopPid = false;
+  const stackName =
+    isNonEmptyString(process.env.OYSTERUN_ROUTEC_STACK_NAME)
+      ? process.env.OYSTERUN_ROUTEC_STACK_NAME.trim()
+      : isNonEmptyString(process.env.OYSTERUN_STACK_NAME)
+        ? process.env.OYSTERUN_STACK_NAME.trim()
+        : isNonEmptyString(process.env.OYSTERUN_STACK)
+          ? process.env.OYSTERUN_STACK.trim()
+          : "production";
+  const stackPidPath = stackName === "production"
+    ? hostStoragePath(configDir, "run/oysterun-host.pid")
+    : join(dirname(configDir), "run", `oysterun-host-${stackName}.pid`);
+  const stackOriginPath = stackName === "production"
+    ? hostStoragePath(configDir, "run/oysterun-host.origin.tsv")
+    : join(dirname(configDir), "run", `oysterun-host-${stackName}.origin.tsv`);
+  const candidatePids = new Set();
+  if (Number.isInteger(record?.pid) && record.pid > 0) {
+    candidatePids.add(record.pid);
+  }
+  try {
+    if (existsSync(stackPidPath)) {
+      const parsed = Number(readFileSync(stackPidPath, "utf8").trim());
+      if (Number.isInteger(parsed) && parsed > 0) candidatePids.add(parsed);
+    }
+  } catch {
+    // Ignore malformed stack pid file.
+  }
 
-  if (record?.pid && isPidAlive(record.pid)) {
+  let stoppedDesktopPid = false;
+  for (const pid of candidatePids) {
+    if (!isPidAlive(pid)) continue;
     try {
-      process.kill(record.pid, "SIGTERM");
+      process.kill(pid, "SIGTERM");
     } catch {
       // Process may have exited concurrently.
     }
     const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && isPidAlive(record.pid)) {
+    while (Date.now() < deadline && isPidAlive(pid)) {
       await delayMs(100);
     }
-    if (isPidAlive(record.pid)) {
+    if (isPidAlive(pid)) {
       try {
-        process.kill(record.pid, "SIGKILL");
+        process.kill(pid, "SIGKILL");
       } catch {
         // Ignore if already gone.
       }
     }
     stoppedDesktopPid = true;
-    console.log(`Oysterun Host stopped (pid ${record.pid}).`);
+    console.log(`Oysterun Host stopped (pid ${pid}).`);
   }
 
-  if (record?.pidPath) {
+  for (const cleanupPath of [record?.pidPath, stackPidPath, stackOriginPath]) {
+    if (!cleanupPath) continue;
     try {
-      unlinkSync(record.pidPath);
+      if (existsSync(cleanupPath)) unlinkSync(cleanupPath);
     } catch {
       // Best-effort cleanup.
     }
