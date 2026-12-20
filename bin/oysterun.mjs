@@ -38,9 +38,11 @@ import * as hostConfig from "../host-service/config.mjs";
 import { describeCloudRetirement, retireHostCloudRegistration } from "../host-service/cloud-self-retirement.mjs";
 import { agyHooksPath, removeOysterunAgyHooks } from "../host-service/agy-background-work.mjs";
 import {
+  BIND_USAGE,
   ONBOARD_USAGE,
   SETUP_USAGE,
   SHOW_QR_USAGE,
+  parseBindArgs,
   parseOnboardArgs,
   parseSetupArgs,
 } from "../host-service/setup-cli-args.mjs";
@@ -620,6 +622,7 @@ Usage:
   oysterun --version
   oysterun setup [options]
   oysterun onboard [--package-changed] [--channel latest|beta] [--setup-input-file <path>]
+  oysterun bind
   oysterun show-qr
   oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
   oysterun start
@@ -662,8 +665,8 @@ First run:
   an Oysterun account (use ssh -L <port>:localhost:<port> <user>@<server> over
   SSH, or --setup-input-file for unattended installs).
   Remote Access & phone pairing are optional and require binding this Host to
-  a verified Apple or Google account in /app/setup?step=phone or Host
-  Preferences (no grace period when unbound; local access stays intact).
+  a verified Apple or Google account via 'oysterun bind', /app/setup?step=phone,
+  or Host Preferences (no grace period when unbound; local access stays intact).
 
 Install contract:
   npm install -g oysterun installs files only. It does not run setup or start
@@ -841,7 +844,7 @@ function printConfiguredStatus(status) {
   if (hasRemote) {
     console.log(`Remote: ${config.managed_endpoint}/app/sessions`);
   } else {
-    console.log("Mode:   Local only (enable Remote Access anytime in Host Preferences)");
+    console.log("Mode:   Local only (enable Remote Access anytime with `oysterun bind` or in Host Preferences)");
     if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) {
       const user = process.env.USER || process.env.LOGNAME || "<user>";
       console.log(`SSH:    ssh -L ${port}:localhost:${port} ${user}@<this-server-host>`);
@@ -857,6 +860,8 @@ function printConfiguredStatus(status) {
   console.log("  oysterun service:logs");
   if (hasRemote) {
     console.log("  oysterun show-qr");
+  } else {
+    console.log("  oysterun bind");
   }
   console.log("");
   console.log("Service status:");
@@ -904,6 +909,35 @@ switch (command) {
       break;
     }
     run(process.execPath, [onboardScript, ...rest], { setupInput: true });
+    break;
+  case "bind":
+    {
+      if (isHelpRequest(parseBindArgs, rest)) {
+        process.stdout.write(BIND_USAGE);
+        break;
+      }
+      try {
+        parseBindArgs(rest);
+      } catch (error) {
+        console.error(`oysterun bind: ${error.message}`);
+        console.error("Run 'oysterun bind --help' for usage.");
+        process.exitCode = 2;
+        break;
+      }
+      const status = inspectConfig();
+      if (!status.configured) {
+        console.error("oysterun bind: Oysterun Host is not configured yet. Run 'oysterun setup' first.");
+        process.exitCode = 1;
+        break;
+      }
+      const { runCliAccountBind } = await import("../host-service/cli-account-bind.mjs");
+      const result = await runCliAccountBind({
+        port: Number(status.raw?.port) || DEFAULT_USER_HOST_PORT,
+      });
+      if (!result?.ok) {
+        process.exitCode = 1;
+      }
+    }
     break;
   case "show-qr":
     if (isHelpRequest(parseSetupArgs, rest)) {

@@ -29,6 +29,8 @@ import {
 } from "./config.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 import {
+  APP_ACCOUNT_BIND_RETURN_URL,
+  buildHostAccountReturnUrl,
   extractCloudErrorCode,
   isRemoteRevocationErrorCode,
   isWebsiteSharingBlockedByOwnerEpoch,
@@ -39,7 +41,12 @@ import {
   startHostAccountBinding,
   syncHostAccountBindingDetailed,
 } from "./host-account-binding.mjs";
-import { FrpAgent } from "./frp-agent.mjs";
+import { runCliAccountBind } from "./cli-account-bind.mjs";
+import {
+  LOCAL_SERVICE_CONTROL_HEADER,
+  readLocalServiceControlToken,
+} from "./service-control-token.mjs";
+import { FrpAgent, FRP_VERSION } from "./frp-agent.mjs";
 import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
 import { ManagedWebRtcSignalingService } from "./connectivity/webrtc-signaling-service.mjs";
 
@@ -834,6 +841,491 @@ test("P849 S1-A5 T8: Host-side background bind-code poller activates Managed Tun
     assert.ok((pollsByCode.get("bind-bg-1") || 0) <= 1, "older bind_code poller must be cancelled when a new bind_code starts");
   } finally {
     await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("P849 A6 T9: buildHostAccountReturnUrl omits return_url for clientKind='cli' / omitReturnUrl while keeping browser & app unchanged", () => {
+  assert.equal(
+    buildHostAccountReturnUrl({
+      clientKind: "cli",
+      returnOrigin: "http://localhost:8802",
+      localUrl: "http://localhost:8802",
+    }),
+    null,
+    "CLI bind must never emit a localhost return_url"
+  );
+  assert.equal(
+    buildHostAccountReturnUrl({
+      omitReturnUrl: true,
+      returnOrigin: "http://localhost:8802",
+      localUrl: "http://localhost:8802",
+    }),
+    null,
+    "omitReturnUrl must omit return_url"
+  );
+  assert.equal(
+    buildHostAccountReturnUrl({
+      clientKind: "web",
+      returnOrigin: "http://localhost:8802",
+    }),
+    "http://localhost:8802/app/settings?account_bind_return=1",
+    "browser return_url behavior must remain unchanged"
+  );
+  assert.equal(
+    buildHostAccountReturnUrl({
+      clientKind: "app",
+      localUrl: "http://localhost:8802",
+    }),
+    APP_ACCOUNT_BIND_RETURN_URL,
+    "app return_url behavior must remain unchanged"
+  );
+});
+
+test("P849 A6 T10: live isolated Host + `oysterun bind` (daemon path) dynamically activates Managed Tunnel on same PID with zero localhost return_to", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-a6-daemon-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  const logPath = join(tempHome, "host.log");
+  const fakeFrpcPath = join(tempHome, "fake-frpc.sh");
+  const DASH_PASS = "p849-a6-dash-pass";
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  // Synthetic pinned frpc stub (prints pinned FRP_VERSION on --version, exits 0 on verify, and proxy-ready lines on -c).
+  writeFileSync(
+    fakeFrpcPath,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "${FRP_VERSION}"
+  exit 0
+fi
+if [ "$1" = "verify" ]; then
+  echo "frpc: the configuration file syntax is ok"
+  exit 0
+fi
+echo "login to server success"
+echo "[bootstrap] start proxy success"
+trap 'exit 0' TERM INT
+while true; do sleep 1; done
+`,
+    { encoding: "utf8", mode: 0o755 }
+  );
+  chmodSync(fakeFrpcPath, 0o755);
+
+  const routeToken = "aclitest23456723";
+  const expectedRemoteUrl = `https://h-${routeToken}.tunnel.oysterun.com`;
+  const registerPayloads = [];
+  const bindCodeRequests = [];
+  let statusPolls = 0;
+  let hostId = "h-p849a6host0001";
+
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      const jsonBody = raw ? JSON.parse(raw) : {};
+      if (u.pathname === "/api/device/register" && req.method === "POST") {
+        registerPayloads.push(jsonBody);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: hostId,
+            device_id: hostId,
+            host_credential: "synthetic-a6-device-token",
+            device_token: "synthetic-a6-device-token",
+            device_signing_public_key: "synthetic-a6-pub-key",
+            device_signing_kid: "kid-a6",
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/v1/account/bind-code" && req.method === "POST") {
+        bindCodeRequests.push(jsonBody);
+        const code = "bind-a6-live-001";
+        const loginUrl = jsonBody.return_url
+          ? `https://oysterun.com/account/login?intent=bind&bind_code=${code}&return_to=${encodeURIComponent(jsonBody.return_url)}`
+          : `https://oysterun.com/account/login?intent=bind&bind_code=${code}`;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bind_code: code,
+            host_id: hostId,
+            host_display_name: "Headless Ubuntu VM",
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            expires_in_seconds: 600,
+            login_url: loginUrl,
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/v1/account/bind-code/status" && req.method === "GET") {
+        statusPolls += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (statusPolls < 2) {
+          res.end(JSON.stringify({ status: "pending", bound: false, host_id: hostId }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            status: "bound",
+            bound: true,
+            host_id: hostId,
+            bound_provider: "google",
+            bound_email_display: "ssh-owner@gmail.test",
+            bound_user_id: "usr-ssh-owner",
+            claimed_at: "2026-12-20T09:00:00Z",
+            owner_changed_on_rebind: false,
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/host/route" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: hostId,
+            route_id: "route-a6-1",
+            route_token: routeToken,
+            route_epoch: 1,
+            managed_endpoint: expectedRemoteUrl,
+            public_endpoint: expectedRemoteUrl,
+            status: "healthy",
+            healthy: true,
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/host/connector-credential" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            credential: "synthetic-connector-cred-a6",
+            credential_id: "cred-a6-1",
+            credential_kind: "connector",
+            host_id: hostId,
+            route_id: "route-a6-1",
+            route_epoch: 1,
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+
+  let child = null;
+  try {
+    // Seed a truly Local-only Host with ZERO prior Cloud registration!
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        display_name: "Headless Ubuntu VM",
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: false,
+        tunnel_provider: "none",
+        backend_url: cloudUrl,
+      });
+    });
+
+    child = spawnIsolatedHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+      extraEnv: {
+        OYSTERUN_PHONE_PAIR_POLL_INTERVAL_MS: "150",
+        OYSTERUN_FRPC_PATH: fakeFrpcPath,
+      },
+    });
+    await waitForHostReady(dash, sites, child, logPath);
+    const initialPid = child.pid;
+    assert.equal(registerPayloads.length, 0, "Local-only Host boot must NOT register with Cloud before explicit bind");
+
+    // Auth boundary check: unauthenticated & wrong-token calls to /setup/phone-pair/start must still fail closed (401).
+    const unauthRes = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_kind: "cli" }),
+    });
+    assert.equal(unauthRes.status, 401, "unauthenticated /setup/phone-pair/start must fail with 401");
+    const badTokRes = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [LOCAL_SERVICE_CONTROL_HEADER]: "wrong-token",
+      },
+      body: JSON.stringify({ client_kind: "cli" }),
+    });
+    assert.equal(badTokRes.status, 401, "invalid local service-control token must fail with 401");
+
+    // Run real CLI `bin/oysterun.mjs bind` in a headless SSH-like env (no DISPLAY/WAYLAND_DISPLAY).
+    const cliEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!k.startsWith("OYSTERUN_") && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY") {
+        cliEnv[k] = v;
+      }
+    }
+    Object.assign(cliEnv, {
+      HOME: tempHome,
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_CLI_BIND_POLL_INTERVAL_MS: "150",
+      SSH_CONNECTION: "198.51.100.10 50000 198.51.100.20 22",
+    });
+
+    const cliRun = await new Promise((resolveRun, rejectRun) => {
+      const cli = spawn(process.execPath, [join(REPO_ROOT, "bin/oysterun.mjs"), "bind"], {
+        cwd: REPO_ROOT,
+        env: cliEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      cli.stdout.on("data", (c) => {
+        stdout += c;
+      });
+      cli.stderr.on("data", (c) => {
+        stderr += c;
+      });
+      const timer = setTimeout(() => cli.kill("SIGKILL"), 20_000);
+      cli.on("error", rejectRun);
+      cli.on("close", (status) => {
+        clearTimeout(timer);
+        resolveRun({ status, stdout, stderr });
+      });
+    });
+
+    assert.equal(cliRun.status, 0, `oysterun bind failed: ${cliRun.stderr}\n${cliRun.stdout}`);
+    // 1. Minimal local registration happened on demand with connection_mode: "local".
+    assert.equal(registerPayloads.length, 1);
+    assert.equal(registerPayloads[0].connection_mode, "local");
+    // 2. Cloud bind-code request had return_url === null and host_url === null (ZERO localhost).
+    assert.equal(bindCodeRequests.length, 1);
+    assert.equal(bindCodeRequests[0].return_url, null);
+    assert.equal(bindCodeRequests[0].host_url, null);
+    // 3. Output contains Binding QR, clickable Cloud login_url without localhost return_to, and active remote URL!
+    assert.match(cliRun.stdout, /Option 1 — Scan with the Oysterun Phone App:/);
+    assert.match(cliRun.stdout, /█|▄|▀/, "Option 1 must render terminal Binding QR");
+    assert.match(
+      cliRun.stdout,
+      /https:\/\/oysterun\.com\/account\/login\?intent=bind&bind_code=bind-a6-live-001/
+    );
+    assert.doesNotMatch(cliRun.stdout, /return_to=.*localhost/i, "CLI login_url must contain ZERO localhost return_to");
+    assert.doesNotMatch(cliRun.stdout, /synthetic-a6-device-token/, "CLI output must contain ZERO device_token secret");
+    assert.match(cliRun.stdout, new RegExp(`Remote URL:\\s+${expectedRemoteUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/app/sessions`));
+
+    // 4. Verify Host stayed running on the EXACT SAME PID (zero restart!) and is now Remote Ready.
+    assert.equal(child.exitCode, null, "Host must remain running without restart");
+    const serviceToken = readLocalServiceControlToken({ configDir }).token;
+    const finalStatusRes = await fetch(
+      `${dash}/setup/phone-pair/status?bind_code=bind-a6-live-001`,
+      { headers: { [LOCAL_SERVICE_CONTROL_HEADER]: serviceToken } }
+    );
+    assert.equal(finalStatusRes.status, 200);
+    const finalStatus = await finalStatusRes.json();
+    assert.equal(finalStatus.pid, initialPid, "dynamic Managed Tunnel activation must keep exact same Host PID");
+    assert.equal(finalStatus.remote_ready, true);
+    assert.equal(finalStatus.remote_url, expectedRemoteUrl);
+  } finally {
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("P849 A6 T11: `oysterun bind` stopped-daemon fallback & interactive app-download QR toggle + Local-only privacy invariant", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p849-a6-stopped-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  const unusedPort = await reserveFreePort();
+  const registerCalls = [];
+  const bindCalls = [];
+  let statusPolls = 0;
+
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+    });
+    req.on("end", () => {
+      const jsonBody = raw ? JSON.parse(raw) : {};
+      if (u.pathname === "/api/device/register" && req.method === "POST") {
+        registerCalls.push(jsonBody);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: "h-p849a6stopped1",
+            device_id: "h-p849a6stopped1",
+            host_credential: "synthetic-a6-stopped-tok",
+            device_token: "synthetic-a6-stopped-tok",
+            device_signing_public_key: "synthetic-pub",
+            device_signing_kid: "kid-stopped",
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/v1/account/bind-code" && req.method === "POST") {
+        bindCalls.push(jsonBody);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bind_code: "bind-a6-stopped-001",
+            host_id: "h-p849a6stopped1",
+            host_display_name: "Stopped SSH Host",
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            expires_in_seconds: 600,
+            login_url: "https://oysterun.com/account/login?intent=bind&bind_code=bind-a6-stopped-001",
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/v1/account/bind-code/status" && req.method === "GET") {
+        statusPolls += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (statusPolls === 1) {
+          res.end(JSON.stringify({ status: "pending", bound: false, host_id: "h-p849a6stopped1" }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            status: "bound",
+            bound: true,
+            host_id: "h-p849a6stopped1",
+            bound_provider: "apple",
+            bound_email_display: "stopped-owner@icloud.test",
+            bound_user_id: "usr-stopped-owner",
+            claimed_at: "2026-12-20T09:05:00Z",
+            owner_changed_on_rebind: false,
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+
+  try {
+    // Part A: Unattended `setup.mjs --non-interactive --local-only` MUST emit ZERO QR & ZERO Cloud registration!
+    const setupEnv = {
+      ...process.env,
+      PATH: "/usr/bin:/bin",
+      HOME: tempHome,
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_BACKEND_URL: cloudUrl,
+    };
+    const setupRun = await new Promise((resolveRun, rejectRun) => {
+      const p = spawn(
+        process.execPath,
+        [
+          join(REPO_ROOT, "host-service/setup.mjs"),
+          "--non-interactive",
+          "--local-only",
+          "--port",
+          String(unusedPort),
+          "--display-name",
+          "Stopped SSH Host",
+          "--default-browse-root",
+          browseRoot,
+          "--dashboard-password",
+          "p849-a6-pass",
+          "--backend-url",
+          cloudUrl,
+        ],
+        { cwd: REPO_ROOT, env: setupEnv, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      let stdout = "";
+      let stderr = "";
+      p.stdout.on("data", (c) => {
+        stdout += c;
+      });
+      p.stderr.on("data", (c) => {
+        stderr += c;
+      });
+      const t = setTimeout(() => p.kill("SIGKILL"), 20_000);
+      p.on("error", rejectRun);
+      p.on("close", (status) => {
+        clearTimeout(t);
+        resolveRun({ status, stdout, stderr });
+      });
+    });
+    assert.equal(setupRun.status, 0, `setup.mjs --non-interactive --local-only failed: ${setupRun.stderr}`);
+    assert.doesNotMatch(setupRun.stdout, /█|▄|▀/, "unattended/Local-only setup must emit ZERO QR codes");
+    assert.equal(registerCalls.length, 0, "unattended/Local-only setup must perform ZERO Cloud registration");
+    assert.equal(bindCalls.length, 0, "unattended/Local-only setup must NOT start account binding");
+
+    // Part B: Direct `runCliAccountBind` with user answering `n` to "already have app" prints download QR + Binding QR.
+    const qrPayloadsSeen = [];
+    const lines = [];
+    const prevCfgDir = process.env.OYSTERUN_CONFIG_DIR;
+    const prevBackendUrl = process.env.OYSTERUN_BACKEND_URL;
+    process.env.OYSTERUN_CONFIG_DIR = configDir;
+    process.env.OYSTERUN_BACKEND_URL = cloudUrl;
+    let result;
+    try {
+      result = await runCliAccountBind({
+        port: unusedPort,
+        configDir,
+        pollIntervalMs: 60,
+        promptYesNoDefaultYes: async () => false,
+        print: (line) => lines.push(line),
+        printError: (line) => lines.push(`ERR:${line}`),
+        printQr: (payload) => qrPayloadsSeen.push(payload),
+      });
+    } finally {
+      if (prevCfgDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+      else process.env.OYSTERUN_CONFIG_DIR = prevCfgDir;
+      if (prevBackendUrl === undefined) delete process.env.OYSTERUN_BACKEND_URL;
+      else process.env.OYSTERUN_BACKEND_URL = prevBackendUrl;
+    }
+    assert.equal(result.ok, true, `stopped fallback failed: ${lines.join("\n")}`);
+    assert.equal(result.mode, "stopped_fallback");
+    assert.equal(result.status, "bound");
+    assert.equal(registerCalls.length, 1);
+    assert.equal(registerCalls[0].connection_mode, "local");
+    assert.equal(bindCalls.length, 1);
+    assert.equal(bindCalls[0].return_url, null);
+    assert.equal(qrPayloadsSeen.length, 2, "answering n to phone App prompt must emit download QR + binding QR");
+    assert.equal(qrPayloadsSeen[0], "https://oysterun.com/download");
+    const parsedBindQr = JSON.parse(qrPayloadsSeen[1]);
+    assert.equal(parsedBindQr.type, "oysterun_account_bind");
+    assert.equal(parsedBindQr.version, 1);
+    assert.equal(parsedBindQr.bind_code, "bind-a6-stopped-001");
+    assert.doesNotMatch(qrPayloadsSeen[1], /tunnel\.oysterun\.com|synthetic-a6-stopped-tok|password/i);
+
+    const outputText = lines.join("\n");
+    assert.match(outputText, /oysterun service:start/);
+    assert.match(outputText, /oysterun start/);
+    const updatedCfg = withIsolatedConfigDir(configDir, () => readConfig());
+    assert.equal(updatedCfg.managed_tunnel_enabled, true, "stopped fallback must persist managed_tunnel_enabled=true after bind");
+    const boundSummary = withIsolatedConfigDir(configDir, () => readAccountBindingSummary());
+    assert.equal(boundSummary.bound, true);
+    assert.equal(boundSummary.bound_user_id, "usr-stopped-owner");
+  } finally {
     await new Promise((done) => fakeCloud.close(done));
     rmSync(tempHome, { recursive: true, force: true });
   }

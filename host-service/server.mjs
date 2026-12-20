@@ -20144,6 +20144,116 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // ── P849 §2.1 / A6 (UAT-15): Step 2B Phone & CLI Account Binding ──
+    // Placed before generic dashboard auth so local CLI (`oysterun bind` /
+    // `oysterun setup`) on loopback can authenticate with the owner-only
+    // `service-control-token.json` without weakening browser/remote/Agent auth.
+    if (
+      (req.method === "POST" && path === "/setup/phone-pair/start") ||
+      (req.method === "GET" && path === "/setup/phone-pair/status")
+    ) {
+      const serviceControlClaims = authenticateLocalServiceControlRequest(req);
+      let phonePairClaims = serviceControlClaims;
+      if (!phonePairClaims) {
+        phonePairClaims = authenticate(req, res);
+        if (!phonePairClaims) return;
+        if (!requireDashboardMode(phonePairClaims, res)) return;
+      }
+      try {
+        if (req.method === "POST" && path === "/setup/phone-pair/start") {
+          const rawBody = (await readRawBody(req)).toString("utf8").trim();
+          let body = {};
+          if (rawBody) {
+            try {
+              const parsed = JSON.parse(rawBody);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                body = parsed;
+              } else {
+                return respond(res, 400, {
+                  error: "Request body must be a JSON object.",
+                  error_code: "invalid_json",
+                });
+              }
+            } catch {
+              return respond(res, 400, {
+                error: "Invalid JSON body",
+                error_code: "invalid_json",
+              });
+            }
+          }
+          const requestedClientKind = normalizeString(body?.client_kind)?.toLowerCase() || null;
+          const isCliBind = requestedClientKind === "cli";
+          // On-demand minimal Cloud device identity ONLY (connection_mode: "local", zero FRP startup).
+          await ensureHostCloudRegistration({ connectionMode: "local" });
+          const started = await startHostAccountBinding({
+            clientKind: isCliBind ? "cli" : "app",
+            qrOnly: !isCliBind,
+            localUrl: isCliBind ? null : `http://localhost:${PORT}`,
+          });
+          const qrSvgDataUri = started.qr_payload
+            ? buildQrSvgDataUri(JSON.stringify(started.qr_payload))
+            : null;
+          if (started.bind_code) {
+            startPhonePairBackgroundPoller({
+              bindCode: started.bind_code,
+              expiresAt: started.expires_at,
+              expiresInSeconds: started.expires_in_seconds,
+            });
+          }
+          return respond(res, 200, {
+            bind_code: started.bind_code,
+            host_id: started.host_id,
+            host_display_name: started.host_display_name,
+            expires_at: started.expires_at,
+            expires_in_seconds: started.expires_in_seconds,
+            login_url: started.login_url || null,
+            qr_payload: started.qr_payload,
+            qr_svg_data_uri: qrSvgDataUri,
+          });
+        }
+        if (req.method === "GET" && path === "/setup/phone-pair/status") {
+          const bindCode = normalizeString(url.searchParams.get("bind_code"));
+          if (!bindCode) {
+            return respond(res, 400, {
+              error: "bind_code query parameter is required.",
+              error_code: "bind_code_missing",
+            });
+          }
+          const polled = await pollAndApplyPhonePairBindStatus(bindCode);
+          const currentConfig = readConfig();
+          const remoteState = readHostRemoteState(currentConfig);
+          const remoteReady = remoteState === "remote_ready";
+          const addresses = readHostAddresses();
+          const remoteUrl = remoteReady
+            ? addresses.host_address || normalizeString(tunnelAgent?.publicUrl)
+            : null;
+          return respond(res, 200, {
+            status: polled.status,
+            host_id: polled.host_id,
+            expires_at: polled.expires_at,
+            bound: polled.bound,
+            bound_provider: polled.bound_provider,
+            bound_email_display: polled.bound_email_display,
+            claimed_at: polled.claimed_at,
+            owner_changed_on_rebind: polled.owner_changed_on_rebind,
+            remote_state: remoteState,
+            remote_ready: remoteReady,
+            remote_url: remoteUrl,
+            pid: process.pid,
+          });
+        }
+      } catch (err) {
+        const statusCode =
+          Number.isInteger(err?.httpStatus) && err.httpStatus >= 400 && err.httpStatus < 600
+            ? err.httpStatus
+            : 500;
+        return respond(res, statusCode, {
+          error: err?.message || "Phone pairing request failed",
+          error_code: err?.code || "phone_pair_failed",
+        });
+      }
+    }
+
     // ── Authenticate all other routes ──────────────────────
     const claims = authenticate(req, res);
     if (!claims) return;
@@ -22329,81 +22439,6 @@ const server = createServer(async (req, res) => {
         return respond(res, 405, { error: "Method not allowed" });
       } catch (err) {
         return cloudFailure(err);
-      }
-    }
-
-    // ── P849 §2.1: Step 2B Phone QR Pairing (authenticated dashboard only) ──
-    if (
-      (req.method === "POST" && path === "/setup/phone-pair/start") ||
-      (req.method === "GET" && path === "/setup/phone-pair/status")
-    ) {
-      if (!requireDashboardMode(claims, res)) return;
-      try {
-        if (req.method === "POST" && path === "/setup/phone-pair/start") {
-          // On-demand minimal Cloud device identity ONLY (connection_mode: "local", zero FRP startup).
-          await ensureHostCloudRegistration({ connectionMode: "local" });
-          const started = await startHostAccountBinding({
-            clientKind: "app",
-            qrOnly: true,
-            localUrl: `http://localhost:${PORT}`,
-          });
-          const qrSvgDataUri = started.qr_payload
-            ? buildQrSvgDataUri(JSON.stringify(started.qr_payload))
-            : null;
-          if (started.bind_code) {
-            startPhonePairBackgroundPoller({
-              bindCode: started.bind_code,
-              expiresAt: started.expires_at,
-              expiresInSeconds: started.expires_in_seconds,
-            });
-          }
-          return respond(res, 200, {
-            bind_code: started.bind_code,
-            host_id: started.host_id,
-            host_display_name: started.host_display_name,
-            expires_at: started.expires_at,
-            expires_in_seconds: started.expires_in_seconds,
-            qr_payload: started.qr_payload,
-            qr_svg_data_uri: qrSvgDataUri,
-          });
-        }
-        if (req.method === "GET" && path === "/setup/phone-pair/status") {
-          const bindCode = normalizeString(url.searchParams.get("bind_code"));
-          if (!bindCode) {
-            return respond(res, 400, {
-              error: "bind_code query parameter is required.",
-              error_code: "bind_code_missing",
-            });
-          }
-          const polled = await pollAndApplyPhonePairBindStatus(bindCode);
-          const currentConfig = readConfig();
-          const remoteState = readHostRemoteState(currentConfig);
-          const remoteReady = remoteState === "remote_ready";
-          const addresses = readHostAddresses();
-          return respond(res, 200, {
-            status: polled.status,
-            host_id: polled.host_id,
-            expires_at: polled.expires_at,
-            bound: polled.bound,
-            bound_provider: polled.bound_provider,
-            bound_email_display: polled.bound_email_display,
-            claimed_at: polled.claimed_at,
-            owner_changed_on_rebind: polled.owner_changed_on_rebind,
-            remote_state: remoteState,
-            remote_ready: remoteReady,
-            remote_url: remoteReady ? addresses.host_address : null,
-            pid: process.pid,
-          });
-        }
-      } catch (err) {
-        const statusCode =
-          Number.isInteger(err?.httpStatus) && err.httpStatus >= 400 && err.httpStatus < 600
-            ? err.httpStatus
-            : 500;
-        return respond(res, statusCode, {
-          error: err?.message || "Phone pairing request failed",
-          error_code: err?.code || "phone_pair_failed",
-        });
       }
     }
 

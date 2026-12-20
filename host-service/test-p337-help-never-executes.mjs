@@ -14,7 +14,7 @@ import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PRODUCT_CLI_MODULES, PRODUCT_CLI_USAGE, parseCliArgv } from "./cli/product-cli.mjs";
-import { ONBOARD_USAGE, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
+import { BIND_USAGE, ONBOARD_USAGE, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..");
@@ -196,6 +196,9 @@ test("setup, show-qr and onboard print usage for --help and -h without starting 
     [["setup", "--non-interactive", "--service-stack", "p337", "-h"], SETUP_USAGE],
     [["show-qr", "--help"], SHOW_QR_USAGE],
     [["show-qr", "-h"], SHOW_QR_USAGE],
+    [["bind", "--help"], BIND_USAGE],
+    [["bind", "-h"], BIND_USAGE],
+    [["bind", "--bogus", "-h"], BIND_USAGE],
     [["onboard", "--help"], ONBOARD_USAGE],
     [["onboard", "-h"], ONBOARD_USAGE],
     [["onboard", "--channel", "beta", "--help"], ONBOARD_USAGE],

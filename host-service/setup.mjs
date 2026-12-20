@@ -4,6 +4,7 @@ import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import {readSetupInputFile, applySetupInput} from "./setup-input-file.mjs";
 import { parseSetupArgs, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
+import { runCliAccountBind } from "./cli-account-bind.mjs";
 import {
   buildLinuxSetupMemoryWarning,
   OYSTERUN_UPDATE_MEMORY_HELP_URL,
@@ -1534,17 +1535,15 @@ async function configureLocalFirstMode(opts, config, providerState) {
   );
   if (!pairPhoneNow) {
     console.log(
-      "  Skipped phone pairing (Local only). You can enable Remote Access anytime in Host Preferences.\n"
+      "  Skipped phone pairing (Local only). You can enable Remote Access anytime with `oysterun bind` or in Host Preferences.\n"
     );
     return;
   }
 
-  console.log("\n  Step 2A — Download Oysterun App");
-  console.log("  Open https://oysterun.com/download on your phone (or scan below):");
-  qrcode.generate("https://oysterun.com/download", { small: true });
-  console.log(
-    `  Then open ${localHostUrl}/app/setup?step=phone in your browser to pair your phone.\n`
-  );
+  await runCliAccountBind({
+    port,
+    promptYesNoDefaultYes,
+  });
 }
 
 // ── Main ─────────────────────────────────────────────────────

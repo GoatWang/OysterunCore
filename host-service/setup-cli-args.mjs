@@ -44,7 +44,19 @@ Usage:
 Prints a fresh Host login QR for a Host with Remote Access enabled (bound to a
 verified Apple or Google account; config in OYSTERUN_CONFIG_DIR, default
 ~/.oysterun). Local-only Hosts have no remote login QR until Remote Access is
-enabled in /app/setup?step=phone or Host Preferences.
+enabled with 'oysterun bind', in /app/setup?step=phone, or in Host Preferences.
+  --help, -h   Print this usage only; nothing runs
+`;
+
+export const BIND_USAGE = `Oysterun bind
+
+Usage:
+  oysterun bind
+
+Enables Remote Access on an initialized Local-only Host directly from a terminal
+or SSH session without requiring localhost or ssh -L port forwarding. Prints a
+10-minute single-use Phone App Binding QR and a clickable Cloud login link, then
+activates Managed Tunnel dynamically on the running Host (same process, no restart).
   --help, -h   Print this usage only; nothing runs
 `;
 
@@ -173,4 +185,16 @@ export function parseOnboardArgs(argv) {
     throw new Error("--update-required and --repair-required cannot be combined");
   }
   return options;
+}
+
+export function parseBindArgs(argv = []) {
+  let help = false;
+  let error = null;
+  for (const arg of argv) {
+    if (isHelp(arg)) help = true;
+    else error ||= new Error(`unknown bind argument: ${arg}`);
+  }
+  if (help) return { help: true };
+  if (error) throw error;
+  return { help: false };
 }

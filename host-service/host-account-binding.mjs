@@ -14,7 +14,9 @@ import {
 import {
   CLOUD_BACKEND_STAGE_QUERY_PARAM,
   PRODUCT_CLOUD_BACKEND_STAGE,
+  buildCloudApiUrl,
   clearAccountBindingSummary,
+  ensureCloudRegistrationRequest,
   getDefaultHostDisplayName,
   readAccountBindingSummary,
   readCloudIdentity,
@@ -110,10 +112,14 @@ export function buildHostAccountReturnUrl({
   returnOrigin = null,
   returnUrl = null,
   clientKind = null,
+  omitReturnUrl = false,
   managedEndpoint = null,
   localUrl = null,
 } = {}) {
   const normalizedClientKind = normalizeString(clientKind)?.toLowerCase() || null;
+  if (omitReturnUrl === true || normalizedClientKind === "cli") {
+    return null;
+  }
   const normalizedReturnUrl = normalizeString(returnUrl);
   if (normalizedClientKind === "app" || normalizedReturnUrl === APP_ACCOUNT_BIND_RETURN_URL) {
     if (normalizedReturnUrl && normalizedReturnUrl !== APP_ACCOUNT_BIND_RETURN_URL) {
@@ -166,10 +172,97 @@ function extractCloudError(payload, fallbackMessage, response = null) {
   return { code: headerCode || "cloud_request_failed", message: fallbackMessage, extra: {} };
 }
 
+export async function ensureLocalCloudDeviceRegistration({
+  config = readConfig(),
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+} = {}) {
+  const ctx = resolveHostAccountCloudContext({ config });
+  if (ctx.hostId && ctx.deviceToken) {
+    return { registered: false, reused: true, host_id: ctx.hostId };
+  }
+  if (!ctx.backendUrl) {
+    throw createHostAccountError(
+      "cloud_backend_missing",
+      "Oysterun Cloud backend URL is not configured.",
+      400
+    );
+  }
+  const registrationRequest = ensureCloudRegistrationRequest();
+  let response;
+  try {
+    response = await fetchFn(
+      buildCloudApiUrl(ctx.backendUrl, "/api/device/register", ctx.stage),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_type: "macmini",
+          display_name: normalizeString(config.display_name) || getDefaultHostDisplayName(),
+          app_version: "0.1.0",
+          connection_mode: "local",
+          local_service_port: Number(config.port) || 8802,
+          capabilities: HOST_ADVERTISED_CAPABILITIES,
+          ...registrationRequest,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+  } catch (err) {
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to register this Host: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const data = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      data,
+      `Cloud rejected device registration (HTTP ${response.status}).`,
+      response
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  const hostId = normalizeString(data.host_id) || normalizeString(data.device_id);
+  const hostCredential = normalizeString(data.host_credential) || normalizeString(data.device_token);
+  if (!hostId || !hostCredential) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud registration response is missing host credentials.",
+      502
+    );
+  }
+
+  writeConfig({
+    host_id: hostId,
+    host_credential: hostCredential,
+    device_id: hostId,
+    device_token: hostCredential,
+    device_signing_public_key: data.device_signing_public_key || null,
+    device_signing_kid: data.device_signing_kid || null,
+    cloud_public_key: data.device_signing_public_key || null,
+    cloud_registration_state: "registered",
+    registration_request_id: null,
+    registration_request_credential: null,
+    backend_url: ctx.backendUrl,
+    registered_at: new Date().toISOString(),
+  });
+  return { registered: true, reused: false, host_id: hostId };
+}
+
 export async function startHostAccountBinding({
   returnOrigin = null,
   returnUrl = null,
   clientKind = null,
+  omitReturnUrl = false,
   managedEndpoint = null,
   localUrl = null,
   qrOnly = false,
@@ -184,14 +277,19 @@ export async function startHostAccountBinding({
       409
     );
   }
+  const normalizedClientKind = normalizeString(clientKind)?.toLowerCase() || null;
+  const isCliBind = omitReturnUrl === true || normalizedClientKind === "cli";
   const resolvedReturnUrl = buildHostAccountReturnUrl({
     returnOrigin,
     returnUrl,
     clientKind,
+    omitReturnUrl,
     managedEndpoint: managedEndpoint || config.managed_endpoint,
     localUrl,
   });
-  const hostUrl = normalizeString(managedEndpoint || config.managed_endpoint || localUrl);
+  const hostUrl = isCliBind
+    ? normalizeString(managedEndpoint || config.managed_endpoint)
+    : normalizeString(managedEndpoint || config.managed_endpoint || localUrl);
   const hostDisplayName =
     normalizeString(config.display_name) || getDefaultHostDisplayName();
 
@@ -249,7 +347,7 @@ export async function startHostAccountBinding({
       502
     );
   }
-  if (qrOnly && !bindCode) {
+  if ((qrOnly || isCliBind) && !bindCode) {
     throw createHostAccountError(
       "cloud_invalid_response",
       "Oysterun Cloud did not return a bind code for Phone QR pairing.",
