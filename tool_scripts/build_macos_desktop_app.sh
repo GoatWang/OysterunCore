@@ -355,12 +355,11 @@ RUNTIME_DIR="${APP_BUNDLE}/Contents/Resources/runtime"
 RUNTIME_APP_DIR="${RUNTIME_DIR}/app"
 mkdir -p "${RUNTIME_DIR}/bin" "${RUNTIME_DIR}/lib/node_modules"
 
-# Copy ONLY Node + npm (never any user provider packages like @openai/codex, claude, grok).
+# Copy ONLY Node + private npm library (never bin/npm or bin/npx, and never user AI providers).
 cp "${SOURCE_NODE_REALPATH}" "${RUNTIME_DIR}/bin/node"
 chmod 0755 "${RUNTIME_DIR}/bin/node"
 ln -s "bin/node" "${RUNTIME_DIR}/node"
 cp -R "${SOURCE_NPM_DIR}" "${RUNTIME_DIR}/lib/node_modules/npm"
-ln -s "../lib/node_modules/npm/bin/npm-cli.js" "${RUNTIME_DIR}/bin/npm"
 
 # Stage clean production Host package into runtime/app/ (zero .git, .secrets, tests, or devDeps).
 OYSTERUN_NPM_STAGING_DIR="${RUNTIME_APP_DIR}" "${SOURCE_NODE_REALPATH}" "${REPO_ROOT}/tool_scripts/package_oysterun_npm.mjs"
@@ -393,12 +392,14 @@ for must_exist in \
   fi
 done
 for must_not_exist in \
+  "${RUNTIME_DIR}/bin/npm" \
+  "${RUNTIME_DIR}/bin/npx" \
   "${RUNTIME_APP_DIR}/.git" \
   "${RUNTIME_APP_DIR}/.secrets" \
   "${RUNTIME_DIR}/lib/node_modules/@openai" \
   "${RUNTIME_APP_DIR}/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64" \
   "${RUNTIME_APP_DIR}/node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64"; do
-  if [[ -e "${must_not_exist}" ]]; then
+  if [[ -e "${must_not_exist}" || -L "${must_not_exist}" ]]; then
     echo "ERROR: Forbidden path found inside bundled runtime: ${must_not_exist}" >&2
     exit 1
   fi

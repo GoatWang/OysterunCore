@@ -24,7 +24,7 @@ const {
   readUserLoginShellPath,
   resolveUserLoginShellIdentity,
 } = await import("./user-login-shell-path.mjs");
-const { buildSessionCommandPath, buildProviderLaunchPath } = await import("./provider-command-detection.mjs");
+const { buildSessionCommandPath, buildProviderLaunchPath, isPrivateBundledRuntime } = await import("./provider-command-detection.mjs");
 const { SessionManager, prepareProviderRuntimeWorkspace } = await import("./session-manager.mjs");
 const { ClaudeCodeSession } = await import("./adapters/claude-code-adapter.mjs");
 const { ensureOysterunCliLauncher, renderOysterunCliLauncher } = await import("./oysterun-cli-launcher.mjs");
@@ -460,4 +460,46 @@ test("$OYSTERUN_CLI_BIN runs the Oysterun CLI on Oysterun's Node whatever node t
   ensureOysterunCliLauncher({ runtimeDir, cliModule, nodeBin: process.execPath });
   assert.equal(statSync(launcher).mtimeMs, firstWrite, "an unchanged launcher is not rewritten");
   assert.throws(() => renderOysterunCliLauncher({ nodeBin: "node", cliModule }), /absolute path/);
+});
+
+test("Session PATH: private .app bundled runtime is NEVER exposed on Session PATH (3-question gate NO/NO/YES)", () => {
+  const m = machine();
+  const bundledBin = join(m.root, "Oysterun Host.app", "Contents", "Resources", "runtime", "bin");
+  const bundledNode = executable(join(bundledBin, "node"), "#!/bin/sh\n");
+  const config = { provider_command_intent: { claude: "disabled", codex: "disabled", xai: "disabled", agy: "disabled", opencode: "disabled" } };
+
+  assert.equal(isPrivateBundledRuntime({ nodeBin: bundledNode, env: {} }), true);
+  assert.equal(isPrivateBundledRuntime({ nodeBin: m.oysterunNode, env: { OYSTERUN_PRIVATE_BUNDLED_RUNTIME: "1" } }), true);
+  assert.equal(isPrivateBundledRuntime({ nodeBin: m.oysterunNode, env: {} }), false);
+
+  // Blank Mac (user terminal has no node/npm): private bundled runtime directory MUST be omitted from Session PATH.
+  const blankPathByPath = buildSessionCommandPath({
+    userPath: `${m.nodelessBin}:/usr/bin:/bin`,
+    config,
+    env: { PATH: "" },
+    homeDir: m.root,
+    nodeBin: bundledNode,
+  });
+  assert.equal(blankPathByPath.split(":").includes(bundledBin), false, "bundled .app runtime/bin must never enter Session PATH");
+
+  const blankPathByEnv = buildSessionCommandPath({
+    userPath: `${m.nodelessBin}:/usr/bin:/bin`,
+    config,
+    env: { PATH: "", OYSTERUN_PRIVATE_BUNDLED_RUNTIME: "1" },
+    homeDir: m.root,
+    nodeBin: m.oysterunNode,
+  });
+  assert.equal(blankPathByEnv.split(":").includes(m.oysterunBin), false, "OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 must omit Host Node dir from Session PATH");
+
+  // Mac WITH user-installed node/npm: Session resolves user's exact copy and still omits private bundled runtime.
+  const userInstalledPath = buildSessionCommandPath({
+    userPath: `${m.userBin}:/usr/bin:/bin`,
+    config,
+    env: { PATH: "", OYSTERUN_PRIVATE_BUNDLED_RUNTIME: "1" },
+    homeDir: m.root,
+    nodeBin: bundledNode,
+  });
+  assert.equal(userInstalledPath.split(":").includes(bundledBin), false);
+  assert.equal(whichFirst("node", userInstalledPath), join(m.userBin, "node"));
+  assert.equal(whichFirst("npm", userInstalledPath), join(m.userBin, "npm"));
 });

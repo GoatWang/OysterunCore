@@ -289,6 +289,12 @@ async function runHostStart(args = []) {
   let spawnNodeBin = isNonEmptyString(process.env.OYSTERUN_NODE_BIN) && existsSync(process.env.OYSTERUN_NODE_BIN.trim())
     ? process.env.OYSTERUN_NODE_BIN.trim()
     : process.execPath;
+  if (
+    process.env.OYSTERUN_PRIVATE_BUNDLED_RUNTIME === "1" ||
+    /\.app\/Contents\/Resources\/runtime(?:\/|$)/i.test(spawnNodeBin.replaceAll("\\", "/"))
+  ) {
+    spawnEnv.OYSTERUN_PRIVATE_BUNDLED_RUNTIME = "1";
+  }
   const identityPath = getNodeNpmRuntimeIdentityPath(configDir);
   let pendingIdentityToPersist = null;
   try {
@@ -403,9 +409,10 @@ async function runHostStart(args = []) {
     stackIdentityWritten = writeStackIdentityFiles();
   }
 
+  const rawTimeoutMs = Number(process.env.OYSTERUN_START_HEALTH_TIMEOUT_MS);
   const startTimeoutMs =
-    Number(process.env.OYSTERUN_START_HEALTH_TIMEOUT_MS) >= 5_000
-      ? Number(process.env.OYSTERUN_START_HEALTH_TIMEOUT_MS)
+    Number.isFinite(rawTimeoutMs) && rawTimeoutMs >= 200
+      ? rawTimeoutMs
       : 90_000;
   const deadline = Date.now() + startTimeoutMs;
   while (Date.now() < deadline) {
@@ -443,8 +450,25 @@ async function runHostStart(args = []) {
     await delayMs(150);
   }
 
+  if (!exitedEarly && isPidAlive(child.pid)) {
+    console.error(
+      `oysterun start: Host (pid ${child.pid}) is still starting on port ${port} after ${Math.round(startTimeoutMs / 1000)}s. See ${logPath}`
+    );
+    // EX_TEMPFAIL (75): Host process is alive and still initializing (e.g., slow-disk cold SQLite boot);
+    // keep all PID/origin files intact so desktop launchers continue polling without false reinstall alerts.
+    process.exitCode = 75;
+    return;
+  }
+
+  for (const cleanupPath of [pidPath, stackPidPath, stackOriginPath]) {
+    try {
+      if (existsSync(cleanupPath)) unlinkSync(cleanupPath);
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
   console.error(
-    `oysterun start: Host (pid ${child.pid}) did not become healthy on port ${port} within ${Math.round(startTimeoutMs / 1000)}s. See ${logPath}`
+    `oysterun start: Host (pid ${child.pid}) exited before becoming healthy on port ${port}. See ${logPath}`
   );
   process.exitCode = 1;
 }

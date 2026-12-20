@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -424,6 +424,8 @@ try {
   assert.match(macMainSrc, /app\/bin\/oysterun\.mjs/, "main.swift must resolve bundled runtime/app/bin/oysterun.mjs");
   assert.match(macMainSrc, /OYSTERUN_NODE_BIN/, "main.swift must pass private OYSTERUN_NODE_BIN to spawned Host process");
   assert.match(macMainSrc, /OYSTERUN_NPM_CLI/, "main.swift must pass private OYSTERUN_NPM_CLI to spawned Host process");
+  assert.match(macMainSrc, /OYSTERUN_PRIVATE_BUNDLED_RUNTIME/, "main.swift must tag private bundled runtime for Session PATH isolation");
+  assert.match(macMainSrc, /finished\.terminationStatus == 75/, "main.swift must treat exit code 75 (EX_TEMPFAIL) as slow boot, not runtime unavailable");
   assert.match(macMainSrc, /Host runtime unavailable/, "main.swift must expose explicit Host runtime unavailable status");
   assert.match(macMainSrc, /reportRuntimeUnavailable/, "main.swift must surface visible NSAlert on runtime failure");
   assert.match(macMainSrc, /HostMenuPopoverViewController/, "main.swift must render custom NSPopover menu card");
@@ -443,6 +445,9 @@ try {
   assert.match(restartShSrc, /desktop_host_pid_from_file/, "restart_oysterun.sh must fall back to desktop-host.pid when stack pid file is absent (UAT-03)");
   const macBuildSrc = readFileSync(join(repoRoot, "tool_scripts/build_macos_desktop_app.sh"), "utf8");
   assert.match(macBuildSrc, /Contents\/Resources\/runtime/, "build_macos_desktop_app.sh must bundle private runtime/");
+  assert.match(macBuildSrc, /\$\{RUNTIME_DIR\}\/bin\/npm/, "build_macos_desktop_app.sh must assert runtime/bin/npm does not exist");
+  assert.match(macBuildSrc, /\$\{RUNTIME_DIR\}\/bin\/npx/, "build_macos_desktop_app.sh must assert runtime/bin/npx does not exist");
+  assert.doesNotMatch(macBuildSrc, /ln -s[^\n]*\$\{RUNTIME_DIR\}\/bin\/npm/, "build_macos_desktop_app.sh must not create runtime/bin/npm symlink");
   assert.match(macBuildSrc, /sign_macho_file/, "build_macos_desktop_app.sh must sign nested Mach-O binaries");
   assert.match(macBuildSrc, /codesign --verify --deep --strict/, "build_macos_desktop_app.sh must verify deep strict signature");
   assert.match(macBuildSrc, /Sobel luminance gradient/, "build_macos_desktop_app.sh must preserve inner oyster shell cutout contrast");
@@ -653,7 +658,56 @@ try {
   }
   assert.equal(reachableAfterStop, false, "Host must not remain reachable after oysterun stop");
 
-  console.log("PASS test-p848-local-first-host (all 14 P848 backend/CLI/security/desktop/P0-B/P0-C checks)");
+  // 15. Defect #2 regression: `oysterun start` exits 75 (EX_TEMPFAIL) when child stays alive past
+  // a short health-wait deadline (preserving PID files), vs exits 1 on early child crash (cleaning up PID files).
+  const slowHome = join(tmp, "slow-boot-home");
+  const slowConfigDir = join(slowHome, ".oysterun");
+  mkdirSync(slowHome, { recursive: true });
+  const slowFakeNode = join(tmp, "slow-fake-node.sh");
+  writeFileSync(
+    slowFakeNode,
+    "#!/bin/sh\nif [ \"$1\" = \"-e\" ]; then exit 1; fi\nexec /bin/sleep 30\n",
+    { mode: 0o755 }
+  );
+  const crashFakeNode = join(tmp, "crash-fake-node.sh");
+  writeFileSync(
+    crashFakeNode,
+    "#!/bin/sh\nif [ \"$1\" = \"-e\" ]; then exit 1; fi\necho 'simulated crash' >&2\nexit 2\n",
+    { mode: 0o755 }
+  );
+  const slowPort = await reserveFreePort();
+  const slowEnv = {
+    PATH: process.env.PATH,
+    HOME: slowHome,
+    TMPDIR: process.env.TMPDIR || tmpdir(),
+    OYSTERUN_CONFIG_DIR: slowConfigDir,
+    OYSTERUN_PORT: String(slowPort),
+    OYSTERUN_NODE_BIN: slowFakeNode,
+    OYSTERUN_START_HEALTH_TIMEOUT_MS: "250",
+  };
+  try {
+    const slowRes = spawnSync(process.execPath, [binPath, "start"], {
+      encoding: "utf8",
+      env: slowEnv,
+      timeout: 10_000,
+    });
+    assert.equal(slowRes.status, 75, `slow alive child must exit 75 (EX_TEMPFAIL), got ${slowRes.status}: ${slowRes.stderr}`);
+    assert.match(slowRes.stderr, /is still starting on port/i);
+    assert.equal(existsSync(join(slowConfigDir, "runtime", "desktop-host.pid")), true, "exit 75 must keep desktop-host.pid intact");
+  } finally {
+    spawnSync(process.execPath, [binPath, "stop"], { encoding: "utf8", env: slowEnv, timeout: 10_000 });
+  }
+  const crashEnv = { ...slowEnv, OYSTERUN_NODE_BIN: crashFakeNode, OYSTERUN_START_HEALTH_TIMEOUT_MS: "5000" };
+  const crashRes = spawnSync(process.execPath, [binPath, "start"], {
+    encoding: "utf8",
+    env: crashEnv,
+    timeout: 10_000,
+  });
+  assert.equal(crashRes.status, 1, `early crashed child must exit 1, got ${crashRes.status}: ${crashRes.stderr}`);
+  assert.match(crashRes.stderr, /Host exited before listening/i);
+  assert.equal(existsSync(join(slowConfigDir, "runtime", "desktop-host.pid")), false, "early crash must clean up desktop-host.pid");
+
+  console.log("PASS test-p848-local-first-host (all 15 P848 backend/CLI/security/desktop/P0-B/P0-C/S0 checks)");
 } finally {
   if (origConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
   else process.env.OYSTERUN_CONFIG_DIR = origConfigDir;

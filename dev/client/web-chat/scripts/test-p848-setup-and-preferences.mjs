@@ -94,5 +94,20 @@ assert.match(macBuildScript, /255 - sl/, "build_macos_desktop_app.sh must conver
 assert.match(macBuildScript, /lumGrid/, "build_macos_desktop_app.sh must compute full-color luminance grid for inner cavity cutout");
 assert.match(macBuildScript, /Sobel luminance gradient/, "build_macos_desktop_app.sh must preserve crisp inner oyster ridge lines");
 assert.match(macBuildScript, /isTemplate=true/, "build_macos_desktop_app.sh must preserve macOS template icon contract");
+assert.doesNotMatch(macBuildScript, /ln -s[^\n]*\$\{RUNTIME_DIR\}\/bin\/npm/, "build_macos_desktop_app.sh must never symlink runtime/bin/npm");
+assert.match(macBuildScript, /\$\{RUNTIME_DIR\}\/bin\/npm/, "build_macos_desktop_app.sh must forbid runtime/bin/npm");
 
-console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI regression checks)");
+// 9. macOS launcher treats exit 75 (EX_TEMPFAIL) as slow cold boot without false reinstall modal and auto-opens on periodic health poll.
+const macMainSwift = readFileSync(resolve(webChatRoot, "../../..", "desktop/macos/OysterunHostApp/main.swift"), "utf8");
+const termIdx = macMainSwift.indexOf("if finished.terminationStatus == 75");
+assert.ok(termIdx > 0, "main.swift must handle exit code 75 (EX_TEMPFAIL) in terminationHandler");
+const termBranch = macMainSwift.slice(termIdx, macMainSwift.indexOf("if finished.terminationStatus != 0", termIdx));
+assert.doesNotMatch(termBranch, /reportRuntimeUnavailable/, "exit code 75 branch must NEVER trigger reportRuntimeUnavailable");
+assert.match(termBranch, /self\.state\.runtimeUnavailable = false/, "exit code 75 branch must keep runtimeUnavailable=false");
+assert.match(
+  macMainSwift,
+  /pollTimer = Timer\.scheduledTimer[\s\S]{0,220}openOnFirstReachable:\s*!self\.noAutoOpen && !self\.didAutoOpenBrowser/,
+  "periodic health timer must keep auto-opening initial workspace once slow boot becomes reachable"
+);
+
+console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI/S0 regression checks)");

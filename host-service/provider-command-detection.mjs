@@ -735,10 +735,19 @@ export function buildProviderLaunchPath({
   return directories.join(":");
 }
 
+const PRIVATE_BUNDLED_RUNTIME_RE = /\.app\/Contents\/Resources\/runtime(?:\/|$)/i;
+
+export function isPrivateBundledRuntime({ nodeBin = process.execPath, env = process.env } = {}) {
+  if (env?.OYSTERUN_PRIVATE_BUNDLED_RUNTIME === "1") return true;
+  const normalized = normalizeCommand(nodeBin)?.replaceAll("\\", "/") || "";
+  return Boolean(normalized && PRIVATE_BUNDLED_RUNTIME_RE.test(normalized));
+}
+
 // P758 (Owner Q2 = A): PATH for Session and provider child processes. The user's
 // terminal PATH comes first, then provider folders the Host resolved that it lacks,
-// then Oysterun's own Node folder (reached only when the user has no node of their
-// own), then the fixed system folders. The Host's own PATH is not used.
+// then Oysterun's own Node folder (ONLY for non-bundled CLI installs; NEVER for
+// the private .app/Contents/Resources/runtime/ bundle), then the fixed system folders.
+// The Host's own PATH is not used.
 export function buildSessionCommandPath({
   userPath,
   config = {},
@@ -769,7 +778,9 @@ export function buildSessionCommandPath({
       appendDirectory(dirname(resolution.command));
     }
   }
-  appendDirectory(dirname(resolvedNode));
+  if (!isPrivateBundledRuntime({ nodeBin: resolvedNode, env })) {
+    appendDirectory(dirname(resolvedNode));
+  }
   for (const directory of SAFE_FALLBACK_DIRS) appendDirectory(directory);
   return directories.join(":");
 }

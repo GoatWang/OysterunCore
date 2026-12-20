@@ -955,6 +955,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
         var extraEnv: [String: String] = [
           "OYSTERUN_NODE_BIN": resolvedNode,
           "OYSTERUN_REPO_ROOT": appDir,
+          "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
         ]
         let npmCli = runtimeDir.appendingPathComponent("lib/node_modules/npm/bin/npm-cli.js")
         if FileManager.default.fileExists(atPath: npmCli.path) {
@@ -1051,6 +1052,19 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
       guard let self else { return }
       let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
       let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if finished.terminationStatus == 75 {
+        // EX_TEMPFAIL (75): Host child process is still alive and initializing on a slow disk.
+        // Never show a false "runtime unavailable" reinstall modal; keep polling until /health is ready.
+        DispatchQueue.main.async {
+          self.hostProcess = nil
+          if !self.state.reachable {
+            self.state.runtimeUnavailable = false
+            self.state.runtimeErrorMessage = nil
+            self.pollHealth(openOnFirstReachable: !self.noAutoOpen && !self.didAutoOpenBrowser)
+          }
+        }
+        return
+      }
       if finished.terminationStatus != 0 {
         let snippet = errText.isEmpty ? "Host launcher exited with code \(finished.terminationStatus)." : String(errText.prefix(240))
         DispatchQueue.main.async {
