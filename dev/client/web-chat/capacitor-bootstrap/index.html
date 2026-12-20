@@ -1679,17 +1679,21 @@
 
         function extractResponseErrorCode(response, data) {
           const headerCode = response?.headers?.get?.('X-Oysterun-Error-Code')?.trim() || '';
-          if (headerCode) return headerCode;
+          if (headerCode && !/^http_\d{3}$/i.test(headerCode)) return headerCode;
           if (typeof data?.code === 'string' && data.code.trim()) return data.code.trim();
           if (typeof data?.error_code === 'string' && data.error_code.trim()) return data.error_code.trim();
+          if (data?.error && typeof data.error === 'object') {
+            if (typeof data.error.code === 'string' && data.error.code.trim()) return data.error.code.trim();
+            if (typeof data.error.error_code === 'string' && data.error.error_code.trim()) return data.error.error_code.trim();
+          }
           if (data?.detail && typeof data.detail === 'object') {
             if (typeof data.detail.code === 'string' && data.detail.code.trim()) return data.detail.code.trim();
             if (typeof data.detail.error_code === 'string' && data.detail.error_code.trim()) return data.detail.error_code.trim();
           }
-          if (typeof data?.detail === 'string' && /^[a-z0-9_]+$/.test(data.detail.trim())) {
+          if (typeof data?.detail === 'string' && /^[a-z0-9_]+$/i.test(data.detail.trim())) {
             return data.detail.trim();
           }
-          return '';
+          return headerCode || '';
         }
 
         function isRemoteRevocationCode(code) {

@@ -49,19 +49,28 @@ export function isRemoteRevocationErrorCode(code) {
   return Boolean(normalized && REMOTE_REVOCATION_ERROR_CODES.has(normalized));
 }
 
+const GENERIC_HTTP_ERROR_CODE_RE = /^http_\d{3}$/i;
+
 export function extractCloudErrorCode(response, payload = null) {
   const headerCode = normalizeString(response?.headers?.get?.("x-oysterun-error-code"));
-  if (headerCode) return headerCode;
-  const direct = normalizeString(payload?.error_code) || normalizeString(payload?.code);
+  if (headerCode && !GENERIC_HTTP_ERROR_CODE_RE.test(headerCode)) {
+    return headerCode;
+  }
+  const direct =
+    normalizeString(payload?.error_code) ||
+    normalizeString(payload?.code) ||
+    normalizeString(payload?.error?.code) ||
+    normalizeString(payload?.error?.error_code);
   if (direct) return direct;
   const detail = payload?.detail;
   if (detail && typeof detail === "object") {
-    return normalizeString(detail.error_code) || normalizeString(detail.code) || null;
+    const nested = normalizeString(detail.error_code) || normalizeString(detail.code);
+    if (nested) return nested;
   }
   if (typeof detail === "string" && /^[a-z0-9_]{1,64}$/i.test(detail.trim())) {
     return detail.trim();
   }
-  return null;
+  return headerCode || null;
 }
 
 function normalizeString(value) {

@@ -769,6 +769,11 @@ test("P849 S0-A3 T6 (UAT-11 Ledger 4): Web AuthBoundary and Capacitor App treat 
   );
   assert.match(
     bootstrapHtml,
+    /if \(headerCode && !\/\^http_\\d\{3\}\$\/i\.test\(headerCode\)\) return headerCode;/,
+    "capacitor-bootstrap/index.html extractResponseErrorCode must treat generic http_403 header as fallback-only"
+  );
+  assert.match(
+    bootstrapHtml,
     /host\.suspension === 'host_abuse_suspended' \|\|\s*host\.suspension === 'connectivity_route_suspended'/,
     "capacitor-bootstrap/index.html My Hosts must mark connectivity_route_suspended hosts as suspended"
   );

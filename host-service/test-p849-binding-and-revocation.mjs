@@ -1486,6 +1486,23 @@ test("P849 S0-A3 T13 (UAT-11 Ledger 4): connectivity_route_suspended triggers im
     true,
     "connectivity_route_suspended must be recognized as a remote revocation error code"
   );
+  // Real Cloud attaches X-Oysterun-Error-Code: http_403 on plain HTTPException(403, detail="connectivity_route_suspended").
+  assert.equal(
+    extractCloudErrorCode(
+      { headers: new Headers({ "X-Oysterun-Error-Code": "http_403" }) },
+      { detail: "connectivity_route_suspended" }
+    ),
+    "connectivity_route_suspended",
+    "extractCloudErrorCode must treat generic http_403 header as fallback-only and prefer payload.detail"
+  );
+  assert.equal(
+    extractCloudErrorCode(
+      { headers: new Headers({ "X-Oysterun-Error-Code": "http_403" }) },
+      { detail: "Plain human-readable forbidden message" }
+    ),
+    "http_403",
+    "extractCloudErrorCode should still fall back to http_403 when payload carries no machine code"
+  );
   const derivedSuspended = deriveManagedTunnelRuntimeStatus({
     enabled: true,
     tunnelStatus: { revoked_code: "connectivity_route_suspended" },
@@ -1517,7 +1534,7 @@ while true; do sleep 1; done
   );
   chmodSync(fakeFrpcPath, 0o755);
 
-  // Cloud returns 403 {"detail": "connectivity_route_suspended"} on route/credential requests (exact --level host wire payload).
+  // Cloud returns 403 {"detail": "connectivity_route_suspended"} WITH X-Oysterun-Error-Code: http_403 (exact --level host wire payload).
   let routeRequestCount = 0;
   const fakeCloud = createHttpServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");
@@ -1526,7 +1543,10 @@ while true; do sleep 1; done
       u.pathname === "/api/connectivity/host/connector-credential"
     ) {
       routeRequestCount += 1;
-      res.writeHead(403, { "Content-Type": "application/json" });
+      res.writeHead(403, {
+        "Content-Type": "application/json",
+        "X-Oysterun-Error-Code": "http_403",
+      });
       res.end(JSON.stringify({ detail: "connectivity_route_suspended" }));
       return;
     }
