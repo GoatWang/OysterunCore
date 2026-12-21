@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -267,10 +267,135 @@ test('shared notices match the passed lifecycle-result notice design at phone an
   assert.match(noticeStyles, /background:\s*rgba\(161, 60, 49, 0\.13\)/);
   assert.match(noticeStyles, /@media \(max-width: 700px\)[\s\S]*?width:\s*calc\(100% - 24px\)/);
   assert.match(noticeStyles, /env\(safe-area-inset-top, 0px\)/);
+  assert.match(
+    noticeStyles,
+    /body\.oysterun-session-sidebar-expanded \.oysterun-notice-rail\s*\{[\s\S]*?left:\s*calc\(50% \+ 180px\);[\s\S]*?width:\s*min\(720px, calc\(100% - 400px\)\);[\s\S]*?\}/
+  );
+  assert.match(
+    noticeStyles,
+    /@media \(max-width: 924px\)\s*\{\s*body\.oysterun-session-sidebar-expanded \.oysterun-notice-rail\s*\{[\s\S]*?left:\s*calc\(50% \+ 150px\);[\s\S]*?width:\s*min\(720px, calc\(100% - 324px\)\);[\s\S]*?\}\s*\}/
+  );
   assert.match(noticeComponent, /compact \? 'oysterun-notice-compact' : ''/);
   assert.match(shellComponent, /compact=\{notice\.compact\}/);
   assert.match(
     read('src/oysterun/OysterunLifecycleResultNotice.tsx'),
     /showOysterunShellNotice\(OYSTERUN_RECOVERY_PROMPT_COPIED, \{ compact: true \}\)/
   );
+});
+
+test('P449 notice rail fits inside desktop content pane with pinned sidebar and dismisses cleanly across Chromium and WebKit', async (t) => {
+  const noticeStyles = read('../session-data/session-notice.css');
+  const executablePath = process.env.P449_BROWSER_EXECUTABLE_PATH;
+  const engines = [
+    ['Chromium', chromium, executablePath ? { executablePath } : {}],
+    ['WebKit', webkit, {}],
+  ];
+
+  const cases = [
+    { label: '925px pinned 360 sidebar', width: 925, height: 588, pinnedSidebar: true, expectedSidebar: 360, expectedWidth: 525, expectedLeft: 380, expectedRight: 905 },
+    { label: '1024px pinned 360 sidebar', width: 1024, height: 588, pinnedSidebar: true, expectedSidebar: 360, expectedWidth: 624, expectedLeft: 380, expectedRight: 1004 },
+    { label: '924px pinned 300 sidebar control', width: 924, height: 588, pinnedSidebar: true, expectedSidebar: 300, expectedWidth: 600, expectedLeft: 312, expectedRight: 912 },
+    { label: '1280px pinned 360 sidebar control', width: 1280, height: 720, pinnedSidebar: true, expectedSidebar: 360, expectedWidth: 720, expectedLeft: 460, expectedRight: 1180 },
+    { label: '1024px collapsed sidebar control', width: 1024, height: 588, pinnedSidebar: false, expectedSidebar: 0, expectedWidth: 720, expectedLeft: 152, expectedRight: 872 },
+    { label: '390px mobile control', width: 390, height: 700, pinnedSidebar: false, expectedSidebar: 0, expectedWidth: 366, expectedLeft: 12, expectedRight: 378 },
+  ];
+
+  for (const [engineName, browserType, launchExtra] of engines) {
+    const browser = await browserType.launch({ headless: true, ...launchExtra });
+    t.after(() => browser.close());
+
+    for (const c of cases) {
+      const page = await browser.newPage({ viewport: { width: c.width, height: c.height } });
+      await page.setContent(`<!doctype html><html><head><meta charset="utf-8" /><style>
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+        body.oysterun-session-sidebar-expanded {
+          display: grid;
+          grid-template-columns: 360px minmax(0, 1fr);
+          grid-template-rows: minmax(0, 1fr);
+        }
+        @media (max-width: 924px) {
+          body.oysterun-session-sidebar-expanded {
+            grid-template-columns: 300px minmax(0, 1fr);
+          }
+        }
+        aside#oysterun-session-switcher-drawer {
+          width: 360px;
+          height: 100%;
+          grid-column: 1;
+          grid-row: 1;
+        }
+        @media (max-width: 924px) {
+          aside#oysterun-session-switcher-drawer { width: 300px; }
+        }
+        ${noticeStyles}
+      </style></head><body class="${c.pinnedSidebar ? 'oysterun-session-sidebar-expanded' : ''}">
+        ${c.pinnedSidebar ? '<aside id="oysterun-session-switcher-drawer"></aside>' : ''}
+        <div class="oysterun-notice-rail" data-oysterun-notice-context="active">
+          <div class="oysterun-notice oysterun-notice-error" role="alert">
+            <span class="oysterun-notice-message"><strong>Pairing code expired</strong>Generate a new QR code to continue linking this Host.</span>
+            <span class="oysterun-notice-controls">
+              <button id="notice-close" type="button" aria-label="Dismiss notice">
+                <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2L12 12M12 2L2 12"/></svg>
+              </button>
+            </span>
+          </div>
+        </div>
+        <script>
+          document.getElementById('notice-close').addEventListener('click', () => {
+            document.querySelector('.oysterun-notice')?.remove();
+          });
+        </script>
+      </body></html>`);
+
+      const m = await page.evaluate(() => {
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        const sidebar = document.getElementById('oysterun-session-switcher-drawer');
+        const sRect = sidebar ? sidebar.getBoundingClientRect() : null;
+        const notice = document.querySelector('.oysterun-notice');
+        const btn = document.getElementById('notice-close');
+        const svg = btn.querySelector('svg');
+        const nRect = notice.getBoundingClientRect();
+        const bRect = btn.getBoundingClientRect();
+        const gRect = svg.getBoundingClientRect();
+        const visW = (r) => Math.max(0, Math.min(W, r.right) - Math.max(0, r.left));
+        const cx = bRect.left + bRect.width / 2;
+        const cy = bRect.top + bRect.height / 2;
+        const hit = cx >= 0 && cy >= 0 && cx < W && cy < H ? document.elementFromPoint(cx, cy) : null;
+        return {
+          sidebarRight: sRect ? sRect.right : 0,
+          noticeLeft: nRect.left,
+          noticeRight: nRect.right,
+          noticeWidth: nRect.width,
+          clippedRight: Math.max(0, nRect.right - W),
+          sidebarOverlap: sRect ? Math.max(0, sRect.right - nRect.left) : 0,
+          btnWidth: bRect.width,
+          btnVisW: visW(bRect),
+          btnInViewport: bRect.left >= 0 && bRect.right <= W && bRect.top >= 0 && bRect.bottom <= H,
+          svgWidth: gRect.width,
+          svgVisW: visW(gRect),
+          svgInViewport: gRect.left >= 0 && gRect.right <= W && gRect.top >= 0 && gRect.bottom <= H,
+          centerHitIsClose: Boolean(hit && (hit === btn || btn.contains(hit))),
+        };
+      });
+
+      const ctx = `${engineName} ${c.label}`;
+      assert.equal(Math.round(m.sidebarRight), c.expectedSidebar, `${ctx} sidebar width`);
+      assert.ok(Math.abs(m.noticeWidth - c.expectedWidth) <= 1, `${ctx} notice width (${m.noticeWidth} vs ${c.expectedWidth})`);
+      assert.ok(Math.abs(m.noticeLeft - c.expectedLeft) <= 1, `${ctx} notice left (${m.noticeLeft} vs ${c.expectedLeft})`);
+      assert.ok(Math.abs(m.noticeRight - c.expectedRight) <= 1, `${ctx} notice right (${m.noticeRight} vs ${c.expectedRight})`);
+      assert.equal(m.clippedRight, 0, `${ctx} must have 0px right clipping`);
+      assert.equal(m.sidebarOverlap, 0, `${ctx} must have 0px sidebar overlap`);
+      assert.equal(Math.round(m.btnVisW), 40, `${ctx} full 40px close button visible`);
+      assert.equal(m.btnInViewport, true, `${ctx} close button fully inside viewport`);
+      assert.equal(Math.round(m.svgVisW), 14, `${ctx} full 14px × glyph visible`);
+      assert.equal(m.svgInViewport, true, `${ctx} × glyph fully inside viewport`);
+      assert.equal(m.centerHitIsClose, true, `${ctx} center elementFromPoint hits close button`);
+
+      // Real unforced center click dismisses the notice cleanly
+      await page.locator('#notice-close').click({ timeout: 3000 });
+      assert.equal(await page.locator('.oysterun-notice').count(), 0, `${ctx} unforced click dismisses notice`);
+      await page.close();
+    }
+  }
 });

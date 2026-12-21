@@ -16,6 +16,7 @@
 }
 body.oysterun-session-sidebar-expanded .oysterun-notice-rail {
   left: calc(50% + 180px);
+  width: min(720px, calc(100% - 400px));
 }
 /* P788 (Owner 2026-12-10 A): while the phone drawer is open the notices sit just below its backdrop (100) and
    drawer (101), so they never cover the drawer or its menu; they return on top when the drawer closes. While a
