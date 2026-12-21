@@ -46,6 +46,8 @@ export function createHostNotificationFeedController({
   let livenessTimer = null;
   let managedHostUnavailable = false;
   let availabilityCheckPromise = null;
+  let reconnectGuardPending = false;
+  let lifecycleGeneration = 0;
   let enabled = false;
   let closed = false;
   let heartbeatSeen = false;
@@ -72,7 +74,7 @@ export function createHostNotificationFeedController({
   }
 
   function canConnect() {
-    return canAttempt() && !hostUnavailable();
+    return canAttempt() && !hostUnavailable() && !reconnectGuardPending;
   }
 
   function feedUrl() {
@@ -130,21 +132,26 @@ export function createHostNotificationFeedController({
     }, nextRetryDelay());
   }
 
-  function recoverConnection() {
-    if (!canAttempt() || availabilityCheckPromise) return;
+  function recoverConnection({ immediate = false } = {}) {
+    if (!canAttempt() || availabilityCheckPromise || reconnectGuardPending) return;
     if (socket || managedHostUnavailable) return;
+    const guardGeneration = lifecycleGeneration;
     const continueRecovery = () => {
-      if (!canAttempt() || socket || managedHostUnavailable) return;
+      if (guardGeneration !== lifecycleGeneration || !canAttempt() || socket || managedHostUnavailable) {
+        return;
+      }
+      if (immediate && canConnect()) {
+        openSocket();
+        return;
+      }
       if (typeof waitForManagedHostAvailability !== "function") {
         if (hostUnavailable()) scheduleRecovery();
         else scheduleReconnect();
         return;
       }
-      availabilityCheckPromise = Promise.resolve(
-        waitForManagedHostAvailability()
-      )
+      const probePromise = Promise.resolve(waitForManagedHostAvailability())
         .then((available) => {
-          if (!canAttempt() || socket) return;
+          if (guardGeneration !== lifecycleGeneration || !canAttempt() || socket) return;
           if (hostUnavailable()) {
             scheduleRecovery();
             return;
@@ -158,19 +165,29 @@ export function createHostNotificationFeedController({
           scheduleReconnect(nextRetryDelay());
         })
         .catch(() => {
-          if (!canAttempt() || socket) return;
+          if (guardGeneration !== lifecycleGeneration || !canAttempt() || socket) return;
           if (hostUnavailable()) scheduleRecovery();
           else scheduleReconnect(nextRetryDelay());
         })
         .finally(() => {
-          availabilityCheckPromise = null;
+          if (availabilityCheckPromise === probePromise) {
+            availabilityCheckPromise = null;
+          }
         });
+      availabilityCheckPromise = probePromise;
     };
     if (typeof onBeforeReconnect === "function") {
-      availabilityCheckPromise = Promise.resolve()
+      reconnectGuardPending = true;
+      const guardPromise = Promise.resolve()
         .then(() => onBeforeReconnect())
         .then((decision) => {
-          availabilityCheckPromise = null;
+          if (availabilityCheckPromise === guardPromise) {
+            availabilityCheckPromise = null;
+          }
+          if (guardGeneration !== lifecycleGeneration || closed || !enabled) {
+            return;
+          }
+          reconnectGuardPending = false;
           if (decision === false || decision === "stop") {
             disconnect();
             return;
@@ -178,9 +195,16 @@ export function createHostNotificationFeedController({
           continueRecovery();
         })
         .catch(() => {
-          availabilityCheckPromise = null;
+          if (availabilityCheckPromise === guardPromise) {
+            availabilityCheckPromise = null;
+          }
+          if (guardGeneration !== lifecycleGeneration || closed || !enabled) {
+            return;
+          }
+          reconnectGuardPending = false;
           continueRecovery();
         });
+      availabilityCheckPromise = guardPromise;
       return;
     }
     continueRecovery();
@@ -280,11 +304,32 @@ export function createHostNotificationFeedController({
   }
 
   function connect() {
+    if (enabled && reconnectGuardPending) {
+      return false;
+    }
+    if (
+      enabled &&
+      socket &&
+      (socket.readyState === WebSocketCtor?.OPEN ||
+        socket.readyState === WebSocketCtor?.CONNECTING)
+    ) {
+      return false;
+    }
+    if (enabled && !socket && typeof onBeforeReconnect === "function") {
+      recoverConnection({ immediate: true });
+      return false;
+    }
+    lifecycleGeneration += 1;
+    reconnectGuardPending = false;
+    availabilityCheckPromise = null;
     enabled = true;
     return openSocket();
   }
 
   function disconnect() {
+    lifecycleGeneration += 1;
+    reconnectGuardPending = false;
+    availabilityCheckPromise = null;
     enabled = false;
     disconnectSocket();
   }
@@ -296,6 +341,13 @@ export function createHostNotificationFeedController({
       disconnectSocket();
       return;
     }
+    if (reconnectGuardPending) {
+      return;
+    }
+    if (typeof onBeforeReconnect === "function" && !socket) {
+      recoverConnection({ immediate: true });
+      return;
+    }
     openSocket();
   }
 
@@ -304,7 +356,7 @@ export function createHostNotificationFeedController({
   // liveness timer and the backoff kept the Session list, and with it the read acknowledgement, stale for 20-40 s.
   // Replace a silent socket and connect now instead.
   function resume() {
-    if (!canAttempt()) return false;
+    if (!canAttempt() || reconnectGuardPending) return false;
     if (socket) {
       if (socket.readyState !== WebSocketCtor.OPEN || !heartbeatSeen) return false;
       if (now() - lastFrameAt <= resumeSilenceMs) return false;
@@ -323,10 +375,17 @@ export function createHostNotificationFeedController({
       recoverConnection();
       return false;
     }
+    if (typeof onBeforeReconnect === "function") {
+      recoverConnection({ immediate: true });
+      return false;
+    }
     return openSocket();
   }
 
   function close() {
+    lifecycleGeneration += 1;
+    reconnectGuardPending = false;
+    availabilityCheckPromise = null;
     closed = true;
     enabled = false;
     disconnectSocket();
@@ -342,6 +401,7 @@ export function createHostNotificationFeedController({
       ),
       reconnect_scheduled: reconnectTimer !== null,
       availability_check_active: availabilityCheckPromise !== null,
+      reconnect_guard_pending: reconnectGuardPending,
       liveness_armed: livenessTimer !== null,
       heartbeat_seen: heartbeatSeen,
       managed_host_unavailable: managedHostUnavailable,

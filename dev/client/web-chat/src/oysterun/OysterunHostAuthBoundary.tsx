@@ -378,6 +378,106 @@ export const HOST_PASSWORD_CHANGED_NOTICE_COPY = 'Password changed. Please log i
 
 const OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME = 'oysterun-host-remote-revoked';
 const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME = 'oysterun-managed-remote-revoked';
+const DEFAULT_MANAGED_TUNNEL_DOMAIN = 'tunnel.oysterun.com';
+const DEFAULT_TRUSTED_CLOUD_API_ORIGIN = 'https://api.oysterun.com';
+
+export function isTrustedManagedCloudOrigin(rawOrigin: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  if (parsed.pathname && parsed.pathname !== '/') return false;
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1') {
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  }
+  if (parsed.protocol !== 'https:') return false;
+  return hostname === 'oysterun.com' || hostname.endsWith('.oysterun.com');
+}
+
+function isManagedWebBrowserHostname(hostname: string, managedDomain: string): boolean {
+  const normalizedHost = String(hostname || '').toLowerCase();
+  const normalizedDomain = String(managedDomain || DEFAULT_MANAGED_TUNNEL_DOMAIN).toLowerCase();
+  if (!normalizedHost.endsWith(`.${normalizedDomain}`)) return false;
+  const label = normalizedHost.slice(0, -normalizedDomain.length - 1);
+  return /^[a-z0-9-]+$/.test(label) && label !== 'bootstrap' && label !== 'turn';
+}
+
+function readTrustedHostDocumentJsonString(elementId: string): string {
+  try {
+    const el = document.getElementById(elementId);
+    const parsed = el ? JSON.parse(el.textContent || 'null') : null;
+    return typeof parsed === 'string' ? parsed.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function resolveTrustedWebMyHostsExitUrl({
+  locationHref = window.location.href,
+  managedDomain,
+  configuredCloudApiUrl,
+  code,
+}: {
+  locationHref?: string;
+  managedDomain?: string | null;
+  configuredCloudApiUrl?: string | null;
+  code?: string | null;
+} = {}): string | null {
+  let currentUrl: URL;
+  try {
+    currentUrl = new URL(locationHref);
+  } catch {
+    return null;
+  }
+  const effectiveManagedDomain =
+    (typeof managedDomain === 'string' && managedDomain.trim()) ||
+    readTrustedHostDocumentJsonString('host-managed-domain-json') ||
+    DEFAULT_MANAGED_TUNNEL_DOMAIN;
+  if (currentUrl.protocol !== 'https:' || !isManagedWebBrowserHostname(currentUrl.hostname, effectiveManagedDomain)) {
+    // Direct / localhost / LAN origins keep local Host sign-in and never redirect off-origin.
+    return null;
+  }
+  const rawCloudOrigin =
+    (typeof configuredCloudApiUrl === 'string' && configuredCloudApiUrl.trim()) ||
+    readTrustedHostDocumentJsonString('host-cloud-api-url-json') ||
+    (effectiveManagedDomain.toLowerCase() === DEFAULT_MANAGED_TUNNEL_DOMAIN
+      ? DEFAULT_TRUSTED_CLOUD_API_ORIGIN
+      : '');
+  if (!rawCloudOrigin) return null;
+  let cloudOrigin = '';
+  try {
+    const parsed = new URL(rawCloudOrigin);
+    if (!isTrustedManagedCloudOrigin(parsed.origin)) return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (parsed.pathname && parsed.pathname !== '/') return null;
+    cloudOrigin = parsed.origin;
+  } catch {
+    return null;
+  }
+  const normalizedCode = typeof code === 'string' ? code.trim() : '';
+  if (normalizedCode === 'account_suspended' || normalizedCode === 'account_not_active') {
+    const params = new URLSearchParams({
+      next: '/account/status',
+      error: HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY,
+    });
+    return `${cloudOrigin}/account/login?${params.toString()}`;
+  }
+  return `${cloudOrigin}/account/status`;
+}
+
+function redirectManagedWebToTrustedMyHostsAfterRevocation(code?: string | null): boolean {
+  if (isOysterunCapacitorAppRuntime()) return false;
+  const targetUrl = resolveTrustedWebMyHostsExitUrl({ code });
+  if (!targetUrl) return false;
+  window.localStorage.removeItem('oysterun_token');
+  setHostSignInExpiredMark(true);
+  window.location.replace(targetUrl);
+  return true;
+}
 
 export const OYSTERUN_REMOTE_REVOCATION_ERROR_CODES = new Set([
   'account_required_for_managed_tunnel',
@@ -531,6 +631,9 @@ export function expireOysterunHostSession(
         ...(code ? { code } : {}),
       })
     ) {
+      return;
+    }
+    if (redirectManagedWebToTrustedMyHostsAfterRevocation(code)) {
       return;
     }
     window.localStorage.removeItem('oysterun_token');
@@ -1626,6 +1729,12 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           ) {
             return;
           }
+          if (
+            result.status === 'remote_revoked' &&
+            redirectManagedWebToTrustedMyHostsAfterRevocation(result.code)
+          ) {
+            return;
+          }
           window.localStorage.removeItem('oysterun_token');
           setHostSignInExpiredMark(true);
           try {
@@ -1730,6 +1839,9 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
               ? { reason: inactivityReason }
               : undefined;
           if (redirectToOysterunCapacitorBootstrapAfterLogout(logoutOptions)) {
+            return;
+          }
+          if (isRemoteRevoked && redirectManagedWebToTrustedMyHostsAfterRevocation(decision.code)) {
             return;
           }
           window.localStorage.removeItem('oysterun_token');

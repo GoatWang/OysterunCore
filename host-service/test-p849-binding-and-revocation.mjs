@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { WebSocket as WsClient } from "ws";
 
 import {
   readAccountBindingSummary,
@@ -1658,20 +1659,289 @@ while true; do sleep 1; done
   }
 });
 
-test("T14 (Case 1 c-13/c-17): teardownManagedTunnelRuntime broadcasts remote_revoked to open /sessions/collection/stream subscribers before stopping FRP", () => {
-  const serverSrc = readFileSync(join(__dirname, "server.mjs"), "utf8");
-  const fnStart = serverSrc.indexOf("async function teardownManagedTunnelRuntime(");
-  assert.ok(fnStart > 0, "teardownManagedTunnelRuntime must exist in host-service/server.mjs");
-  const fnEnd = serverSrc.indexOf("async function handleRemoteRevocation(", fnStart);
-  assert.ok(fnEnd > fnStart);
-  const fnBody = serverSrc.slice(fnStart, fnEnd);
+test("T14 (Case 1 c-13/c-17): live Host teardown with open /sessions/collection/stream subscribers handles account_suspended, local unbind, cloud_sync_unbound, and send failure without blocking teardown", async () => {
+  // Helper to open an authenticated WebSocket to /sessions/collection/stream and collect frames.
+  const openCollectionStream = async (wsUrl, cookieHeader) => {
+    const frames = [];
+    const ws = new WsClient(wsUrl, { headers: { Cookie: cookieHeader } });
+    await new Promise((resolveOpen, rejectOpen) => {
+      const timer = setTimeout(() => rejectOpen(new Error("WebSocket open timeout")), 5000);
+      ws.once("open", () => {
+        clearTimeout(timer);
+        resolveOpen();
+      });
+      ws.once("error", (err) => {
+        clearTimeout(timer);
+        rejectOpen(err);
+      });
+    });
+    ws.on("message", (buf) => {
+      try {
+        frames.push(JSON.parse(String(buf)));
+      } catch {
+        // ignore non-JSON
+      }
+    });
+    return { ws, frames };
+  };
 
-  const notifyIdx = fnBody.indexOf('notifySessionCollectionSubscribers(["remote_revoked"]');
-  const stopAgentIdx = fnBody.indexOf("await activeAgent.stop()");
-  const closeIngressIdx = fnBody.indexOf("await activeIngress.close()");
-  assert.ok(
-    notifyIdx > 0 && stopAgentIdx > notifyIdx && closeIngressIdx > notifyIdx,
-    "teardownManagedTunnelRuntime must broadcast remote_revoked before stopping FRP tunnelAgent and managedTunnelIngress"
-  );
-  assert.match(fnBody, /revocation_code:\s*revocationCode/);
+  const waitForFrame = async (frames, predicate, timeoutMs = 6000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const match = frames.find(predicate);
+      if (match) return match;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return null;
+  };
+
+  // Run one live isolated Host through (1) local unbind, (2) cloud_sync_unbound, (3) account_suspended
+  // with active WebSocket subscribers (including an abruptly destroyed socket alongside a healthy subscriber).
+  const DASH_PASS = "t14-live-teardown-pass";
+  const runScenario = async ({ scenario, expectedCode, trigger }) => {
+    const tempHome = mkdtempSync(join(tmpdir(), `oysterun-p849-t14-${scenario}-`));
+    const configDir = join(tempHome, ".oysterun");
+    const browseRoot = join(tempHome, "workspace");
+    const logPath = join(tempHome, "host.log");
+    const fakeFrpcPath = join(tempHome, "fake-frpc");
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(browseRoot, { recursive: true });
+    writeFileSync(
+      fakeFrpcPath,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "0.70.1"; exit 0; fi\nexec /bin/sleep 60\n',
+      { mode: 0o755 }
+    );
+
+    let cloudBound = true;
+    let routeSuspended = false;
+    const fakeCloud = createHttpServer((req, res) => {
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (req.method === "POST" && reqUrl.pathname === "/api/connectivity/host/route") {
+        if (routeSuspended) {
+          res.writeHead(403, {
+            "Content-Type": "application/json",
+            "X-Oysterun-Error-Code": "http_403",
+          });
+          res.end(JSON.stringify({ detail: "account_suspended" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            route_id: "rt-t14",
+            route_token: "abcdefghijklmnop",
+            managed_hostname: "h-abcdefghijklmnop.tunnel.oysterun.com",
+            site_hostname: "h-abcdefghijklmnop--sites.tunnel.oysterun.com",
+            route_epoch: 1,
+            status: "allocated",
+          })
+        );
+        return;
+      }
+      if (req.method === "POST" && reqUrl.pathname === "/api/connectivity/host/connector-credential") {
+        if (routeSuspended) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ detail: "account_suspended" }));
+          return;
+        }
+        // Return 503 during initial setup so frpc doesn't try connecting externally while route stays pending.
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "relay_temporarily_unavailable" }));
+        return;
+      }
+      if (req.method === "GET" && reqUrl.pathname === "/v1/account/host-binding") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            cloudBound
+              ? {
+                  bound: true,
+                  host_id: "h-p849t14host001",
+                  bound_provider: "apple",
+                  bound_email_display: "t14@icloud.test",
+                  bound_user_id: "usr-t14",
+                  claimed_at: "2026-12-21T00:00:00Z",
+                  remote_eligible: !routeSuspended,
+                  remote_ineligible_reason: routeSuspended ? "account_suspended" : null,
+                }
+              : {
+                  bound: false,
+                  host_id: "h-p849t14host001",
+                  bound_provider: null,
+                  bound_email_display: null,
+                  bound_user_id: null,
+                  claimed_at: null,
+                  remote_eligible: false,
+                  remote_ineligible_reason: "account_required_for_managed_tunnel",
+                }
+          )
+        );
+        return;
+      }
+      if (req.method === "POST" && reqUrl.pathname === "/v1/account/unbind") {
+        cloudBound = false;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "unbound", host_id: "h-p849t14host001", was_bound: true }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+    const port = await reserveFreePort();
+    const sitePort = await reserveFreePort();
+    const dash = `http://127.0.0.1:${port}`;
+    const sites = `http://127.0.0.1:${sitePort}`;
+
+    let child = null;
+    const socketsToClose = [];
+    try {
+      withIsolatedConfigDir(configDir, () => {
+        writeConfig({
+          port,
+          site_port: sitePort,
+          dashboard_user: "admin",
+          dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+          default_browse_path: browseRoot,
+          managed_tunnel_enabled: true,
+          tunnel_provider: "frp",
+          backend_url: cloudUrl,
+        });
+        writeCloudIdentity({
+          backend_url: cloudUrl,
+          host_id: "h-p849t14host001",
+          device_id: "h-p849t14host001",
+          device_token: "synthetic-t14-token",
+          host_credential: "synthetic-t14-token",
+          bound: true,
+          bound_provider: "apple",
+          bound_email_display: "t14@icloud.test",
+          bound_user_id: "usr-t14",
+          claimed_at: "2026-12-21T00:00:00Z",
+        });
+      });
+
+      child = spawnIsolatedHost({
+        tempHome,
+        configDir,
+        browseRoot,
+        port,
+        sitePort,
+        backendUrl: cloudUrl,
+        logPath,
+        extraEnv: { OYSTERUN_FRPC_PATH: fakeFrpcPath },
+      });
+      await waitForHostReady(dash, sites, child, logPath);
+
+      const loginRes = await fetch(`${dash}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+      });
+      assert.equal(loginRes.status, 200);
+      const setCookie = loginRes.headers.get("set-cookie") || "";
+      const cookieHeader = setCookie.split(";")[0];
+      const { token } = await loginRes.json();
+
+      // Open two real /sessions/collection/stream subscribers: destroy the first abruptly to simulate
+      // a broken/half-closed socket right before teardown while keeping the second healthy.
+      const broken = await openCollectionStream(`ws://127.0.0.1:${port}/sessions/collection/stream`, cookieHeader);
+      const healthy = await openCollectionStream(`ws://127.0.0.1:${port}/sessions/collection/stream`, cookieHeader);
+      socketsToClose.push(broken.ws, healthy.ws);
+      broken.ws._socket?.destroy();
+
+      await trigger({
+        dash,
+        token,
+        setCloudUnbound: () => {
+          cloudBound = false;
+        },
+        setRouteSuspended: () => {
+          routeSuspended = true;
+        },
+      });
+
+      const revokedFrame = await waitForFrame(
+        healthy.frames,
+        (frame) => Array.isArray(frame?.change_kinds) && frame.change_kinds.includes("remote_revoked")
+      );
+      assert.ok(
+        revokedFrame,
+        `${scenario}: healthy /sessions/collection/stream subscriber must receive remote_revoked frame. Log:\n${readFileSync(logPath, "utf8")}`
+      );
+      assert.equal(
+        revokedFrame.revocation_code,
+        expectedCode,
+        `${scenario}: expected revocation_code=${expectedCode}, got ${revokedFrame.revocation_code}`
+      );
+
+      // Verify full Host teardown completed cleanly (zero uncaught ReferenceError, local_only reached).
+      const deadline = Date.now() + 8_000;
+      let tornDown = false;
+      while (Date.now() < deadline) {
+        const health = await (await fetch(`${dash}/health`)).json();
+        const cfg = withIsolatedConfigDir(configDir, () => readConfig());
+        if (health.remote_state === "local_only" && health.remote_ready === false && cfg.managed_tunnel_enabled === false) {
+          tornDown = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal(
+        tornDown,
+        true,
+        `${scenario}: teardownManagedTunnelRuntime must complete to local_only. Log:\n${readFileSync(logPath, "utf8")}`
+      );
+      const hostLog = readFileSync(logPath, "utf8");
+      assert.doesNotMatch(hostLog, /ReferenceError|isRemoteRevocationErrorCode is not defined/);
+    } finally {
+      for (const ws of socketsToClose) {
+        try { ws.terminate(); } catch {}
+      }
+      await stopIsolatedHost(child);
+      await new Promise((done) => fakeCloud.close(done));
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  };
+
+  // (a) Local unbind
+  await runScenario({
+    scenario: "local-unbind",
+    expectedCode: "account_required_for_managed_tunnel",
+    trigger: async ({ dash, token }) => {
+      const res = await fetch(`${dash}/dev/preferences/account/unbind`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(res.status, 200);
+    },
+  });
+
+  // (b) Cloud sync unbound (cloud_sync_unbound)
+  await runScenario({
+    scenario: "cloud-sync-unbound",
+    expectedCode: "account_required_for_managed_tunnel",
+    trigger: async ({ dash, token, setCloudUnbound }) => {
+      setCloudUnbound();
+      const res = await fetch(`${dash}/dev/preferences/account?sync=1`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+    },
+  });
+
+  // (c) Account suspension via Cloud host-binding sync (remote_eligible=false, account_suspended)
+  await runScenario({
+    scenario: "account-suspended",
+    expectedCode: "account_suspended",
+    trigger: async ({ dash, token, setRouteSuspended }) => {
+      setRouteSuspended();
+      const res = await fetch(`${dash}/dev/preferences/account?sync=1`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+    },
+  });
 });

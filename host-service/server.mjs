@@ -192,6 +192,7 @@ import {
   exchangeHostAccountWebLoginCode,
   extractCookieValue,
   generateHostLoginState,
+  isRemoteRevocationErrorCode,
   isWebsiteSharingAccess,
   isWebsiteSharingBlockedByOwnerEpoch,
   normalizeHostAccountLoginNextPath,
@@ -1390,31 +1391,30 @@ async function teardownManagedTunnelRuntime({
     } catch {
       // Ignore session revocation errors.
     }
-    if (sessionCollectionSubscribers.size > 0) {
-      const revocationCode =
-        reason === "host_unbind" ||
-        reason === "bind_complete_unbound" ||
-        reason === "account_unbound"
-          ? "account_required_for_managed_tunnel"
-          : isRemoteRevocationErrorCode(reason)
-            ? reason
-            : "connectivity_credential_revoked";
-      try {
-        notifySessionCollectionSubscribers(["remote_revoked"], {
-          revocation_code: revocationCode,
-        });
-      } catch {
-        // Best-effort notification before closing Managed Tunnel ingress.
-      }
-      // Give open WebSocket frames a brief flush window over FRP before stopping tunnelAgent.
-      await new Promise((resolveFlush) => setTimeout(resolveFlush, 80));
-    }
   }
   const activeAgent = tunnelAgent;
   tunnelAgent = null;
   const activeIngress = managedTunnelIngress;
   managedTunnelIngress = null;
   managedIngressError = null;
+  if (revokeAccountSessions && sessionCollectionSubscribers.size > 0) {
+    try {
+      const revocationCode =
+        reason === "host_unbind" ||
+        reason === "bind_complete_unbound" ||
+        reason === "account_unbound" ||
+        reason === "cloud_sync_unbound"
+          ? "account_required_for_managed_tunnel"
+          : isRemoteRevocationErrorCode(reason)
+            ? reason
+            : "connectivity_credential_revoked";
+      notifySessionCollectionSubscribers(["remote_revoked"], {
+        revocation_code: revocationCode,
+      });
+    } catch {
+      // Notification failure must never prevent FRP/ingress/WebRTC teardown.
+    }
+  }
   if (activeAgent) {
     try {
       await activeAgent.stop();
@@ -2432,6 +2432,7 @@ function serveWebChatAppDocument(req, res) {
       // P484: the Managed domain this Host's Cloud uses (prod tunnel.oysterun.com; a rehearsal stack its own), so the
       // page recognizes both of its Managed names before any request.
       `<script id="host-managed-domain-json" type="application/json">${JSON.stringify(MANAGED_TUNNEL_DOMAIN).replace(/</g, "\\u003c")}</script>` +
+      `<script id="host-cloud-api-url-json" type="application/json">${JSON.stringify(BACKEND_URL || "").replace(/</g, "\\u003c")}</script>` +
       `<script id="host-session-setup-provider-check-diagnostics-json" type="application/json">${JSON.stringify(readConfig().debug_session_setup_provider_check_diagnostics_enabled === true)}</script>` +
       `<script id="host-system-timezone-json" type="application/json">${JSON.stringify(getHostSystemTimezone()).replace(/</g, "\\u003c")}</script></head>`),
     getWebChatAppAssetHeaders(ROUTEC_WEB_CHAT_INDEX_PATH),
@@ -5466,7 +5467,13 @@ function notifySessionCollectionSubscribers(changeKinds, extra = {}) {
     ...extra,
   });
   for (const ws of [...sessionCollectionSubscribers]) {
-    if (ws.readyState === 1) ws.send(payload);
+    if (ws.readyState === 1) {
+      try {
+        ws.send(payload);
+      } catch {
+        // Ignore individual dead subscriber send errors so healthy subscribers and teardown proceed.
+      }
+    }
   }
 }
 

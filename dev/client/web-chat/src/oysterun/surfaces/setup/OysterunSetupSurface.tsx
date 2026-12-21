@@ -274,7 +274,6 @@ export function OysterunSetupSurface({
     setStep2bBoundEmail(null);
     setStep2bRemoteUrl(null);
     resolveOysterunShellNotice('setup-phone-pair-expired');
-    resolveOysterunShellNotice('setup-phone-pair-cancelled');
     try {
       const response = await fetch('/setup/phone-pair/start', {
         method: 'POST',
@@ -812,27 +811,23 @@ export function OysterunSetupSurface({
               </div>
             ) : step2bState === 'cancelled' || step2bState === 'expired' ? (
               <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-expired={step2bState}>
-                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <button
-                    id="setup-pair-regenerate-btn"
-                    type="button"
-                    className="oysterun-setup-btn-primary"
-                    onClick={() => void startStep2bBindQr()}
-                  >
-                    Generate New QR Code
-                  </button>
-                  <button
-                    id="setup-open-account-remote-btn"
-                    type="button"
-                    className="oysterun-setup-btn-secondary"
-                    onClick={() => {
-                      stopStep2bPolling();
-                      navigate('/app/settings#host-preferences-account-section');
-                    }}
-                  >
-                    Sign in on this computer instead
-                  </button>
-                </div>
+                {step2bState === 'cancelled' ? (
+                  <>
+                    <strong>Pairing was cancelled on your phone</strong>
+                    <div className="oysterun-setup-hint">
+                      Generate a fresh 10-minute single-use QR code to pair your phone, or sign in
+                      on this computer instead.
+                    </div>
+                  </>
+                ) : null}
+                <button
+                  id="setup-pair-regenerate-btn"
+                  type="button"
+                  className="oysterun-setup-btn-primary"
+                  onClick={() => void startStep2bBindQr()}
+                >
+                  Generate New QR Code
+                </button>
               </div>
             ) : step2bQr?.qr_svg_data_uri ? (
               <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-qr="true">

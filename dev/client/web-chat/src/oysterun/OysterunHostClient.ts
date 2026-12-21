@@ -2819,9 +2819,251 @@ function announceRemoteRevoked(code?: string, source = 'host_client'): void {
   void closeManagedHostBrowserConnection();
   window.dispatchEvent(
     new CustomEvent(OYSTERUN_REMOTE_REVOKED_EVENT, {
-      detail: { code: code || 'connectivity_route_suspended', source },
+      detail: { code: code || 'connectivity_credential_revoked', source },
     })
   );
+}
+
+const CLOUD_HOST_PRIOR_PAIRING_STORAGE_PREFIX = 'oysterun.cloud-host-paired.v1:';
+const knownPriorCloudHostPairings = new Set<string>();
+
+function buildCloudHostPairingKey(
+  cloudApiUrl: string,
+  cloudApiStage: string | null | undefined,
+  installationId: string,
+  hostId: string
+): string {
+  const base = cloudApiUrl.replace(/\/+$/, '').toLowerCase();
+  const stage = normalizeOysterunCloudStage(cloudApiStage);
+  return `${CLOUD_HOST_PRIOR_PAIRING_STORAGE_PREFIX}${base}|${stage}|${installationId}|${hostId}`;
+}
+
+export function recordOysterunCloudHostPaired({
+  cloudApiUrl,
+  cloudApiStage,
+  installationId,
+  hostId,
+}: {
+  cloudApiUrl: string;
+  cloudApiStage?: string | null;
+  installationId: string;
+  hostId: string;
+}): void {
+  if (!cloudApiUrl || !installationId || !hostId) return;
+  const key = buildCloudHostPairingKey(cloudApiUrl, cloudApiStage, installationId, hostId);
+  knownPriorCloudHostPairings.add(key);
+  try {
+    window.sessionStorage.setItem(key, '1');
+  } catch {
+    // Keep in-memory pairing evidence when sessionStorage is unavailable.
+  }
+}
+
+export function hasOysterunCloudHostPriorPairing({
+  cloudApiUrl,
+  cloudApiStage,
+  installationId,
+  hostId,
+}: {
+  cloudApiUrl: string;
+  cloudApiStage?: string | null;
+  installationId: string;
+  hostId: string;
+}): boolean {
+  if (!cloudApiUrl || !installationId || !hostId) return false;
+  const key = buildCloudHostPairingKey(cloudApiUrl, cloudApiStage, installationId, hostId);
+  if (knownPriorCloudHostPairings.has(key)) return true;
+  try {
+    if (window.sessionStorage.getItem(key) === '1') {
+      knownPriorCloudHostPairings.add(key);
+      return true;
+    }
+  } catch {
+    // Ignore storage read failure.
+  }
+  return false;
+}
+
+export function clearOysterunCloudHostPriorPairing({
+  cloudApiUrl,
+  cloudApiStage,
+  installationId,
+  hostId,
+}: {
+  cloudApiUrl: string;
+  cloudApiStage?: string | null;
+  installationId: string;
+  hostId: string;
+}): void {
+  if (!cloudApiUrl || !installationId || !hostId) return;
+  const key = buildCloudHostPairingKey(cloudApiUrl, cloudApiStage, installationId, hostId);
+  knownPriorCloudHostPairings.delete(key);
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage delete failure.
+  }
+}
+
+export type ManagedFeedReconnectRevocationDecision =
+  | { action: 'reconnect' }
+  | { action: 'revoked'; code: string; source: 'feed_reconnect_probe' | 'cloud_pairing_probe' }
+  | { action: 'auth_rejected'; status: number };
+
+export async function evaluateManagedFeedReconnectRevocation({
+  fetchImpl = globalThis.fetch,
+  token,
+  managedTransportEnabled,
+  presenceConfig,
+  installationIdentity,
+  hadPriorPairing = false,
+  onPairingObserved,
+  timeoutMs = 4000,
+}: {
+  fetchImpl?: typeof globalThis.fetch;
+  token?: string | null;
+  managedTransportEnabled: boolean;
+  presenceConfig?: {
+    host_id: string;
+    cloud_api_url: string;
+    cloud_api_stage?: string | null;
+  } | null;
+  installationIdentity?: {
+    installation_id?: string;
+    installation_credential?: string;
+  } | null;
+  hadPriorPairing?: boolean;
+  onPairingObserved?: () => void;
+  timeoutMs?: number;
+}): Promise<ManagedFeedReconnectRevocationDecision> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeout = controller ? globalThis.setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetchImpl('/auth/status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (response.ok) return { action: 'reconnect' };
+    const rawText = typeof response.text === 'function' ? await response.text().catch(() => '') : '';
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = rawText
+        ? (JSON.parse(rawText) as Record<string, unknown>)
+        : typeof response.json === 'function'
+          ? ((await response.json().catch(() => ({}))) as Record<string, unknown>)
+          : {};
+    } catch {
+      payload = {};
+    }
+    if (response.status === 403) {
+      if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
+        return {
+          action: 'revoked',
+          code: 'connectivity_route_suspended',
+          source: 'feed_reconnect_probe',
+        };
+      }
+      const revokedCode = extractClientRevocationCode(response, payload);
+      if (revokedCode) {
+        return {
+          action: 'revoked',
+          code: revokedCode,
+          source: 'feed_reconnect_probe',
+        };
+      }
+    }
+    if (
+      (response.status === 401 || response.status === 403) &&
+      (payload.error === 'Authentication required' ||
+        payload.code === 'dashboard_session_inactivity_expired')
+    ) {
+      return { action: 'auth_rejected', status: response.status };
+    }
+  } catch {
+    // Transport unreachable: fall through to Cloud pairing check on Managed origins only.
+  } finally {
+    if (timeout !== null) globalThis.clearTimeout(timeout);
+  }
+
+  // Managed-only fallback when Host is unreachable (e.g. FRP dropped before HAProxy map updated):
+  // GET /api/host-installations returns ONLY currently paired rows (status === "paired").
+  // Require positive evidence of prior pairing for this exact (installation_id, host_id) before
+  // interpreting disappearance as revocation; never-paired and offline (still paired) stay online.
+  if (
+    managedTransportEnabled &&
+    presenceConfig?.host_id &&
+    presenceConfig?.cloud_api_url &&
+    installationIdentity?.installation_credential &&
+    installationIdentity?.installation_id
+  ) {
+    const base = presenceConfig.cloud_api_url.replace(/\/+$/, '');
+    const url = new URL('/api/host-installations', `${base}/`);
+    const stage = normalizeOysterunCloudStage(presenceConfig.cloud_api_stage);
+    if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
+    const cloudController = typeof AbortController === 'function' ? new AbortController() : null;
+    const cloudTimeout = cloudController
+      ? globalThis.setTimeout(() => cloudController.abort(), timeoutMs)
+      : null;
+    try {
+      const pairRes = await fetchImpl(url.toString(), {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${installationIdentity.installation_credential}`,
+        },
+        ...(cloudController ? { signal: cloudController.signal } : {}),
+      });
+      const pairPayload = await pairRes.json().catch(() => null);
+      if (pairRes.status === 403) {
+        const revokedCode = extractClientRevocationCode(
+          pairRes,
+          pairPayload && typeof pairPayload === 'object'
+            ? (pairPayload as Record<string, unknown>)
+            : null
+        );
+        if (revokedCode) {
+          return { action: 'revoked', code: revokedCode, source: 'cloud_pairing_probe' };
+        }
+      }
+      if (pairRes.ok && Array.isArray(pairPayload)) {
+        const stillPaired = pairPayload.some(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            (item as { host_id?: unknown }).host_id === presenceConfig.host_id &&
+            (item as { status?: unknown }).status === 'paired' &&
+            (!(item as { installation_id?: unknown }).installation_id ||
+              (item as { installation_id?: unknown }).installation_id ===
+                installationIdentity.installation_id)
+        );
+        if (stillPaired) {
+          onPairingObserved?.();
+          return { action: 'reconnect' };
+        }
+        if (hadPriorPairing) {
+          // Disappearance of a previously paired (installation_id, host_id) proves revocation
+          // without mislabeling generic unbind/delete as suspension.
+          return {
+            action: 'revoked',
+            code: 'connectivity_credential_revoked',
+            source: 'cloud_pairing_probe',
+          };
+        }
+      }
+    } catch {
+      // Cloud unreachable: preserve normal offline recovery.
+    } finally {
+      if (cloudTimeout !== null) globalThis.clearTimeout(cloudTimeout);
+    }
+  }
+  return { action: 'reconnect' };
 }
 
 function announceRejectedHostRequest(error: Error & { status?: number; path?: string }): void {
@@ -2951,123 +3193,73 @@ function reuseSessionRead(readAt: number): boolean {
 async function checkManagedRevocationBeforeFeedReconnect(): Promise<boolean | 'stop'> {
   if (oysterunHostSignedOut) return 'stop';
   const token = getOysterunDashboardTokenForHostRequest('/auth/status');
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const timeout = controller ? window.setTimeout(() => controller.abort(), 4000) : null;
-  try {
-    const response = await fetch('/auth/status', {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: {
-        Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (response.ok) return true;
-    const rawText = await response.text().catch(() => '');
-    let payload: Record<string, unknown> = {};
+  const managedTransportEnabled = classifyManagedHostBrowserOrigin().managed_transport_enabled === true;
+  const presenceConfig = managedTransportEnabled ? getManagedHostPresenceConfiguration() : null;
+  let installationIdentity: OysterunCloudInstallationIdentity | null = null;
+  if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
     try {
-      payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      installationIdentity =
+        (await loadOysterunCloudInstallationIdentityFromNative(
+          presenceConfig.cloud_api_url,
+          presenceConfig.cloud_api_stage
+        )) ||
+        loadOysterunCloudInstallationIdentity(
+          presenceConfig.cloud_api_url,
+          presenceConfig.cloud_api_stage
+        );
     } catch {
-      payload = {};
+      installationIdentity = null;
     }
-    if (response.status === 403) {
-      if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
-        announceRemoteRevoked('connectivity_route_suspended', 'feed_reconnect_probe');
-        return 'stop';
-      }
-      const revokedCode = extractClientRevocationCode(response, payload);
-      if (revokedCode) {
-        announceRemoteRevoked(revokedCode, 'feed_reconnect_probe');
-        return 'stop';
-      }
-    }
-    if (
-      (response.status === 401 || response.status === 403) &&
-      (payload.error === 'Authentication required' ||
-        payload.code === 'dashboard_session_inactivity_expired')
-    ) {
-      announceRejectedHostRequest(
-        Object.assign(new Error('Host sign-in ended'), {
-          status: response.status,
-          path: '/sessions/collection/stream',
-        })
-      );
-      return 'stop';
-    }
-  } catch {
-    // Transport unreachable: fall through to Cloud pairing check on Managed origins only.
-  } finally {
-    if (timeout !== null) window.clearTimeout(timeout);
   }
-
-  // Managed-only fallback when Host is unreachable (e.g. FRP dropped before HAProxy map updated):
-  // consult Cloud pairing state if this App holds a Cloud installation identity.
-  // Normal offline / Host restart keeps pairing status === "paired" (continues normal recovery);
-  // unbind / account deletion / suspension sets pairing status === "revoked" (exits immediately).
-  if (classifyManagedHostBrowserOrigin().managed_transport_enabled === true) {
-    try {
-      const presenceConfig = getManagedHostPresenceConfiguration();
-      if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
-        const identity =
-          (await loadOysterunCloudInstallationIdentityFromNative(
-            presenceConfig.cloud_api_url,
-            presenceConfig.cloud_api_stage
-          )) ||
-          loadOysterunCloudInstallationIdentity(
-            presenceConfig.cloud_api_url,
-            presenceConfig.cloud_api_stage
-          );
-        if (identity?.installation_credential) {
-          const base = presenceConfig.cloud_api_url.replace(/\/+$/, '');
-          const url = new URL('/api/host-installations', `${base}/`);
-          const stage = normalizeOysterunCloudStage(presenceConfig.cloud_api_stage);
-          if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
-          const cloudController = typeof AbortController === 'function' ? new AbortController() : null;
-          const cloudTimeout = cloudController
-            ? window.setTimeout(() => cloudController.abort(), 4000)
-            : null;
-          try {
-            const pairRes = await fetch(url.toString(), {
-              method: 'GET',
-              cache: 'no-store',
-              headers: {
-                Accept: 'application/json',
-                Authorization: `Bearer ${identity.installation_credential}`,
-              },
-              ...(cloudController ? { signal: cloudController.signal } : {}),
-            });
-            const pairPayload = await pairRes.json().catch(() => null);
-            if (pairRes.status === 403) {
-              const revokedCode = extractClientRevocationCode(
-                pairRes,
-                pairPayload && typeof pairPayload === 'object'
-                  ? (pairPayload as Record<string, unknown>)
-                  : null
-              );
-              if (revokedCode) {
-                announceRemoteRevoked(revokedCode, 'cloud_pairing_probe');
-                return 'stop';
-              }
-            }
-            if (pairRes.ok && Array.isArray(pairPayload)) {
-              const match = pairPayload.find(
-                (item) => item && typeof item === 'object' && item.host_id === presenceConfig.host_id
-              ) as { status?: unknown } | undefined;
-              if (match && match.status === 'revoked') {
-                announceRemoteRevoked('connectivity_credential_revoked', 'cloud_pairing_probe');
-                return 'stop';
-              }
-            }
-          } finally {
-            if (cloudTimeout !== null) window.clearTimeout(cloudTimeout);
-          }
-        }
+  const hadPriorPairing = Boolean(
+    presenceConfig?.host_id &&
+      presenceConfig?.cloud_api_url &&
+      installationIdentity?.installation_id &&
+      hasOysterunCloudHostPriorPairing({
+        cloudApiUrl: presenceConfig.cloud_api_url,
+        cloudApiStage: presenceConfig.cloud_api_stage,
+        installationId: installationIdentity.installation_id,
+        hostId: presenceConfig.host_id,
+      })
+  );
+  const decision = await evaluateManagedFeedReconnectRevocation({
+    token,
+    managedTransportEnabled,
+    presenceConfig,
+    installationIdentity,
+    hadPriorPairing,
+    onPairingObserved: () => {
+      if (presenceConfig?.host_id && presenceConfig?.cloud_api_url && installationIdentity?.installation_id) {
+        recordOysterunCloudHostPaired({
+          cloudApiUrl: presenceConfig.cloud_api_url,
+          cloudApiStage: presenceConfig.cloud_api_stage,
+          installationId: installationIdentity.installation_id,
+          hostId: presenceConfig.host_id,
+        });
       }
-    } catch {
-      // Cloud unreachable: preserve normal offline recovery.
+    },
+  });
+  if (oysterunHostSignedOut) return 'stop';
+  if (decision.action === 'revoked') {
+    if (presenceConfig?.host_id && presenceConfig?.cloud_api_url && installationIdentity?.installation_id) {
+      clearOysterunCloudHostPriorPairing({
+        cloudApiUrl: presenceConfig.cloud_api_url,
+        cloudApiStage: presenceConfig.cloud_api_stage,
+        installationId: installationIdentity.installation_id,
+        hostId: presenceConfig.host_id,
+      });
     }
+    announceRemoteRevoked(decision.code, decision.source);
+    return 'stop';
+  }
+  if (decision.action === 'auth_rejected') {
+    announceRejectedHostRequest(
+      Object.assign(new Error('Host sign-in ended'), {
+        status: decision.status,
+        path: '/sessions/collection/stream',
+      })
+    );
+    return 'stop';
   }
   return true;
 }
@@ -4462,6 +4654,12 @@ async function ensureOysterunCloudHostPairing({
     }
   );
   if (pairs.some((pair) => pair.host_id === configuration.host_id && pair.status === 'paired')) {
+    recordOysterunCloudHostPaired({
+      cloudApiUrl: configuration.cloud_api_url,
+      cloudApiStage: configuration.cloud_api_stage,
+      installationId: identity.installation_id,
+      hostId: configuration.host_id,
+    });
     return;
   }
   const bootstrap = await createOysterunCloudNotificationBootstrap();
@@ -4481,6 +4679,12 @@ async function ensureOysterunCloudHostPairing({
       }),
     }
   );
+  recordOysterunCloudHostPaired({
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
+    installationId: identity.installation_id,
+    hostId: configuration.host_id,
+  });
 }
 
 async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = {}): Promise<{

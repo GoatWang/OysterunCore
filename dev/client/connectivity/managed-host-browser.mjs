@@ -52,7 +52,7 @@ function dispatchManagedRemoteRevoked(code, status = 403) {
   try {
     globalThis.dispatchEvent?.(
       new CustomEvent(OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT, {
-        detail: { code: code || "connectivity_route_suspended", status },
+        detail: { code: code || "connectivity_credential_revoked", status },
       })
     );
   } catch {
