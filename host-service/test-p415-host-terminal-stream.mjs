@@ -263,10 +263,44 @@ await check("Host source has no polled pane text, key/text routes or Host URL ex
   const auth = readFileSync(resolve(repoRoot, "dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.tsx"), "utf8");
   const router = readFileSync(resolve(repoRoot, "dev/client/web-chat/src/app/pages/Router.tsx"), "utf8");
   assert.match(router, /path="\/app\/terminal"[\s\S]*?<TerminalSurface \/>/);
-  // P827 allows only the external Cloud account-login redirect; Terminal and password-login paths stay in-app.
+  // Strict navigation inventory (aligned with test-p270-auth-recovery.mjs): ONLY the P827 Cloud account-login
+  // redirect and the narrowly scoped P849/Case-1 Managed Web revocation exit to trusted Cloud My Hosts.
+  // Terminal, password-login, return, local/direct, and regular expiry paths NEVER reload or redirect off-origin.
+  assert.doesNotMatch(auth, /window\.location\.reload\s*\(/);
   assert.deepEqual(
     auth.match(/window\.location\.(?:assign|replace)\([^)]*\)/g) || [],
-    ["window.location.assign(payload.login_url)"]
+    [
+      "window.location.replace(targetUrl)",
+      "window.location.assign(payload.login_url)",
+    ]
+  );
+  const revocationRedirectMatch = auth.match(
+    /function redirectManagedWebToTrustedMyHostsAfterRevocation\([^)]*\): boolean \{[\s\S]*?\n\}/
+  );
+  assert.ok(
+    revocationRedirectMatch,
+    "redirectManagedWebToTrustedMyHostsAfterRevocation helper must exist"
+  );
+  assert.match(revocationRedirectMatch[0], /if \(isOysterunCapacitorAppRuntime\(\)\) return false;/);
+  assert.match(revocationRedirectMatch[0], /const targetUrl = resolveTrustedWebMyHostsExitUrl\(\{ code \}\);/);
+  assert.match(revocationRedirectMatch[0], /if \(!targetUrl\) return false;/);
+  assert.match(revocationRedirectMatch[0], /window\.location\.replace\(targetUrl\);/);
+  assert.equal(
+    (auth.match(/redirectManagedWebToTrustedMyHostsAfterRevocation\(/g) || []).length,
+    4,
+    "redirectManagedWebToTrustedMyHostsAfterRevocation must only be defined once and called from the three remote_revoked paths"
+  );
+  assert.match(
+    auth,
+    /if \(reason === 'remote_revoked'\) \{[\s\S]*?if \(redirectManagedWebToTrustedMyHostsAfterRevocation\(code\)\) \{/
+  );
+  assert.match(
+    auth,
+    /result\.status === 'remote_revoked'\s*&&\s*redirectManagedWebToTrustedMyHostsAfterRevocation\(result\.code\)/
+  );
+  assert.match(
+    auth,
+    /isRemoteRevoked\s*&&\s*redirectManagedWebToTrustedMyHostsAfterRevocation\(decision\.code\)/
   );
   const surface = readFileSync(resolve(repoRoot, "dev/client/web-chat/src/oysterun/surfaces/terminal/TerminalSurface.tsx"), "utf8");
   assert(!surface.includes("searchParams.get('token')"), "the Terminal page does not consume a URL token");

@@ -61,10 +61,44 @@ test('P289-B React owns password login, exact return URL, and stale Session fall
   assert.match(auth, /window\.dispatchEvent\(new PopStateEvent\('popstate'\)\)/);
   assert.match(staleNotice, /oysterun_pending_stale_session_notice/);
   assert.match(staleNotice, /This session is no longer live\. Use Resume from history to continue\./);
-  // P827 allows only the external Cloud account-login redirect; password login and return paths stay in-app.
+  // Strict navigation inventory (aligned with test-p270-auth-recovery.mjs): ONLY the P827 Cloud account-login
+  // redirect and the narrowly scoped P849/Case-1 Managed Web revocation exit to trusted Cloud My Hosts.
+  // Password login, return paths, local/direct hosts, and regular expiry NEVER reload or redirect off-origin.
+  assert.doesNotMatch(auth, /window\.location\.reload\s*\(/);
   assert.deepEqual(
     auth.match(/window\.location\.(?:assign|replace)\([^)]*\)/g) || [],
-    ['window.location.assign(payload.login_url)']
+    [
+      'window.location.replace(targetUrl)',
+      'window.location.assign(payload.login_url)',
+    ]
+  );
+  const revocationRedirectMatch = auth.match(
+    /function redirectManagedWebToTrustedMyHostsAfterRevocation\([^)]*\): boolean \{[\s\S]*?\n\}/
+  );
+  assert.ok(
+    revocationRedirectMatch,
+    'redirectManagedWebToTrustedMyHostsAfterRevocation helper must exist'
+  );
+  assert.match(revocationRedirectMatch[0], /if \(isOysterunCapacitorAppRuntime\(\)\) return false;/);
+  assert.match(revocationRedirectMatch[0], /const targetUrl = resolveTrustedWebMyHostsExitUrl\(\{ code \}\);/);
+  assert.match(revocationRedirectMatch[0], /if \(!targetUrl\) return false;/);
+  assert.match(revocationRedirectMatch[0], /window\.location\.replace\(targetUrl\);/);
+  assert.equal(
+    (auth.match(/redirectManagedWebToTrustedMyHostsAfterRevocation\(/g) || []).length,
+    4,
+    'redirectManagedWebToTrustedMyHostsAfterRevocation must only be defined once and called from the three remote_revoked paths'
+  );
+  assert.match(
+    auth,
+    /if \(reason === 'remote_revoked'\) \{[\s\S]*?if \(redirectManagedWebToTrustedMyHostsAfterRevocation\(code\)\) \{/
+  );
+  assert.match(
+    auth,
+    /result\.status === 'remote_revoked'\s*&&\s*redirectManagedWebToTrustedMyHostsAfterRevocation\(result\.code\)/
+  );
+  assert.match(
+    auth,
+    /isRemoteRevoked\s*&&\s*redirectManagedWebToTrustedMyHostsAfterRevocation\(decision\.code\)/
   );
   assert.match(auth, /data-oysterun-react-login="true"/);
 });
