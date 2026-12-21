@@ -27,6 +27,14 @@ const MANAGED_REMOTE_REVOCATION_CODES = new Set([
   "pairing_revoked",
 ]);
 
+function normalizeManagedRevocationCode(raw) {
+  const code = typeof raw === "string" ? raw.trim() : "";
+  if (!code || !MANAGED_REMOTE_REVOCATION_CODES.has(code)) return null;
+  return code === "app_installation_not_paired" || code === "pairing_revoked"
+    ? "connectivity_credential_revoked"
+    : code;
+}
+
 function extractManagedRevocationCodeFromError(error) {
   if (!error || error.status !== 403) return null;
   const candidates = [
@@ -38,11 +46,39 @@ function extractManagedRevocationCodeFromError(error) {
     error.data?.detail?.error_code,
   ];
   for (const raw of candidates) {
-    const code = typeof raw === "string" ? raw.trim() : "";
-    if (code && MANAGED_REMOTE_REVOCATION_CODES.has(code)) {
-      return code === "app_installation_not_paired" || code === "pairing_revoked"
-        ? "connectivity_credential_revoked"
-        : code;
+    const normalized = normalizeManagedRevocationCode(raw);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+function extractManagedRevocationCodeFromResponse(response, rawText = "") {
+  if (!response || response.status !== 403) return null;
+  const headerCode = String(
+    response.headers?.get?.("X-Oysterun-Error-Code") || ""
+  ).trim();
+  if (headerCode && !/^http_\d{3}$/i.test(headerCode)) {
+    const normalizedHeader = normalizeManagedRevocationCode(headerCode);
+    if (normalizedHeader) return normalizedHeader;
+  }
+  if (typeof rawText === "string" && rawText.trim()) {
+    try {
+      const payload = JSON.parse(rawText);
+      if (payload && typeof payload === "object") {
+        const candidates = [
+          payload.code,
+          payload.error_code,
+          typeof payload.detail === "string" ? payload.detail : null,
+          payload.detail?.code,
+          payload.detail?.error_code,
+        ];
+        for (const raw of candidates) {
+          const normalized = normalizeManagedRevocationCode(raw);
+          if (normalized) return normalized;
+        }
+      }
+    } catch {
+      // Non-JSON body (e.g. HTML); caller handles ambiguous block HTML separately.
     }
   }
   return null;
@@ -2069,7 +2105,11 @@ export class ManagedHostBrowserConnection {
           error.code === "managed_webrtc_not_enabled" ||
           error.code === "managed_webrtc_protocol_incompatible";
         const revokedCode = extractManagedRevocationCodeFromError(error);
-        if (revokedCode) {
+        if (
+          revokedCode &&
+          this.reconciliationOwner.isCurrent(reconciliationEpoch) &&
+          !this.closed
+        ) {
           dispatchManagedRemoteRevoked(revokedCode, 403);
           void this.close();
           return;
@@ -3745,7 +3785,13 @@ export class ManagedHostBrowserConnection {
 let singleton = null;
 let configuredTicketProvider = null;
 let managedHostAvailabilityProbePromise = null;
+let managedHostAvailabilityEpoch = 0;
 let browserLifecycleDiagnosticsInstalled = false;
+
+export function invalidateManagedHostAvailabilityProbes() {
+  managedHostAvailabilityEpoch += 1;
+  managedHostAvailabilityProbePromise = null;
+}
 
 function installBrowserLifecycleDiagnostics() {
   if (browserLifecycleDiagnosticsInstalled || !globalThis.document?.addEventListener) return;
@@ -3812,6 +3858,7 @@ export function startManagedHostConnection() {
 // it. Keep the Host's connection-bound authorization policy: a new login must
 // retire that connection rather than send a new bearer through the old peer.
 export async function refreshManagedHostAuthentication() {
+  invalidateManagedHostAvailabilityProbes();
   const connection = getManagedHostBrowserConnection();
   if (connection instanceof ManagedHostBrowserConnection) {
     await connection.restartWebRtc("dashboard_login", { initiator: "browser" });
@@ -3877,7 +3924,18 @@ export function waitForManagedHostAvailability() {
   ) {
     return Promise.resolve(connection.closed !== true);
   }
-  managedHostAvailabilityProbePromise ??= connection
+  if (managedHostAvailabilityProbePromise) {
+    return managedHostAvailabilityProbePromise;
+  }
+  const probeEpoch = managedHostAvailabilityEpoch;
+  const probeConnection = connection;
+  const probeToken = getStoredDashboardToken();
+  const isStillCurrent = () =>
+    probeEpoch === managedHostAvailabilityEpoch &&
+    singleton === probeConnection &&
+    probeConnection.closed !== true &&
+    getStoredDashboardToken() === probeToken;
+  const probePromise = probeConnection
     .fetch(`${window.location.origin}/health`, {
       method: "GET",
       headers: { Accept: "application/json" },
@@ -3885,19 +3943,33 @@ export function waitForManagedHostAvailability() {
       credentials: "same-origin",
     })
     .then(async (response) => {
+      if (!isStillCurrent()) return false;
       if (response.ok) return true;
       if (response.status === 403) {
-        if (await isManagedHostSuspendedHtmlResponse(response)) {
-          dispatchManagedRemoteRevoked("connectivity_route_suspended", 403);
-          void connection.close();
+        const rawText =
+          typeof response.clone === "function"
+            ? await response.clone().text().catch(() => "")
+            : typeof response.text === "function"
+              ? await response.text().catch(() => "")
+              : "";
+        if (!isStillCurrent()) return false;
+        // Prefer explicit authoritative reason codes (header or JSON payload).
+        const authoritativeCode = extractManagedRevocationCodeFromResponse(
+          response,
+          rawText
+        );
+        if (authoritativeCode) {
+          dispatchManagedRemoteRevoked(authoritativeCode, 403);
+          void probeConnection.close();
           return false;
         }
-        const headerCode = String(
-          response.headers?.get?.("X-Oysterun-Error-Code") || ""
-        ).trim();
-        if (headerCode && MANAGED_REMOTE_REVOCATION_CODES.has(headerCode)) {
-          dispatchManagedRemoteRevoked(headerCode, 403);
-          void connection.close();
+        // Generic HAProxy 403 abuse-suspended.html is shared by unbind, delete,
+        // mandatory cutover, and suspension: exit immediately with neutral revocation
+        // without mislabeling unbind/delete as suspension.
+        if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
+          if (!isStillCurrent()) return false;
+          dispatchManagedRemoteRevoked("connectivity_credential_revoked", 403);
+          void probeConnection.close();
           return false;
         }
       }
@@ -3905,9 +3977,12 @@ export function waitForManagedHostAvailability() {
     })
     .catch(() => false)
     .finally(() => {
-      managedHostAvailabilityProbePromise = null;
+      if (managedHostAvailabilityProbePromise === probePromise) {
+        managedHostAvailabilityProbePromise = null;
+      }
     });
-  return managedHostAvailabilityProbePromise;
+  managedHostAvailabilityProbePromise = probePromise;
+  return probePromise;
 }
 
 export function getManagedHostPresenceConfiguration() {
@@ -3918,6 +3993,7 @@ export function getManagedHostPresenceConfiguration() {
 }
 
 export function closeManagedHostBrowserConnection() {
+  invalidateManagedHostAvailabilityProbes();
   if (!singleton) return Promise.resolve();
   return Promise.resolve(singleton.close()).catch(() => undefined);
 }

@@ -91,6 +91,7 @@ export function managedMediaObjectUrl(
   init?: RequestInit
 ): Promise<{ blob: Blob; url: string; revoke(): void }>;
 export const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT: string;
+export function invalidateManagedHostAvailabilityProbes(): void;
 export function waitForManagedHostAvailability(): Promise<boolean>;
 export function getManagedHostPresenceConfiguration(): {
   host_id: string;

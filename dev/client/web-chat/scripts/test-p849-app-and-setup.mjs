@@ -923,7 +923,7 @@ test("P849 Case1 c-12 T8: Expired pairing QR uses standard P449 showOysterunShel
   assert.match(expiredBranch, /Generate New QR Code/);
 });
 
-test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud contract, HAProxy 403 HTML, offline & never-paired preservation), feed in-flight/stale-probe guards, and trusted Managed Web /account/status exit", async () => {
+test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/cookie-only/health safety, neutral generic 403 HTML vs authoritative suspension, and trusted Managed Web /account/status exit", async () => {
   const {
     isManagedHostUnavailableResponse,
     isManagedHostSuspendedHtmlResponse,
@@ -934,7 +934,8 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
   const tsMod = await import(join(chatDir, "node_modules/typescript/lib/typescript.js"));
   const ts = tsMod.default || tsMod;
 
-  // 1. Transpile and EXECUTE the real evaluateManagedFeedReconnectRevocation decision path from OysterunHostClient.ts.
+  // 1. Transpile and EXECUTE the real evaluateManagedFeedReconnectRevocation + createManagedFeedRevocationGuard
+  //    from OysterunHostClient.ts.
   const hostClientSrc = readFileSync(join(chatDir, "src/oysterun/OysterunHostClient.ts"), "utf8");
   const clientAst = ts.createSourceFile("OysterunHostClient.ts", hostClientSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const getClientDecl = (name) => {
@@ -958,13 +959,14 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     ${getClientDecl("HOST_CLIENT_REVOCATION_CODES")}
     ${getClientDecl("extractClientRevocationCode")}
     ${getClientDecl("evaluateManagedFeedReconnectRevocation")}
-    export { evaluateManagedFeedReconnectRevocation };
+    ${getClientDecl("createManagedFeedRevocationGuard")}
+    export { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard };
   `;
   const evalModuleJs = ts.transpileModule(evalModuleTs, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   globalThis.__testSuspendedHtmlCheck = isManagedHostSuspendedHtmlResponse;
-  const { evaluateManagedFeedReconnectRevocation } = await import(
+  const { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard } = await import(
     `data:text/javascript;base64,${Buffer.from(evalModuleJs).toString("base64")}`
   );
   delete globalThis.__testSuspendedHtmlCheck;
@@ -988,24 +990,92 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     installation_credential: "cred-case1-001",
   };
 
-  // (a) Close-before-frame + HAProxy 403 abuse-suspended.html -> immediate suspension revocation
-  const suspDecision = await evaluateManagedFeedReconnectRevocation({
+  // (a) Unbind/delete with lost WS frame + generic HAProxy 403 abuse-suspended.html + Cloud []
+  //     -> immediate revocation with NEUTRAL code (MUST NOT mislabel as suspension!)
+  const genericHtmlUnbindDecision = await evaluateManagedFeedReconnectRevocation({
+    managedTransportEnabled: true,
+    token: "dash-tok",
+    presenceConfig,
+    installationIdentity,
+    hadPriorPairing: true,
+    fetchImpl: async (url) => {
+      if (String(url) === "/auth/status") {
+        return new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.deepEqual(genericHtmlUnbindDecision, {
+    action: "revoked",
+    code: "connectivity_credential_revoked",
+    source: "feed_reconnect_probe",
+  });
+
+  // (a2) Generic HAProxy 403 abuse-suspended.html on plain Managed Web (no Cloud installation identity)
+  //      -> immediate revocation with NEUTRAL code (still exits immediately to /account/status, 0 reconnects!)
+  const webGenericHtmlDecision = await evaluateManagedFeedReconnectRevocation({
+    managedTransportEnabled: true,
+    token: "dash-tok",
+    presenceConfig,
+    installationIdentity: null,
+    hadPriorPairing: false,
+    fetchImpl: async () =>
+      new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } }),
+  });
+  assert.deepEqual(webGenericHtmlDecision, {
+    action: "revoked",
+    code: "connectivity_credential_revoked",
+    source: "feed_reconnect_probe",
+  });
+
+  // (a3) Generic HAProxy 403 abuse-suspended.html + authoritative Cloud 403 account_suspended
+  //      -> authoritative suspension code WINS and preserves real suspension notice!
+  const confirmedCloudSuspDecision = await evaluateManagedFeedReconnectRevocation({
+    managedTransportEnabled: true,
+    token: "dash-tok",
+    presenceConfig,
+    installationIdentity,
+    hadPriorPairing: true,
+    fetchImpl: async (url) => {
+      if (String(url) === "/auth/status") {
+        return new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+      return new Response(JSON.stringify({ detail: "account_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json", "X-Oysterun-Error-Code": "http_403" },
+      });
+    },
+  });
+  assert.deepEqual(confirmedCloudSuspDecision, {
+    action: "revoked",
+    code: "account_suspended",
+    source: "cloud_pairing_probe",
+  });
+
+  // (a4) Explicit authoritative suspension header/body on /auth/status takes priority over HTML!
+  const explicitHostSuspDecision = await evaluateManagedFeedReconnectRevocation({
     managedTransportEnabled: true,
     token: "dash-tok",
     presenceConfig,
     installationIdentity,
     hadPriorPairing: true,
     fetchImpl: async () =>
-      new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } }),
+      new Response(abuseHtml, {
+        status: 403,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "X-Oysterun-Error-Code": "host_abuse_suspended",
+        },
+      }),
   });
-  assert.deepEqual(suspDecision, {
+  assert.deepEqual(explicitHostSuspDecision, {
     action: "revoked",
-    code: "connectivity_route_suspended",
+    code: "host_abuse_suspended",
     source: "feed_reconnect_probe",
   });
 
   // (b) Close-before-frame + 404 host-unavailable + real paired-only Cloud GET /api/host-installations returning []
-  //     WITH prior pairing evidence -> revoked with generic connectivity_credential_revoked (NOT mislabeled as suspension!)
+  //     WITH prior pairing evidence -> revoked with neutral connectivity_credential_revoked
   const unbindDecision = await evaluateManagedFeedReconnectRevocation({
     managedTransportEnabled: true,
     token: "dash-tok",
@@ -1028,23 +1098,14 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     code: "connectivity_credential_revoked",
     source: "cloud_pairing_probe",
   });
-  assert.notEqual(
-    unbindDecision.code,
-    "connectivity_route_suspended",
-    "Generic unbind/delete disappearance must NOT be mislabeled as suspension"
-  );
 
-  // (c) Normal offline / Host restart: 404 host-unavailable + Cloud returns paired row -> reconnect (NO false logout!)
-  let observedPairing = false;
+  // (c) Normal offline / Host restart: 404 host-unavailable + Cloud returns paired row -> reconnect (pure, pairingObserved=true)
   const offlineDecision = await evaluateManagedFeedReconnectRevocation({
     managedTransportEnabled: true,
     token: "dash-tok",
     presenceConfig,
     installationIdentity,
     hadPriorPairing: true,
-    onPairingObserved: () => {
-      observedPairing = true;
-    },
     fetchImpl: async (url) => {
       if (String(url) === "/auth/status") {
         return new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html" } });
@@ -1061,8 +1122,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
       );
     },
   });
-  assert.deepEqual(offlineDecision, { action: "reconnect" });
-  assert.equal(observedPairing, true);
+  assert.deepEqual(offlineDecision, { action: "reconnect", pairingObserved: true });
 
   // (d) Never-paired installation (hadPriorPairing: false): 404 + [] -> reconnect (NO false logout!)
   const neverPairedDecision = await evaluateManagedFeedReconnectRevocation({
@@ -1078,7 +1138,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
       return new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } });
     },
   });
-  assert.deepEqual(neverPairedDecision, { action: "reconnect" });
+  assert.deepEqual(neverPairedDecision, { action: "reconnect", pairingObserved: false });
 
   // (e) 404-only with no installation identity -> reconnect (NO 404-only logout!)
   const bare404Decision = await evaluateManagedFeedReconnectRevocation({
@@ -1090,7 +1150,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     fetchImpl: async () =>
       new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html" } }),
   });
-  assert.deepEqual(bare404Decision, { action: "reconnect" });
+  assert.deepEqual(bare404Decision, { action: "reconnect", pairingObserved: false });
 
   // (f) Site-only suspension (/auth/status returns 200 OK while only /sites/ is blocked) -> reconnect!
   const siteOnlyDecision = await evaluateManagedFeedReconnectRevocation({
@@ -1103,9 +1163,8 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
   });
   assert.deepEqual(siteOnlyDecision, { action: "reconnect" });
 
-  // 2. Real createHostNotificationFeedController wired to the REAL decision path:
-  //    verify in-flight resume()/connect()/handleManagedHostStatus() CANNOT bypass pending probe,
-  //    stale probe CANNOT disconnect a later sign-in, revocation stops with 0 retries, offline recovers.
+  // 2. Real createManagedFeedRevocationGuard + createHostNotificationFeedController wired together
+  //    with deferred responses, cookie-only & token sign-in transitions, and side-effect assertions!
   let wsOpenCount = 0;
   let lastSocket = null;
   const scheduled = [];
@@ -1121,16 +1180,70 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
       this.readyState = 3;
     }
   }
-  let resolveGate = null;
-  const feed = createHostNotificationFeedController({
+  const createDeferred = () => {
+    let resolve;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  let signedOut = false;
+  let signInEpoch = 1;
+  let currentToken = undefined; // Cookie-only session (scope stays "...:cookie" across logout+re-login!)
+  let currentScope = () => `https://h-case1test0000001.tunnel.oysterun.com:${currentToken || "cookie"}`;
+  let priorPairingRecorded = true;
+  let recordPairingCount = 0;
+  let clearPairingCount = 0;
+  const revokedAnnouncements = [];
+  const authRejectedAnnouncements = [];
+  let transportCloseCount = 0;
+  let fetchCallCount = 0;
+  let nextFetchHandler = null;
+
+  let feed;
+  const guard = createManagedFeedRevocationGuard({
+    isSignedOut: () => signedOut,
+    getSignInEpoch: () => signInEpoch,
+    getScope: currentScope,
+    getToken: () => currentToken,
+    isManagedTransportEnabled: () => true,
+    getPresenceConfig: () => presenceConfig,
+    loadInstallationIdentity: async () => installationIdentity,
+    hasPriorPairing: () => priorPairingRecorded,
+    recordPriorPairing: () => {
+      recordPairingCount += 1;
+      priorPairingRecorded = true;
+    },
+    clearPriorPairing: () => {
+      clearPairingCount += 1;
+      priorPairingRecorded = false;
+    },
+    announceRevoked: (code, source) => {
+      revokedAnnouncements.push({ code, source });
+      feed.disconnect();
+      transportCloseCount += 1;
+    },
+    announceAuthRejected: (status) => {
+      authRejectedAnnouncements.push(status);
+    },
+    evaluateRevocation: (opts) =>
+      evaluateManagedFeedReconnectRevocation({
+        ...opts,
+        fetchImpl: async (url, init) => {
+          fetchCallCount += 1;
+          return nextFetchHandler(String(url), init);
+        },
+      }),
+  });
+
+  feed = createHostNotificationFeedController({
     pathname: "/sessions/collection/stream",
     payloadType: "sessions.collection.changed",
     onPayload: () => {},
-    onBeforeReconnect: () =>
-      new Promise((resolve) => {
-        resolveGate = resolve;
-      }),
-    getToken: () => "tok-1",
+    onBeforeReconnect: guard.onBeforeReconnect,
+    onBeforeReconnectDecision: guard.onBeforeReconnectDecision,
+    getToken: () => currentToken,
     WebSocketCtor: FakeWebSocket,
     getLocation: () => ({ protocol: "https:", host: "h-case1test0000001.tunnel.oysterun.com" }),
     setTimeoutImpl: (fn, ms) => {
@@ -1144,79 +1257,298 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     },
   });
 
+  const waitTurn = async () => {
+    await flush(40);
+    await new Promise((r) => setTimeout(r, 15));
+    await flush(40);
+  };
+
+  // (2a) Disconnect right after close BEFORE microtask runs -> NO stale guard even starts!
   feed.connect();
   assert.equal(wsOpenCount, 1);
-  // Socket closes -> async revocation probe starts (pending)
+  lastSocket.onclose();
+  feed.disconnect();
+  await waitTurn();
+  assert.equal(fetchCallCount, 0, "Stale guard must NOT start after disconnect()");
+
+  // (2b) Cookie-only stale probe with deferred 403 (old probe pending -> logout -> new cookie-only login ->
+  //      signedOut is false again and scope is STILL "...:cookie" -> old 403 arrives):
+  //      MUST NOT announce revocation/logout, MUST NOT close new socket/transport, MUST NOT clear pairing!
+  feed.connect();
+  assert.equal(wsOpenCount, 2);
+  const deferredOld403 = createDeferred();
+  nextFetchHandler = (url) => {
+    assert.equal(url, "/auth/status");
+    return deferredOld403.promise;
+  };
   lastSocket.onclose();
   assert.equal(feed.status().reconnect_guard_pending, true);
   // While probe is pending, resume(), connect(), and handleManagedHostStatus(available) MUST NOT bypass!
-  assert.equal(feed.resume(), false, "resume() must not bypass in-flight onBeforeReconnect");
-  assert.equal(feed.connect(), false, "connect() while already enabled must not bypass in-flight onBeforeReconnect");
+  assert.equal(feed.resume(), false, "resume() must not bypass in-flight guard");
+  assert.equal(feed.connect(), false, "connect() must not bypass in-flight guard");
   feed.handleManagedHostStatus({ managed_host_unavailable: false });
-  assert.equal(wsOpenCount, 1, "handleManagedHostStatus(available) must not open socket while probe is pending");
+  assert.equal(wsOpenCount, 2, "handleManagedHostStatus(available) must not bypass in-flight guard");
+  await waitTurn();
+  assert.equal(fetchCallCount, 1);
 
-  // Wait one tick so Promise.resolve().then(() => onBeforeReconnect()) captures resolveGate
-  await flush(5);
-  assert.equal(typeof resolveGate, "function");
+  // User logs out and signs in again with a cookie-only session (signedOut=false, same "...:cookie" scope!)
+  signedOut = true;
+  signInEpoch += 1;
+  feed.disconnect();
+  signedOut = false;
+  signInEpoch += 1;
+  feed.connect();
+  assert.equal(wsOpenCount, 3);
+  const cookieNewSessionSocket = lastSocket;
 
-  // Resolve real decision (revoked) -> 0 retries, disconnected!
-  resolveGate(unbindDecision.action === "revoked" ? "stop" : true);
-  await flush(20);
-  assert.equal(wsOpenCount, 1, "Revocation must produce ZERO WebSocket retries");
+  // Now the old deferred 403 resolves with authoritative account_suspended!
+  deferredOld403.resolve(
+    new Response(JSON.stringify({ code: "account_suspended" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    })
+  );
+  await waitTurn();
+  assert.equal(revokedAnnouncements.length, 0, "Stale 403 must NOT announce revocation on new cookie-only sign-in");
+  assert.equal(authRejectedAnnouncements.length, 0, "Stale 403 must NOT announce auth rejection");
+  assert.equal(clearPairingCount, 0, "Stale 403 must NOT clear pairing state");
+  assert.equal(recordPairingCount, 0, "Stale 403 must NOT write pairing state");
+  assert.equal(transportCloseCount, 0, "Stale 403 must NOT close new transport");
+  assert.equal(feed.status().enabled, true, "New cookie-only sign-in feed must remain enabled");
+  assert.equal(cookieNewSessionSocket.readyState, FakeWebSocket.OPEN, "New socket must remain OPEN");
+
+  // (2c) Stale probe with deferred Cloud [] (disappeared pairing) AND deferred Cloud [paired] on new login:
+  //      MUST NOT clear pairing, MUST NOT write stale pairing, MUST NOT tear down new session!
+  const deferredOldEmptyCloud = createDeferred();
+  nextFetchHandler = (url) => {
+    if (url === "/auth/status") {
+      return Promise.resolve(new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html" } }));
+    }
+    return deferredOldEmptyCloud.promise;
+  };
+  cookieNewSessionSocket.onclose();
+  await waitTurn();
+  // New sign-in before deferred Cloud [] resolves
+  signedOut = true;
+  signInEpoch += 1;
+  feed.disconnect();
+  signedOut = false;
+  signInEpoch += 1;
+  feed.connect();
+  assert.equal(wsOpenCount, 4);
+  const thirdSessionSocket = lastSocket;
+  deferredOldEmptyCloud.resolve(
+    new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })
+  );
+  await waitTurn();
+  assert.equal(revokedAnnouncements.length, 0, "Stale Cloud [] must NOT announce revocation");
+  assert.equal(clearPairingCount, 0, "Stale Cloud [] must NOT clear pairing");
+  assert.equal(thirdSessionSocket.readyState, FakeWebSocket.OPEN);
+
+  const deferredOldPairedCloud = createDeferred();
+  nextFetchHandler = (url) => {
+    if (url === "/auth/status") {
+      return Promise.resolve(new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html" } }));
+    }
+    return deferredOldPairedCloud.promise;
+  };
+  thirdSessionSocket.onclose();
+  await waitTurn();
+  signedOut = true;
+  signInEpoch += 1;
+  feed.disconnect();
+  signedOut = false;
+  signInEpoch += 1;
+  feed.connect();
+  assert.equal(wsOpenCount, 5);
+  const fourthSessionSocket = lastSocket;
+  deferredOldPairedCloud.resolve(
+    new Response(
+      JSON.stringify([
+        {
+          host_id: presenceConfig.host_id,
+          installation_id: installationIdentity.installation_id,
+          status: "paired",
+        },
+      ]),
+      { status: 200, headers: { "content-type": "application/json" } }
+    )
+  );
+  await waitTurn();
+  assert.equal(recordPairingCount, 0, "Stale Cloud [paired] must NOT write pairing on newer sign-in");
+  assert.equal(fourthSessionSocket.readyState, FakeWebSocket.OPEN);
+
+  // (2d) Current probe: unbind/delete with lost WS frame + generic HAProxy 403 abuse-suspended.html + Cloud []
+  //      -> applies decision cleanly: neutral revocation, clears pairing, closes transport, 0 WS retries!
+  const deferredCurrentUnbind = createDeferred();
+  nextFetchHandler = (url) => {
+    if (url === "/auth/status") {
+      return Promise.resolve(
+        new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } })
+      );
+    }
+    return deferredCurrentUnbind.promise;
+  };
+  fourthSessionSocket.onclose();
+  await waitTurn();
+  deferredCurrentUnbind.resolve(
+    new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })
+  );
+  await waitTurn();
+  assert.equal(revokedAnnouncements.length, 1);
+  assert.deepEqual(revokedAnnouncements[0], {
+    code: "connectivity_credential_revoked",
+    source: "feed_reconnect_probe",
+  });
+  assert.equal(clearPairingCount, 1);
+  assert.equal(transportCloseCount, 1);
+  assert.equal(wsOpenCount, 5, "Revocation must produce ZERO WebSocket retries");
   assert.equal(feed.status().enabled, false);
   assert.equal(feed.status().reconnect_scheduled, false);
 
-  // Stale probe race: start gen-1 probe, then sign out + sign in again (gen-2 live socket),
-  // then gen-1 stale probe resolves 'stop' -> MUST NOT disconnect gen-2's live socket!
-  resolveGate = null;
+  // (2e) Current probe: normal offline recovery (404 + Cloud [paired]) records pairing & reconnects cleanly!
+  signInEpoch += 1;
   feed.connect();
-  assert.equal(wsOpenCount, 2);
-  lastSocket.onclose();
-  await flush(5);
-  const staleResolve = resolveGate;
-  assert.equal(typeof staleResolve, "function");
-  assert.equal(feed.status().reconnect_guard_pending, true);
-  feed.disconnect();
-  feed.connect();
-  assert.equal(wsOpenCount, 3);
-  const newSignInSocket = lastSocket;
-  staleResolve("stop");
-  await flush(20);
-  assert.equal(feed.status().enabled, true, "Stale probe from earlier sign-in must NOT disable later sign-in");
-  assert.equal(feed.status().connected, true, "Stale probe must NOT disconnect later sign-in socket");
-  assert.equal(newSignInSocket.readyState, FakeWebSocket.OPEN);
-
-  // Managed host unavailable -> available transition MUST also consult onBeforeReconnect (never bypass!)
-  resolveGate = null;
-  feed.handleManagedHostStatus({ managed_host_unavailable: true });
-  assert.equal(feed.status().connected, false);
-  feed.handleManagedHostStatus({ managed_host_unavailable: false });
-  assert.equal(feed.status().reconnect_guard_pending, true);
-  assert.equal(wsOpenCount, 3, "Unavailable->available must wait for onBeforeReconnect before opening socket");
-  await flush(5);
-  assert.equal(typeof resolveGate, "function");
-  resolveGate(offlineDecision.action === "reconnect");
-  await flush(20);
-  assert.equal(wsOpenCount, 4, "Approved unavailable->available recovery opens socket immediately");
-  const recoveredSocket = lastSocket;
-
-  // Normal offline recovery after close: probe resolves true -> reconnect timer scheduled and recovers!
-  resolveGate = null;
-  recoveredSocket.onclose();
-  assert.equal(feed.status().reconnect_guard_pending, true);
-  await flush(5);
-  assert.equal(typeof resolveGate, "function");
-  resolveGate(offlineDecision.action === "reconnect");
-  await flush(20);
-  assert.equal(feed.status().reconnect_scheduled, true, "Normal offline must schedule reconnect");
+  assert.equal(wsOpenCount, 6);
+  const offlineSocket = lastSocket;
+  nextFetchHandler = (url) => {
+    if (url === "/auth/status") {
+      return Promise.resolve(new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html" } }));
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify([
+          {
+            host_id: presenceConfig.host_id,
+            installation_id: installationIdentity.installation_id,
+            status: "paired",
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+  };
+  offlineSocket.onclose();
+  await waitTurn();
+  assert.equal(recordPairingCount, 1, "Current offline recovery records observed pairing");
+  assert.equal(revokedAnnouncements.length, 1, "Normal offline must NOT announce revocation");
+  assert.equal(feed.status().reconnect_scheduled, true);
   const pendingTimer = scheduled.find((item) => !item.cleared);
   assert.ok(pendingTimer);
   pendingTimer.fn();
-  assert.equal(wsOpenCount, 5, "Normal offline reconnects after approved probe");
+  assert.equal(wsOpenCount, 7, "Normal offline reconnects after approved guard");
   feed.close();
 
-  // 3. Transpile and EXECUTE real OysterunHostAuthBoundary trusted Managed Web /account/status exit
-  //    and HAProxy 403 abuse-suspended.html authentication decision.
+  // 3. Real managed-host-browser.mjs waitForManagedHostAvailability() (/health) tests:
+  //    (a) Stale pending /health 403 after invalidateManagedHostAvailabilityProbes() CANNOT announce revocation;
+  //    (b) Current /health generic 403 abuse-suspended.html -> neutral connectivity_credential_revoked (NOT suspension!);
+  //    (c) Current /health explicit authoritative suspension code -> preserves exact suspension code!
+  const prevWindow = globalThis.window;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  const prevDispatchEvent = globalThis.dispatchEvent;
+  const prevDocument = globalThis.document;
+  try {
+    const store = new Map();
+    const fakeStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    const dispatchedHealthEvents = [];
+    let healthFetchImpl = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+    globalThis.localStorage = fakeStorage;
+    globalThis.document = {
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      visibilityState: "visible",
+    };
+    globalThis.window = {
+      location: {
+        href: "https://h-case1test0000001.tunnel.oysterun.com/app/sessions",
+        origin: "https://h-case1test0000001.tunnel.oysterun.com",
+        hostname: "h-case1test0000001.tunnel.oysterun.com",
+        protocol: "https:",
+      },
+      localStorage: fakeStorage,
+      fetch: (...args) => healthFetchImpl(...args),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: (ev) => {
+        dispatchedHealthEvents.push(ev);
+        return true;
+      },
+    };
+    globalThis.dispatchEvent = (ev) => {
+      dispatchedHealthEvents.push(ev);
+      return true;
+    };
+    globalThis.fetch = (...args) => healthFetchImpl(...args);
+
+    const mhbUrl = new URL("../../connectivity/managed-host-browser.mjs", import.meta.url);
+    const mhb = await import(`${mhbUrl.href}?t9=${Date.now()}`);
+    const conn = mhb.getManagedHostBrowserConnection();
+    assert.equal(conn.status().managed_transport_enabled, true);
+
+    // (3a) Pending /health invalidated by cookie-only logout+re-login -> stale 403 MUST NOT fire event or close!
+    const deferredHealth = createDeferred();
+    healthFetchImpl = () => deferredHealth.promise;
+    const staleHealthPromise = mhb.waitForManagedHostAvailability();
+    mhb.invalidateManagedHostAvailabilityProbes();
+    deferredHealth.resolve(
+      new Response(JSON.stringify({ detail: "account_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    assert.equal(await staleHealthPromise, false);
+    assert.equal(dispatchedHealthEvents.length, 0, "Stale pending /health 403 must NOT announce revocation");
+    assert.equal(conn.closed, false, "Stale pending /health 403 must NOT close active connection");
+
+    // (3b) Current /health generic HAProxy 403 abuse-suspended.html -> NEUTRAL connectivity_credential_revoked!
+    healthFetchImpl = async () =>
+      new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });
+    assert.equal(await mhb.waitForManagedHostAvailability(), false);
+    assert.equal(dispatchedHealthEvents.length, 1);
+    assert.equal(dispatchedHealthEvents[0].type, mhb.OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT);
+    assert.equal(
+      dispatchedHealthEvents[0].detail.code,
+      "connectivity_credential_revoked",
+      "Generic /health 403 abuse-suspended.html must dispatch neutral revocation, NOT suspension"
+    );
+    assert.equal(conn.closed, true);
+
+    // (3c) Fresh module instance: current /health explicit authoritative suspension code wins over HTML!
+    const mhb2 = await import(`${mhbUrl.href}?t9b=${Date.now()}`);
+    const conn2 = mhb2.getManagedHostBrowserConnection();
+    healthFetchImpl = async () =>
+      new Response(JSON.stringify({ detail: "connectivity_route_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json", "X-Oysterun-Error-Code": "http_403" },
+      });
+    assert.equal(await mhb2.waitForManagedHostAvailability(), false);
+    assert.equal(dispatchedHealthEvents.length, 2);
+    assert.equal(
+      dispatchedHealthEvents[1].detail.code,
+      "connectivity_route_suspended",
+      "Explicit authoritative /health suspension code must be preserved"
+    );
+    assert.equal(conn2.closed, true);
+    await conn.close();
+    await conn2.close();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.fetch = prevFetch;
+    globalThis.dispatchEvent = prevDispatchEvent;
+    globalThis.document = prevDocument;
+  }
+
+  // 4. Transpile and EXECUTE real OysterunHostAuthBoundary trusted Managed Web /account/status exit,
+  //    generic HAProxy 403 HTML (neutral) vs authoritative suspension code priority, and notice copy.
   const authBoundarySrc = readFileSync(
     join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"),
     "utf8"
@@ -1244,6 +1576,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     ${getAuthDecl("DEFAULT_MANAGED_TUNNEL_DOMAIN")}
     ${getAuthDecl("DEFAULT_TRUSTED_CLOUD_API_ORIGIN")}
     ${getAuthDecl("OYSTERUN_REMOTE_REVOCATION_ERROR_CODES")}
+    ${getAuthDecl("formatHostSessionRemoteRevokedNotice")}
     ${getAuthDecl("isTrustedManagedCloudOrigin")}
     ${getAuthDecl("isManagedWebBrowserHostname")}
     ${getAuthDecl("readTrustedHostDocumentJsonString")}
@@ -1251,6 +1584,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     ${getAuthDecl("extractRemoteRevocationCode")}
     ${getAuthDecl("decideOysterunDashboardAuthentication")}
     export {
+      formatHostSessionRemoteRevokedNotice,
       isTrustedManagedCloudOrigin,
       resolveTrustedWebMyHostsExitUrl,
       extractRemoteRevocationCode,
@@ -1268,7 +1602,7 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
   assert.equal(
     authMod.resolveTrustedWebMyHostsExitUrl({
       locationHref: "https://h-case1test0000001.tunnel.oysterun.com/app/sessions",
-      code: "account_required_for_managed_tunnel",
+      code: "connectivity_credential_revoked",
     }),
     "https://api.oysterun.com/account/status"
   );
@@ -1341,13 +1675,18 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
     "http://127.0.0.1:18443/account/status"
   );
 
-  // HAProxy 403 abuse-suspended.html triggers real remote_revoked decision (NOT unknown!)
+  // Generic HAProxy 403 abuse-suspended.html triggers immediate remote_revoked with NEUTRAL code (NOT suspension!)
   const abuseResp = new Response(abuseHtml, {
     status: 403,
     headers: { "content-type": "text/html; charset=utf-8" },
   });
-  const revCode = authMod.extractRemoteRevocationCode(abuseResp, {}, abuseHtml);
-  assert.equal(revCode, "connectivity_route_suspended");
+  const genericRevCode = authMod.extractRemoteRevocationCode(abuseResp, {}, abuseHtml);
+  assert.equal(genericRevCode, "connectivity_credential_revoked");
+  assert.match(
+    authMod.formatHostSessionRemoteRevokedNotice(genericRevCode),
+    /revoked or disconnected/i,
+    "Generic 403 HTML must use neutral revocation copy, NOT suspension copy"
+  );
   assert.deepEqual(
     authMod.decideOysterunDashboardAuthentication({
       sentToken: "tok",
@@ -1355,8 +1694,24 @@ test("P849 Case1 c-13/c-17 T9: Real reconnect decision path (paired-only Cloud c
       responseStatus: 403,
       responseOk: false,
       payload: {},
-      revocationCode: revCode,
+      revocationCode: genericRevCode,
     }),
-    { status: "really_expired", reason: "remote_revoked", code: "connectivity_route_suspended" }
+    { status: "really_expired", reason: "remote_revoked", code: "connectivity_credential_revoked" }
+  );
+
+  // Explicit authoritative header/body suspension code takes priority and preserves real suspension copy!
+  const explicitSuspResp = new Response(abuseHtml, {
+    status: 403,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "X-Oysterun-Error-Code": "connectivity_route_suspended",
+    },
+  });
+  const explicitRevCode = authMod.extractRemoteRevocationCode(explicitSuspResp, {}, abuseHtml);
+  assert.equal(explicitRevCode, "connectivity_route_suspended");
+  assert.match(
+    authMod.formatHostSessionRemoteRevokedNotice(explicitRevCode),
+    /is suspended/i,
+    "Authoritative suspension code must preserve real suspension notice"
   );
 });

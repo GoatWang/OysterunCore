@@ -18,6 +18,7 @@ export function createHostNotificationFeedController({
   onPayload,
   onOpen,
   onBeforeReconnect,
+  onBeforeReconnectDecision,
   getToken,
   getManagedHostStatus,
   waitForManagedHostAvailability,
@@ -178,17 +179,40 @@ export function createHostNotificationFeedController({
     };
     if (typeof onBeforeReconnect === "function") {
       reconnectGuardPending = true;
+      const isCurrentGuard = () =>
+        guardGeneration === lifecycleGeneration && !closed && enabled;
+      const guardContext = {
+        generation: guardGeneration,
+        isCurrent: isCurrentGuard,
+      };
       const guardPromise = Promise.resolve()
-        .then(() => onBeforeReconnect())
+        .then(() => {
+          if (!isCurrentGuard()) return null;
+          return onBeforeReconnect(guardContext);
+        })
         .then((decision) => {
           if (availabilityCheckPromise === guardPromise) {
             availabilityCheckPromise = null;
           }
-          if (guardGeneration !== lifecycleGeneration || closed || !enabled) {
+          if (!isCurrentGuard()) {
             return;
           }
           reconnectGuardPending = false;
-          if (decision === false || decision === "stop") {
+          if (decision && typeof decision === "object" && decision.action === "stale") {
+            return;
+          }
+          if (typeof onBeforeReconnectDecision === "function") {
+            onBeforeReconnectDecision(decision, guardContext);
+          }
+          const stop =
+            decision === false ||
+            decision === "stop" ||
+            (decision &&
+              typeof decision === "object" &&
+              (decision.stop === true ||
+                decision.action === "revoked" ||
+                decision.action === "auth_rejected"));
+          if (stop) {
             disconnect();
             return;
           }
@@ -198,7 +222,7 @@ export function createHostNotificationFeedController({
           if (availabilityCheckPromise === guardPromise) {
             availabilityCheckPromise = null;
           }
-          if (guardGeneration !== lifecycleGeneration || closed || !enabled) {
+          if (!isCurrentGuard()) {
             return;
           }
           reconnectGuardPending = false;
