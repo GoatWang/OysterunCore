@@ -1524,7 +1524,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 if (!transcript) {
                   const audio = await voiceDraftStore.audio(draft);
                   if (!current()) return;
-                  draft = { ...draft, state: 'uploading' };
+                  draft = {
+                    ...draft,
+                    ...(draft.nativeFileUrl ||
+                    typeof Blob === 'undefined' ||
+                    !(audio instanceof Blob)
+                      ? {}
+                      : { audio }),
+                    state: 'uploading',
+                  };
                   try {
                     await voiceDraftStore.save(draft);
                     unsafeVoiceCapturesRef.current.delete(draft.captureId);

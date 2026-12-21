@@ -71,3 +71,21 @@ console.log('PASS native persisted-handle finalization and bounded offset/length
 deniedRead=true;const beforeDeniedRead=[...storage.values()][0];assert.throws(()=>d.writeRouteCVoiceInputDraft(own,voice,text,true),/read denied/);assert.equal([...storage.values()][0],beforeDeniedRead);deniedRead=false;
 assert.throws(()=>assertVoiceDraft({...draft,revision:'x'.repeat(2*1024*1024)}),/invalid/);
 console.log('PASS total manifest byte bound and strict storage read failure preserve other drafts');
+// Legacy IDB Blob rows remain readable, upgrade to raw bytes on state update, and never leak audioBytes.
+const legacyFactory=new IDBFactory();
+const legacyStore=new VoiceDraftStore(legacyFactory);
+await legacyStore.save(draft);
+const legacyDb=await new Promise((resolve,reject)=>{const open=legacyFactory.open('oysterun_voice_drafts_v1',1);open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+await new Promise((resolve,reject)=>{const tx=legacyDb.transaction('segments','readwrite');tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);tx.objectStore('segments').put({...draft,captureId:'legacy_blob_row',audio})});
+const listedLegacy=await legacyStore.list(scope);
+const legacyDraft=listedLegacy.find(d=>d.captureId==='legacy_blob_row');
+assert.ok(legacyDraft&&legacyDraft.audio instanceof Blob);
+assert.equal(Object.prototype.hasOwnProperty.call(legacyDraft,'audioBytes'),false);
+assert.equal(await (await legacyStore.audio(legacyDraft)).text(),'real finalized bytes');
+await legacyStore.save({...legacyDraft,state:'uploading'});
+const rawUpgraded=await new Promise((resolve,reject)=>{const tx=legacyDb.transaction('segments','readonly');const req=tx.objectStore('segments').get('legacy_blob_row');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
+legacyDb.close();
+assert.equal(Object.prototype.hasOwnProperty.call(rawUpgraded,'audio'),false);
+assert.equal(rawUpgraded.audioBytes?.byteLength,audio.size);
+assert.equal(await (await legacyStore.audio((await legacyStore.list(scope)).find(d=>d.captureId==='legacy_blob_row'))).text(),'real finalized bytes');
+console.log('PASS legacy IDB Blob hydration, byte-backed upgrade and non-leaking audioBytes');

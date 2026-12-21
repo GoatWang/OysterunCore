@@ -119,6 +119,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p095-voice-draft-browser-reload.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p095-voice-drafts.mjs",
       "tier": "landing"
     },

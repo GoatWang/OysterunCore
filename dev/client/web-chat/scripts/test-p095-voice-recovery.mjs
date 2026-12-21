@@ -108,4 +108,31 @@ await check('voice retry resends its existing SDK event and cleans only its fail
 await check('accepted voice send clears its failed-send notice without clearing another notice',async()=>{
  let notice='Failed to send message.',clears=0;const c={voiceInputCorrelation:{},optimisticClientRequestId:undefined,clearMsgDraft:()=>clears++,setVoiceInputNotice:f=>notice=f(notice)};const accept=compile(callbacks.get('handleMessageSendAccepted'),c);accept({event_id:'event'});assert.equal(notice,undefined);notice='Another current cause';accept({event_id:'event'});assert.equal(notice,'Another current cause');c.voiceInputCorrelation=undefined;notice='Failed to send message.';accept({event_id:'event'});assert.equal(notice,'Failed to send message.');assert.equal(clears,3);
 });
+
+await check('web recovery saves and retains materialized audio Blob handle across upload failure retry without attaching audio to native drafts',async()=>{
+ const staleBlob=new Blob(['stale'],{type:'audio/wav'});
+ const freshBlob=new Blob(['fresh'],{type:'audio/wav'});
+ const f=fixture();
+ f.c.Blob=Blob;
+ f.c.retainedVoiceDraftRef.current={...f.draft,audio:staleBlob};
+ f.c.voiceDraftStore.audio=async()=>freshBlob;
+ const run=f.c.recover(false,true);
+ await new Promise(r=>setImmediate(r));
+ assert.equal(f.c.saved.audio,freshBlob);
+ assert.equal(f.c.retainedVoiceDraftRef.current.audio,freshBlob);
+ f.reject(new Error('offline'));
+ await run;
+ assert.equal(f.c.retainedVoiceDraftRef.current.audio,freshBlob);
+
+ const fn=fixture();
+ fn.c.Blob=Blob;
+ fn.c.retainedVoiceDraftRef.current={...fn.draft,nativeFileUrl:'file:///owned/a.m4a'};
+ fn.c.voiceDraftStore.audio=async()=>freshBlob;
+ const runNative=fn.c.recover(false,true);
+ await new Promise(r=>setImmediate(r));
+ assert.equal(fn.c.saved.audio,undefined);
+ assert.equal(fn.c.retainedVoiceDraftRef.current.audio,undefined);
+ fn.reject(new Error('offline'));
+ await runNative;
+});
 console.log(`P095 actual composer callback and Matrix adapter ${cases}/${cases} PASS`);

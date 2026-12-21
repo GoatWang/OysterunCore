@@ -58,11 +58,56 @@ const native = registerPlugin<{
     length: number;
   }): Promise<{ dataBase64: string; byteLength: number }>;
 }>('OysterunVoiceRecorder');
-const metadataBytes = (draft: VoiceDraft) => {
-  const { audio, ...metadata } = draft;
+type StoredVoiceDraft = VoiceDraft & {
+  audioBytes?: Uint8Array | ArrayBuffer;
+};
+const toUint8Array = (value: unknown): Uint8Array | undefined => {
+  if (!value || typeof value !== 'object') return undefined;
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
+    return new Uint8Array(value as ArrayBuffer);
+  }
+  return undefined;
+};
+const toOwnedBytes = (bytes: Uint8Array): Uint8Array => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+};
+async function hydrateStoredVoiceDraft(row: StoredVoiceDraft): Promise<VoiceDraft> {
+  const { audioBytes: rawAudioBytes, ...rest } = row;
+  if (['text_ready', 'released'].includes(rest.state)) {
+    return rest;
+  }
+  const storedBytes = toUint8Array(rawAudioBytes);
+  if (storedBytes) {
+    return {
+      ...rest,
+      audio: new Blob([toOwnedBytes(storedBytes)], { type: rest.mimeType }),
+    };
+  }
+  if (rest.audio) {
+    try {
+      const legacyBytes = new Uint8Array(await rest.audio.arrayBuffer());
+      return {
+        ...rest,
+        audio: new Blob([toOwnedBytes(legacyBytes)], { type: rest.audio.type || rest.mimeType }),
+      };
+    } catch {
+      // Preserve an unreadable legacy handle so audio()/save() surfaces the real error
+      // rather than silently deleting or hiding the saved draft.
+      return rest;
+    }
+  }
+  return rest;
+}
+const metadataBytes = (draft: StoredVoiceDraft) => {
+  const { audio: _audio, audioBytes: _audioBytes, ...metadata } = draft;
   return new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
 };
-const storageBytes = (draft: VoiceDraft) =>
+const storageBytes = (draft: StoredVoiceDraft) =>
   metadataBytes(draft) + (['text_ready', 'released'].includes(draft.state) ? 0 : draft.size);
 const sameScope = (a: VoiceDraftScope, b: VoiceDraftScope) =>
   ['hostIdentity', 'sessionId', 'roomId', 'composerScope'].every(
@@ -149,7 +194,7 @@ export class VoiceDraftStore {
     }
   }
   async list(scope: VoiceDraftScope): Promise<VoiceDraft[]> {
-    let rows: VoiceDraft[];
+    let rows: StoredVoiceDraft[];
     if (Capacitor.isNativePlatform()) {
       const listing = await native.listDrafts();
       // P303: an entry that breaks the native path rule is refused individually with its reason;
@@ -160,17 +205,24 @@ export class VoiceDraftStore {
         ...JSON.parse(d.metadata),
         nativeFileUrl: d.fileUrl,
       }));
-    } else {
-      const db = await this.db();
-      try {
-        const tx = db.transaction('segments', 'readonly');
-        rows = await request(tx.objectStore('segments').getAll());
-      } finally {
-        db.close();
-      }
+      return rows
+        .filter((d) => sameScope(d, scope))
+        .map((d) => {
+          assertVoiceDraft(d);
+          return d;
+        })
+        .sort((a, b) => a.segmentIndex - b.segmentIndex);
     }
-    return rows
-      .filter((d) => sameScope(d, scope))
+    const db = await this.db();
+    try {
+      const tx = db.transaction('segments', 'readonly');
+      rows = await request(tx.objectStore('segments').getAll());
+    } finally {
+      db.close();
+    }
+    const scoped = rows.filter((d) => sameScope(d, scope));
+    const hydrated = await Promise.all(scoped.map((d) => hydrateStoredVoiceDraft(d)));
+    return hydrated
       .map((d) => {
         assertVoiceDraft(d);
         return d;
@@ -179,7 +231,8 @@ export class VoiceDraftStore {
   }
   async save(draft: VoiceDraft) {
     assertVoiceDraft(draft);
-    if (['text_ready', 'released'].includes(draft.state) && draft.audio)
+    const isReleased = ['text_ready', 'released'].includes(draft.state);
+    if (isReleased && draft.audio)
       throw new Error('Released recording metadata must not retain audio.');
     if (Capacitor.isNativePlatform()) {
       const { audio, ...metadata } = draft;
@@ -190,19 +243,32 @@ export class VoiceDraftStore {
       });
       return;
     }
-    if (
-      !['text_ready', 'released'].includes(draft.state) &&
-      (!draft.audio ||
+    let audioBytes: Uint8Array | undefined;
+    if (!isReleased) {
+      if (
+        !draft.audio ||
         draft.audio.size !== draft.size ||
-        draft.audio.type.split(';')[0].toLowerCase() !== draft.mimeType.split(';')[0].toLowerCase())
-    )
-      throw new Error('Recording bytes do not match their metadata.');
+        draft.audio.type.split(';')[0].toLowerCase() !== draft.mimeType.split(';')[0].toLowerCase()
+      )
+        throw new Error('Recording bytes do not match their metadata.');
+      // Materialize raw bytes before starting the IndexedDB transaction so WebKit
+      // never overwrites a segments row with an IDB-backed Blob handle.
+      audioBytes = toOwnedBytes(new Uint8Array(await draft.audio.arrayBuffer()));
+      if (audioBytes.byteLength !== draft.size)
+        throw new Error('Recording bytes do not match their metadata.');
+    }
+    const {
+      audio: _audio,
+      audioBytes: _existingAudioBytes,
+      ...metadata
+    } = draft as StoredVoiceDraft;
+    const record: StoredVoiceDraft = isReleased ? metadata : { ...metadata, audioBytes };
     const db = await this.db();
     try {
       const tx = db.transaction('segments', 'readwrite');
       const done = completed(tx);
       const store = tx.objectStore('segments');
-      const rows: VoiceDraft[] = await request(store.getAll());
+      const rows: StoredVoiceDraft[] = await request(store.getAll());
       const existing = rows.find((row) => row.captureId === draft.captureId);
       if (
         existing &&
@@ -222,7 +288,7 @@ export class VoiceDraftStore {
       const bytes =
         rows
           .filter((d) => d.captureId !== draft.captureId)
-          .reduce((n, d) => n + storageBytes(d), 0) + storageBytes(draft);
+          .reduce((n, d) => n + storageBytes(d), 0) + storageBytes(record);
       if (bytes > VOICE_DRAFT_BUDGET_BYTES) {
         tx.abort();
         await done.catch(() => {});
@@ -230,7 +296,7 @@ export class VoiceDraftStore {
           'Recording storage is full. Remove a saved recording before recording again.'
         );
       }
-      store.put(draft);
+      store.put(record);
       await done;
     } finally {
       db.close();
@@ -252,12 +318,17 @@ export class VoiceDraftStore {
         audioSha256: draft.audioSha256,
       });
     }
-    if (
-      !audio ||
-      audio.size !== draft.size ||
-      (!draft.nativeFileUrl && (await sha256OysterunBlob(audio)) !== draft.audioSha256)
-    )
+    if (!audio || audio.size !== draft.size)
       throw new Error('Saved recording bytes failed verification.');
+    if (!draft.nativeFileUrl) {
+      const bytes = toOwnedBytes(new Uint8Array(await audio.arrayBuffer()));
+      if (bytes.byteLength !== draft.size)
+        throw new Error('Saved recording bytes failed verification.');
+      const materialized = new Blob([bytes], { type: audio.type || draft.mimeType });
+      if ((await sha256OysterunBlob(materialized)) !== draft.audioSha256)
+        throw new Error('Saved recording bytes failed verification.');
+      return materialized;
+    }
     return audio;
   }
   async discardUnsaved(draft: VoiceDraft) {
@@ -268,7 +339,7 @@ export class VoiceDraftStore {
     if (Capacitor.isNativePlatform()) return VOICE_DRAFT_BUDGET_BYTES; // Native finalization checks all owned files/manifest bytes.
     const db = await this.db('pre_record');
     try {
-      const rows: VoiceDraft[] = await request(
+      const rows: StoredVoiceDraft[] = await request(
         db.transaction('segments', 'readonly').objectStore('segments').getAll()
       );
       return VOICE_DRAFT_BUDGET_BYTES - rows.reduce((n, d) => n + storageBytes(d), 0);
