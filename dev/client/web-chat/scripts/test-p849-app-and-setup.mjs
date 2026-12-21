@@ -952,6 +952,18 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
   };
   const evalModuleTs = `
     const isManagedHostSuspendedHtmlResponse = globalThis.__testSuspendedHtmlCheck;
+    const isTrustedManagedCloudApiOrigin = (rawUrl) => {
+      try {
+        const u = new URL(String(rawUrl || ''));
+        if (u.username || u.password || u.search || u.hash) return false;
+        if (u.pathname && u.pathname !== '/') return false;
+        const h = u.hostname.toLowerCase();
+        if (h === '127.0.0.1' || h === 'localhost' || h === '::1') return u.protocol === 'http:' || u.protocol === 'https:';
+        return u.protocol === 'https:' && (h === 'oysterun.com' || h.endsWith('.oysterun.com'));
+      } catch {
+        return false;
+      }
+    };
     const normalizeOysterunCloudStage = (s) => {
       const v = String(s || 'prod').trim().toLowerCase();
       return v === 'beta' || v === 'dev' ? v : 'prod';
@@ -1540,6 +1552,7 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     await conn.close();
     await conn2.close();
   } finally {
+    delete globalThis.__t10AuthHarness;
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocalStorage;
     globalThis.fetch = prevFetch;
@@ -1714,4 +1727,752 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     /is suspended/i,
     "Authoritative suspension code must preserve real suspension notice"
   );
+});
+
+test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed shared guard (0 retries/storms), early trusted Cloud identity, and deferred auth-boundary epoch guards", async () => {
+  const { createHostNotificationFeedController } = await import(
+    "../../web/src/host-notification-feed.mjs"
+  );
+  const { isManagedHostSuspendedHtmlResponse } = await import(
+    "../../connectivity/managed-host-unavailable-response.mjs"
+  );
+  const tsMod = await import(join(chatDir, "node_modules/typescript/lib/typescript.js"));
+  const ts = tsMod.default || tsMod;
+
+  const createDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const abuseHtml = `<!doctype html><html lang="en"><title>Address suspended | Oysterun</title><main><h1>This address is suspended</h1></main></html>`;
+  const unavailableHtml = `<!doctype html><html><meta name="oysterun-route-state" content="host-unavailable"></html>`;
+  const unavailableResp = () =>
+    new Response(unavailableHtml, {
+      status: 404,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": String(Buffer.byteLength(unavailableHtml)),
+      },
+    });
+  const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // =========================================================================
+  // 1. Finding 2: Real ManagedHostBrowserConnection routeUnavailable 404->403
+  //    & presence revocation, early no-WebRTC-config, concurrent loops, stale
+  //    probe after re-login, and true 404->200 offline recovery preservation.
+  // =========================================================================
+  const prevWindow = globalThis.window;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  const prevDispatchEvent = globalThis.dispatchEvent;
+  const prevDocument = globalThis.document;
+  const prevNavigator = globalThis.navigator;
+  try {
+    const store = new Map([["oysterun_token", "tok-live-1"]]);
+    const fakeStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    let docIdentityPayload = null;
+    const dispatchedEvents = [];
+    globalThis.localStorage = fakeStorage;
+    globalThis.document = {
+      getElementById: (id) =>
+        id === "host-cloud-identity-json" && docIdentityPayload !== null
+          ? { textContent: JSON.stringify(docIdentityPayload) }
+          : null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      visibilityState: "visible",
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        onLine: true,
+        connection: { addEventListener: () => {}, removeEventListener: () => {} },
+      },
+    });
+    const managedOrigin = "https://h-case1t10host0001.tunnel.oysterun.com";
+    globalThis.window = {
+      location: {
+        href: `${managedOrigin}/app/sessions`,
+        origin: managedOrigin,
+        hostname: "h-case1t10host0001.tunnel.oysterun.com",
+        protocol: "https:",
+      },
+      localStorage: fakeStorage,
+      fetch: (...args) => globalThis.fetch(...args),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: (ev) => {
+        dispatchedEvents.push(ev);
+        return true;
+      },
+    };
+    globalThis.dispatchEvent = (ev) => {
+      dispatchedEvents.push(ev);
+      return true;
+    };
+
+    const mhbUrl = new URL("../../connectivity/managed-host-browser.mjs", import.meta.url);
+    const mhb = await import(`${mhbUrl.href}?t10=${Date.now()}`);
+    const {
+      ManagedHostBrowserConnection,
+      OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT,
+      readTrustedDocumentManagedHostIdentity,
+      isTrustedManagedCloudApiOrigin,
+    } = mhb;
+
+    // (1a) Early no-WebRTC-config (presenceConfiguration = null): 404 activates routeUnavailable,
+    //      parked GET waits, then /health returns generic HAProxy 403 abuse-suspended.html ->
+    //      dispatches neutral revocation ONCE, rejects parked read, closes transport, stops polling!
+    {
+      dispatchedEvents.length = 0;
+      let healthCalls = 0;
+      let healthPhase = "404";
+      const conn = new ManagedHostBrowserConnection({
+        origin: managedOrigin,
+        managedUrlProbeIntervalMs: 15,
+        presenceHealthRecoveryDelaysMs: [5],
+        fetchImpl: async (input) => {
+          const url = new URL(String(input), managedOrigin);
+          if (url.pathname === "/health") {
+            healthCalls += 1;
+            if (healthPhase === "404") return unavailableResp();
+            return new Response(abuseHtml, {
+              status: 403,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return unavailableResp();
+        },
+      });
+      conn.start = async () => {};
+      conn.restartWebRtc = async () => {};
+      assert.equal(conn.presenceConfiguration, null, "Early state has no WebRTC presence config");
+
+      // Safe GET hits 404 -> enters activateHostUnavailable() and parks on waitForPresenceRecovery()
+      const parkedRead = conn.fetch(`${managedOrigin}/sessions/previews`, { method: "GET" });
+      await waitMs(35);
+      assert.equal(conn.status().managed_host_unavailable, true);
+      assert.equal(dispatchedEvents.length, 0, "404 alone must NEVER trigger revocation");
+
+      // Now HAProxy switches to 403 abuse-suspended.html on /health
+      healthPhase = "403_html";
+      await assert.rejects(parkedRead, (err) => err?.code === "managed_host_remote_revoked");
+      await waitMs(40);
+      const callsAfterClose = healthCalls;
+      await waitMs(45);
+      assert.equal(healthCalls, callsAfterClose, "Polling must stop immediately after revocation");
+      assert.equal(conn.closed, true);
+      assert.equal(dispatchedEvents.length, 1);
+      assert.equal(dispatchedEvents[0].type, OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT);
+      assert.equal(
+        dispatchedEvents[0].detail.code,
+        "connectivity_credential_revoked",
+        "404->403 generic HTML must dispatch neutral revocation, NOT suspension"
+      );
+      await conn.close();
+    }
+
+    // (1b) Early no-WebRTC-config: 404 -> /health explicit authoritative suspension header -> preserves suspension code!
+    {
+      dispatchedEvents.length = 0;
+      let healthPhase = "404";
+      const conn = new ManagedHostBrowserConnection({
+        origin: managedOrigin,
+        managedUrlProbeIntervalMs: 15,
+        presenceHealthRecoveryDelaysMs: [5],
+        fetchImpl: async (input) => {
+          const url = new URL(String(input), managedOrigin);
+          if (url.pathname === "/health") {
+            if (healthPhase === "404") return unavailableResp();
+            return new Response(abuseHtml, {
+              status: 403,
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "X-Oysterun-Error-Code": "host_abuse_suspended",
+              },
+            });
+          }
+          return unavailableResp();
+        },
+      });
+      conn.start = async () => {};
+      conn.restartWebRtc = async () => {};
+      const parkedRead = conn.fetch(`${managedOrigin}/sessions/previews`, { method: "GET" });
+      await waitMs(25);
+      healthPhase = "403_explicit";
+      await assert.rejects(parkedRead, (err) => err?.code === "managed_host_remote_revoked");
+      await waitMs(25);
+      assert.equal(dispatchedEvents.length, 1);
+      assert.equal(dispatchedEvents[0].detail.code, "host_abuse_suspended");
+      assert.equal(conn.closed, true);
+      await conn.close();
+    }
+
+    // (1c) Concurrent monitorPresenceRecovery() + probeManagedUrlWhileUnavailable():
+    //      Presence returns explicit deprovisioned while /health returns 403 -> EXACTLY ONE exit,
+    //      parked read settles, both loops stop cleanly!
+    {
+      dispatchedEvents.length = 0;
+      let presenceCalls = 0;
+      let healthCalls = 0;
+      const conn = new ManagedHostBrowserConnection({
+        origin: managedOrigin,
+        managedUrlProbeIntervalMs: 15,
+        presenceHealthRecoveryDelaysMs: [5],
+        fetchImpl: async (input) => {
+          const url = new URL(String(input), managedOrigin);
+          if (url.origin === "https://api.oysterun.com") {
+            presenceCalls += 1;
+            return new Response(
+              JSON.stringify({
+                schema_version: "oysterun.connectivity.route_presence.v1",
+                route_status: "deprovisioned",
+                route_available: false,
+                presence_revision: 9,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
+          if (url.pathname === "/health") {
+            healthCalls += 1;
+            return new Response(abuseHtml, {
+              status: 403,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return unavailableResp();
+        },
+      });
+      conn.presenceConfiguration = {
+        host_id: "h-case1t10host0001",
+        cloud_api_url: "https://api.oysterun.com",
+        cloud_api_stage: "prod",
+        route_token: "abcdefghijklmnop",
+      };
+      conn.start = async () => {};
+      conn.restartWebRtc = async () => {};
+      const parkedRead = conn.fetch(`${managedOrigin}/sessions/previews`, { method: "GET" });
+      await assert.rejects(parkedRead, (err) => err?.code === "managed_host_remote_revoked");
+      await waitMs(40);
+      const pCount = presenceCalls;
+      const hCount = healthCalls;
+      await waitMs(40);
+      assert.equal(presenceCalls, pCount, "Presence polling must stop after revocation");
+      assert.equal(healthCalls, hCount, "Health polling must stop after revocation");
+      assert.equal(dispatchedEvents.length, 1, "Concurrent presence + health must emit revocation ONCE");
+      assert.equal(dispatchedEvents[0].detail.code, "connectivity_credential_revoked");
+      assert.equal(conn.closed, true);
+      await conn.close();
+    }
+
+    // (1d) Stale probe result after re-login (invalidateAuthProbes / token change) MUST NOT revoke!
+    {
+      dispatchedEvents.length = 0;
+      const deferredStaleHealth = createDeferred();
+      const conn = new ManagedHostBrowserConnection({
+        origin: managedOrigin,
+        managedUrlProbeIntervalMs: 500,
+        presenceHealthRecoveryDelaysMs: [5],
+        fetchImpl: async () => deferredStaleHealth.promise,
+      });
+      conn.start = async () => {};
+      conn.restartWebRtc = async () => {};
+      const pendingProbe = conn.probeManagedHealth();
+      // User re-logs in before deferred /health 403 returns (even same cookie-only token via invalidateAuthProbes!)
+      conn.invalidateAuthProbes();
+      deferredStaleHealth.resolve(
+        new Response(JSON.stringify({ detail: "account_suspended" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        })
+      );
+      assert.equal(await pendingProbe, false);
+      assert.equal(dispatchedEvents.length, 0, "Stale probeManagedHealth 403 after re-login must NOT fire revocation");
+      assert.equal(conn.closed, false, "Stale probeManagedHealth 403 must NOT close active connection");
+      await conn.close();
+    }
+
+    // (1e) True 404 -> 200 offline recovery + unknown presence route_status NEVER logs out!
+    {
+      dispatchedEvents.length = 0;
+      let recovered = false;
+      const conn = new ManagedHostBrowserConnection({
+        origin: managedOrigin,
+        managedUrlProbeIntervalMs: 15,
+        presenceHealthRecoveryDelaysMs: [5],
+        fetchImpl: async (input, init = {}) => {
+          const url = new URL(String(input), managedOrigin);
+          if (url.origin === "https://api.oysterun.com") {
+            if (url.pathname.endsWith("/wait")) {
+              return new Promise((_, reject) =>
+                init.signal?.addEventListener(
+                  "abort",
+                  () => reject(new DOMException("Aborted", "AbortError")),
+                  { once: true }
+                )
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                schema_version: "oysterun.connectivity.route_presence.v1",
+                route_status: "unknown_future_offline_state",
+                route_available: false,
+                presence_revision: 4,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
+          if (url.pathname === "/health") {
+            return recovered ? Response.json({ status: "ok" }) : unavailableResp();
+          }
+          return recovered ? Response.json({ sessions: [] }) : unavailableResp();
+        },
+      });
+      conn.presenceConfiguration = {
+        host_id: "h-case1t10host0001",
+        cloud_api_url: "https://api.oysterun.com",
+        cloud_api_stage: "prod",
+        route_token: "abcdefghijklmnop",
+      };
+      conn.start = async () => {};
+      conn.restartWebRtc = async () => {};
+      const parkedRead = conn.fetch(`${managedOrigin}/sessions/previews`, { method: "GET" });
+      await waitMs(40);
+      assert.equal(dispatchedEvents.length, 0, "Unknown route_status + 404 must NEVER log out");
+      assert.equal(conn.closed, false);
+      recovered = true;
+      const res = await parkedRead;
+      assert.equal(res.status, 200);
+      assert.equal(dispatchedEvents.length, 0);
+      assert.equal(conn.status().managed_host_unavailable, false);
+      await conn.close();
+    }
+
+    // =========================================================================
+    // 2. Finding 4: Trusted Host/Cloud document identity before WebRTC validation
+    //    (rapid unbind, disabled WebRTC, untrusted origin rejection, missing identity).
+    // =========================================================================
+    assert.equal(isTrustedManagedCloudApiOrigin("https://api.oysterun.com"), true);
+    assert.equal(isTrustedManagedCloudApiOrigin("http://127.0.0.1:18443"), true);
+    assert.equal(isTrustedManagedCloudApiOrigin("https://evil.example"), false);
+    assert.equal(isTrustedManagedCloudApiOrigin("http://api.oysterun.com"), false);
+    assert.equal(isTrustedManagedCloudApiOrigin("https://api.oysterun.com/leak?a=1"), false);
+
+    // Valid Host-injected identity on Managed origin resolves cleanly before WebRTC config!
+    docIdentityPayload = {
+      host_id: "h-case1t10host0001",
+      cloud_api_url: "https://api.oysterun.com",
+      cloud_api_stage: "prod",
+    };
+    assert.deepEqual(
+      readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: managedOrigin }),
+      { host_id: "h-case1t10host0001", cloud_api_url: "https://api.oysterun.com", cloud_api_stage: "prod" }
+    );
+    // Direct/local origin MUST return null
+    assert.equal(
+      readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: "http://127.0.0.1:8802" }),
+      null
+    );
+    // Untrusted Cloud URL in document MUST return null (never invent trust!)
+    docIdentityPayload = {
+      host_id: "h-case1t10host0001",
+      cloud_api_url: "https://evil.example",
+      cloud_api_stage: "prod",
+    };
+    assert.equal(
+      readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: managedOrigin }),
+      null
+    );
+    // Missing host_id / missing script MUST return null
+    docIdentityPayload = null;
+    assert.equal(
+      readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: managedOrigin }),
+      null
+    );
+
+    // Transpile real evaluateManagedFeedReconnectRevocation + createManagedFeedRevocationGuard
+    // to verify Finding 4 (untrusted origin receives 0 credentials; rapid unbind with early identity works;
+    // missing identity preserves offline/neutral 403) AND Finding 3 (4 feeds coordinated with 0 retries & 0 storms).
+    const hostClientSrc = readFileSync(join(chatDir, "src/oysterun/OysterunHostClient.ts"), "utf8");
+    const clientAst = ts.createSourceFile("OysterunHostClient.ts", hostClientSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const getClientDecl = (name) => {
+      for (const stmt of clientAst.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+          return stmt.getText(clientAst).replace(/^export\s+/, "");
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const match = stmt.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+          if (match) return stmt.getText(clientAst).replace(/^export\s+/, "");
+        }
+      }
+      throw new Error(`Missing declaration ${name}`);
+    };
+    const clientModuleTs = `
+      const isManagedHostSuspendedHtmlResponse = globalThis.__t10SuspendedHtml;
+      const isTrustedManagedCloudApiOrigin = globalThis.__t10TrustedCloud;
+      const normalizeOysterunCloudStage = (s) => {
+        const v = String(s || 'prod').trim().toLowerCase();
+        return v === 'beta' || v === 'dev' ? v : 'prod';
+      };
+      ${getClientDecl("HOST_CLIENT_REVOCATION_CODES")}
+      ${getClientDecl("extractClientRevocationCode")}
+      ${getClientDecl("evaluateManagedFeedReconnectRevocation")}
+      ${getClientDecl("createManagedFeedRevocationGuard")}
+      export { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard };
+    `;
+    globalThis.__t10SuspendedHtml = isManagedHostSuspendedHtmlResponse;
+    globalThis.__t10TrustedCloud = isTrustedManagedCloudApiOrigin;
+    const { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard } = await import(
+      `data:text/javascript;base64,${Buffer.from(
+        ts.transpileModule(clientModuleTs, {
+          compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        }).outputText
+      ).toString("base64")}`
+    );
+    delete globalThis.__t10SuspendedHtml;
+    delete globalThis.__t10TrustedCloud;
+
+    // Untrusted Cloud URL passed into evaluateManagedFeedReconnectRevocation -> ZERO credentials sent!
+    const untrustedCalls = [];
+    const untrustedRes = await evaluateManagedFeedReconnectRevocation({
+      managedTransportEnabled: true,
+      token: "tok",
+      presenceConfig: {
+        host_id: "h-case1t10host0001",
+        cloud_api_url: "https://evil.example",
+        cloud_api_stage: "prod",
+      },
+      installationIdentity: {
+        installation_id: "inst-1",
+        installation_credential: "secret-install-cred",
+      },
+      hadPriorPairing: true,
+      fetchImpl: async (url) => {
+        untrustedCalls.push(String(url));
+        return unavailableResp();
+      },
+    });
+    assert.deepEqual(untrustedCalls, ["/auth/status"], "Credentials must NEVER be sent to unvalidated Cloud origin");
+    assert.deepEqual(untrustedRes, { action: "reconnect", pairingObserved: false });
+
+    // Rapid unbind with early document identity (no WebRTC config yet): 404 + prior pairing + Cloud [] -> revoked!
+    docIdentityPayload = {
+      host_id: "h-case1t10host0001",
+      cloud_api_url: "https://api.oysterun.com",
+      cloud_api_stage: "prod",
+    };
+    const earlyIdentity = readTrustedDocumentManagedHostIdentity({
+      documentObj: globalThis.document,
+      origin: managedOrigin,
+    });
+    const rapidUnbindRes = await evaluateManagedFeedReconnectRevocation({
+      managedTransportEnabled: true,
+      token: "tok",
+      presenceConfig: earlyIdentity,
+      installationIdentity: {
+        installation_id: "inst-1",
+        installation_credential: "cred-1",
+      },
+      hadPriorPairing: true,
+      fetchImpl: async (url) => {
+        if (String(url) === "/auth/status") return unavailableResp();
+        return new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+    assert.deepEqual(rapidUnbindRes, {
+      action: "revoked",
+      code: "connectivity_credential_revoked",
+      source: "cloud_pairing_probe",
+    });
+
+    // Missing identity on generic 403 HTML still exits neutrally (NOT suspension) with 0 Cloud calls!
+    const missingIdentity403 = await evaluateManagedFeedReconnectRevocation({
+      managedTransportEnabled: true,
+      token: "tok",
+      presenceConfig: null,
+      installationIdentity: null,
+      hadPriorPairing: false,
+      fetchImpl: async () =>
+        new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } }),
+    });
+    assert.deepEqual(missingIdentity403, {
+      action: "revoked",
+      code: "connectivity_credential_revoked",
+      source: "feed_reconnect_probe",
+    });
+
+    // =========================================================================
+    // 3. Finding 3: 4 feeds (collection + 3 Web/Android notification feeds)
+    //    coordinated via shared guard: deferred probe delayed BEYOND backoff ->
+    //    1 single probe fetch (0 parallel Cloud storms), 0 WS retries across
+    //    all 4 feeds, and 1 single revocation exit (0 duplicate exits)!
+    // =========================================================================
+    const webNotifSrc = readFileSync(join(chatDir, "src/oysterun/OysterunWebNotifications.ts"), "utf8");
+    assert.match(webNotifSrc, /getSharedOysterunManagedFeedRevocationGuard/);
+    assert.match(webNotifSrc, /onBeforeReconnect:\s*sharedRevocationGuard\.onBeforeReconnect/);
+    assert.match(webNotifSrc, /onBeforeReconnectDecision:\s*sharedRevocationGuard\.onBeforeReconnectDecision/);
+    assert.match(webNotifSrc, /subscribeOysterunHostSignInState/);
+
+    const socketsByPath = new Map();
+    let totalWsOpens = 0;
+    class MultiFeedSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      constructor(url) {
+        totalWsOpens += 1;
+        this.url = url;
+        this.readyState = MultiFeedSocket.OPEN;
+        const p = new URL(url).pathname;
+        socketsByPath.set(p, this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    const deferredCloud = createDeferred();
+    let authProbeCount = 0;
+    let cloudProbeCount = 0;
+    let revokeExitCount = 0;
+    let clearCount = 0;
+    const allFeeds = [];
+    const sharedGuard = createManagedFeedRevocationGuard({
+      isSignedOut: () => false,
+      getSignInEpoch: () => 1,
+      getScope: () => `${managedOrigin}:tok-1`,
+      getToken: () => "tok-1",
+      isManagedTransportEnabled: () => true,
+      getPresenceConfig: () => earlyIdentity,
+      loadInstallationIdentity: async () => ({
+        installation_id: "inst-1",
+        installation_credential: "cred-1",
+      }),
+      hasPriorPairing: () => true,
+      recordPriorPairing: () => {},
+      clearPriorPairing: () => {
+        clearCount += 1;
+      },
+      announceRevoked: () => {
+        revokeExitCount += 1;
+        allFeeds.forEach((f) => f.disconnect());
+      },
+      announceAuthRejected: () => {},
+      evaluateRevocation: (opts) =>
+        evaluateManagedFeedReconnectRevocation({
+          ...opts,
+          fetchImpl: async (url) => {
+            if (String(url) === "/auth/status") {
+              authProbeCount += 1;
+              return unavailableResp();
+            }
+            cloudProbeCount += 1;
+            return deferredCloud.promise;
+          },
+        }),
+    });
+
+    const paths = [
+      "/sessions/collection/stream",
+      "/notifications/complete-message",
+      "/notifications/mail",
+      "/notifications/agent",
+    ];
+    for (const pathname of paths) {
+      const f = createHostNotificationFeedController({
+        pathname,
+        payloadType: "test.event",
+        onPayload: () => {},
+        onBeforeReconnect: sharedGuard.onBeforeReconnect,
+        onBeforeReconnectDecision: sharedGuard.onBeforeReconnectDecision,
+        getToken: () => "tok-1",
+        reconnectDelayMs: 20, // Short backoff (20ms) while deferred probe takes 80ms!
+        WebSocketCtor: MultiFeedSocket,
+        getLocation: () => ({ protocol: "https:", host: "h-case1t10host0001.tunnel.oysterun.com" }),
+        setTimeoutImpl: globalThis.setTimeout.bind(globalThis),
+        clearTimeoutImpl: globalThis.clearTimeout.bind(globalThis),
+      });
+      f.connect();
+      allFeeds.push(f);
+    }
+    assert.equal(totalWsOpens, 4);
+    // All 4 feeds drop simultaneously (e.g. lost WS frame on unbind)
+    for (const pathname of paths) {
+      socketsByPath.get(pathname).onclose();
+    }
+    // Wait 80ms (4x past the 20ms reconnectDelayMs!) while the shared Cloud probe is still pending
+    await waitMs(80);
+    assert.equal(totalWsOpens, 4, "ZERO retries across all 4 feeds while shared revocation probe exceeds backoff");
+    assert.equal(authProbeCount, 1, "Shared guard deduplicates /auth/status to 1 probe across all 4 feeds");
+    assert.equal(cloudProbeCount, 1, "Shared guard deduplicates Cloud /api/host-installations to 1 probe (0 Cloud storms)");
+
+    // Now resolve Cloud [] -> all 4 feeds stop with 0 retries and EXACTLY 1 revocation exit!
+    deferredCloud.resolve(
+      new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })
+    );
+    await waitMs(40);
+    assert.equal(totalWsOpens, 4, "ZERO WebSocket retries after revocation resolves");
+    assert.equal(revokeExitCount, 1, "EXACTLY ONE revocation exit across all 4 feeds (0 duplicate exits)");
+    assert.equal(clearCount, 1, "Prior pairing cleared ONCE");
+    for (const f of allFeeds) {
+      assert.equal(f.status().enabled, false);
+      assert.equal(f.status().reconnect_scheduled, false);
+      f.close();
+    }
+
+    // =========================================================================
+    // 4. Finding 5: Deferred auth-boundary stale-result guards (token change AND
+    //    same-cookie relogin across decideOysterunDashboardAuthentication,
+    //    askSharedHostSignInDecision, expireOysterunHostSessionIfRejected, and
+    //    classifyOysterunHostRequestAuthRejection) + stop feeds before redirect.
+    // =========================================================================
+    const authBoundarySrc = readFileSync(join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"), "utf8");
+    const authAst = ts.createSourceFile("OysterunHostAuthBoundary.tsx", authBoundarySrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const getAuthDecl = (name) => {
+      for (const stmt of authAst.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+          return stmt.getText(authAst).replace(/^export\s+/, "");
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const match = stmt.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+          if (match) return stmt.getText(authAst).replace(/^export\s+/, "");
+        }
+      }
+      throw new Error(`Missing declaration ${name} in OysterunHostAuthBoundary.tsx`);
+    };
+
+    let currentAuthTok = "tok-old";
+    const expireCalls = [];
+    let deferredAuthFetch = createDeferred();
+    let authFetchCalls = 0;
+    const authBoundaryModuleTs = `
+      let hostSignInCheck = null;
+      const storedToken = () => globalThis.__t10AuthHarness.getToken();
+      const authHeaders = () => ({});
+      const isOysterunHostAuthRejection = (e) => [401, 403].includes(e?.status);
+      const fetchAuthenticationStatus = () => globalThis.__t10AuthHarness.fetchStatus();
+      const expireOysterunHostSession = (reason, code) => globalThis.__t10AuthHarness.expire(reason, code);
+      ${getAuthDecl("OYSTERUN_REMOTE_REVOCATION_ERROR_CODES")}
+      ${getAuthDecl("hostAuthBoundarySessionEpoch")}
+      ${getAuthDecl("bumpHostAuthBoundarySessionEpoch")}
+      ${getAuthDecl("extractRemoteRevocationCode")}
+      ${getAuthDecl("decideOysterunDashboardAuthentication")}
+      ${getAuthDecl("askHostSignInDecision")}
+      ${getAuthDecl("askSharedHostSignInDecision")}
+      ${getAuthDecl("isOysterunHostSignInRejected")}
+      ${getAuthDecl("isOysterunHostRequestSignInRejected")}
+      ${getAuthDecl("classifyOysterunHostRequestAuthRejection")}
+      ${getAuthDecl("expireOysterunHostSessionIfRejected")}
+      export {
+        bumpHostAuthBoundarySessionEpoch,
+        decideOysterunDashboardAuthentication,
+        classifyOysterunHostRequestAuthRejection,
+        expireOysterunHostSessionIfRejected,
+      };
+    `;
+    globalThis.__t10AuthHarness = {
+      getToken: () => currentAuthTok,
+      fetchStatus: () => {
+        authFetchCalls += 1;
+        return deferredAuthFetch.promise;
+      },
+      expire: (reason, code) => expireCalls.push({ reason, code }),
+    };
+    const authGuardMod = await import(
+      `data:text/javascript;base64,${Buffer.from(
+        ts.transpileModule(authBoundaryModuleTs, {
+          compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        }).outputText
+      ).toString("base64")}`
+    );
+
+    // (4a) Direct decideOysterunDashboardAuthentication: token mismatch OR epoch mismatch on 403 remote_revoked -> unknown!
+    assert.equal(
+      authGuardMod.decideOysterunDashboardAuthentication({
+        sentToken: "tok-old",
+        currentToken: "tok-new",
+        responseStatus: 403,
+        responseOk: false,
+        payload: { code: "account_suspended" },
+      }).status,
+      "unknown",
+      "Token change must invalidate pending remote_revoked decision"
+    );
+    assert.equal(
+      authGuardMod.decideOysterunDashboardAuthentication({
+        sentToken: "",
+        currentToken: "",
+        sentEpoch: 1,
+        currentEpoch: 2,
+        responseStatus: 403,
+        responseOk: false,
+        payload: { code: "account_suspended" },
+      }).status,
+      "unknown",
+      "Same-cookie relogin epoch change must invalidate pending remote_revoked decision"
+    );
+
+    // (4b) Deferred expireOysterunHostSessionIfRejected() while token changes before 403 resolves -> false, 0 logout!
+    currentAuthTok = "tok-old";
+    deferredAuthFetch = createDeferred();
+    const pendingTokenExpire = authGuardMod.expireOysterunHostSessionIfRejected();
+    currentAuthTok = "tok-new";
+    deferredAuthFetch.resolve(
+      new Response(JSON.stringify({ code: "account_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    assert.equal(await pendingTokenExpire, false);
+    assert.equal(expireCalls.length, 0, "Token change must prevent stale expireOysterunHostSession call");
+
+    // (4c) Deferred expireOysterunHostSessionIfRejected() + classifyOysterunHostRequestAuthRejection()
+    //      during SAME-COOKIE relogin (token === "" before & after, epoch bumped!) -> false / stale_sign_in, 0 logout!
+    currentAuthTok = "";
+    deferredAuthFetch = createDeferred();
+    const pendingCookieExpire = authGuardMod.expireOysterunHostSessionIfRejected();
+    const pendingCookieClassify = authGuardMod.classifyOysterunHostRequestAuthRejection({ status: 403 });
+    authGuardMod.bumpHostAuthBoundarySessionEpoch();
+    deferredAuthFetch.resolve(
+      new Response(JSON.stringify({ code: "connectivity_route_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    assert.equal(await pendingCookieExpire, false);
+    assert.equal(await pendingCookieClassify, "stale_sign_in");
+    assert.equal(expireCalls.length, 0, "Same-cookie relogin must prevent stale logout/navigation");
+
+    // (4d) Current session (unchanged token & epoch) confirmed 403 remote_revoked -> expires cleanly!
+    currentAuthTok = "";
+    deferredAuthFetch = createDeferred();
+    const currentExpire = authGuardMod.expireOysterunHostSessionIfRejected();
+    deferredAuthFetch.resolve(
+      new Response(JSON.stringify({ code: "host_abuse_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    assert.equal(await currentExpire, true);
+    assert.deepEqual(expireCalls, [{ reason: "remote_revoked", code: "host_abuse_suspended" }]);
+    assert.equal(authFetchCalls, 3);
+  } finally {
+    delete globalThis.__t10AuthHarness;
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.fetch = prevFetch;
+    globalThis.dispatchEvent = prevDispatchEvent;
+    globalThis.document = prevDocument;
+    if (prevNavigator !== undefined) {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    }
+  }
 });

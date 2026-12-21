@@ -16,9 +16,11 @@ import {
   classifyManagedHostBrowserOrigin,
   closeManagedHostBrowserConnection,
   configureManagedHostTicketProvider,
+  getManagedHostCloudIdentity,
   getManagedHostConnectionStatus,
   getManagedHostPresenceConfiguration,
   invalidateManagedHostAvailabilityProbes,
+  isTrustedManagedCloudApiOrigin,
   managedBlobDownload,
   managedBlobUpload,
   managedHostFetch,
@@ -3001,6 +3003,7 @@ export async function evaluateManagedFeedReconnectRevocation({
     managedTransportEnabled &&
     presenceConfig?.host_id &&
     presenceConfig?.cloud_api_url &&
+    isTrustedManagedCloudApiOrigin(presenceConfig.cloud_api_url) &&
     installationIdentity?.installation_credential &&
     installationIdentity?.installation_id
   ) {
@@ -3292,6 +3295,15 @@ export function createManagedFeedRevocationGuard({
     return true;
   };
 
+  // Deduplicate concurrent reconnect checks across all Host feeds (collection +
+  // Web/Android notification feeds) per (signInEpoch, scope) to prevent parallel
+  // Cloud storms, and ensure revocation announcements fire at most once per epoch.
+  let inFlightProbe: {
+    key: string;
+    promise: Promise<ManagedFeedReconnectGuardOutcome>;
+  } | null = null;
+  let announcedRevocationKey: string | null = null;
+
   // Pure async probe: performs ZERO side effects (no pairing write/clear, no logout/disconnect)
   // so a stale response arriving after disconnect/re-login can never mutate the newer session.
   const onBeforeReconnect = async (
@@ -3302,73 +3314,102 @@ export function createManagedFeedRevocationGuard({
     if (!isContextAndSessionCurrent(context, capturedSignInEpoch, capturedScope)) {
       return { action: 'stale' };
     }
-    const token = getToken();
-    const managedTransportEnabled = isManagedTransportEnabled();
-    const presenceConfig = managedTransportEnabled ? getPresenceConfig() : null;
-    let installationIdentity: {
-      installation_id?: string;
-      installation_credential?: string;
-    } | null = null;
-    if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
-      try {
-        installationIdentity = await loadInstallationIdentity(
-          presenceConfig.cloud_api_url,
-          presenceConfig.cloud_api_stage
-        );
-      } catch {
-        installationIdentity = null;
-      }
-    }
-    if (!isContextAndSessionCurrent(context, capturedSignInEpoch, capturedScope)) {
-      return { action: 'stale' };
-    }
-    const pairingTarget: ManagedFeedPairingTarget | null =
-      presenceConfig?.host_id &&
-      presenceConfig?.cloud_api_url &&
-      installationIdentity?.installation_id
-        ? {
-            cloudApiUrl: presenceConfig.cloud_api_url,
-            cloudApiStage: presenceConfig.cloud_api_stage,
-            installationId: installationIdentity.installation_id,
-            hostId: presenceConfig.host_id,
+    const probeKey = `${capturedSignInEpoch}|${capturedScope}`;
+    let sharedPromise: Promise<ManagedFeedReconnectGuardOutcome>;
+    if (inFlightProbe && inFlightProbe.key === probeKey) {
+      sharedPromise = inFlightProbe.promise;
+    } else {
+      const runProbe = async (): Promise<ManagedFeedReconnectGuardOutcome> => {
+        const token = getToken();
+        const managedTransportEnabled = isManagedTransportEnabled();
+        const presenceConfig = managedTransportEnabled ? getPresenceConfig() : null;
+        let installationIdentity: {
+          installation_id?: string;
+          installation_credential?: string;
+        } | null = null;
+        if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
+          try {
+            installationIdentity = await loadInstallationIdentity(
+              presenceConfig.cloud_api_url,
+              presenceConfig.cloud_api_stage
+            );
+          } catch {
+            installationIdentity = null;
           }
-        : null;
-    const hadPriorPairing = Boolean(pairingTarget && hasPriorPairing(pairingTarget));
-    const decision = await evaluateRevocation({
-      token,
-      managedTransportEnabled,
-      presenceConfig,
-      installationIdentity,
-      hadPriorPairing,
-    });
+        }
+        if (
+          isSignedOut() ||
+          getSignInEpoch() !== capturedSignInEpoch ||
+          getScope() !== capturedScope
+        ) {
+          return { action: 'stale' };
+        }
+        const pairingTarget: ManagedFeedPairingTarget | null =
+          presenceConfig?.host_id &&
+          presenceConfig?.cloud_api_url &&
+          installationIdentity?.installation_id
+            ? {
+                cloudApiUrl: presenceConfig.cloud_api_url,
+                cloudApiStage: presenceConfig.cloud_api_stage,
+                installationId: installationIdentity.installation_id,
+                hostId: presenceConfig.host_id,
+              }
+            : null;
+        const hadPriorPairing = Boolean(pairingTarget && hasPriorPairing(pairingTarget));
+        const decision = await evaluateRevocation({
+          token,
+          managedTransportEnabled,
+          presenceConfig,
+          installationIdentity,
+          hadPriorPairing,
+        });
+        if (
+          isSignedOut() ||
+          getSignInEpoch() !== capturedSignInEpoch ||
+          getScope() !== capturedScope
+        ) {
+          return { action: 'stale' };
+        }
+        if (decision.action === 'revoked') {
+          return {
+            action: 'revoked',
+            code: decision.code,
+            source: decision.source,
+            capturedSignInEpoch,
+            capturedScope,
+            pairingTarget,
+          };
+        }
+        if (decision.action === 'auth_rejected') {
+          return {
+            action: 'auth_rejected',
+            status: decision.status,
+            capturedSignInEpoch,
+            capturedScope,
+          };
+        }
+        return {
+          action: 'reconnect',
+          pairingObserved: decision.pairingObserved === true,
+          capturedSignInEpoch,
+          capturedScope,
+          pairingTarget,
+        };
+      };
+      const entry = {
+        key: probeKey,
+        promise: runProbe().finally(() => {
+          if (inFlightProbe === entry) inFlightProbe = null;
+        }),
+      };
+      inFlightProbe = entry;
+      sharedPromise = entry.promise;
+    }
+    const outcome = await sharedPromise;
     if (!isContextAndSessionCurrent(context, capturedSignInEpoch, capturedScope)) {
       return { action: 'stale' };
     }
-    if (decision.action === 'revoked') {
-      return {
-        action: 'revoked',
-        code: decision.code,
-        source: decision.source,
-        capturedSignInEpoch,
-        capturedScope,
-        pairingTarget,
-      };
-    }
-    if (decision.action === 'auth_rejected') {
-      return {
-        action: 'auth_rejected',
-        status: decision.status,
-        capturedSignInEpoch,
-        capturedScope,
-      };
-    }
-    return {
-      action: 'reconnect',
-      pairingObserved: decision.pairingObserved === true,
-      capturedSignInEpoch,
-      capturedScope,
-      pairingTarget,
-    };
+    return outcome;
   };
 
   // Side effects apply ONLY here, after host-notification-feed verified guardGeneration/enabled/closed
@@ -3389,7 +3430,10 @@ export function createManagedFeedRevocationGuard({
       }
       return;
     }
+    const announceKey = `${typed.capturedSignInEpoch}|${typed.capturedScope}`;
     if (typed.action === 'revoked') {
+      if (announcedRevocationKey === announceKey) return;
+      announcedRevocationKey = announceKey;
       if (typed.pairingTarget) {
         clearPriorPairing(typed.pairingTarget);
       }
@@ -3397,6 +3441,8 @@ export function createManagedFeedRevocationGuard({
       return;
     }
     if (typed.action === 'auth_rejected') {
+      if (announcedRevocationKey === announceKey) return;
+      announcedRevocationKey = announceKey;
       announceAuthRejected(typed.status);
     }
   };
@@ -3411,7 +3457,7 @@ const managedCollectionFeedRevocationGuard = createManagedFeedRevocationGuard({
   getToken: () => getOysterunDashboardTokenForHostRequest('/auth/status'),
   isManagedTransportEnabled: () =>
     classifyManagedHostBrowserOrigin().managed_transport_enabled === true,
-  getPresenceConfig: () => getManagedHostPresenceConfiguration(),
+  getPresenceConfig: () => getManagedHostPresenceConfiguration() || getManagedHostCloudIdentity(),
   loadInstallationIdentity: async (cloudApiUrl, cloudApiStage) =>
     (await loadOysterunCloudInstallationIdentityFromNative(cloudApiUrl, cloudApiStage)) ||
     loadOysterunCloudInstallationIdentity(cloudApiUrl, cloudApiStage),
@@ -3427,6 +3473,10 @@ const managedCollectionFeedRevocationGuard = createManagedFeedRevocationGuard({
       })
     ),
 });
+
+export function getSharedOysterunManagedFeedRevocationGuard() {
+  return managedCollectionFeedRevocationGuard;
+}
 
 const oysterunSessionCollectionFeed = createHostNotificationFeedController({
   pathname: '/sessions/collection/stream',
@@ -3881,8 +3931,15 @@ oysterunSessionCollectionFeed.connect();
 // of them (about 38 refusals a minute with two tabs); signed in again, the feed opens and the reads ask again.
 let oysterunHostSignedOut = false;
 let oysterunHostSignInEpoch = 0;
+const oysterunHostSignInStateListeners = new Set<(signedIn: boolean) => void>();
 export function isOysterunHostSignedOut(): boolean {
   return oysterunHostSignedOut;
+}
+export function subscribeOysterunHostSignInState(
+  listener: (signedIn: boolean) => void
+): () => void {
+  oysterunHostSignInStateListeners.add(listener);
+  return () => oysterunHostSignInStateListeners.delete(listener);
 }
 export function setOysterunHostSignedIn(signedIn: boolean): void {
   if (oysterunHostSignedOut === !signedIn) return;
@@ -3893,6 +3950,9 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
   }
   if (signedIn) oysterunSessionCollectionFeed.connect();
   else oysterunSessionCollectionFeed.disconnect();
+  if (typeof oysterunHostSignInStateListeners !== 'undefined') {
+    for (const listener of [...oysterunHostSignInStateListeners]) listener(signedIn);
+  }
 }
 
 // P654: coming back to the page checks the Session list feed at once (a silent socket after a background

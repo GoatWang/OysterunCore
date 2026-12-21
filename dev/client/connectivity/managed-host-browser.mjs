@@ -84,6 +84,72 @@ function extractManagedRevocationCodeFromResponse(response, rawText = "") {
   return null;
 }
 
+function managedHostRemoteRevokedError(code, status = 403) {
+  return Object.assign(
+    new Error(`Managed Host remote access revoked (${code || "connectivity_credential_revoked"})`),
+    {
+      code: "managed_host_remote_revoked",
+      revocationCode: code || "connectivity_credential_revoked",
+      status,
+    }
+  );
+}
+
+export function isTrustedManagedCloudApiOrigin(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return false;
+  }
+  if (parsed.pathname && parsed.pathname !== "/") return false;
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1") {
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  }
+  if (parsed.protocol !== "https:") return false;
+  return hostname === "oysterun.com" || hostname.endsWith(".oysterun.com");
+}
+
+export function readTrustedDocumentManagedHostIdentity({
+  documentObj = globalThis.document,
+  origin = globalThis.window?.location?.origin,
+} = {}) {
+  if (!origin || classifyManagedHostBrowserOrigin(origin).managed_transport_enabled !== true) {
+    return null;
+  }
+  try {
+    const el = documentObj?.getElementById?.("host-cloud-identity-json");
+    if (!el) return null;
+    const raw = JSON.parse(el.textContent || "null");
+    if (!raw || typeof raw !== "object") return null;
+    const hostId = typeof raw.host_id === "string" ? raw.host_id.trim() : "";
+    if (!hostId || !/^[a-zA-Z0-9._-]{4,128}$/.test(hostId)) return null;
+    const rawCloudUrl =
+      typeof raw.cloud_api_url === "string" ? raw.cloud_api_url.trim() : "";
+    if (!isTrustedManagedCloudApiOrigin(rawCloudUrl)) return null;
+    const cloudApiUrl = new URL(rawCloudUrl).origin;
+    const rawStage =
+      typeof raw.cloud_api_stage === "string"
+        ? raw.cloud_api_stage.trim().toLowerCase()
+        : "prod";
+    const cloudApiStage = ["prod", "beta", "dev"].includes(rawStage)
+      ? rawStage
+      : "prod";
+    return {
+      host_id: hostId,
+      cloud_api_url: cloudApiUrl,
+      cloud_api_stage: cloudApiStage,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function dispatchManagedRemoteRevoked(code, status = 403) {
   try {
     globalThis.dispatchEvent?.(
@@ -1676,6 +1742,8 @@ export class ManagedHostBrowserConnection {
     this.syncOwnerId = null;
     this.releaseSyncOwner = null;
     this.closed = false;
+    this.revocationDispatched = false;
+    this.authProbeEpoch = 0;
     this.connectionGeneration = 0;
     this.presenceConfiguration = null;
     this.routeUnavailable = false;
@@ -3227,7 +3295,88 @@ export class ManagedHostBrowserConnection {
     return url;
   }
 
+  invalidateAuthProbes() {
+    this.authProbeEpoch += 1;
+  }
+
+  captureProbeGuard() {
+    const authEpoch = this.authProbeEpoch;
+    const globalEpoch = managedHostAvailabilityEpoch;
+    const token = getStoredDashboardToken();
+    return () =>
+      !this.closed &&
+      !this.revocationDispatched &&
+      this.authProbeEpoch === authEpoch &&
+      managedHostAvailabilityEpoch === globalEpoch &&
+      getStoredDashboardToken() === token;
+  }
+
+  handleConfirmedRemoteRevocation(code, status = 403, isCurrent = null) {
+    if (typeof isCurrent === "function" && !isCurrent()) return false;
+    if (this.closed || this.revocationDispatched) return false;
+    const normalizedCode = code || "connectivity_credential_revoked";
+    this.revocationDispatched = true;
+    this.routeUnavailable = false;
+    this.abortPresenceRequests();
+    const parked = this.presenceRecovery;
+    this.presenceRecovery = null;
+    parked?.reject?.(managedHostRemoteRevokedError(normalizedCode, status));
+    dispatchManagedRemoteRevoked(normalizedCode, status);
+    void this.close();
+    return true;
+  }
+
+  async inspectRevocationFromHealthResponse(response, isCurrent) {
+    if (typeof isCurrent === "function" && !isCurrent()) {
+      return { ok: false, revoked: false, stale: true };
+    }
+    if (response.ok) {
+      return { ok: true, revoked: false, stale: false };
+    }
+    if (response.status === 403) {
+      const rawText =
+        typeof response.clone === "function"
+          ? await response.clone().text().catch(() => "")
+          : typeof response.text === "function"
+            ? await response.text().catch(() => "")
+            : "";
+      if (typeof isCurrent === "function" && !isCurrent()) {
+        return { ok: false, revoked: false, stale: true };
+      }
+      // Prefer explicit authoritative reason codes (header or JSON payload).
+      const authoritativeCode = extractManagedRevocationCodeFromResponse(
+        response,
+        rawText
+      );
+      if (authoritativeCode) {
+        this.handleConfirmedRemoteRevocation(authoritativeCode, 403, isCurrent);
+        return { ok: false, revoked: true, code: authoritativeCode, stale: false };
+      }
+      // Generic HAProxy 403 abuse-suspended.html is shared across unbind, delete,
+      // mandatory cutover, and suspension: exit immediately with neutral revocation
+      // without mislabeling unbind/delete as suspension.
+      if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
+        if (typeof isCurrent === "function" && !isCurrent()) {
+          return { ok: false, revoked: false, stale: true };
+        }
+        this.handleConfirmedRemoteRevocation(
+          "connectivity_credential_revoked",
+          403,
+          isCurrent
+        );
+        return {
+          ok: false,
+          revoked: true,
+          code: "connectivity_credential_revoked",
+          stale: false,
+        };
+      }
+    }
+    return { ok: false, revoked: false, stale: false };
+  }
+
   async fetchPresence(pathname = "", search = {}) {
+    const isCurrent = this.captureProbeGuard();
     const controller = new AbortController();
     this.presenceAbortControllers.add(controller);
     const timer = setTimeout(
@@ -3244,7 +3393,36 @@ export class ManagedHostBrowserConnection {
           signal: controller.signal,
         }
       );
-      const payload = await response.json().catch(() => null);
+      if (!isCurrent()) {
+        throw new Error("Managed Host presence probe superseded");
+      }
+      const rawText =
+        typeof response.text === "function"
+          ? await response.text().catch(() => "")
+          : "";
+      if (!isCurrent()) {
+        throw new Error("Managed Host presence probe superseded");
+      }
+      if (response.status === 403) {
+        const authoritativeCode = extractManagedRevocationCodeFromResponse(
+          response,
+          rawText
+        );
+        if (authoritativeCode) {
+          this.handleConfirmedRemoteRevocation(authoritativeCode, 403, isCurrent);
+          throw managedHostRemoteRevokedError(authoritativeCode, 403);
+        }
+      }
+      let payload = null;
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          payload = null;
+        }
+      } else if (typeof response.json === "function") {
+        payload = await response.json().catch(() => null);
+      }
       if (
         !response.ok ||
         payload?.schema_version !== "oysterun.connectivity.route_presence.v1" ||
@@ -3256,6 +3434,23 @@ export class ManagedHostBrowserConnection {
         throw new Error(
           `Managed Host presence response is invalid (${response.status})`
         );
+      }
+      const routeStatus = payload.route_status.trim().toLowerCase();
+      if (routeStatus === "deprovisioned" || routeStatus === "revoked") {
+        this.handleConfirmedRemoteRevocation(
+          "connectivity_credential_revoked",
+          403,
+          isCurrent
+        );
+        throw managedHostRemoteRevokedError("connectivity_credential_revoked", 403);
+      }
+      if (routeStatus === "suspended" || routeStatus === "host_suspended") {
+        this.handleConfirmedRemoteRevocation(
+          "connectivity_route_suspended",
+          403,
+          isCurrent
+        );
+        throw managedHostRemoteRevokedError("connectivity_route_suspended", 403);
       }
       this.presenceRevision = payload.presence_revision;
       return payload;
@@ -3273,6 +3468,7 @@ export class ManagedHostBrowserConnection {
   }
 
   async probeManagedHealth() {
+    const isCurrent = this.captureProbeGuard();
     try {
       const response = await this.fetchImpl(`${this.origin}/health`, {
         method: "GET",
@@ -3280,7 +3476,11 @@ export class ManagedHostBrowserConnection {
         cache: "no-store",
         credentials: "same-origin",
       });
-      return response.ok;
+      const outcome = await this.inspectRevocationFromHealthResponse(
+        response,
+        isCurrent
+      );
+      return outcome.ok;
     } catch {
       return false;
     }
@@ -3321,6 +3521,9 @@ export class ManagedHostBrowserConnection {
           this.completePresenceRecovery();
         }
       } catch {
+        if (!this.routeUnavailable || this.closed || this.revocationDispatched) {
+          return;
+        }
         if (await this.probeManagedHealth()) {
           this.completePresenceRecovery();
         }
@@ -3371,10 +3574,12 @@ export class ManagedHostBrowserConnection {
           return;
         }
       } catch {
-        if (!this.routeUnavailable || this.closed) return;
+        if (!this.routeUnavailable || this.closed || this.revocationDispatched) return;
         await sleep(PRESENCE_FALLBACK_PROBE_MS);
         if (
           this.routeUnavailable &&
+          !this.closed &&
+          !this.revocationDispatched &&
           globalThis.navigator?.onLine !== false &&
           (await this.probeManagedHealth())
         ) {
@@ -3390,9 +3595,9 @@ export class ManagedHostBrowserConnection {
   // presence wait can last 55 s. Probe the Managed URL directly as well; the
   // first success ends the wait.
   async probeManagedUrlWhileUnavailable() {
-    while (this.routeUnavailable && !this.closed) {
+    while (this.routeUnavailable && !this.closed && !this.revocationDispatched) {
       await sleep(this.managedUrlProbeIntervalMs);
-      if (!this.routeUnavailable || this.closed) return;
+      if (!this.routeUnavailable || this.closed || this.revocationDispatched) return;
       if (globalThis.navigator?.onLine === false) continue;
       if (await this.probeManagedHealth()) {
         this.completePresenceRecovery();
@@ -3405,12 +3610,14 @@ export class ManagedHostBrowserConnection {
   // configuration stage has supplied Cloud presence. The gate is then still
   // activated, and the direct Managed URL probe alone ends the wait.
   async activateHostUnavailable() {
-    if (!this.routeUnavailable) {
+    if (!this.routeUnavailable && !this.closed && !this.revocationDispatched) {
       this.routeUnavailable = true;
       // P463: reads wait on this from now on. Created after the close below, a read
       // arriving during it re-entered performFetch in a microtask loop that starved
       // the close's own timers: the page froze until the renderer ran out of memory.
       this.presenceRecovery = deferred();
+      // Keep unhandled-rejection safe when revocation rejects with 0 parked reads.
+      this.presenceRecovery.promise.catch(() => {});
       this.lastRequestFailed = true;
       this.notifyStatusListeners();
       if (this.reconnectTimer) {
@@ -3791,6 +3998,9 @@ let browserLifecycleDiagnosticsInstalled = false;
 export function invalidateManagedHostAvailabilityProbes() {
   managedHostAvailabilityEpoch += 1;
   managedHostAvailabilityProbePromise = null;
+  if (singleton && typeof singleton.invalidateAuthProbes === "function") {
+    singleton.invalidateAuthProbes();
+  }
 }
 
 function installBrowserLifecycleDiagnostics() {
@@ -3927,14 +4137,21 @@ export function waitForManagedHostAvailability() {
   if (managedHostAvailabilityProbePromise) {
     return managedHostAvailabilityProbePromise;
   }
-  const probeEpoch = managedHostAvailabilityEpoch;
   const probeConnection = connection;
-  const probeToken = getStoredDashboardToken();
+  const isCurrent =
+    typeof probeConnection.captureProbeGuard === "function"
+      ? probeConnection.captureProbeGuard()
+      : (() => {
+          const probeEpoch = managedHostAvailabilityEpoch;
+          const probeToken = getStoredDashboardToken();
+          return () =>
+            probeEpoch === managedHostAvailabilityEpoch &&
+            singleton === probeConnection &&
+            probeConnection.closed !== true &&
+            getStoredDashboardToken() === probeToken;
+        })();
   const isStillCurrent = () =>
-    probeEpoch === managedHostAvailabilityEpoch &&
-    singleton === probeConnection &&
-    probeConnection.closed !== true &&
-    getStoredDashboardToken() === probeToken;
+    singleton === probeConnection && isCurrent();
   const probePromise = probeConnection
     .fetch(`${window.location.origin}/health`, {
       method: "GET",
@@ -3943,37 +4160,11 @@ export function waitForManagedHostAvailability() {
       credentials: "same-origin",
     })
     .then(async (response) => {
-      if (!isStillCurrent()) return false;
-      if (response.ok) return true;
-      if (response.status === 403) {
-        const rawText =
-          typeof response.clone === "function"
-            ? await response.clone().text().catch(() => "")
-            : typeof response.text === "function"
-              ? await response.text().catch(() => "")
-              : "";
-        if (!isStillCurrent()) return false;
-        // Prefer explicit authoritative reason codes (header or JSON payload).
-        const authoritativeCode = extractManagedRevocationCodeFromResponse(
-          response,
-          rawText
-        );
-        if (authoritativeCode) {
-          dispatchManagedRemoteRevoked(authoritativeCode, 403);
-          void probeConnection.close();
-          return false;
-        }
-        // Generic HAProxy 403 abuse-suspended.html is shared by unbind, delete,
-        // mandatory cutover, and suspension: exit immediately with neutral revocation
-        // without mislabeling unbind/delete as suspension.
-        if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
-          if (!isStillCurrent()) return false;
-          dispatchManagedRemoteRevoked("connectivity_credential_revoked", 403);
-          void probeConnection.close();
-          return false;
-        }
-      }
-      return false;
+      const outcome = await probeConnection.inspectRevocationFromHealthResponse(
+        response,
+        isStillCurrent
+      );
+      return outcome.ok;
     })
     .catch(() => false)
     .finally(() => {
@@ -3990,6 +4181,12 @@ export function getManagedHostPresenceConfiguration() {
   return connection?.presenceConfiguration
     ? { ...connection.presenceConfiguration }
     : null;
+}
+
+export function getManagedHostCloudIdentity() {
+  const presence = getManagedHostPresenceConfiguration();
+  if (presence) return presence;
+  return readTrustedDocumentManagedHostIdentity();
 }
 
 export function closeManagedHostBrowserConnection() {

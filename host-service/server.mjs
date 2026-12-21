@@ -2433,6 +2433,11 @@ function serveWebChatAppDocument(req, res) {
       // page recognizes both of its Managed names before any request.
       `<script id="host-managed-domain-json" type="application/json">${JSON.stringify(MANAGED_TUNNEL_DOMAIN).replace(/</g, "\\u003c")}</script>` +
       `<script id="host-cloud-api-url-json" type="application/json">${JSON.stringify(BACKEND_URL || "").replace(/</g, "\\u003c")}</script>` +
+      `<script id="host-cloud-identity-json" type="application/json">${JSON.stringify({
+        host_id: normalizeString(readConfig().host_id || readConfig().device_id || DEVICE_ID) || null,
+        cloud_api_url: BACKEND_URL || null,
+        cloud_api_stage: BACKEND_STAGE || "prod",
+      }).replace(/</g, "\\u003c")}</script>` +
       `<script id="host-session-setup-provider-check-diagnostics-json" type="application/json">${JSON.stringify(readConfig().debug_session_setup_provider_check_diagnostics_enabled === true)}</script>` +
       `<script id="host-system-timezone-json" type="application/json">${JSON.stringify(getHostSystemTimezone()).replace(/</g, "\\u003c")}</script></head>`),
     getWebChatAppAssetHeaders(ROUTEC_WEB_CHAT_INDEX_PATH),

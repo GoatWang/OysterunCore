@@ -1,6 +1,7 @@
 import React, { FormEvent, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
+  closeManagedHostBrowserConnection,
   managedHostFetch,
   refreshManagedHostAuthentication,
 } from '../../../connectivity/managed-host-browser.mjs';
@@ -622,12 +623,26 @@ function hasHostSignInExpiredMark(): boolean {
   }
 }
 
+let hostAuthBoundarySessionEpoch = 0;
+
+function bumpHostAuthBoundarySessionEpoch(): number {
+  hostAuthBoundarySessionEpoch += 1;
+  hostSignInCheck = null;
+  return hostAuthBoundarySessionEpoch;
+}
+
+function stopHostFeedsAndTransportForRevocation(): void {
+  bumpHostAuthBoundarySessionEpoch();
+  setOysterunHostSignedIn(false);
+  void closeManagedHostBrowserConnection();
+}
+
 export function expireOysterunHostSession(
   reason?: 'inactivity_expired' | 'remote_revoked',
   code?: string
 ): void {
   if (reason === 'remote_revoked') {
-    setOysterunHostSignedIn(false);
+    stopHostFeedsAndTransportForRevocation();
     if (
       redirectToOysterunCapacitorBootstrapAfterLogout({
         reason: 'remote_revoked',
@@ -645,6 +660,7 @@ export function expireOysterunHostSession(
     return;
   }
   if (!storedToken()) return;
+  bumpHostAuthBoundarySessionEpoch();
   if (
     redirectToOysterunCapacitorBootstrapAfterLogout(
       reason ? { reason, ...(code ? { code } : {}) } : undefined
@@ -799,6 +815,7 @@ function clearPendingLogout(): void {
 
 export async function logoutOysterunHost(): Promise<void> {
   const token = storedToken();
+  bumpHostAuthBoundarySessionEpoch();
   setHostSignInExpiredMark(false);
   try {
     if (!(await sendHostLogout(token))) {
@@ -829,6 +846,7 @@ async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
     return { status: 'rejected' };
   }
   const sentToken = storedToken();
+  const sentEpoch = hostAuthBoundarySessionEpoch;
   const request = {
     method: 'GET',
     credentials: 'same-origin',
@@ -854,6 +872,8 @@ async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
     const decision = decideOysterunDashboardAuthentication({
       sentToken,
       currentToken: storedToken(),
+      sentEpoch,
+      currentEpoch: hostAuthBoundarySessionEpoch,
       responseStatus: response.status,
       responseOk: false,
       payload,
@@ -890,6 +910,8 @@ export type OysterunDashboardAuthDecision =
 export function decideOysterunDashboardAuthentication({
   sentToken,
   currentToken,
+  sentEpoch,
+  currentEpoch,
   responseStatus,
   responseOk,
   payload,
@@ -897,28 +919,39 @@ export function decideOysterunDashboardAuthentication({
 }: {
   sentToken: string;
   currentToken: string;
+  sentEpoch?: number;
+  currentEpoch?: number;
   responseStatus?: number;
   responseOk?: boolean;
   payload?: { error?: unknown; code?: unknown; detail?: unknown } | null;
   revocationCode?: string | null;
 }): OysterunDashboardAuthDecision {
+  const sameAuthEpoch =
+    sentEpoch === undefined || currentEpoch === undefined || sentEpoch === currentEpoch;
+  if (!sameAuthEpoch) {
+    return {
+      status: 'unknown',
+      showLogoutOption: responseStatus === 401 || responseStatus === 403,
+    };
+  }
   if (responseOk) return { status: 'valid' };
   const sameStoredToken = Boolean(sentToken) && sentToken === currentToken;
+  const sameSessionContext = sameStoredToken || currentToken === '';
   const resolvedRevocation =
     (revocationCode && OYSTERUN_REMOTE_REVOCATION_ERROR_CODES.has(revocationCode) ? revocationCode : null) ||
     extractRemoteRevocationCode(null, payload);
-  if (responseStatus === 403 && resolvedRevocation) {
+  if (sameSessionContext && responseStatus === 403 && resolvedRevocation) {
     return { status: 'really_expired', reason: 'remote_revoked', code: resolvedRevocation };
   }
   if (
-    (sameStoredToken || currentToken === '') &&
+    sameSessionContext &&
     responseStatus === 401 &&
     payload?.code === 'dashboard_session_inactivity_expired'
   ) {
     return { status: 'really_expired', reason: 'inactivity_expired' };
   }
   if (
-    (sameStoredToken || currentToken === '') &&
+    sameSessionContext &&
     (responseStatus === 401 || responseStatus === 403) &&
     payload?.error === 'Authentication required'
   ) {
@@ -926,7 +959,7 @@ export function decideOysterunDashboardAuthentication({
   }
   // P793: a page with no stored sign-in left (it was just forgotten) is signed out too.
   if (
-    (sameStoredToken || currentToken === '') &&
+    sameSessionContext &&
     responseStatus === 401 &&
     payload?.code === 'dashboard_restart_recovery_expired'
   ) {
@@ -940,7 +973,7 @@ export function decideOysterunDashboardAuthentication({
 
 type AppAuthCheck = OysterunDashboardAuthDecision;
 
-let hostSignInCheck: { token: string; result: Promise<OysterunDashboardAuthDecision> } | null = null;
+let hostSignInCheck: { token: string; epoch: number; result: Promise<OysterunDashboardAuthDecision> } | null = null;
 
 /**
  * P481: asks the Host once whether the stored sign-in has ended (one question at a time).
@@ -953,9 +986,11 @@ export function isOysterunHostSignInRejected(): Promise<boolean> {
 
 function askSharedHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
   const token = storedToken();
-  if (!hostSignInCheck || hostSignInCheck.token !== token) {
+  const epoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
+  if (!hostSignInCheck || hostSignInCheck.token !== token || hostSignInCheck.epoch !== epoch) {
     const check = {
       token,
+      epoch,
       result: askHostSignInDecision().finally(() => {
         if (hostSignInCheck === check) hostSignInCheck = null;
       }),
@@ -969,9 +1004,11 @@ function askSharedHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
 export async function isOysterunHostRequestSignInRejected(error: unknown): Promise<boolean> {
   if (!isOysterunHostAuthRejection(error)) return false;
   const tokenAtRequest = storedToken();
+  const epochAtRequest = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   const rejected = await isOysterunHostSignInRejected();
+  const currentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   // P539: an answer about an earlier sign-in never ends one made meanwhile (signing in again during the check).
-  return rejected && storedToken() === tokenAtRequest;
+  return rejected && storedToken() === tokenAtRequest && currentEpoch === epochAtRequest;
 }
 
 /**
@@ -986,16 +1023,24 @@ export async function classifyOysterunHostRequestAuthRejection(
 ): Promise<OysterunHostRequestAuthOutcome> {
   if (!isOysterunHostAuthRejection(error)) return 'other';
   const tokenAtRequest = storedToken();
+  const epochAtRequest = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   const decision = await askSharedHostSignInDecision();
-  // The sign-in changed meanwhile (another tab signed in or out): the refusal was about the earlier one.
-  if (storedToken() !== tokenAtRequest) return 'stale_sign_in';
+  const currentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
+  // The sign-in changed meanwhile (another tab signed in or out, or cookie-only relogin): the refusal was about the earlier one.
+  if (storedToken() !== tokenAtRequest || currentEpoch !== epochAtRequest) return 'stale_sign_in';
   if (decision.status === 'really_expired') return 'signed_out';
   return decision.status === 'valid' ? 'stale_sign_in' : 'other';
 }
 
 /** A chat token was refused on a Host page: only the Host's answer about the sign-in ends it. */
 export async function expireOysterunHostSessionIfRejected(): Promise<boolean> {
+  const tokenAtRequest = storedToken();
+  const epochAtRequest = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   const decision = await askSharedHostSignInDecision();
+  const currentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
+  if (storedToken() !== tokenAtRequest || currentEpoch !== epochAtRequest) {
+    return false;
+  }
   if (decision.status === 'really_expired') {
     expireOysterunHostSession(
       decision.reason === 'inactivity_expired'
@@ -1012,6 +1057,7 @@ export async function expireOysterunHostSessionIfRejected(): Promise<boolean> {
 
 async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
   const sentToken = storedToken();
+  const sentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   try {
     const response = await fetchAuthenticationStatus({
       method: 'GET',
@@ -1019,6 +1065,10 @@ async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
       headers: authHeaders(),
       cache: 'no-store',
     });
+    const currentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
+    if (sentEpoch !== currentEpoch) {
+      return { status: 'unknown', showLogoutOption: false };
+    }
     if (response.ok) return { status: 'valid' };
     let rawText = '';
     let payload: { error?: unknown; code?: unknown; detail?: unknown } = {};
@@ -1041,9 +1091,12 @@ async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
         detail?: unknown;
       };
     }
+    const postReadEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
     return decideOysterunDashboardAuthentication({
       sentToken,
       currentToken: storedToken(),
+      sentEpoch,
+      currentEpoch: postReadEpoch,
       responseStatus: response.status,
       responseOk: response.ok,
       payload,
@@ -1078,6 +1131,7 @@ async function fetchAuthenticationStatus(request: RequestInit): Promise<Response
 // stored token signs out; any other failure keeps the token and retries.
 async function checkAppAuthentication(): Promise<AppAuthCheck> {
   const sentToken = storedToken();
+  const sentEpoch = hostAuthBoundarySessionEpoch;
   try {
     const response = await fetchAuthenticationStatus({
       method: 'GET',
@@ -1090,13 +1144,20 @@ async function checkAppAuthentication(): Promise<AppAuthCheck> {
     return decideOysterunDashboardAuthentication({
       sentToken,
       currentToken: storedToken(),
+      sentEpoch,
+      currentEpoch: hostAuthBoundarySessionEpoch,
       responseStatus: response.status,
       responseOk: response.ok,
       payload,
       revocationCode: response.ok ? null : extractRemoteRevocationCode(response, payload, rawText),
     });
   } catch {
-    return decideOysterunDashboardAuthentication({ sentToken, currentToken: storedToken() });
+    return decideOysterunDashboardAuthentication({
+      sentToken,
+      currentToken: storedToken(),
+      sentEpoch,
+      currentEpoch: hostAuthBoundarySessionEpoch,
+    });
   }
 }
 
@@ -1161,6 +1222,7 @@ function LoginScreen({
   const finalizeAuthenticatedSession = useCallback(
     async (token: string, form?: HTMLFormElement | null) => {
       clearAutoAccountLoginGuard();
+      bumpHostAuthBoundarySessionEpoch();
       window.localStorage.setItem('oysterun_token', token);
       clearPendingLogout();
       setHostSignInExpiredMark(false);
@@ -1614,8 +1676,14 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
       noteReconnectUnknown(false);
       const runAppCheck = () => {
         appRetryTimer.current = null;
+        const epochAtCheck = hostAuthBoundarySessionEpoch;
         void checkAppAuthentication().then((result) => {
-          if (generation !== appCheckGeneration.current) return;
+          if (
+            generation !== appCheckGeneration.current ||
+            epochAtCheck !== hostAuthBoundarySessionEpoch
+          ) {
+            return;
+          }
           if (result.status === 'valid') {
             clearReconnectUnknown();
             setCheckingMessage('');
@@ -1626,6 +1694,11 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           if (!storedToken() && redirectToOysterunCapacitorBootstrapForRecovery()) return;
           if (result.status === 'really_expired') {
             clearReconnectUnknown();
+            if (result.reason === 'remote_revoked') {
+              stopHostFeedsAndTransportForRevocation();
+            } else {
+              bumpHostAuthBoundarySessionEpoch();
+            }
             redirectToOysterunCapacitorBootstrapAfterLogout(
               result.reason === 'inactivity_expired'
                 ? { reason: 'inactivity_expired' }
@@ -1686,8 +1759,14 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     if (storedToken()) noteReconnectUnknown(true);
     const runBrowserCheck = () => {
       browserRetryTimer.current = null;
+      const epochAtCheck = hostAuthBoundarySessionEpoch;
       void checkBrowserAuthentication().then((result) => {
-        if (generation !== browserCheckGeneration.current) return;
+        if (
+          generation !== browserCheckGeneration.current ||
+          epochAtCheck !== hostAuthBoundarySessionEpoch
+        ) {
+          return;
+        }
         if (result.status === 'authenticated') {
           clearReconnectUnknown();
           setCheckingMessage('');
@@ -1704,6 +1783,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
         if (result.status === 'restart_recovery_expired') {
           clearReconnectUnknown();
           setHostAuthReconnectState('expired');
+          bumpHostAuthBoundarySessionEpoch();
           window.sessionStorage.setItem(
             HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY,
             result.lifecycleKind ?? ''
@@ -1722,7 +1802,9 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           clearReconnectUnknown();
           setHostAuthReconnectState('expired');
           if (result.status === 'remote_revoked') {
-            setOysterunHostSignedIn(false);
+            stopHostFeedsAndTransportForRevocation();
+          } else {
+            bumpHostAuthBoundarySessionEpoch();
           }
           if (
             redirectToOysterunCapacitorBootstrapAfterLogout({
@@ -1799,6 +1881,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     const run = async () => {
       reconnectTimer.current = null;
       const sentToken = storedToken();
+      const sentEpoch = hostAuthBoundarySessionEpoch;
       try {
         const response = await fetchAuthenticationStatus({
           method: 'GET',
@@ -1806,13 +1889,26 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           headers: authHeaders(),
           cache: 'no-store',
         });
-        if (generation !== reconnectCheckGeneration.current) return;
+        if (
+          generation !== reconnectCheckGeneration.current ||
+          sentEpoch !== hostAuthBoundarySessionEpoch
+        ) {
+          return;
+        }
         const { payload, rawText } = response.ok
           ? { payload: null, rawText: '' }
           : await readAuthResponsePayloadAndText(response);
+        if (
+          generation !== reconnectCheckGeneration.current ||
+          sentEpoch !== hostAuthBoundarySessionEpoch
+        ) {
+          return;
+        }
         const decision = decideOysterunDashboardAuthentication({
           sentToken,
           currentToken: storedToken(),
+          sentEpoch,
+          currentEpoch: hostAuthBoundarySessionEpoch,
           responseStatus: response.status,
           responseOk: response.ok,
           payload,
@@ -1832,6 +1928,11 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
             payload?.code === 'dashboard_restart_recovery_expired' ||
             decision.reason === 'restart_recovery_expired';
           const isRemoteRevoked = decision.reason === 'remote_revoked';
+          if (isRemoteRevoked) {
+            stopHostFeedsAndTransportForRevocation();
+          } else {
+            bumpHostAuthBoundarySessionEpoch();
+          }
           const inactivityReason =
             !isRestartRecoveryExpired && decision.reason === 'inactivity_expired'
               ? 'inactivity_expired'
@@ -1906,6 +2007,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
   }, [cancelAppCheck, cancelReconnectCheck, clearReconnectUnknown, noteReconnectUnknown]);
   // expireOysterunHostSession: the rejected sign-in is already forgotten locally.
   const enterExpiredSignIn = useCallback(() => {
+    bumpHostAuthBoundarySessionEpoch();
     cancelAppCheck();
     cancelReconnectCheck();
     clearReconnectUnknown();
@@ -1928,16 +2030,21 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     } else {
       check();
     }
-    window.addEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, check);
+    const onAuthChanged = () => {
+      bumpHostAuthBoundarySessionEpoch();
+      check();
+    };
+    window.addEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, onAuthChanged);
     window.addEventListener(OYSTERUN_HOST_RESTART_GATE_EVENT, enterRestartGate);
     window.addEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, enterExpiredSignIn);
     // P539: any page's refused request (Mail, Scheduler, Explorer, Web, ...) ends the sign-in when the Host confirms.
     const onRequestRejected = (event: Event) => {
       const tokenAtEvent = storedToken();
+      const epochAtEvent = hostAuthBoundarySessionEpoch;
       if (!isOysterunHostAuthRejection((event as CustomEvent).detail)) return;
       void askSharedHostSignInDecision().then((decision) => {
-        // An answer about an earlier sign-in never ends one made meanwhile.
-        if (storedToken() !== tokenAtEvent) return;
+        // An answer about an earlier sign-in (or earlier cookie-only session) never ends one made meanwhile.
+        if (storedToken() !== tokenAtEvent || hostAuthBoundarySessionEpoch !== epochAtEvent) return;
         if (decision.status === 'really_expired' && decision.reason === 'remote_revoked') {
           expireOysterunHostSession('remote_revoked', decision.code);
           return;
@@ -1975,6 +2082,9 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     const onSignInChangedInAnotherTab = (event: StorageEvent) => {
       if (event.storageArea !== window.localStorage || (event.key !== null && event.key !== 'oysterun_token')) return;
       if (isOysterunCapacitorAppRuntime()) return;
+      if (typeof bumpHostAuthBoundarySessionEpoch === 'function') {
+        bumpHostAuthBoundarySessionEpoch();
+      }
       if (storedToken()) {
         if (stateRef.current !== 'unauthenticated') return;
         // As after signing in here: the Managed WebRTC connection was opened with the earlier sign-in and must be
@@ -2002,7 +2112,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
       window.removeEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
       window.removeEventListener(OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
       window.removeEventListener(OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
-      window.removeEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, check);
+      window.removeEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, onAuthChanged);
       window.removeEventListener(OYSTERUN_HOST_RESTART_GATE_EVENT, enterRestartGate);
       window.removeEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, enterExpiredSignIn);
       cancelAppCheck();

@@ -5,6 +5,11 @@ import {
   waitForManagedHostAvailability,
 } from '../../../connectivity/managed-host-browser.mjs';
 import {
+  getSharedOysterunManagedFeedRevocationGuard,
+  isOysterunHostSignedOut,
+  subscribeOysterunHostSignInState,
+} from './OysterunHostClient';
+import {
   createWebNotificationCoordinator,
   decideWebNotificationPresentation,
   type WebNotificationCoordinator,
@@ -83,6 +88,7 @@ let closeHostNotificationFeeds: (() => void) | undefined;
 
 function ensureOysterunHostNotificationFeeds(): void {
   if (closeHostNotificationFeeds) return;
+  const sharedRevocationGuard = getSharedOysterunManagedFeedRevocationGuard();
   const feeds = Object.values(HOST_NOTIFICATION_FEEDS).map(({ pathname, payloadType, normalize }) =>
     createHostNotificationFeedController({
       pathname,
@@ -90,6 +96,8 @@ function ensureOysterunHostNotificationFeeds(): void {
       getToken: () => window.localStorage.getItem('oysterun_token') ?? undefined,
       getManagedHostStatus: getManagedHostConnectionStatus,
       waitForManagedHostAvailability,
+      onBeforeReconnect: sharedRevocationGuard.onBeforeReconnect,
+      onBeforeReconnectDecision: sharedRevocationGuard.onBeforeReconnectDecision,
       onPayload: (payload: { candidate?: unknown }) => {
         const notification = normalize(payload.candidate);
         if (!notification) return;
@@ -100,15 +108,22 @@ function ensureOysterunHostNotificationFeeds(): void {
   const unsubscribe = subscribeManagedHostConnectionStatus((status: Record<string, unknown>) =>
     feeds.forEach((feed) => feed.handleManagedHostStatus(status))
   );
+  const unsubscribeSignIn = subscribeOysterunHostSignInState((signedIn) => {
+    if (signedIn) feeds.forEach((feed) => feed.connect());
+    else feeds.forEach((feed) => feed.disconnect());
+  });
   const stopForRevocation = () => {
     feeds.forEach((feed) => feed.disconnect());
   };
   window.addEventListener('oysterun-host-remote-revoked', stopForRevocation);
   window.addEventListener('oysterun-managed-remote-revoked', stopForRevocation);
-  feeds.forEach((feed) => feed.connect());
+  if (!isOysterunHostSignedOut()) {
+    feeds.forEach((feed) => feed.connect());
+  }
   closeHostNotificationFeeds = () => {
     window.removeEventListener('oysterun-host-remote-revoked', stopForRevocation);
     window.removeEventListener('oysterun-managed-remote-revoked', stopForRevocation);
+    unsubscribeSignIn();
     unsubscribe();
     feeds.forEach((feed) => feed.close());
     closeHostNotificationFeeds = undefined;
