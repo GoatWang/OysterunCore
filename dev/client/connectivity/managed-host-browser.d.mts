@@ -90,7 +90,15 @@ export function managedMediaObjectUrl(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<{ blob: Blob; url: string; revoke(): void }>;
+export const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT: string;
 export function waitForManagedHostAvailability(): Promise<boolean>;
+export function getManagedHostPresenceConfiguration(): {
+  host_id: string;
+  cloud_api_url: string;
+  cloud_api_stage: string;
+  route_token: string;
+} | null;
+export function closeManagedHostBrowserConnection(): Promise<void>;
 export function getManagedHostConnectionStatus(): Record<string, unknown>;
 export function subscribeManagedHostConnectionStatus(
   listener: (status: Record<string, unknown>) => void,

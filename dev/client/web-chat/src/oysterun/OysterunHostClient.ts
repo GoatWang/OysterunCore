@@ -13,14 +13,18 @@ import { Capacitor } from '@capacitor/core';
 import { isOysterunIOSApp } from './device/OysterunDevice';
 import { sha256Hex } from '../../../connectivity/sha256.mjs';
 import {
+  classifyManagedHostBrowserOrigin,
+  closeManagedHostBrowserConnection,
   configureManagedHostTicketProvider,
   getManagedHostConnectionStatus,
+  getManagedHostPresenceConfiguration,
   managedBlobDownload,
   managedBlobUpload,
   managedHostFetch,
   subscribeManagedHostConnectionStatus,
   waitForManagedHostAvailability,
 } from '../../../connectivity/managed-host-browser.mjs';
+import { isManagedHostSuspendedHtmlResponse } from '../../../connectivity/managed-host-unavailable-response.mjs';
 import { createHostNotificationFeedController } from '../../../web/src/host-notification-feed.mjs';
 import { createOysterunWebsiteTargetStore } from './oysterunWebsiteTargetStore';
 import {
@@ -2766,6 +2770,60 @@ export async function getOysterunCurrentSessionFolder(): Promise<string> {
 // P539: a Host page request refused with 401/403 is announced, so the sign-in boundary can ask the Host once whether
 // the sign-in ended (P481) and open the login on every page, not only on pages that check it themselves.
 export const OYSTERUN_HOST_REQUEST_REJECTED_EVENT = 'oysterun-host-request-rejected';
+export const OYSTERUN_REMOTE_REVOKED_EVENT = 'oysterun-host-remote-revoked';
+
+const HOST_CLIENT_REVOCATION_CODES = new Set([
+  'account_required_for_managed_tunnel',
+  'verified_account_binding_required',
+  'account_suspended',
+  'account_not_active',
+  'account_deleted',
+  'host_abuse_suspended',
+  'connectivity_route_suspended',
+  'connectivity_credential_revoked',
+]);
+
+function extractClientRevocationCode(
+  response: Response | null | undefined,
+  payload: Record<string, unknown> | null | undefined
+): string | null {
+  const headerCode = response?.headers?.get?.('X-Oysterun-Error-Code')?.trim() || '';
+  if (headerCode && !/^http_\d{3}$/i.test(headerCode) && HOST_CLIENT_REVOCATION_CODES.has(headerCode)) {
+    return headerCode;
+  }
+  const bodyCode =
+    typeof payload?.code === 'string'
+      ? payload.code.trim()
+      : typeof payload?.error_code === 'string'
+        ? payload.error_code.trim()
+        : '';
+  if (bodyCode && HOST_CLIENT_REVOCATION_CODES.has(bodyCode)) return bodyCode;
+  const detail = payload?.detail as { code?: unknown; error_code?: unknown } | string | undefined;
+  if (typeof detail === 'string' && HOST_CLIENT_REVOCATION_CODES.has(detail.trim())) {
+    return detail.trim();
+  }
+  if (detail && typeof detail === 'object') {
+    const nested =
+      typeof detail.code === 'string'
+        ? detail.code.trim()
+        : typeof detail.error_code === 'string'
+          ? detail.error_code.trim()
+          : '';
+    if (nested && HOST_CLIENT_REVOCATION_CODES.has(nested)) return nested;
+  }
+  return null;
+}
+
+function announceRemoteRevoked(code?: string, source = 'host_client'): void {
+  oysterunSessionCollectionFeed.disconnect();
+  void closeManagedHostBrowserConnection();
+  window.dispatchEvent(
+    new CustomEvent(OYSTERUN_REMOTE_REVOKED_EVENT, {
+      detail: { code: code || 'connectivity_route_suspended', source },
+    })
+  );
+}
+
 function announceRejectedHostRequest(error: Error & { status?: number; path?: string }): void {
   if (![401, 403].includes(error.status || 0) || error.path?.startsWith('/auth/')) return;
   window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, { detail: error }));
@@ -2890,12 +2948,137 @@ function reuseSessionRead(readAt: number): boolean {
   return oysterunSessionCollectionFeed.status().connected === true ||
     performance.now() - readAt < sessionPollIntervalMs;
 }
+async function checkManagedRevocationBeforeFeedReconnect(): Promise<boolean | 'stop'> {
+  if (oysterunHostSignedOut) return 'stop';
+  const token = getOysterunDashboardTokenForHostRequest('/auth/status');
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeout = controller ? window.setTimeout(() => controller.abort(), 4000) : null;
+  try {
+    const response = await fetch('/auth/status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (response.ok) return true;
+    const rawText = await response.text().catch(() => '');
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      payload = {};
+    }
+    if (response.status === 403) {
+      if (await isManagedHostSuspendedHtmlResponse(response, rawText)) {
+        announceRemoteRevoked('connectivity_route_suspended', 'feed_reconnect_probe');
+        return 'stop';
+      }
+      const revokedCode = extractClientRevocationCode(response, payload);
+      if (revokedCode) {
+        announceRemoteRevoked(revokedCode, 'feed_reconnect_probe');
+        return 'stop';
+      }
+    }
+    if (
+      (response.status === 401 || response.status === 403) &&
+      (payload.error === 'Authentication required' ||
+        payload.code === 'dashboard_session_inactivity_expired')
+    ) {
+      announceRejectedHostRequest(
+        Object.assign(new Error('Host sign-in ended'), {
+          status: response.status,
+          path: '/sessions/collection/stream',
+        })
+      );
+      return 'stop';
+    }
+  } catch {
+    // Transport unreachable: fall through to Cloud pairing check on Managed origins only.
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
+  }
+
+  // Managed-only fallback when Host is unreachable (e.g. FRP dropped before HAProxy map updated):
+  // consult Cloud pairing state if this App holds a Cloud installation identity.
+  // Normal offline / Host restart keeps pairing status === "paired" (continues normal recovery);
+  // unbind / account deletion / suspension sets pairing status === "revoked" (exits immediately).
+  if (classifyManagedHostBrowserOrigin().managed_transport_enabled === true) {
+    try {
+      const presenceConfig = getManagedHostPresenceConfiguration();
+      if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
+        const identity =
+          (await loadOysterunCloudInstallationIdentityFromNative(
+            presenceConfig.cloud_api_url,
+            presenceConfig.cloud_api_stage
+          )) ||
+          loadOysterunCloudInstallationIdentity(
+            presenceConfig.cloud_api_url,
+            presenceConfig.cloud_api_stage
+          );
+        if (identity?.installation_credential) {
+          const base = presenceConfig.cloud_api_url.replace(/\/+$/, '');
+          const url = new URL('/api/host-installations', `${base}/`);
+          const stage = normalizeOysterunCloudStage(presenceConfig.cloud_api_stage);
+          if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
+          const cloudController = typeof AbortController === 'function' ? new AbortController() : null;
+          const cloudTimeout = cloudController
+            ? window.setTimeout(() => cloudController.abort(), 4000)
+            : null;
+          try {
+            const pairRes = await fetch(url.toString(), {
+              method: 'GET',
+              cache: 'no-store',
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${identity.installation_credential}`,
+              },
+              ...(cloudController ? { signal: cloudController.signal } : {}),
+            });
+            const pairPayload = await pairRes.json().catch(() => null);
+            if (pairRes.status === 403) {
+              const revokedCode = extractClientRevocationCode(
+                pairRes,
+                pairPayload && typeof pairPayload === 'object'
+                  ? (pairPayload as Record<string, unknown>)
+                  : null
+              );
+              if (revokedCode) {
+                announceRemoteRevoked(revokedCode, 'cloud_pairing_probe');
+                return 'stop';
+              }
+            }
+            if (pairRes.ok && Array.isArray(pairPayload)) {
+              const match = pairPayload.find(
+                (item) => item && typeof item === 'object' && item.host_id === presenceConfig.host_id
+              ) as { status?: unknown } | undefined;
+              if (match && match.status === 'revoked') {
+                announceRemoteRevoked('connectivity_credential_revoked', 'cloud_pairing_probe');
+                return 'stop';
+              }
+            }
+          } finally {
+            if (cloudTimeout !== null) window.clearTimeout(cloudTimeout);
+          }
+        }
+      }
+    } catch {
+      // Cloud unreachable: preserve normal offline recovery.
+    }
+  }
+  return true;
+}
+
 const oysterunSessionCollectionFeed = createHostNotificationFeedController({
   pathname: '/sessions/collection/stream',
   payloadType: 'sessions.collection.changed',
   getToken: () => getOysterunDashboardTokenForHostRequest('/sessions/collection/stream'),
   getManagedHostStatus: getManagedHostConnectionStatus,
   waitForManagedHostAvailability,
+  onBeforeReconnect: checkManagedRevocationBeforeFeedReconnect,
   onOpen: () => {
     const before = oysterunSessionDataController.getSnapshot();
     const decorationFailed = before.decoration_status === 'failed';
@@ -2916,8 +3099,29 @@ const oysterunSessionCollectionFeed = createHostNotificationFeedController({
     emitOysterunHostSettingsChange({ scope: 'all', sessionId: null });
   },
   onPayload: (payload: unknown) => {
-    // P539 (P506 G4): the Host password changed; this page asks the Host whether its sign-in ended.
     const changeKinds = (payload as { change_kinds?: unknown } | null)?.change_kinds;
+    // P849/Case 1: Host proactively broadcasts remote_revoked right before tearing down FRP.
+    // On Managed origins exit immediately with 0 retries; on direct/local origins ask /auth/status
+    // so local password sessions stay uninterrupted while account-derived sessions exit cleanly.
+    if (Array.isArray(changeKinds) && changeKinds.includes('remote_revoked')) {
+      const rawCode = (payload as { revocation_code?: unknown } | null)?.revocation_code;
+      const revocationCode =
+        typeof rawCode === 'string' && rawCode.trim()
+          ? rawCode.trim()
+          : 'account_required_for_managed_tunnel';
+      if (classifyManagedHostBrowserOrigin().managed_transport_enabled === true) {
+        announceRemoteRevoked(revocationCode, 'host_feed');
+        return;
+      }
+      announceRejectedHostRequest(
+        Object.assign(new Error('Host remote access revoked'), {
+          status: 401,
+          path: '/sessions/collection/stream',
+        })
+      );
+      return;
+    }
+    // P539 (P506 G4): the Host password changed; this page asks the Host whether its sign-in ended.
     if (Array.isArray(changeKinds) && changeKinds.includes('sign_in_ended')) {
       announceRejectedHostRequest(
         Object.assign(new Error('Host sign-in ended'), { status: 401, path: '/sessions/collection/stream' })

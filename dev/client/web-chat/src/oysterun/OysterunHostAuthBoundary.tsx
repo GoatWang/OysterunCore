@@ -368,23 +368,70 @@ export const HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY =
 export const HOST_SESSION_SIGNED_OUT_NOTICE_COPY = 'You have been signed out. Sign in again.';
 export const HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY =
   'Remote access to this Host was revoked or disconnected. Re-pair or sign in locally to continue.';
+export const HOST_SESSION_SUSPENDED_NOTICE_COPY =
+  'Remote access for this Host is suspended. Check your computer or contact support.';
+export const HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY =
+  'This Oysterun account has been suspended. Remote access is disabled.';
+export const HOST_SESSION_ACCOUNT_DELETED_NOTICE_COPY =
+  'This Oysterun account has been deleted. Remote access is disabled.';
 export const HOST_PASSWORD_CHANGED_NOTICE_COPY = 'Password changed. Please log in again.';
+
+const OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME = 'oysterun-host-remote-revoked';
+const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME = 'oysterun-managed-remote-revoked';
 
 export const OYSTERUN_REMOTE_REVOCATION_ERROR_CODES = new Set([
   'account_required_for_managed_tunnel',
   'verified_account_binding_required',
   'account_suspended',
+  'account_not_active',
+  'account_deleted',
   'host_abuse_suspended',
   'connectivity_route_suspended',
   'connectivity_credential_revoked',
 ]);
 
+export function formatHostSessionRemoteRevokedNotice(code?: string | null): string {
+  const normalized = typeof code === 'string' ? code.trim() : '';
+  if (normalized === 'account_suspended' || normalized === 'account_not_active') {
+    return HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY;
+  }
+  if (normalized === 'account_deleted') {
+    return HOST_SESSION_ACCOUNT_DELETED_NOTICE_COPY;
+  }
+  if (normalized === 'host_abuse_suspended' || normalized === 'connectivity_route_suspended') {
+    return HOST_SESSION_SUSPENDED_NOTICE_COPY;
+  }
+  return HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY;
+}
+
+async function readAuthResponsePayloadAndText(response: Response): Promise<{
+  payload: { error?: unknown; code?: unknown; detail?: unknown };
+  rawText: string;
+}> {
+  if (typeof response.text === 'function') {
+    const rawText = await response.text().catch(() => '');
+    if (!rawText) return { payload: {}, rawText: '' };
+    try {
+      const parsed = JSON.parse(rawText);
+      return {
+        payload: parsed && typeof parsed === 'object' ? (parsed as { error?: unknown; code?: unknown; detail?: unknown }) : {},
+        rawText,
+      };
+    } catch {
+      return { payload: {}, rawText };
+    }
+  }
+  const payload = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; detail?: unknown };
+  return { payload, rawText: '' };
+}
+
 function extractRemoteRevocationCode(
   response: Response | null | undefined,
-  payload: { error?: unknown; code?: unknown; detail?: unknown } | null | undefined
+  payload: { error?: unknown; code?: unknown; detail?: unknown } | null | undefined,
+  rawText?: string | null
 ): string | null {
   const headerCode = response?.headers?.get?.('X-Oysterun-Error-Code')?.trim() || '';
-  if (headerCode && OYSTERUN_REMOTE_REVOCATION_ERROR_CODES.has(headerCode)) {
+  if (headerCode && !/^http_\d{3}$/i.test(headerCode) && OYSTERUN_REMOTE_REVOCATION_ERROR_CODES.has(headerCode)) {
     return headerCode;
   }
   const bodyCode = typeof payload?.code === 'string' ? payload.code.trim() : '';
@@ -406,15 +453,30 @@ function extractRemoteRevocationCode(
       return nested;
     }
   }
+  if (response?.status === 403 && typeof rawText === 'string' && rawText && rawText.length <= 16 * 1024) {
+    const contentType = String(response.headers?.get?.('content-type') || '');
+    if (
+      (!contentType || contentType.toLowerCase().includes('text/html')) &&
+      (rawText.includes('<title>Address suspended | Oysterun</title>') ||
+        rawText.includes('<h1>This address is suspended</h1>'))
+    ) {
+      return 'connectivity_route_suspended';
+    }
+  }
   return null;
 }
 
 // beta.32 consumeUtilityLoginNotice (index.template.html:7005-7016).
-function consumeUtilityLoginNotice(): Pick<RestartLoginGate, 'notice' | 'noticeIsError'> {
+function consumeUtilityLoginNotice(): Pick<RestartLoginGate, 'notice' | 'noticeIsError'> & {
+  remoteRevoked?: boolean;
+} {
   let utilityNotice: string | null = null;
+  let utilityNoticeCode: string | null = null;
   try {
     utilityNotice = window.sessionStorage.getItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY);
     window.sessionStorage.removeItem(OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY);
+    utilityNoticeCode = window.sessionStorage.getItem('oysterun.utility-login-notice-code');
+    window.sessionStorage.removeItem('oysterun.utility-login-notice-code');
   } catch {
     // No stored notice in this tab.
   }
@@ -423,7 +485,11 @@ function consumeUtilityLoginNotice(): Pick<RestartLoginGate, 'notice' | 'noticeI
     return { notice: HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY, noticeIsError: true };
   }
   if (utilityNotice === 'remote_revoked') {
-    return { notice: HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY, noticeIsError: true };
+    return {
+      notice: formatHostSessionRemoteRevokedNotice(utilityNoticeCode),
+      noticeIsError: true,
+      remoteRevoked: true,
+    };
   }
   if (utilityNotice === 'expired') return { notice: HOST_SESSION_EXPIRED_NOTICE_COPY, noticeIsError: true };
   return { notice: '', noticeIsError: false };
@@ -457,6 +523,21 @@ export function expireOysterunHostSession(
   reason?: 'inactivity_expired' | 'remote_revoked',
   code?: string
 ): void {
+  if (reason === 'remote_revoked') {
+    setOysterunHostSignedIn(false);
+    if (
+      redirectToOysterunCapacitorBootstrapAfterLogout({
+        reason: 'remote_revoked',
+        ...(code ? { code } : {}),
+      })
+    ) {
+      return;
+    }
+    window.localStorage.removeItem('oysterun_token');
+    setHostSignInExpiredMark(true);
+    showExpiredOysterunHostSignIn('remote_revoked', code);
+    return;
+  }
   if (!storedToken()) return;
   if (
     redirectToOysterunCapacitorBootstrapAfterLogout(
@@ -467,12 +548,15 @@ export function expireOysterunHostSession(
   }
   window.localStorage.removeItem('oysterun_token');
   setHostSignInExpiredMark(true);
-  showExpiredOysterunHostSignIn(reason);
+  showExpiredOysterunHostSignIn(reason, code);
 }
 
 // P539: the expired sign-in page for this tab, also when another tab of this browser already forgot the shared
 // sign-in after the same password change.
-function showExpiredOysterunHostSignIn(reason?: 'inactivity_expired' | 'remote_revoked'): void {
+function showExpiredOysterunHostSignIn(
+  reason?: 'inactivity_expired' | 'remote_revoked',
+  code?: string
+): void {
   try {
     window.sessionStorage.setItem(
       OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
@@ -482,6 +566,11 @@ function showExpiredOysterunHostSignIn(reason?: 'inactivity_expired' | 'remote_r
           ? 'remote_revoked'
           : 'expired'
     );
+    if (reason === 'remote_revoked' && code) {
+      window.sessionStorage.setItem('oysterun.utility-login-notice-code', code);
+    } else if (typeof window.sessionStorage.removeItem === 'function') {
+      window.sessionStorage.removeItem('oysterun.utility-login-notice-code');
+    }
     if (window.location.pathname !== '/app/sessions') {
       window.sessionStorage.setItem(
         HOST_EXPIRED_LOGIN_RETURN_STORAGE_KEY,
@@ -507,6 +596,10 @@ async function initializeLoggedOutLoginAvailability(): Promise<void> {
   clearRestartLoginGatePoll();
   const generation = restartLoginGatePollGeneration;
   const utilityNotice = consumeUtilityLoginNotice();
+  if (utilityNotice.remoteRevoked) {
+    setRestartLoginGate({ phase: 'none', notice: utilityNotice.notice, noticeIsError: true });
+    return;
+  }
   setRestartLoginGate({ phase: 'checking', ...utilityNotice });
   try {
     const { ok, status } = await readRestartStatus();
@@ -646,8 +739,8 @@ async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
     response = await managedHostFetch('/auth/status', request);
   }
   if (response.ok) return { status: 'authenticated' };
-  const payload = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; detail?: unknown };
-  const revocationCode = extractRemoteRevocationCode(response, payload);
+  const { payload, rawText } = await readAuthResponsePayloadAndText(response);
+  const revocationCode = extractRemoteRevocationCode(response, payload, rawText);
   if (payload.code !== 'dashboard_restart_recovery_expired') {
     // P684: only the Host's own refusal (401/403 "Authentication required", the P129 rule the App uses) signs out.
     // P849 Layer 4: explicit 403 revocation/enforcement codes also terminate immediately instead of retrying.
@@ -821,14 +914,34 @@ async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
       cache: 'no-store',
     });
     if (response.ok) return { status: 'valid' };
-    const payload = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; detail?: unknown };
+    let rawText = '';
+    let payload: { error?: unknown; code?: unknown; detail?: unknown } = {};
+    if (typeof response.text === 'function') {
+      rawText = await response.text().catch(() => '');
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === 'object') {
+            payload = parsed as { error?: unknown; code?: unknown; detail?: unknown };
+          }
+        } catch {
+          payload = {};
+        }
+      }
+    } else {
+      payload = (await response.json().catch(() => ({}))) as {
+        error?: unknown;
+        code?: unknown;
+        detail?: unknown;
+      };
+    }
     return decideOysterunDashboardAuthentication({
       sentToken,
       currentToken: storedToken(),
       responseStatus: response.status,
       responseOk: response.ok,
       payload,
-      revocationCode: extractRemoteRevocationCode(response, payload),
+      revocationCode: extractRemoteRevocationCode(response, payload, rawText),
     });
   } catch {
     // No answer says nothing about the sign-in.
@@ -865,16 +978,16 @@ async function checkAppAuthentication(): Promise<AppAuthCheck> {
       credentials: 'same-origin',
       headers: authHeaders(),
     });
-    const payload = response.ok
-      ? null
-      : ((await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; detail?: unknown });
+    const { payload, rawText } = response.ok
+      ? { payload: null, rawText: '' }
+      : await readAuthResponsePayloadAndText(response);
     return decideOysterunDashboardAuthentication({
       sentToken,
       currentToken: storedToken(),
       responseStatus: response.status,
       responseOk: response.ok,
       payload,
-      revocationCode: response.ok ? null : extractRemoteRevocationCode(response, payload),
+      revocationCode: response.ok ? null : extractRemoteRevocationCode(response, payload, rawText),
     });
   } catch {
     return decideOysterunDashboardAuthentication({ sentToken, currentToken: storedToken() });
@@ -1502,6 +1615,17 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
         if (result.status === 'inactivity_expired' || result.status === 'remote_revoked') {
           clearReconnectUnknown();
           setHostAuthReconnectState('expired');
+          if (result.status === 'remote_revoked') {
+            setOysterunHostSignedIn(false);
+          }
+          if (
+            redirectToOysterunCapacitorBootstrapAfterLogout({
+              reason: result.status,
+              ...(result.status === 'remote_revoked' && result.code ? { code: result.code } : {}),
+            })
+          ) {
+            return;
+          }
           window.localStorage.removeItem('oysterun_token');
           setHostSignInExpiredMark(true);
           try {
@@ -1509,6 +1633,11 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
               OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
               result.status === 'remote_revoked' ? 'remote_revoked' : 'inactivity_expired'
             );
+            if (result.status === 'remote_revoked' && result.code) {
+              window.sessionStorage.setItem('oysterun.utility-login-notice-code', result.code);
+            } else {
+              window.sessionStorage.removeItem('oysterun.utility-login-notice-code');
+            }
           } catch {
             // Still opens the login screen.
           }
@@ -1566,16 +1695,16 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           cache: 'no-store',
         });
         if (generation !== reconnectCheckGeneration.current) return;
-        const payload = response.ok
-          ? null
-          : ((await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; detail?: unknown });
+        const { payload, rawText } = response.ok
+          ? { payload: null, rawText: '' }
+          : await readAuthResponsePayloadAndText(response);
         const decision = decideOysterunDashboardAuthentication({
           sentToken,
           currentToken: storedToken(),
           responseStatus: response.status,
           responseOk: response.ok,
           payload,
-          revocationCode: response.ok ? null : extractRemoteRevocationCode(response, payload),
+          revocationCode: response.ok ? null : extractRemoteRevocationCode(response, payload, rawText),
         });
         if (decision.status === 'valid') {
           clearReconnectUnknown();
@@ -1638,7 +1767,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
             setRestartLoginGate({
               phase: 'none',
               notice: isRemoteRevoked
-                ? HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY
+                ? formatHostSessionRemoteRevokedNotice(decision.code)
                 : inactivityReason
                   ? HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY
                   : HOST_SESSION_SIGNED_OUT_NOTICE_COPY,
@@ -1694,6 +1823,10 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
       void askSharedHostSignInDecision().then((decision) => {
         // An answer about an earlier sign-in never ends one made meanwhile.
         if (storedToken() !== tokenAtEvent) return;
+        if (decision.status === 'really_expired' && decision.reason === 'remote_revoked') {
+          expireOysterunHostSession('remote_revoked', decision.code);
+          return;
+        }
         // No stored sign-in: show the expired page only when another tab ended it by expiry, never after a Logout, and
         // only when this tab is not on the login yet; reopening it disabled the login while the user signs in again.
         if (!tokenAtEvent) {
@@ -1701,24 +1834,26 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
             showExpiredOysterunHostSignIn(
               decision.status === 'really_expired' && decision.reason === 'inactivity_expired'
                 ? 'inactivity_expired'
-                : decision.status === 'really_expired' && decision.reason === 'remote_revoked'
-                  ? 'remote_revoked'
-                  : undefined
+                : undefined
             );
           }
         } else if (decision.status === 'really_expired') {
           expireOysterunHostSession(
-            decision.reason === 'inactivity_expired'
-              ? 'inactivity_expired'
-              : decision.reason === 'remote_revoked'
-                ? 'remote_revoked'
-                : undefined,
+            decision.reason === 'inactivity_expired' ? 'inactivity_expired' : undefined,
             decision.code
           );
         }
       });
     };
+    const onRemoteRevoked = (event: Event) => {
+      if (stateRef.current === 'unauthenticated') return;
+      const detail = (event as CustomEvent<{ code?: unknown }>).detail;
+      const code = typeof detail?.code === 'string' && detail.code.trim() ? detail.code.trim() : undefined;
+      expireOysterunHostSession('remote_revoked', code);
+    };
     window.addEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
+    window.addEventListener(OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
+    window.addEventListener(OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
     // P793: tabs of this site share one sign-in. Another tab forgetting it (Logout, an expired sign-in) shows the login
     // here at once, on the same page, so nothing keeps asking with it; another tab signing in brings this one back to
     // the page it was on (the Chat draft is kept in this page's memory).
@@ -1750,6 +1885,8 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     return () => {
       window.removeEventListener('storage', onSignInChangedInAnotherTab);
       window.removeEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
+      window.removeEventListener(OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
+      window.removeEventListener(OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
       window.removeEventListener(OYSTERUN_HOST_AUTH_CHANGED_EVENT, check);
       window.removeEventListener(OYSTERUN_HOST_RESTART_GATE_EVENT, enterRestartGate);
       window.removeEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, enterExpiredSignIn);

@@ -2572,10 +2572,6 @@
           setConnectSurfaceVisible(true);
           document.body.dataset.oysterunBootstrapRestoreDecision = code || 'remote_revoked';
           setStatus(formatRevocationNotice(code, message), 'error');
-          const session = readAccountSession();
-          if (session) {
-            void loadMyHosts(session);
-          }
         }
 
         function saveTarget(origin, displayName, pairing = null, verifiedId = null) {

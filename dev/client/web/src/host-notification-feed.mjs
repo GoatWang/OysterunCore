@@ -17,6 +17,7 @@ export function createHostNotificationFeedController({
   payloadType,
   onPayload,
   onOpen,
+  onBeforeReconnect,
   getToken,
   getManagedHostStatus,
   waitForManagedHostAvailability,
@@ -132,36 +133,57 @@ export function createHostNotificationFeedController({
   function recoverConnection() {
     if (!canAttempt() || availabilityCheckPromise) return;
     if (socket || managedHostUnavailable) return;
-    if (typeof waitForManagedHostAvailability !== "function") {
-      if (hostUnavailable()) scheduleRecovery();
-      else scheduleReconnect();
+    const continueRecovery = () => {
+      if (!canAttempt() || socket || managedHostUnavailable) return;
+      if (typeof waitForManagedHostAvailability !== "function") {
+        if (hostUnavailable()) scheduleRecovery();
+        else scheduleReconnect();
+        return;
+      }
+      availabilityCheckPromise = Promise.resolve(
+        waitForManagedHostAvailability()
+      )
+        .then((available) => {
+          if (!canAttempt() || socket) return;
+          if (hostUnavailable()) {
+            scheduleRecovery();
+            return;
+          }
+          if (available) {
+            scheduleReconnect(nextRetryDelay());
+            return;
+          }
+          // The Host is not marked unavailable but the probe failed: attempt
+          // the socket after the backoff delay.
+          scheduleReconnect(nextRetryDelay());
+        })
+        .catch(() => {
+          if (!canAttempt() || socket) return;
+          if (hostUnavailable()) scheduleRecovery();
+          else scheduleReconnect(nextRetryDelay());
+        })
+        .finally(() => {
+          availabilityCheckPromise = null;
+        });
+    };
+    if (typeof onBeforeReconnect === "function") {
+      availabilityCheckPromise = Promise.resolve()
+        .then(() => onBeforeReconnect())
+        .then((decision) => {
+          availabilityCheckPromise = null;
+          if (decision === false || decision === "stop") {
+            disconnect();
+            return;
+          }
+          continueRecovery();
+        })
+        .catch(() => {
+          availabilityCheckPromise = null;
+          continueRecovery();
+        });
       return;
     }
-    availabilityCheckPromise = Promise.resolve(
-      waitForManagedHostAvailability()
-    )
-      .then((available) => {
-        if (!canAttempt() || socket) return;
-        if (hostUnavailable()) {
-          scheduleRecovery();
-          return;
-        }
-        if (available) {
-          scheduleReconnect(nextRetryDelay());
-          return;
-        }
-        // The Host is not marked unavailable but the probe failed: attempt
-        // the socket after the backoff delay.
-        scheduleReconnect(nextRetryDelay());
-      })
-      .catch(() => {
-        if (!canAttempt() || socket) return;
-        if (hostUnavailable()) scheduleRecovery();
-        else scheduleReconnect(nextRetryDelay());
-      })
-      .finally(() => {
-        availabilityCheckPromise = null;
-      });
+    continueRecovery();
   }
 
   function armLiveness(candidate) {

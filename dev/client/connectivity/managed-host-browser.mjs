@@ -6,7 +6,59 @@ import {
 import { createConnectivityRandomId } from "./random-id.mjs";
 import { decideAfterHealthProbe, decideAfterRequestTimeout, OysterunWebRtcLogicalTransport } from "./webrtc-logical-transport.mjs";
 import { boundedDiagnosticErrorMessage } from "./diagnostic-error-message.mjs";
-import { isManagedHostUnavailableResponse } from "./managed-host-unavailable-response.mjs";
+import {
+  isManagedHostSuspendedHtmlResponse,
+  isManagedHostUnavailableResponse,
+} from "./managed-host-unavailable-response.mjs";
+
+export const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT =
+  "oysterun-managed-remote-revoked";
+
+const MANAGED_REMOTE_REVOCATION_CODES = new Set([
+  "account_required_for_managed_tunnel",
+  "verified_account_binding_required",
+  "account_suspended",
+  "account_not_active",
+  "account_deleted",
+  "host_abuse_suspended",
+  "connectivity_route_suspended",
+  "connectivity_credential_revoked",
+  "app_installation_not_paired",
+  "pairing_revoked",
+]);
+
+function extractManagedRevocationCodeFromError(error) {
+  if (!error || error.status !== 403) return null;
+  const candidates = [
+    error.code,
+    error.data?.code,
+    error.data?.error_code,
+    typeof error.data?.detail === "string" ? error.data.detail : null,
+    error.data?.detail?.code,
+    error.data?.detail?.error_code,
+  ];
+  for (const raw of candidates) {
+    const code = typeof raw === "string" ? raw.trim() : "";
+    if (code && MANAGED_REMOTE_REVOCATION_CODES.has(code)) {
+      return code === "app_installation_not_paired" || code === "pairing_revoked"
+        ? "connectivity_credential_revoked"
+        : code;
+    }
+  }
+  return null;
+}
+
+function dispatchManagedRemoteRevoked(code, status = 403) {
+  try {
+    globalThis.dispatchEvent?.(
+      new CustomEvent(OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT, {
+        detail: { code: code || "connectivity_route_suspended", status },
+      })
+    );
+  } catch {
+    // Non-browser test runtimes without CustomEvent ignore dispatch.
+  }
+}
 
 const DASHBOARD_TOKEN_KEY = "oysterun_token";
 const FAILED_DIAGNOSTIC_BUFFER_KEY = "oysterun_failed_browser_diagnostics_v1";
@@ -2016,6 +2068,12 @@ export class ManagedHostBrowserConnection {
           error.status === 403 ||
           error.code === "managed_webrtc_not_enabled" ||
           error.code === "managed_webrtc_protocol_incompatible";
+        const revokedCode = extractManagedRevocationCodeFromError(error);
+        if (revokedCode) {
+          dispatchManagedRemoteRevoked(revokedCode, 403);
+          void this.close();
+          return;
+        }
         const staleAttemptHasRecoveryOwner =
           error.code === "managed_webrtc_stale_connect_attempt" &&
           Boolean(
@@ -3826,12 +3884,42 @@ export function waitForManagedHostAvailability() {
       cache: "no-store",
       credentials: "same-origin",
     })
-    .then((response) => response.ok)
+    .then(async (response) => {
+      if (response.ok) return true;
+      if (response.status === 403) {
+        if (await isManagedHostSuspendedHtmlResponse(response)) {
+          dispatchManagedRemoteRevoked("connectivity_route_suspended", 403);
+          void connection.close();
+          return false;
+        }
+        const headerCode = String(
+          response.headers?.get?.("X-Oysterun-Error-Code") || ""
+        ).trim();
+        if (headerCode && MANAGED_REMOTE_REVOCATION_CODES.has(headerCode)) {
+          dispatchManagedRemoteRevoked(headerCode, 403);
+          void connection.close();
+          return false;
+        }
+      }
+      return false;
+    })
     .catch(() => false)
     .finally(() => {
       managedHostAvailabilityProbePromise = null;
     });
   return managedHostAvailabilityProbePromise;
+}
+
+export function getManagedHostPresenceConfiguration() {
+  const connection = getManagedHostBrowserConnection();
+  return connection?.presenceConfiguration
+    ? { ...connection.presenceConfiguration }
+    : null;
+}
+
+export function closeManagedHostBrowserConnection() {
+  if (!singleton) return Promise.resolve();
+  return Promise.resolve(singleton.close()).catch(() => undefined);
 }
 
 export function getManagedHostConnectionStatus() {

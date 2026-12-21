@@ -1657,3 +1657,21 @@ while true; do sleep 1; done
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test("T14 (Case 1 c-13/c-17): teardownManagedTunnelRuntime broadcasts remote_revoked to open /sessions/collection/stream subscribers before stopping FRP", () => {
+  const serverSrc = readFileSync(join(__dirname, "server.mjs"), "utf8");
+  const fnStart = serverSrc.indexOf("async function teardownManagedTunnelRuntime(");
+  assert.ok(fnStart > 0, "teardownManagedTunnelRuntime must exist in host-service/server.mjs");
+  const fnEnd = serverSrc.indexOf("async function handleRemoteRevocation(", fnStart);
+  assert.ok(fnEnd > fnStart);
+  const fnBody = serverSrc.slice(fnStart, fnEnd);
+
+  const notifyIdx = fnBody.indexOf('notifySessionCollectionSubscribers(["remote_revoked"]');
+  const stopAgentIdx = fnBody.indexOf("await activeAgent.stop()");
+  const closeIngressIdx = fnBody.indexOf("await activeIngress.close()");
+  assert.ok(
+    notifyIdx > 0 && stopAgentIdx > notifyIdx && closeIngressIdx > notifyIdx,
+    "teardownManagedTunnelRuntime must broadcast remote_revoked before stopping FRP tunnelAgent and managedTunnelIngress"
+  );
+  assert.match(fnBody, /revocation_code:\s*revocationCode/);
+});

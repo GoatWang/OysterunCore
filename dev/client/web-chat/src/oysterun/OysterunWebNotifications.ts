@@ -100,8 +100,15 @@ function ensureOysterunHostNotificationFeeds(): void {
   const unsubscribe = subscribeManagedHostConnectionStatus((status: Record<string, unknown>) =>
     feeds.forEach((feed) => feed.handleManagedHostStatus(status))
   );
+  const stopForRevocation = () => {
+    feeds.forEach((feed) => feed.disconnect());
+  };
+  window.addEventListener('oysterun-host-remote-revoked', stopForRevocation);
+  window.addEventListener('oysterun-managed-remote-revoked', stopForRevocation);
   feeds.forEach((feed) => feed.connect());
   closeHostNotificationFeeds = () => {
+    window.removeEventListener('oysterun-host-remote-revoked', stopForRevocation);
+    window.removeEventListener('oysterun-managed-remote-revoked', stopForRevocation);
     unsubscribe();
     feeds.forEach((feed) => feed.close());
     closeHostNotificationFeeds = undefined;

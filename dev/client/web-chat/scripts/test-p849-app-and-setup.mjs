@@ -886,3 +886,171 @@ test("P849 S0-UAT11 T7: loadMyHosts 403 account_suspended (even with X-Oysterun-
     "Must NOT schedule 3000ms auto-reconnect timers after account_suspended"
   );
 });
+
+test("P849 Case1 c-12 T8: Expired pairing QR uses standard P449 showOysterunShellNotice only with no duplicate inline error card and preserves Generate New QR Code", () => {
+  const setupSrc = readFileSync(
+    join(chatDir, "src/oysterun/surfaces/setup/OysterunSetupSurface.tsx"),
+    "utf8"
+  );
+  // Standard closable page-top P449 notice is emitted on expiry and cleared when regenerating.
+  assert.match(
+    setupSrc,
+    /showOysterunShellNotice\(\s*'Pairing QR code expired\. Generate a new QR code to pair your phone\.',\s*\{\s*error:\s*true,\s*dedupeKey:\s*'setup-phone-pair-expired'\s*\}\s*\)/
+  );
+  assert.match(setupSrc, /resolveOysterunShellNotice\('setup-phone-pair-expired'\)/);
+
+  // Extract the expired/cancelled JSX branch and verify ZERO duplicate inline error title/description,
+  // while preserving #setup-pair-regenerate-btn ("Generate New QR Code").
+  const expiredBranchStart = setupSrc.indexOf("data-oysterun-setup-pair-expired={step2bState}");
+  assert.ok(expiredBranchStart > 0, "Step 2B must keep data-oysterun-setup-pair-expired container");
+  const expiredBranchEnd = setupSrc.indexOf(") : step2bQr?.qr_svg_data_uri ?", expiredBranchStart);
+  assert.ok(expiredBranchEnd > expiredBranchStart);
+  const expiredBranch = setupSrc.slice(expiredBranchStart, expiredBranchEnd);
+
+  assert.doesNotMatch(
+    expiredBranch,
+    /Pairing QR code expired/,
+    "Expired pairing card must NOT duplicate 'Pairing QR code expired' inline (P449 notice only)"
+  );
+  assert.doesNotMatch(
+    expiredBranch,
+    /Generate a fresh 10-minute single-use QR code/,
+    "Expired pairing card must NOT render redundant inline expired description"
+  );
+  assert.doesNotMatch(
+    expiredBranch,
+    /Pairing was cancelled on your phone/,
+    "Cancelled pairing card must NOT duplicate P449 notice text inline"
+  );
+  assert.match(expiredBranch, /id="setup-pair-regenerate-btn"/);
+  assert.match(expiredBranch, /Generate New QR Code/);
+});
+
+test("P849 Case1 c-13/c-17 T9: Managed-only revocation detects HAProxy 403 abuse-suspended HTML, halts feed reconnects with 0 retries, preserves normal offline & site-only scope", async () => {
+  const {
+    isManagedHostUnavailableResponse,
+    isManagedHostSuspendedHtmlBody,
+    isManagedHostSuspendedHtmlResponse,
+  } = await import("../../connectivity/managed-host-unavailable-response.mjs");
+  const { createHostNotificationFeedController } = await import(
+    "../../web/src/host-notification-feed.mjs"
+  );
+
+  // 1. HAProxy 403 abuse-suspended.html detection (strictly distinct from 404 host-unavailable, 429 quota, JSON 403).
+  const abuseHtml = `<!doctype html><html lang="en"><title>Address suspended | Oysterun</title><main><h1>This address is suspended</h1></main></html>`;
+  const unavailableHtml = `<!doctype html><html><meta name="oysterun-route-state" content="host-unavailable"></html>`;
+  const quotaHtml = `<!doctype html><html><title>Monthly limit reached | Oysterun</title></html>`;
+
+  assert.equal(isManagedHostSuspendedHtmlBody(abuseHtml), true);
+  assert.equal(isManagedHostSuspendedHtmlBody(unavailableHtml), false);
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(abuseHtml, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } })
+    ),
+    true,
+    "403 text/html abuse-suspended.html must be recognized as Host/account suspension"
+  );
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html; charset=utf-8" } })
+    ),
+    false,
+    "404 host-unavailable.html (normal offline) must NOT be treated as suspension"
+  );
+  assert.equal(
+    await isManagedHostUnavailableResponse(
+      new Response(unavailableHtml, { status: 404, headers: { "content-type": "text/html; charset=utf-8" } })
+    ),
+    true,
+    "404 host-unavailable.html must preserve normal offline recovery"
+  );
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(quotaHtml, { status: 429, headers: { "content-type": "text/html; charset=utf-8" } })
+    ),
+    false
+  );
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(JSON.stringify({ error: "forbidden" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    ),
+    false
+  );
+
+  // 2. Notification feed onBeforeReconnect='stop' produces ZERO WebSocket retries on revocation,
+  //    while onBeforeReconnect=true preserves normal offline reconnect scheduling.
+  let wsOpenCount = 0;
+  let lastSocket = null;
+  const scheduled = [];
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      wsOpenCount += 1;
+      this.readyState = FakeWebSocket.OPEN;
+      lastSocket = this;
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  let beforeReconnectResult = "stop";
+  const feed = createHostNotificationFeedController({
+    pathname: "/sessions/collection/stream",
+    payloadType: "sessions.collection.changed",
+    onPayload: () => {},
+    onBeforeReconnect: async () => beforeReconnectResult,
+    getToken: () => "tok-1",
+    WebSocketCtor: FakeWebSocket,
+    getLocation: () => ({ protocol: "https:", host: "h-test1234567890ab.tunnel.oysterun.com" }),
+    setTimeoutImpl: (fn, ms) => {
+      const id = scheduled.length + 1;
+      scheduled.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeoutImpl: (id) => {
+      const item = scheduled.find((entry) => entry.id === id);
+      if (item) item.cleared = true;
+    },
+  });
+
+  feed.connect();
+  assert.equal(wsOpenCount, 1);
+  // Revocation closes the socket -> onBeforeReconnect returns 'stop' -> 0 reconnect timers, 0 retries!
+  lastSocket.onclose();
+  await flush(20);
+  assert.equal(wsOpenCount, 1, "Must NOT retry /sessions/collection/stream after revocation");
+  assert.equal(feed.status().reconnect_scheduled, false);
+  assert.equal(feed.status().enabled, false);
+  assert.equal(scheduled.filter((item) => !item.cleared).length, 0);
+
+  // Normal offline closes the socket -> onBeforeReconnect returns true -> normal reconnect timer scheduled!
+  beforeReconnectResult = true;
+  feed.connect();
+  assert.equal(wsOpenCount, 2);
+  lastSocket.onclose();
+  await flush(20);
+  assert.equal(feed.status().reconnect_scheduled, true, "Normal offline must preserve WS reconnect recovery");
+  feed.close();
+
+  // 3. Auth boundary + Host client contract checks (403 abuse HTML, remote_revoked feed frame,
+  //    Android/iOS Capacitor exit, Web LoginScreen preserving suspension notice with 0 /restart-status polling).
+  const authBoundarySrc = readFileSync(
+    join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"),
+    "utf8"
+  );
+  const hostClientSrc = readFileSync(
+    join(chatDir, "src/oysterun/OysterunHostClient.ts"),
+    "utf8"
+  );
+  assert.match(authBoundarySrc, /rawText\.includes\('<title>Address suspended \| Oysterun<\/title>'\)/);
+  assert.match(authBoundarySrc, /if \(utilityNotice\.remoteRevoked\)/);
+  assert.match(authBoundarySrc, /OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME/);
+  assert.match(authBoundarySrc, /OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME/);
+  assert.match(hostClientSrc, /onBeforeReconnect:\s*checkManagedRevocationBeforeFeedReconnect/);
+  assert.match(hostClientSrc, /changeKinds\.includes\('remote_revoked'\)/);
+  assert.match(hostClientSrc, /classifyManagedHostBrowserOrigin\(\)\.managed_transport_enabled === true/);
+});
