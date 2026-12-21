@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium, webkit } from "playwright";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webChatRoot = resolve(__dirname, "..");
@@ -110,4 +111,316 @@ assert.match(
   "periodic health timer must keep auto-opening initial workspace once slow boot becomes reachable"
 );
 
-console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI/S0 regression checks)");
+// 10. Case 1 c-01 rendered browser layout regression (Chromium + WebKit/Safari engine):
+// Under the real app shell (html { height: 100%; overflow: hidden; }, body { height: 100%; },
+// #root { height: 100%; display: flex; flex-direction: column; }, plus pinned desktop sidebar grid),
+// /app/setup MUST scroll cleanly inside .oysterun-setup-page so Question 4 (default ON) and Submit
+// are reachable via real scroll and directly clickable on short/narrow viewports (e.g. 1024x588
+// guest Safari inside 1280x800 and 390x588 narrow mobile) as well as normal/tall layouts (1440x960).
+const indexCss = readSrc("index.css");
+const setupCss = readSrc("oysterun/surfaces/setup/OysterunSetupSurface.css");
+const noticeCss = readFileSync(resolve(webChatRoot, "../session-data/session-notice.css"), "utf8");
+
+function buildSetupShellHtml({ pinnedSidebar = false, warmHostWrapper = false, folderPickerOpen = false } = {}) {
+  const setupMarkup = `
+    <div class="oysterun-setup-page" data-oysterun-setup-page="step1">
+      <header class="oysterun-setup-header">
+        <div class="oysterun-setup-brand">
+          <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='34'%3E%3Crect width='34' height='34' rx='8' fill='%23b96335'/%3E%3C/svg%3E" alt="Oysterun Host" />
+          <span class="oysterun-setup-brand-title">Oysterun Host</span>
+        </div>
+        <span class="oysterun-setup-step-badge" id="oysterun-setup-step-badge">FIRST-RUN SETUP · STEP 1 OF 2</span>
+      </header>
+      <main class="oysterun-setup-card">
+        <form id="setup-step1-form" data-oysterun-setup-form="step1">
+          <h1>Set up Oysterun Host</h1>
+          <p class="oysterun-setup-lead">
+            Works locally on this computer right away — no Oysterun account or remote tunnel needed.
+          </p>
+          <div class="oysterun-setup-field">
+            <label for="setup-display-name">1. Host name</label>
+            <input id="setup-display-name" type="text" value="Case1 Wave A Mac" required />
+          </div>
+          <div class="oysterun-setup-field">
+            <label for="setup-browse-root">2. Default project browse root</label>
+            <div class="oysterun-setup-input-row">
+              <input id="setup-browse-root" type="text" value="~/OysterunAgents" required />
+              <button type="button" class="oysterun-setup-btn-secondary" id="setup-browse-picker-btn">${folderPickerOpen ? "Hide" : "Browse…"}</button>
+            </div>
+            <div class="oysterun-setup-hint">
+              Folder where Oysterun browses your projects (created automatically if needed).
+            </div>
+            ${folderPickerOpen ? `
+              <div class="oysterun-setup-folder-picker" id="setup-folder-picker">
+                <div class="oysterun-setup-input-row">
+                  <span class="oysterun-setup-hint" style="flex:1">~</span>
+                  <button type="button" class="oysterun-setup-btn-primary">Use folder</button>
+                </div>
+                <ul class="oysterun-setup-folder-list">
+                  <li><button type="button">Desktop</button></li>
+                  <li><button type="button">Documents</button></li>
+                  <li><button type="button">Downloads</button></li>
+                  <li><button type="button">OysterunAgents</button></li>
+                  <li><button type="button">Projects</button></li>
+                </ul>
+              </div>
+            ` : ""}
+          </div>
+          <div class="oysterun-setup-field">
+            <label for="setup-password">3. Host password</label>
+            <input id="setup-password" type="password" value="correct-horse-battery" required />
+          </div>
+          <div class="oysterun-setup-field">
+            <label for="setup-password-confirm">Confirm Host password</label>
+            <input id="setup-password-confirm" type="password" value="correct-horse-battery" required />
+            <div class="oysterun-setup-hint">
+              Protects this Host on localhost and LAN. This browser stays signed in across restarts for 30 days of activity.
+            </div>
+          </div>
+          <div class="oysterun-setup-toggle-card">
+            <div>
+              <div class="oysterun-setup-toggle-title">4. Help improve Oysterun?</div>
+              <div class="oysterun-setup-toggle-desc">
+                Send an anonymous daily summary directly to Oysterun Cloud. Never sends chats, files, or paths. You can turn this off now or anytime in Host Preferences.
+              </div>
+            </div>
+            <button
+              id="setup-telemetry-toggle"
+              type="button"
+              role="switch"
+              aria-label="Help improve Oysterun?"
+              aria-checked="true"
+              class="oysterun-setup-switch"
+            ></button>
+          </div>
+          <div class="oysterun-setup-actions">
+            <button id="setup-save-start-btn" type="submit" class="oysterun-setup-btn-primary">
+              Save &amp; Start Oysterun
+            </button>
+          </div>
+        </form>
+      </main>
+    </div>
+  `;
+
+  const rootBody = warmHostWrapper
+    ? `<div data-oysterun-session-workspace-host-page="true" style="display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;">${setupMarkup}</div>`
+    : setupMarkup;
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><style>
+    ${indexCss}
+    ${noticeCss}
+    ${setupCss}
+    body.oysterun-session-sidebar-expanded {
+      display: grid;
+      grid-template-columns: 360px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    @media (max-width: 924px) {
+      body.oysterun-session-sidebar-expanded {
+        grid-template-columns: 300px minmax(0, 1fr);
+      }
+    }
+    body.oysterun-session-sidebar-expanded > #root {
+      grid-column: 2;
+      grid-row: 1;
+      min-width: 0;
+      width: auto;
+    }
+    aside#oysterun-session-switcher-drawer {
+      position: relative;
+      z-index: 1;
+      width: 360px;
+      height: 100%;
+      min-height: 0;
+      grid-column: 1;
+      grid-row: 1;
+      background: #fbf7ef;
+      border-right: 1px solid #d8cec1;
+    }
+    @media (max-width: 924px) {
+      aside#oysterun-session-switcher-drawer {
+        width: 300px;
+      }
+    }
+  </style></head><body class="${pinnedSidebar ? "oysterun-session-sidebar-expanded" : ""}">
+    <div id="root">
+      ${rootBody}
+      <div class="oysterun-notice-rail" data-oysterun-notice-context="active"></div>
+    </div>
+    ${pinnedSidebar ? `<aside id="oysterun-session-switcher-drawer" aria-label="Session switcher"></aside>` : ""}
+    <script>
+      window.__setupState = { toggles: 0, submits: 0 };
+      const toggle = document.getElementById("setup-telemetry-toggle");
+      toggle.addEventListener("click", () => {
+        const next = toggle.getAttribute("aria-checked") !== "true";
+        toggle.setAttribute("aria-checked", next ? "true" : "false");
+        window.__setupState.toggles += 1;
+      });
+      document.getElementById("setup-step1-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        window.__setupState.submits += 1;
+      });
+    </script>
+  </body></html>`;
+}
+
+async function verifyRenderedSetupScroll(browserLabel, browserType) {
+  const browser = await browserType.launch({ headless: true });
+  try {
+    const inspectControls = (page) =>
+      page.evaluate(() => {
+        const scroller = document.querySelector(".oysterun-setup-page");
+        const card = document.querySelector(".oysterun-setup-card");
+        const toggle = document.getElementById("setup-telemetry-toggle");
+        const submit = document.getElementById("setup-save-start-btn");
+        const root = document.getElementById("root");
+        const htmlStyle = getComputedStyle(document.documentElement);
+        const scrollerStyle = getComputedStyle(scroller);
+        const sRect = scroller.getBoundingClientRect();
+        const cRect = card.getBoundingClientRect();
+        const tRect = toggle.getBoundingClientRect();
+        const bRect = submit.getBoundingClientRect();
+        const hitAt = (r) => {
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+          return document.elementFromPoint(cx, cy)?.closest("[id]")?.id ?? null;
+        };
+        return {
+          htmlOverflow: htmlStyle.overflow,
+          scrollerOverflowY: scrollerStyle.overflowY,
+          viewportHeight: window.innerHeight,
+          viewportWidth: window.innerWidth,
+          rootRect: { left: root.getBoundingClientRect().left, width: root.getBoundingClientRect().width, height: root.getBoundingClientRect().height },
+          scrollTop: scroller.scrollTop,
+          clientHeight: scroller.clientHeight,
+          scrollHeight: scroller.scrollHeight,
+          clientWidth: scroller.clientWidth,
+          scrollWidth: scroller.scrollWidth,
+          cardWidth: cRect.width,
+          bottomClearanceInScrollSpace: scroller.scrollHeight - (cRect.bottom - sRect.top + scroller.scrollTop),
+          toggleRect: { top: tRect.top, bottom: tRect.bottom, left: tRect.left, right: tRect.right },
+          submitRect: { top: bRect.top, bottom: bRect.bottom, left: bRect.left, right: bRect.right },
+          toggleHit: hitAt(tRect),
+          submitHit: hitAt(bRect),
+          telemetryChecked: toggle.getAttribute("aria-checked"),
+        };
+      });
+
+    // Scenario A: Short desktop with pinned sidebar (1024x588 — exact 1280x800 guest Safari page geometry)
+    {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 588 } });
+      await page.setContent(buildSetupShellHtml({ pinnedSidebar: true }));
+      const initial = await inspectControls(page);
+      assert.equal(initial.htmlOverflow, "hidden", `${browserLabel} 1024x588 must preserve global html overflow:hidden`);
+      assert.equal(Math.round(initial.rootRect.left), 360, `${browserLabel} 1024x588 must preserve pinned 360px sidebar`);
+      assert.equal(Math.round(initial.clientHeight), 588, `${browserLabel} 1024x588 setup scroll container must fit viewport height`);
+      assert.ok(initial.scrollHeight > initial.clientHeight, `${browserLabel} 1024x588 must overflow vertically so scroll is exercised`);
+      assert.ok(initial.submitRect.bottom > 588, `${browserLabel} 1024x588 submit starts below fold before scrolling`);
+      assert.equal(initial.telemetryChecked, "true", `${browserLabel} Q4 telemetry toggle must default ON`);
+      assert.ok(initial.scrollWidth <= initial.clientWidth + 1, `${browserLabel} 1024x588 must have zero horizontal overflow`);
+
+      // Real mouse wheel scroll inside .oysterun-setup-page (right pane)
+      await page.mouse.move(700, 300);
+      for (let i = 0; i < 6; i += 1) {
+        await page.mouse.wheel(0, 220);
+      }
+      await page.waitForFunction(() => {
+        const s = document.querySelector(".oysterun-setup-page");
+        return s && s.scrollTop > 0 && s.scrollTop + s.clientHeight >= s.scrollHeight - 2;
+      }, { timeout: 5000 });
+
+      const scrolled = await inspectControls(page);
+      assert.ok(scrolled.scrollTop > 100, `${browserLabel} 1024x588 real wheel scroll must advance scrollTop (got ${scrolled.scrollTop})`);
+      assert.ok(scrolled.toggleRect.top >= 0 && scrolled.toggleRect.bottom <= 588, `${browserLabel} 1024x588 Q4 must be fully visible after scroll`);
+      assert.ok(scrolled.submitRect.top >= 0 && scrolled.submitRect.bottom <= 588, `${browserLabel} 1024x588 submit must be fully visible after scroll`);
+      assert.equal(scrolled.toggleHit, "setup-telemetry-toggle", `${browserLabel} 1024x588 Q4 center must be directly hit-testable`);
+      assert.equal(scrolled.submitHit, "setup-save-start-btn", `${browserLabel} 1024x588 submit center must be directly hit-testable`);
+      assert.ok(scrolled.bottomClearanceInScrollSpace >= 40, `${browserLabel} 1024x588 bottom padding must not collapse (got ${scrolled.bottomClearanceInScrollSpace})`);
+
+      await page.locator("#setup-telemetry-toggle").click({ timeout: 3000 });
+      await page.locator("#setup-telemetry-toggle").click({ timeout: 3000 });
+      await page.locator("#setup-save-start-btn").click({ timeout: 3000 });
+      const stateAfterClicks = await page.evaluate(() => ({
+        ...window.__setupState,
+        checked: document.getElementById("setup-telemetry-toggle").getAttribute("aria-checked"),
+      }));
+      assert.equal(stateAfterClicks.toggles, 2, `${browserLabel} 1024x588 Q4 must handle real clicks`);
+      assert.equal(stateAfterClicks.checked, "true", `${browserLabel} 1024x588 Q4 toggle state must round-trip`);
+      assert.equal(stateAfterClicks.submits, 1, `${browserLabel} 1024x588 submit button must fire real click submit`);
+      await page.close();
+    }
+
+    // Scenario B: Short desktop with expanded folder picker + warm workspace flex wrapper (1024x588)
+    {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 588 } });
+      await page.setContent(buildSetupShellHtml({ pinnedSidebar: true, warmHostWrapper: true, folderPickerOpen: true }));
+      await page.mouse.move(700, 300);
+      for (let i = 0; i < 10; i += 1) {
+        await page.mouse.wheel(0, 260);
+      }
+      await page.waitForFunction(() => {
+        const s = document.querySelector(".oysterun-setup-page");
+        return s && s.scrollTop + s.clientHeight >= s.scrollHeight - 2;
+      }, { timeout: 5000 });
+      const scrolled = await inspectControls(page);
+      assert.equal(scrolled.toggleHit, "setup-telemetry-toggle", `${browserLabel} warm+picker Q4 must remain reachable`);
+      assert.equal(scrolled.submitHit, "setup-save-start-btn", `${browserLabel} warm+picker submit must remain reachable`);
+      await page.locator("#setup-save-start-btn").click({ timeout: 3000 });
+      assert.equal(await page.evaluate(() => window.__setupState.submits), 1);
+      await page.close();
+    }
+
+    // Scenario C: Narrow & short mobile viewport (390x588, no pinned sidebar)
+    {
+      const page = await browser.newPage({ viewport: { width: 390, height: 588 } });
+      await page.setContent(buildSetupShellHtml({ pinnedSidebar: false }));
+      const initial = await inspectControls(page);
+      assert.ok(initial.scrollWidth <= initial.clientWidth + 1, `${browserLabel} 390x588 must have zero horizontal overflow (${initial.scrollWidth} vs ${initial.clientWidth})`);
+      assert.ok(initial.scrollHeight > initial.clientHeight, `${browserLabel} 390x588 must be scrollable`);
+      await page.mouse.move(195, 300);
+      for (let i = 0; i < 8; i += 1) {
+        await page.mouse.wheel(0, 240);
+      }
+      await page.waitForFunction(() => {
+        const s = document.querySelector(".oysterun-setup-page");
+        return s && s.scrollTop + s.clientHeight >= s.scrollHeight - 2;
+      }, { timeout: 5000 });
+      const scrolled = await inspectControls(page);
+      assert.ok(scrolled.toggleRect.top >= 0 && scrolled.toggleRect.bottom <= 588, `${browserLabel} 390x588 Q4 visible after scroll`);
+      assert.ok(scrolled.submitRect.top >= 0 && scrolled.submitRect.bottom <= 588, `${browserLabel} 390x588 submit visible after scroll`);
+      assert.equal(scrolled.toggleHit, "setup-telemetry-toggle");
+      assert.equal(scrolled.submitHit, "setup-save-start-btn");
+      await page.locator("#setup-telemetry-toggle").click({ timeout: 3000 });
+      await page.locator("#setup-save-start-btn").click({ timeout: 3000 });
+      assert.deepEqual(await page.evaluate(() => window.__setupState), { toggles: 1, submits: 1 });
+      await page.close();
+    }
+
+    // Scenario D: Normal/tall desktop viewport (1440x960 with pinned sidebar)
+    {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+      await page.setContent(buildSetupShellHtml({ pinnedSidebar: true }));
+      const m = await inspectControls(page);
+      assert.equal(Math.round(m.clientHeight), 960, `${browserLabel} 1440x960 setup page must fill full viewport height`);
+      assert.ok(m.cardWidth <= 601, `${browserLabel} 1440x960 setup card stays <= 600px centered`);
+      assert.equal(m.scrollTop, 0);
+      assert.ok(m.toggleRect.top >= 0 && m.toggleRect.bottom <= 960, `${browserLabel} 1440x960 Q4 immediately visible without scroll`);
+      assert.ok(m.submitRect.top >= 0 && m.submitRect.bottom <= 960, `${browserLabel} 1440x960 submit immediately visible without scroll`);
+      assert.equal(m.toggleHit, "setup-telemetry-toggle");
+      assert.equal(m.submitHit, "setup-save-start-btn");
+      await page.locator("#setup-telemetry-toggle").click({ timeout: 3000 });
+      await page.locator("#setup-save-start-btn").click({ timeout: 3000 });
+      assert.deepEqual(await page.evaluate(() => window.__setupState), { toggles: 1, submits: 1 });
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+await verifyRenderedSetupScroll("Chromium", chromium);
+await verifyRenderedSetupScroll("WebKit", webkit);
+
+console.log("PASS test-p848-setup-and-preferences (all P848 Web UI + P0/UI/S0 + Chromium/WebKit setup scroll layout checks)");
