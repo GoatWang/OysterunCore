@@ -1495,6 +1495,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                         receipt.state === 'outcome_unknown' ? 'outcome_unknown' : 'provider_failed',
                     };
                     await voiceDraftStore.save(draft);
+                    if (!current()) return;
                     setRetainedVoice(draft);
                     const receiptProviderStatus = (
                       receipt.result as { provider_status?: unknown } | undefined
@@ -1516,6 +1517,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 } else if (receipt.state === 'provider_started') {
                   draft = { ...draft, state: 'provider_processing' };
                   await voiceDraftStore.save(draft);
+                  if (!current()) return;
                   setRetainedVoice(draft);
                   setVoiceInputNotice(undefined);
                   return;
@@ -1535,13 +1537,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   };
                   try {
                     await voiceDraftStore.save(draft);
+                    if (!current()) return;
                     unsafeVoiceCapturesRef.current.delete(draft.captureId);
                   } catch {
+                    if (!current()) return;
                     unsafeVoiceCapturesRef.current.add(draft.captureId);
                     throw new Error(VOICE_DRAFT_UNSAFE_NOTICE);
                   }
                   setRetainedVoice(draft);
-                  if (!current()) return;
                   const result = await transcribeOysterunVoiceInput({
                     audio,
                     captureId: draft.captureId,

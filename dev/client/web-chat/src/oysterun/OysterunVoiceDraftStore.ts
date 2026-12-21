@@ -177,7 +177,23 @@ const completed = (tx: IDBTransaction) =>
     tx.onerror = () => reject(tx.error);
   });
 export class VoiceDraftStore {
+  private captureQueues = new Map<string, Promise<void>>();
   constructor(private factory: IDBFactory = globalThis.indexedDB) {}
+  private enqueueCaptureMutation<T>(captureId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.captureQueues.get(captureId) ?? Promise.resolve();
+    const result = previous.then(work, work);
+    const settled = result.then(
+      () => undefined,
+      () => undefined
+    );
+    this.captureQueues.set(captureId, settled);
+    void settled.then(() => {
+      if (this.captureQueues.get(captureId) === settled) {
+        this.captureQueues.delete(captureId);
+      }
+    });
+    return result;
+  }
   private async db(stage: 'pre_record' | 'post_record' = 'post_record') {
     const unavailableMessage =
       stage === 'pre_record'
@@ -243,64 +259,66 @@ export class VoiceDraftStore {
       });
       return;
     }
-    let audioBytes: Uint8Array | undefined;
-    if (!isReleased) {
-      if (
-        !draft.audio ||
-        draft.audio.size !== draft.size ||
-        draft.audio.type.split(';')[0].toLowerCase() !== draft.mimeType.split(';')[0].toLowerCase()
-      )
-        throw new Error('Recording bytes do not match their metadata.');
-      // Materialize raw bytes before starting the IndexedDB transaction so WebKit
-      // never overwrites a segments row with an IDB-backed Blob handle.
-      audioBytes = toOwnedBytes(new Uint8Array(await draft.audio.arrayBuffer()));
-      if (audioBytes.byteLength !== draft.size)
-        throw new Error('Recording bytes do not match their metadata.');
-    }
-    const {
-      audio: _audio,
-      audioBytes: _existingAudioBytes,
-      ...metadata
-    } = draft as StoredVoiceDraft;
-    const record: StoredVoiceDraft = isReleased ? metadata : { ...metadata, audioBytes };
-    const db = await this.db();
-    try {
-      const tx = db.transaction('segments', 'readwrite');
-      const done = completed(tx);
-      const store = tx.objectStore('segments');
-      const rows: StoredVoiceDraft[] = await request(store.getAll());
-      const existing = rows.find((row) => row.captureId === draft.captureId);
-      if (
-        existing &&
-        (!sameScope(existing, draft) ||
-          existing.audioSha256 !== draft.audioSha256 ||
-          existing.recordingId !== draft.recordingId ||
-          existing.segmentIndex !== draft.segmentIndex ||
-          draft.generation < existing.generation ||
-          (['text_ready', 'released'].includes(existing.state) &&
-            existing.state !== draft.state &&
-            draft.state !== 'released'))
-      ) {
-        tx.abort();
-        await done.catch(() => {});
-        throw new Error('Saved recording identity or lifecycle conflicts with this update.');
+    return this.enqueueCaptureMutation(draft.captureId, async () => {
+      let audioBytes: Uint8Array | undefined;
+      if (!isReleased) {
+        if (
+          !draft.audio ||
+          draft.audio.size !== draft.size ||
+          draft.audio.type.split(';')[0].toLowerCase() !== draft.mimeType.split(';')[0].toLowerCase()
+        )
+          throw new Error('Recording bytes do not match their metadata.');
+        // Materialize raw bytes before starting the IndexedDB transaction so WebKit
+        // never overwrites a segments row with an IDB-backed Blob handle.
+        audioBytes = toOwnedBytes(new Uint8Array(await draft.audio.arrayBuffer()));
+        if (audioBytes.byteLength !== draft.size)
+          throw new Error('Recording bytes do not match their metadata.');
       }
-      const bytes =
-        rows
-          .filter((d) => d.captureId !== draft.captureId)
-          .reduce((n, d) => n + storageBytes(d), 0) + storageBytes(record);
-      if (bytes > VOICE_DRAFT_BUDGET_BYTES) {
-        tx.abort();
-        await done.catch(() => {});
-        throw new Error(
-          'Recording storage is full. Remove a saved recording before recording again.'
-        );
+      const {
+        audio: _audio,
+        audioBytes: _existingAudioBytes,
+        ...metadata
+      } = draft as StoredVoiceDraft;
+      const record: StoredVoiceDraft = isReleased ? metadata : { ...metadata, audioBytes };
+      const db = await this.db();
+      try {
+        const tx = db.transaction('segments', 'readwrite');
+        const done = completed(tx);
+        const store = tx.objectStore('segments');
+        const rows: StoredVoiceDraft[] = await request(store.getAll());
+        const existing = rows.find((row) => row.captureId === draft.captureId);
+        if (
+          existing &&
+          (!sameScope(existing, draft) ||
+            existing.audioSha256 !== draft.audioSha256 ||
+            existing.recordingId !== draft.recordingId ||
+            existing.segmentIndex !== draft.segmentIndex ||
+            draft.generation < existing.generation ||
+            (['text_ready', 'released'].includes(existing.state) &&
+              existing.state !== draft.state &&
+              draft.state !== 'released'))
+        ) {
+          tx.abort();
+          await done.catch(() => {});
+          throw new Error('Saved recording identity or lifecycle conflicts with this update.');
+        }
+        const bytes =
+          rows
+            .filter((d) => d.captureId !== draft.captureId)
+            .reduce((n, d) => n + storageBytes(d), 0) + storageBytes(record);
+        if (bytes > VOICE_DRAFT_BUDGET_BYTES) {
+          tx.abort();
+          await done.catch(() => {});
+          throw new Error(
+            'Recording storage is full. Remove a saved recording before recording again.'
+          );
+        }
+        store.put(record);
+        await done;
+      } finally {
+        db.close();
       }
-      store.put(record);
-      await done;
-    } finally {
-      db.close();
-    }
+    });
   }
   async audio(draft: VoiceDraft): Promise<Blob> {
     assertVoiceDraft(draft);
@@ -354,15 +372,17 @@ export class VoiceDraftStore {
       await native.removeDraft({ captureId });
       return;
     }
-    const db = await this.db();
-    try {
-      const tx = db.transaction('segments', 'readwrite');
-      const done = completed(tx);
-      tx.objectStore('segments').delete(captureId);
-      await done;
-    } finally {
-      db.close();
-    }
+    return this.enqueueCaptureMutation(captureId, async () => {
+      const db = await this.db();
+      try {
+        const tx = db.transaction('segments', 'readwrite');
+        const done = completed(tx);
+        tx.objectStore('segments').delete(captureId);
+        await done;
+      } finally {
+        db.close();
+      }
+    });
   }
 }
 export const voiceDraftStore = new VoiceDraftStore();

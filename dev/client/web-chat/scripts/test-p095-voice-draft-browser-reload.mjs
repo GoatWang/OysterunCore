@@ -654,8 +654,258 @@ async function runEngineSuite(engineName, browserType) {
     assert.match(legacyReopen.verifyErr || '', /verification/, `${engineName} S2 bad audio rejected honestly`);
     assert.equal(legacyReopen.stillPresent, true, `${engineName} S2 verification error must not delete saved row`);
 
+    // =========================================================================
+    // Scenario 3: Deterministic pending audio.arrayBuffer() vs save(released)+remove
+    // Scenario 4: Deterministic pending audio.arrayBuffer() vs direct remove
+    // Scenario 5: Failed save() failure isolation + independent capture non-blocking
+    // Scenario 6: Natural 15 MiB WAV Blob save(uploading) vs save(released)+remove (0ms delay)
+    // =========================================================================
+    const capRace1 = 'c04_race_release_remove';
+    const capRace2 = 'c04_race_direct_remove';
+    const capFail = 'c04_race_failed_save';
+    const capOther = 'c04_race_independent_other';
+    const capLarge = 'c04_race_natural_15mib';
+
+    const raceRes = await page.evaluate(
+      async ({ sc, b64, meta1, meta2, metaFail, metaOther, metaLarge }) => {
+        const h = window.__voiceHarness;
+        const bytes = h.base64ToUint8Array(b64);
+
+        const makeDeferredAudio = (rawBytes, mimeType) => {
+          const blob = new Blob([rawBytes], { type: mimeType });
+          let resolveBuf;
+          let rejectBuf;
+          const pending = new Promise((resolve, reject) => {
+            resolveBuf = resolve;
+            rejectBuf = reject;
+          });
+          Object.defineProperty(blob, 'arrayBuffer', {
+            configurable: true,
+            value: () => pending,
+          });
+          return {
+            blob,
+            resolve: () => resolveBuf(rawBytes.slice().buffer),
+            reject: (err) => rejectBuf(err),
+          };
+        };
+
+        // --- Scenario 3: pending save(uploading) vs save(released) + remove ---
+        const d1 = { ...meta1, audio: new Blob([bytes], { type: meta1.mimeType }) };
+        await h.store.save(d1);
+        const def1 = makeDeferredAudio(bytes, meta1.mimeType);
+        const order1 = [];
+        const p1Upload = h.store
+          .save({ ...d1, audio: def1.blob, state: 'uploading' })
+          .then(() => { order1.push('upload'); return { ok: true }; })
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const p1Release = h.store
+          .save({ ...d1, state: 'released', audio: undefined })
+          .then(() => { order1.push('release'); return { ok: true }; })
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const p1Remove = h.store
+          .remove(meta1.captureId)
+          .then(() => { order1.push('remove'); return { ok: true }; })
+          .catch((e) => ({ ok: false, err: String(e) }));
+        await new Promise((r) => setTimeout(r, 25));
+        const order1BeforeResolve = order1.slice();
+        def1.resolve();
+        const [r1Upload, r1Release, r1Remove] = await Promise.all([p1Upload, p1Release, p1Remove]);
+        const raw1 = await h.inspectRawIdbRow(meta1.captureId);
+
+        // --- Scenario 4: pending save(uploading) vs direct remove ---
+        const d2 = { ...meta2, audio: new Blob([bytes], { type: meta2.mimeType }) };
+        await h.store.save(d2);
+        const def2 = makeDeferredAudio(bytes, meta2.mimeType);
+        const order2 = [];
+        const p2Upload = h.store
+          .save({ ...d2, audio: def2.blob, state: 'uploading' })
+          .then(() => { order2.push('upload'); return { ok: true }; })
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const p2Remove = h.store
+          .remove(meta2.captureId)
+          .then(() => { order2.push('remove'); return { ok: true }; })
+          .catch((e) => ({ ok: false, err: String(e) }));
+        await new Promise((r) => setTimeout(r, 25));
+        const order2BeforeResolve = order2.slice();
+        def2.resolve();
+        const [r2Upload, r2Remove] = await Promise.all([p2Upload, p2Remove]);
+        const raw2 = await h.inspectRawIdbRow(meta2.captureId);
+
+        // --- Scenario 5: failed save() does not block release/remove/future writes OR independent capture ---
+        const dFail = { ...metaFail, audio: new Blob([bytes], { type: metaFail.mimeType }) };
+        await h.store.save(dFail);
+        const defFail = makeDeferredAudio(bytes, metaFail.mimeType);
+        let failSettled = false;
+        const pFail = h.store
+          .save({ ...dFail, audio: defFail.blob, state: 'uploading' })
+          .then(() => { failSettled = true; return { ok: true }; })
+          .catch((e) => { failSettled = true; return { ok: false, err: (e?.name ? e.name + ': ' : '') + (e?.message || String(e)) }; });
+        const pFailRelease = h.store
+          .save({ ...dFail, state: 'released', audio: undefined })
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const pFailRemove = h.store
+          .remove(metaFail.captureId)
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, err: String(e) }));
+
+        // Independent capture must complete while dFail is still blocked in arrayBuffer()
+        const dOther = { ...metaOther, audio: new Blob([bytes], { type: metaOther.mimeType }) };
+        await h.store.save(dOther);
+        const otherCompletedWhileFailPending = !failSettled;
+        const otherReadback = await h.readBlobWithAllApis(
+          await h.store.audio((await h.store.list(sc)).find((d) => d.captureId === metaOther.captureId))
+        );
+        await h.store.remove(metaOther.captureId);
+
+        defFail.reject(new DOMException('The object can not be found here.', 'NotFoundError'));
+        const [rFail, rFailRelease, rFailRemove] = await Promise.all([pFail, pFailRelease, pFailRemove]);
+        const rawFailAfterRemove = await h.inspectRawIdbRow(metaFail.captureId);
+
+        // Future write to the same captureId after failure + removal must succeed cleanly
+        await h.store.save(dFail);
+        const failReuseReadback = await h.readBlobWithAllApis(
+          await h.store.audio((await h.store.list(sc)).find((d) => d.captureId === metaFail.captureId))
+        );
+        await h.store.remove(metaFail.captureId);
+
+        // --- Scenario 6: natural 15 MiB WAV Blob save(uploading) vs save(released)+remove (0ms delay) ---
+        const largeSize = 15 * 1024 * 1024;
+        const largeBytes = new Uint8Array(largeSize);
+        largeBytes.set(bytes.subarray(0, 44), 0);
+        for (let i = 44; i < largeSize; i += 4096) largeBytes[i] = (i >> 12) & 0xff;
+        const largeDigest = await crypto.subtle.digest('SHA-256', largeBytes);
+        const largeSha = Array.from(new Uint8Array(largeDigest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const dLarge = {
+          ...metaLarge,
+          size: largeSize,
+          audioSha256: largeSha,
+          audio: new Blob([largeBytes], { type: 'audio/wav' }),
+        };
+        await h.store.save(dLarge);
+        const pLargeUpload = h.store
+          .save({ ...dLarge, state: 'uploading' })
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const pLargeRelease = h.store
+          .save({ ...dLarge, state: 'released', audio: undefined })
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const pLargeRemove = h.store
+          .remove(metaLarge.captureId)
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, err: String(e) }));
+        const [rLargeUpload, rLargeRelease, rLargeRemove] = await Promise.all([
+          pLargeUpload,
+          pLargeRelease,
+          pLargeRemove,
+        ]);
+        const rawLarge = await h.inspectRawIdbRow(metaLarge.captureId);
+
+        return {
+          s3: { order1BeforeResolve, order1, r1Upload, r1Release, r1Remove, raw1 },
+          s4: { order2BeforeResolve, order2, r2Upload, r2Remove, raw2 },
+          s5: {
+            otherCompletedWhileFailPending,
+            otherReadback,
+            rFail,
+            rFailRelease,
+            rFailRemove,
+            rawFailAfterRemove,
+            failReuseReadback,
+          },
+          s6: { rLargeUpload, rLargeRelease, rLargeRemove, rawLarge },
+        };
+      },
+      {
+        sc: scope,
+        b64: sampleBase64,
+        meta1: makeDraftMeta(capRace1),
+        meta2: makeDraftMeta(capRace2),
+        metaFail: makeDraftMeta(capFail),
+        metaOther: makeDraftMeta(capOther),
+        metaLarge: makeDraftMeta(capLarge),
+      }
+    );
+
     console.log(
-      `PASS [${engineName}] control + persistent IndexedDB reload/restart + repeated save/retry + cold legacy Blob migration + guards`
+      `[${engineName}] race-summary=${JSON.stringify({
+        s3_order: raceRes.s3.order1,
+        s3_raw: raceRes.s3.raw1,
+        s4_order: raceRes.s4.order2,
+        s4_raw: raceRes.s4.raw2,
+        s5_other_nonblocking: raceRes.s5.otherCompletedWhileFailPending,
+        s5_fail_err: raceRes.s5.rFail.err,
+        s5_release_ok: raceRes.s5.rFailRelease.ok,
+        s5_remove_ok: raceRes.s5.rFailRemove.ok,
+        s6_upload_ok: raceRes.s6.rLargeUpload.ok,
+        s6_release_ok: raceRes.s6.rLargeRelease.ok,
+        s6_remove_ok: raceRes.s6.rLargeRemove.ok,
+        s6_raw: raceRes.s6.rawLarge,
+      })}`
+    );
+
+    // Assert S3: strict FIFO + no resurrection
+    assert.deepEqual(raceRes.s3.order1BeforeResolve, [], `${engineName} S3 release/remove must wait for pending upload`);
+    assert.deepEqual(raceRes.s3.order1, ['upload', 'release', 'remove'], `${engineName} S3 strict FIFO order`);
+    assert.equal(raceRes.s3.r1Upload.ok, true, `${engineName} S3 upload ok`);
+    assert.equal(raceRes.s3.r1Release.ok, true, `${engineName} S3 release ok`);
+    assert.equal(raceRes.s3.r1Remove.ok, true, `${engineName} S3 remove ok`);
+    assert.equal(raceRes.s3.raw1, null, `${engineName} S3 no resurrected row after release+remove`);
+
+    // Assert S4: strict FIFO + no resurrection on direct remove
+    assert.deepEqual(raceRes.s4.order2BeforeResolve, [], `${engineName} S4 direct remove must wait for pending upload`);
+    assert.deepEqual(raceRes.s4.order2, ['upload', 'remove'], `${engineName} S4 strict FIFO order`);
+    assert.equal(raceRes.s4.r2Upload.ok, true, `${engineName} S4 upload ok`);
+    assert.equal(raceRes.s4.r2Remove.ok, true, `${engineName} S4 direct remove ok`);
+    assert.equal(raceRes.s4.raw2, null, `${engineName} S4 no resurrected row after direct remove`);
+
+    // Assert S5: failure isolation + independent capture non-blocking
+    assert.equal(raceRes.s5.otherCompletedWhileFailPending, true, `${engineName} S5 independent capture must not block`);
+    assertReadback(raceRes.s5.otherReadback, `${engineName} S5 independent capture readback`);
+    assert.equal(raceRes.s5.rFail.ok, false, `${engineName} S5 rejecting audio read fails honestly`);
+    assert.match(raceRes.s5.rFail.err || '', /NotFoundError/i, `${engineName} S5 surfaces real NotFoundError`);
+    assert.equal(raceRes.s5.rFailRelease.ok, true, `${engineName} S5 release succeeds after failed save`);
+    assert.equal(raceRes.s5.rFailRemove.ok, true, `${engineName} S5 remove succeeds after failed save`);
+    assert.equal(raceRes.s5.rawFailAfterRemove, null, `${engineName} S5 row removed cleanly`);
+    assertReadback(raceRes.s5.failReuseReadback, `${engineName} S5 future write after failure succeeds`);
+
+    // Assert S6: natural 15 MiB WAV Blob race — FIFO + zero resurrection
+    assert.equal(raceRes.s6.rLargeUpload.ok, true, `${engineName} S6 15 MiB upload ok`);
+    assert.equal(raceRes.s6.rLargeRelease.ok, true, `${engineName} S6 15 MiB release ok`);
+    assert.equal(raceRes.s6.rLargeRemove.ok, true, `${engineName} S6 15 MiB remove ok`);
+    assert.equal(raceRes.s6.rawLarge, null, `${engineName} S6 15 MiB row must not resurrect`);
+
+    // Cold persistent context close + reopen after Scenarios 3-6: zero resurrected rows or audio bytes!
+    await context.close();
+    context = await browserType.launchPersistentContext(userDataDir, { headless: true });
+    page = context.pages()[0] || (await context.newPage());
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    const postRaceCold = await page.evaluate(
+      async ({ sc, ids }) => {
+        const h = window.__voiceHarness;
+        const listed = await h.store.list(sc);
+        const rows = {};
+        for (const id of ids) rows[id] = await h.inspectRawIdbRow(id);
+        return {
+          listedCount: listed.length,
+          rows,
+          remainingCapacity: await h.store.remainingCapacity(),
+        };
+      },
+      { sc: scope, ids: [capRace1, capRace2, capFail, capOther, capLarge] }
+    );
+    assert.equal(postRaceCold.listedCount, 0, `${engineName} S3-S6 cold reopen has 0 listed drafts`);
+    for (const id of [capRace1, capRace2, capFail, capOther, capLarge]) {
+      assert.equal(postRaceCold.rows[id], null, `${engineName} S3-S6 cold reopen has null raw row for ${id}`);
+    }
+    assert.equal(postRaceCold.remainingCapacity, 100 * 1024 * 1024, `${engineName} S3-S6 cold reopen full budget`);
+
+    console.log(
+      `PASS [${engineName}] control + persistent IndexedDB reload/restart + repeated save/retry + cold legacy Blob migration + save/release/remove race + guards`
     );
   } finally {
     await context?.close().catch(() => {});

@@ -135,4 +135,39 @@ await check('web recovery saves and retains materialized audio Blob handle acros
  fn.reject(new Error('offline'));
  await runNative;
 });
+
+await check('explicit removal while uploading/status save is pending never re-shows deleted draft or fires upload',async()=>{
+ for(const mode of ['resolve','reject']){
+  const f=fixture();
+  let finishSave,failSave;
+  f.c.voiceDraftStore.save=()=>new Promise((res,rej)=>{finishSave=res;failSave=rej});
+  const run=f.c.recover(false,true);
+  await new Promise(r=>setImmediate(r));
+  // User clicks Remove recording while voiceDraftStore.save(uploading) is still pending
+  f.c.removedVoiceCapturesRef.current.add('capture');
+  f.c.voiceInputTransactionRef.current+=1;
+  f.c.retainedVoiceDraftRef.current=undefined;
+  if(mode==='resolve') finishSave(); else failSave(new Error('late save failed'));
+  await run;
+  assert.equal(f.c.retainedVoiceDraftRef.current,undefined);
+  assert.equal(f.c.unsafeVoiceCapturesRef.current.size,0);
+  assert.equal(f.c.notice,undefined);
+  assert.equal(f.events.includes('provider'),false);
+ }
+ // Also guard provider_failed and provider_processing save completions after removal
+ for(const receiptState of ['failed_retryable','provider_started']){
+  const f=fixture({receipt:{state:receiptState,attempt_generation:1}});
+  let finishSave;
+  f.c.voiceDraftStore.save=()=>new Promise(res=>{finishSave=res});
+  const run=f.c.recover(false,true);
+  await new Promise(r=>setImmediate(r));
+  f.c.removedVoiceCapturesRef.current.add('capture');
+  f.c.voiceInputTransactionRef.current+=1;
+  f.c.retainedVoiceDraftRef.current=undefined;
+  finishSave();
+  await run;
+  assert.equal(f.c.retainedVoiceDraftRef.current,undefined);
+  assert.equal(f.c.notice,undefined);
+ }
+});
 console.log(`P095 actual composer callback and Matrix adapter ${cases}/${cases} PASS`);

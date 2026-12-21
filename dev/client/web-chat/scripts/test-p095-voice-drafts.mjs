@@ -89,3 +89,36 @@ assert.equal(Object.prototype.hasOwnProperty.call(rawUpgraded,'audio'),false);
 assert.equal(rawUpgraded.audioBytes?.byteLength,audio.size);
 assert.equal(await (await legacyStore.audio((await legacyStore.list(scope)).find(d=>d.captureId==='legacy_blob_row'))).text(),'real finalized bytes');
 console.log('PASS legacy IDB Blob hydration, byte-backed upgrade and non-leaking audioBytes');
+// Per-capture FIFO serialization prevents save(uploading) from resurrecting a released/removed capture,
+// isolates failures, and keeps independent captures non-blocking.
+const raceStore=new VoiceDraftStore(new IDBFactory());
+const raceDraft={...draft,captureId:'race_cap'};
+await raceStore.save(raceDraft);
+let releaseBuf;
+const delayedAudio=new Blob(['real finalized bytes'],{type:'audio/webm'});
+Object.defineProperty(delayedAudio,'arrayBuffer',{configurable:true,value:()=>new Promise(r=>{releaseBuf=r})});
+const raceOrder=[];
+const pUpload=raceStore.save({...raceDraft,state:'uploading',audio:delayedAudio}).then(()=>raceOrder.push('upload'));
+const pRelease=raceStore.save({...raceDraft,state:'released',audio:undefined}).then(()=>raceOrder.push('release'));
+const pRemove=raceStore.remove('race_cap').then(()=>raceOrder.push('remove'));
+// Independent capture must complete while race_cap is still awaiting arrayBuffer().
+await raceStore.save({...draft,captureId:'other_cap'});
+assert.equal((await raceStore.list(scope)).some(d=>d.captureId==='other_cap'),true);
+assert.deepEqual(raceOrder,[]);
+releaseBuf(await audio.arrayBuffer());
+await Promise.all([pUpload,pRelease,pRemove]);
+assert.deepEqual(raceOrder,['upload','release','remove']);
+assert.equal((await raceStore.list(scope)).some(d=>d.captureId==='race_cap'),false);
+// Failed save must not block subsequent release/remove/reuse on the same captureId.
+await raceStore.save(raceDraft);
+const failingAudio=new Blob(['real finalized bytes'],{type:'audio/webm'});
+Object.defineProperty(failingAudio,'arrayBuffer',{configurable:true,value:()=>Promise.reject(new Error('Simulated read failure'))});
+const pFail=raceStore.save({...raceDraft,state:'uploading',audio:failingAudio});
+const pRecoverRelease=raceStore.save({...raceDraft,state:'released',audio:undefined});
+const pRecoverRemove=raceStore.remove('race_cap');
+await assert.rejects(pFail,/Simulated read failure/);
+await Promise.all([pRecoverRelease,pRecoverRemove]);
+assert.equal((await raceStore.list(scope)).some(d=>d.captureId==='race_cap'),false);
+await raceStore.save(raceDraft);
+assert.equal((await raceStore.list(scope)).some(d=>d.captureId==='race_cap'),true);
+console.log('PASS per-capture FIFO save/release/remove serialization, failure isolation and independent captures');
