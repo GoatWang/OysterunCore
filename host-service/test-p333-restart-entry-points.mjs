@@ -104,15 +104,31 @@ function loadWebChatHostClient() {
     "@capacitor/core": { Capacitor: { isNativePlatform: () => false, getPlatform: () => "web", isPluginAvailable: () => false } },
     "./device/OysterunDevice": { isOysterunIOSApp: () => false },
     "../../../connectivity/managed-host-browser.mjs": {
+      classifyManagedHostBrowserOrigin: () => ({ kind: "direct_host", managed_transport_enabled: false }),
+      closeManagedHostBrowserConnection: async () => undefined,
       configureManagedHostTicketProvider() {},
+      ensureManagedHostBrowserConnectionActive: () => null,
+      getManagedHostCloudIdentity: () => null,
       getManagedHostConnectionStatus: () => ({ managed_transport_enabled: false }),
+      getManagedHostPresenceConfiguration: () => null,
+      invalidateManagedHostAvailabilityProbes() {},
+      isTrustedManagedCloudApiOrigin: () => false,
+      managedBlobDownload: async () => undefined,
       managedBlobUpload: async () => undefined,
       managedHostFetch: async (path, init) => {
         calls.push({ path, method: init.method, body: JSON.parse(init.body) });
         return { ok: true, status: 200, json: async () => ({ session_id: "p333-session", agent_id: "p333-agent", resumed: true }) };
       },
+      normalizeTrustedManagedCloudStage: (value) => {
+        const s = String(value || "").trim().toLowerCase();
+        return ["prod", "beta", "dev"].includes(s) ? s : null;
+      },
       subscribeManagedHostConnectionStatus: () => () => undefined,
       waitForManagedHostAvailability: async () => undefined,
+    },
+    "../../../connectivity/managed-host-unavailable-response.mjs": {
+      isManagedHostUnavailableResponse: async () => false,
+      isManagedHostSuspendedHtmlResponse: async () => false,
     },
     "../../../web/src/host-notification-feed.mjs": { createHostNotificationFeedController: () => feed },
     "../../../connectivity/stopped-session-token.mjs": stoppedSessionToken,

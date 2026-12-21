@@ -10,6 +10,9 @@ import { createRequire } from 'node:module';
 const root = process.env.P270_SOURCE_ROOT || resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const ts = require(resolve(root, 'dev/client/web-chat/node_modules/typescript/lib/typescript.js'));
+const { isTrustedManagedCloudApiOrigin } = await import(
+  new URL('../dev/client/connectivity/managed-host-browser.mjs', import.meta.url)
+);
 const bootstrap = readFileSync(
   resolve(root, 'dev/client/web-chat/capacitor-bootstrap/index.html'),
   'utf8'
@@ -103,6 +106,7 @@ test('P270 retained source guards and runtime proof: only trusted Cloud login an
       setOysterunHostSignedIn: (signedIn) => {
         if (!signedIn) feedStopped += 1;
       },
+      isTrustedManagedCloudApiOrigin,
       closeManagedHostBrowserConnection: () => {
         transportClosed += 1;
         return Promise.resolve();
@@ -164,14 +168,21 @@ test('P270 retained source guards and runtime proof: only trusted Cloud login an
   assert.equal(capApp.getFeedStopped(), 1);
   assert.equal(capApp.getTransportClosed(), 1);
 
-  // 4. Untrusted Cloud origin on Managed Web -> NO redirect to untrusted origin!
-  const untrustedCloud = runAuthHarness({
-    locationHref: 'https://h-p270test00000001.tunnel.oysterun.com/app/sessions',
-    configuredCloudApiUrl: 'https://evil.example',
-  });
-  untrustedCloud.expire('remote_revoked', 'connectivity_credential_revoked');
-  assert.deepEqual(untrustedCloud.navCalls, [], 'Untrusted Cloud origin must never be redirected to');
-  assert.equal(untrustedCloud.expiredCalls.length, 1);
+  // 4. Untrusted Cloud origins (external, tenant tunnel, --sites) on Managed Web -> NO redirect!
+  for (const deniedOrigin of [
+    'https://evil.example',
+    'https://h-attacker00000001.tunnel.oysterun.com',
+    'https://evil--sites.tunnel.oysterun.com',
+    'https://custom.tunnel.oysterun.com',
+  ]) {
+    const untrustedCloud = runAuthHarness({
+      locationHref: 'https://h-p270test00000001.tunnel.oysterun.com/app/sessions',
+      configuredCloudApiUrl: deniedOrigin,
+    });
+    untrustedCloud.expire('remote_revoked', 'connectivity_credential_revoked');
+    assert.deepEqual(untrustedCloud.navCalls, [], `Untrusted Cloud origin ${deniedOrigin} must never be redirected to`);
+    assert.equal(untrustedCloud.expiredCalls.length, 1);
+  }
 
   // 5. Plain Managed Web remote_revoked -> stops feeds/transport and redirects ONLY to trusted Cloud /account/status!
   const managedWeb = runAuthHarness({ locationHref: 'https://h-p270test00000001.tunnel.oysterun.com/app/sessions' });

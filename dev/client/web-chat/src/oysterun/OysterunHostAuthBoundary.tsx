@@ -2,6 +2,7 @@ import React, { FormEvent, ReactNode, useCallback, useEffect, useRef, useState, 
 
 import {
   closeManagedHostBrowserConnection,
+  isTrustedManagedCloudApiOrigin,
   managedHostFetch,
   refreshManagedHostAuthentication,
 } from '../../../connectivity/managed-host-browser.mjs';
@@ -382,21 +383,11 @@ const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT_NAME = 'oysterun-managed-remote-revo
 const DEFAULT_MANAGED_TUNNEL_DOMAIN = 'tunnel.oysterun.com';
 const DEFAULT_TRUSTED_CLOUD_API_ORIGIN = 'https://api.oysterun.com';
 
-export function isTrustedManagedCloudOrigin(rawOrigin: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawOrigin);
-  } catch {
-    return false;
-  }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
-  if (parsed.pathname && parsed.pathname !== '/') return false;
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1') {
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  }
-  if (parsed.protocol !== 'https:') return false;
-  return hostname === 'oysterun.com' || hostname.endsWith('.oysterun.com');
+export function isTrustedManagedCloudOrigin(
+  rawOrigin: string,
+  managedDomain?: string | null
+): boolean {
+  return isTrustedManagedCloudApiOrigin(rawOrigin, { managedDomain });
 }
 
 function isManagedWebBrowserHostname(hostname: string, managedDomain: string): boolean {
@@ -452,9 +443,7 @@ export function resolveTrustedWebMyHostsExitUrl({
   let cloudOrigin = '';
   try {
     const parsed = new URL(rawCloudOrigin);
-    if (!isTrustedManagedCloudOrigin(parsed.origin)) return null;
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-    if (parsed.pathname && parsed.pathname !== '/') return null;
+    if (!isTrustedManagedCloudOrigin(rawCloudOrigin, effectiveManagedDomain)) return null;
     cloudOrigin = parsed.origin;
   } catch {
     return null;
@@ -1841,7 +1830,12 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
         loggedOut();
       })
         .catch((error: unknown) => {
-          if (generation !== browserCheckGeneration.current) return;
+          if (
+            generation !== browserCheckGeneration.current ||
+            epochAtCheck !== hostAuthBoundarySessionEpoch
+          ) {
+            return;
+          }
           // P684: without a stored code the 30-day sign-in cookie may still be
           // valid (Safari drops script storage after 7 days). An HTTP answer that
           // is not the Host's refusal (a Relay page, a 5xx) keeps retrying below.
@@ -1996,11 +1990,21 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
         }
         noteReconnectUnknown(decision.showLogoutOption);
       } catch {
-        if (generation !== reconnectCheckGeneration.current) return;
+        if (
+          generation !== reconnectCheckGeneration.current ||
+          sentEpoch !== hostAuthBoundarySessionEpoch
+        ) {
+          return;
+        }
         // Connection failure means the Host is still restarting, not logout.
         noteReconnectUnknown(false);
       }
-      if (generation !== reconnectCheckGeneration.current) return;
+      if (
+        generation !== reconnectCheckGeneration.current ||
+        sentEpoch !== hostAuthBoundarySessionEpoch
+      ) {
+        return;
+      }
       reconnectTimer.current = window.setTimeout(run, HOST_RESTART_LOGIN_GATE_POLL_MS);
     };
     void run();
@@ -2009,12 +2013,13 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
   const enterExpiredSignIn = useCallback(() => {
     bumpHostAuthBoundarySessionEpoch();
     cancelAppCheck();
+    cancelBrowserCheck();
     cancelReconnectCheck();
     clearReconnectUnknown();
     stateRef.current = 'unauthenticated';
     setState('unauthenticated');
     void initializeLoggedOutLoginAvailability();
-  }, [cancelAppCheck, cancelReconnectCheck, clearReconnectUnknown]);
+  }, [cancelAppCheck, cancelBrowserCheck, cancelReconnectCheck, clearReconnectUnknown]);
 
   const initialHandoff = useRef((window as Window & {
     __oysterunMatchesAppHandoff?: (token: string) => boolean;

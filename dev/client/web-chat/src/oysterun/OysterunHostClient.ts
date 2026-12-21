@@ -16,6 +16,7 @@ import {
   classifyManagedHostBrowserOrigin,
   closeManagedHostBrowserConnection,
   configureManagedHostTicketProvider,
+  ensureManagedHostBrowserConnectionActive,
   getManagedHostCloudIdentity,
   getManagedHostConnectionStatus,
   getManagedHostPresenceConfiguration,
@@ -24,6 +25,7 @@ import {
   managedBlobDownload,
   managedBlobUpload,
   managedHostFetch,
+  normalizeTrustedManagedCloudStage,
   subscribeManagedHostConnectionStatus,
   waitForManagedHostAvailability,
 } from '../../../connectivity/managed-host-browser.mjs';
@@ -2999,18 +3001,21 @@ export async function evaluateManagedFeedReconnectRevocation({
   // GET /api/host-installations returns ONLY currently paired rows (status === "paired").
   // Require positive evidence of prior pairing for this exact (installation_id, host_id) before
   // interpreting disappearance as revocation; never-paired and offline (still paired) stay online.
+  const validatedCloudStage = normalizeTrustedManagedCloudStage(
+    presenceConfig?.cloud_api_stage
+  );
   if (
     managedTransportEnabled &&
     presenceConfig?.host_id &&
     presenceConfig?.cloud_api_url &&
+    validatedCloudStage &&
     isTrustedManagedCloudApiOrigin(presenceConfig.cloud_api_url) &&
     installationIdentity?.installation_credential &&
     installationIdentity?.installation_id
   ) {
     const base = presenceConfig.cloud_api_url.replace(/\/+$/, '');
     const url = new URL('/api/host-installations', `${base}/`);
-    const stage = normalizeOysterunCloudStage(presenceConfig.cloud_api_stage);
-    if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
+    if (validatedCloudStage !== 'prod') url.searchParams.set('oysterun_stage', validatedCloudStage);
     const cloudController = typeof AbortController === 'function' ? new AbortController() : null;
     const cloudTimeout = cloudController
       ? globalThis.setTimeout(() => cloudController.abort(), timeoutMs)
@@ -3322,12 +3327,25 @@ export function createManagedFeedRevocationGuard({
       const runProbe = async (): Promise<ManagedFeedReconnectGuardOutcome> => {
         const token = getToken();
         const managedTransportEnabled = isManagedTransportEnabled();
-        const presenceConfig = managedTransportEnabled ? getPresenceConfig() : null;
+        const rawPresenceConfig = managedTransportEnabled ? getPresenceConfig() : null;
+        const validatedCloudStage = normalizeTrustedManagedCloudStage(
+          rawPresenceConfig?.cloud_api_stage
+        );
+        const presenceConfig =
+          rawPresenceConfig?.host_id &&
+          rawPresenceConfig?.cloud_api_url &&
+          validatedCloudStage &&
+          isTrustedManagedCloudApiOrigin(rawPresenceConfig.cloud_api_url)
+            ? {
+                ...rawPresenceConfig,
+                cloud_api_stage: validatedCloudStage,
+              }
+            : null;
         let installationIdentity: {
           installation_id?: string;
           installation_credential?: string;
         } | null = null;
-        if (presenceConfig?.host_id && presenceConfig?.cloud_api_url) {
+        if (presenceConfig) {
           try {
             installationIdentity = await loadInstallationIdentity(
               presenceConfig.cloud_api_url,
@@ -3948,8 +3966,14 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
   if (typeof invalidateManagedHostAvailabilityProbes === 'function') {
     invalidateManagedHostAvailabilityProbes();
   }
-  if (signedIn) oysterunSessionCollectionFeed.connect();
-  else oysterunSessionCollectionFeed.disconnect();
+  if (signedIn) {
+    if (typeof ensureManagedHostBrowserConnectionActive === 'function') {
+      ensureManagedHostBrowserConnectionActive();
+    }
+    oysterunSessionCollectionFeed.connect();
+  } else {
+    oysterunSessionCollectionFeed.disconnect();
+  }
   if (typeof oysterunHostSignInStateListeners !== 'undefined') {
     for (const listener of [...oysterunHostSignInStateListeners]) listener(signedIn);
   }

@@ -91,15 +91,25 @@ export function managedMediaObjectUrl(
   init?: RequestInit
 ): Promise<{ blob: Blob; url: string; revoke(): void }>;
 export const OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT: string;
-export function isTrustedManagedCloudApiOrigin(rawUrl: string): boolean;
+export function normalizeTrustedManagedCloudStage(
+  rawStage: unknown
+): "prod" | "beta" | "dev" | null;
+export function isTrustedManagedCloudApiOrigin(
+  rawUrl: string,
+  options?: { managedDomain?: string | null }
+): boolean;
 export function readTrustedDocumentManagedHostIdentity(options?: {
   documentObj?: Document | null;
   origin?: string | null;
+  managedDomain?: string | null;
 }): {
   host_id: string;
   cloud_api_url: string;
-  cloud_api_stage: string;
+  cloud_api_stage: "prod" | "beta" | "dev";
 } | null;
+export function ensureManagedHostBrowserConnectionActive():
+  | ManagedHostBrowserConnection
+  | DirectHostBrowserConnection;
 export function invalidateManagedHostAvailabilityProbes(): void;
 export function waitForManagedHostAvailability(): Promise<boolean>;
 export function getManagedHostPresenceConfiguration(): {

@@ -21,7 +21,7 @@ for (const key of Object.getOwnPropertyNames(dom.window)) {
 globals.location = dom.window.location;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 
-let authAnswers: Array<() => Response> = [];
+let authAnswers: Array<() => Response | Promise<Response>> = [];
 const authCalls: string[] = [];
 const stubFetch = async (input: unknown) => {
   const path = new URL(String(input), dom.window.location.href).pathname;
@@ -43,7 +43,7 @@ const refused = () => new Response(JSON.stringify({ error: 'Authentication requi
 const React = (await import('react')).default;
 const { act } = await import('react-dom/test-utils');
 const { createRoot } = await import('react-dom/client');
-const { OysterunHostAuthBoundary } = await import('../src/oysterun/OysterunHostAuthBoundary');
+const { OysterunHostAuthBoundary, getOysterunHostAuthReconnectState } = await import('../src/oysterun/OysterunHostAuthBoundary');
 
 let passed = 0;
 const check = async (name: string, fn: () => Promise<void>) => {
@@ -121,6 +121,53 @@ await check('cookie only + a 503 JSON answer and a 404 Relay page also keep retr
   });
   assert.equal(authCalls.length, 3);
   assert.equal(appShown(), true);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+await check('enterExpiredSignIn + relogin: deferred stale browser-check rejection never enters reconnecting, arms retry, or logs out successor', async () => {
+  let resolveStale502: ((res: Response) => void) | null = null;
+  const stalePending = new Promise<Response>((resolve) => {
+    resolveStale502 = resolve;
+  });
+  authAnswers = [() => stalePending, ok];
+  authCalls.length = 0;
+  const { root, host } = await mount();
+  await act(async () => {
+    await wait(50);
+  });
+  assert.equal(authCalls.length, 1, 'initial browser auth check started');
+
+  // Revocation / session expiry fires enterExpiredSignIn while initial check is still pending.
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.CustomEvent('oysterun-host-session-expired'));
+    await wait(50);
+  });
+  assert.equal(loginShown(), true, 'enterExpiredSignIn opens login screen');
+
+  // User signs back in on the same page -> successor authenticates cleanly via second /auth/status 200.
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.CustomEvent('oysterun-host-auth-changed'));
+    await wait(100);
+  });
+  assert.equal(authCalls.length, 2);
+  assert.equal(appShown(), true, 'successor sign-in is authenticated');
+  assert.equal(loginShown(), false);
+
+  // Now the old deferred /auth/status resolves 502 (throwing into runBrowserCheck().catch)!
+  await act(async () => {
+    resolveStale502?.(relay502());
+    await wait(150);
+  });
+  assert.equal(appShown(), true, 'stale rejection must NOT log out successor');
+  assert.equal(loginShown(), false, 'stale rejection must NOT reopen login');
+  assert.notEqual(
+    getOysterunHostAuthReconnectState(),
+    'reconnecting',
+    'stale rejection must NOT enter reconnecting state'
+  );
+  assert.equal(authCalls.length, 2, 'stale rejection must NOT arm another retry');
+
   await act(async () => root.unmount());
   host.remove();
 });

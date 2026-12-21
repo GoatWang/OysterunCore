@@ -950,24 +950,14 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     }
     throw new Error(`Missing declaration ${name} in OysterunHostClient.ts`);
   };
+  const {
+    isTrustedManagedCloudApiOrigin: realTrustedCloudOrigin,
+    normalizeTrustedManagedCloudStage: realTrustedCloudStage,
+  } = await import("../../connectivity/managed-host-browser.mjs");
   const evalModuleTs = `
     const isManagedHostSuspendedHtmlResponse = globalThis.__testSuspendedHtmlCheck;
-    const isTrustedManagedCloudApiOrigin = (rawUrl) => {
-      try {
-        const u = new URL(String(rawUrl || ''));
-        if (u.username || u.password || u.search || u.hash) return false;
-        if (u.pathname && u.pathname !== '/') return false;
-        const h = u.hostname.toLowerCase();
-        if (h === '127.0.0.1' || h === 'localhost' || h === '::1') return u.protocol === 'http:' || u.protocol === 'https:';
-        return u.protocol === 'https:' && (h === 'oysterun.com' || h.endsWith('.oysterun.com'));
-      } catch {
-        return false;
-      }
-    };
-    const normalizeOysterunCloudStage = (s) => {
-      const v = String(s || 'prod').trim().toLowerCase();
-      return v === 'beta' || v === 'dev' ? v : 'prod';
-    };
+    const isTrustedManagedCloudApiOrigin = globalThis.__testTrustedCloudOrigin;
+    const normalizeTrustedManagedCloudStage = globalThis.__testTrustedCloudStage;
     ${getClientDecl("HOST_CLIENT_REVOCATION_CODES")}
     ${getClientDecl("extractClientRevocationCode")}
     ${getClientDecl("evaluateManagedFeedReconnectRevocation")}
@@ -978,10 +968,14 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   globalThis.__testSuspendedHtmlCheck = isManagedHostSuspendedHtmlResponse;
+  globalThis.__testTrustedCloudOrigin = realTrustedCloudOrigin;
+  globalThis.__testTrustedCloudStage = realTrustedCloudStage;
   const { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard } = await import(
     `data:text/javascript;base64,${Buffer.from(evalModuleJs).toString("base64")}`
   );
   delete globalThis.__testSuspendedHtmlCheck;
+  delete globalThis.__testTrustedCloudOrigin;
+  delete globalThis.__testTrustedCloudStage;
 
   const abuseHtml = `<!doctype html><html lang="en"><title>Address suspended | Oysterun</title><main><h1>This address is suspended</h1></main></html>`;
   const unavailableHtml = `<!doctype html><html><meta name="oysterun-route-state" content="host-unavailable"></html>`;
@@ -1582,6 +1576,7 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
   const authModuleTs = `
     const document = { getElementById: () => null };
     const window = { location: { href: 'https://h-case1test0000001.tunnel.oysterun.com/app/sessions' } };
+    const isTrustedManagedCloudApiOrigin = globalThis.__testAuthTrustedCloudOrigin;
     ${getAuthDecl("HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY")}
     ${getAuthDecl("HOST_SESSION_SUSPENDED_NOTICE_COPY")}
     ${getAuthDecl("HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY")}
@@ -1607,9 +1602,11 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
   const authModuleJs = ts.transpileModule(authModuleTs, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
+  globalThis.__testAuthTrustedCloudOrigin = realTrustedCloudOrigin;
   const authMod = await import(
     `data:text/javascript;base64,${Buffer.from(authModuleJs).toString("base64")}`
   );
+  delete globalThis.__testAuthTrustedCloudOrigin;
 
   // Managed Web unbind / host suspension -> trusted Cloud /account/status (My Hosts)
   assert.equal(
@@ -1828,6 +1825,7 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
       OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT,
       readTrustedDocumentManagedHostIdentity,
       isTrustedManagedCloudApiOrigin,
+      normalizeTrustedManagedCloudStage,
     } = mhb;
 
     // (1a) Early no-WebRTC-config (presenceConfiguration = null): 404 activates routeUnavailable,
@@ -2120,10 +2118,7 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     const clientModuleTs = `
       const isManagedHostSuspendedHtmlResponse = globalThis.__t10SuspendedHtml;
       const isTrustedManagedCloudApiOrigin = globalThis.__t10TrustedCloud;
-      const normalizeOysterunCloudStage = (s) => {
-        const v = String(s || 'prod').trim().toLowerCase();
-        return v === 'beta' || v === 'dev' ? v : 'prod';
-      };
+      const normalizeTrustedManagedCloudStage = globalThis.__t10TrustedStage;
       ${getClientDecl("HOST_CLIENT_REVOCATION_CODES")}
       ${getClientDecl("extractClientRevocationCode")}
       ${getClientDecl("evaluateManagedFeedReconnectRevocation")}
@@ -2132,6 +2127,7 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     `;
     globalThis.__t10SuspendedHtml = isManagedHostSuspendedHtmlResponse;
     globalThis.__t10TrustedCloud = isTrustedManagedCloudApiOrigin;
+    globalThis.__t10TrustedStage = normalizeTrustedManagedCloudStage;
     const { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard } = await import(
       `data:text/javascript;base64,${Buffer.from(
         ts.transpileModule(clientModuleTs, {
@@ -2141,6 +2137,7 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     );
     delete globalThis.__t10SuspendedHtml;
     delete globalThis.__t10TrustedCloud;
+    delete globalThis.__t10TrustedStage;
 
     // Untrusted Cloud URL passed into evaluateManagedFeedReconnectRevocation -> ZERO credentials sent!
     const untrustedCalls = [];
@@ -2466,6 +2463,443 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     assert.equal(authFetchCalls, 3);
   } finally {
     delete globalThis.__t10AuthHarness;
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.fetch = prevFetch;
+    globalThis.dispatchEvent = prevDispatchEvent;
+    globalThis.document = prevDocument;
+    if (prevNavigator !== undefined) {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    }
+  }
+});
+
+test("P849 Case1 T11: Shared strict Cloud origin/stage validation (denies tenant/tunnel/--sites, fail-closed stage before identity read), closed-singleton same-page relogin recovery, and enterExpiredSignIn deferred browser-check rejection guard", async () => {
+  const { isManagedHostSuspendedHtmlResponse } = await import(
+    "../../connectivity/managed-host-unavailable-response.mjs"
+  );
+  const tsMod = await import(join(chatDir, "node_modules/typescript/lib/typescript.js"));
+  const ts = tsMod.default || tsMod;
+
+  const prevWindow = globalThis.window;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevFetch = globalThis.fetch;
+  const prevDispatchEvent = globalThis.dispatchEvent;
+  const prevDocument = globalThis.document;
+  const prevNavigator = globalThis.navigator;
+  try {
+    const store = new Map([["oysterun_token", "tok-t11"]]);
+    const fakeStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    let docElements = {};
+    let currentOrigin = "https://h-case1t11host0001.tunnel.oysterun.com";
+    let fetchHandler = async () => Response.json({ ok: true });
+    globalThis.localStorage = fakeStorage;
+    globalThis.document = {
+      getElementById: (id) =>
+        id in docElements && docElements[id] !== null
+          ? { textContent: JSON.stringify(docElements[id]) }
+          : null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      visibilityState: "visible",
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        onLine: true,
+        connection: { addEventListener: () => {}, removeEventListener: () => {} },
+      },
+    });
+    const setMockOrigin = (origin) => {
+      currentOrigin = origin;
+      const u = new URL(origin);
+      globalThis.window = {
+        location: {
+          href: `${origin}/app/sessions`,
+          origin,
+          hostname: u.hostname,
+          protocol: u.protocol,
+        },
+        localStorage: fakeStorage,
+        fetch: (...args) => fetchHandler(...args),
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => true,
+      };
+      globalThis.fetch = (...args) => fetchHandler(...args);
+      globalThis.dispatchEvent = () => true;
+    };
+    setMockOrigin(currentOrigin);
+
+    const mhbUrl = new URL("../../connectivity/managed-host-browser.mjs", import.meta.url);
+    const mhb = await import(`${mhbUrl.href}?t11_managed=${Date.now()}`);
+
+    // =========================================================================
+    // 1. Shared Cloud destination & stage validation (Item 2):
+    //    - Rejects ALL tenant Host/Website origins under default & configured
+    //      Managed domains, subdomains, and --sites!
+    //    - Preserves legitimate Cloud/API and isolated loopback origins.
+    //    - Fails closed on missing/invalid stage (NEVER coerces to "prod"!).
+    //    - Denies BEFORE loadInstallationIdentity (0 native reads) & 0 fetches & 0 redirects!
+    // =========================================================================
+    for (const allowed of [
+      "https://api.oysterun.com",
+      "https://oysterun.com",
+      "https://beta-api.oysterun.com",
+      "https://dev-api.oysterun.com",
+      "https://api-beta.oysterun.com",
+      "https://cloud.oysterun.com",
+      "http://127.0.0.1:18443",
+      "https://127.0.0.1:8443",
+      "http://localhost:8000",
+    ]) {
+      assert.equal(mhb.isTrustedManagedCloudApiOrigin(allowed), true, `Expected allowed Cloud origin: ${allowed}`);
+    }
+
+    const deniedOrigins = [
+      "https://h-attacker00000001.tunnel.oysterun.com",
+      "https://custom.tunnel.oysterun.com",
+      "https://evil--sites.tunnel.oysterun.com",
+      "https://tunnel.oysterun.com",
+      "https://sub.api.oysterun.com",
+      "https://tenant-host.oysterun.com",
+      "https://myhost--sites.oysterun.com",
+      "https://h-abc.rehearsal-tunnel.oysterun.com",
+      "https://api.rehearsal-tunnel.oysterun.com",
+      "https://evil.example",
+      "http://api.oysterun.com",
+      "https://api.oysterun.com/path",
+      "https://api.oysterun.com/?next=evil",
+    ];
+    for (const denied of deniedOrigins) {
+      assert.equal(
+        mhb.isTrustedManagedCloudApiOrigin(denied, { managedDomain: "rehearsal-tunnel.oysterun.com" }),
+        false,
+        `Tenant/untrusted origin MUST be denied: ${denied}`
+      );
+    }
+
+    // Stage validation fails closed (NEVER coerces unknown/missing stage to "prod"!)
+    assert.equal(mhb.normalizeTrustedManagedCloudStage("prod"), "prod");
+    assert.equal(mhb.normalizeTrustedManagedCloudStage("BETA"), "beta");
+    assert.equal(mhb.normalizeTrustedManagedCloudStage("dev"), "dev");
+    for (const badStage of ["staging", "unknown", "", null, undefined, 123]) {
+      assert.equal(
+        mhb.normalizeTrustedManagedCloudStage(badStage),
+        null,
+        `Invalid/missing stage ${JSON.stringify(badStage)} must fail closed`
+      );
+      docElements = {
+        "host-cloud-identity-json": {
+          host_id: "h-case1t11host0001",
+          cloud_api_url: "https://api.oysterun.com",
+          cloud_api_stage: badStage,
+        },
+      };
+      assert.equal(
+        mhb.readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: currentOrigin }),
+        null,
+        `Document identity with bad stage ${JSON.stringify(badStage)} must return null`
+      );
+    }
+    // Document identity with tenant tunnel URL also fails closed!
+    docElements = {
+      "host-cloud-identity-json": {
+        host_id: "h-case1t11host0001",
+        cloud_api_url: "https://h-attacker00000001.tunnel.oysterun.com",
+        cloud_api_stage: "prod",
+      },
+    };
+    assert.equal(
+      mhb.readTrustedDocumentManagedHostIdentity({ documentObj: globalThis.document, origin: currentOrigin }),
+      null
+    );
+
+    // Transpile real createManagedFeedRevocationGuard + evaluateManagedFeedReconnectRevocation
+    // and prove denied origin OR bad stage causes ZERO loadInstallationIdentity reads AND ZERO Cloud fetches!
+    const hostClientSrc = readFileSync(join(chatDir, "src/oysterun/OysterunHostClient.ts"), "utf8");
+    const clientAst = ts.createSourceFile("OysterunHostClient.ts", hostClientSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const getClientDecl = (name) => {
+      for (const stmt of clientAst.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+          return stmt.getText(clientAst).replace(/^export\s+/, "");
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const match = stmt.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+          if (match) return stmt.getText(clientAst).replace(/^export\s+/, "");
+        }
+      }
+      throw new Error(`Missing declaration ${name}`);
+    };
+    globalThis.__t11Suspended = isManagedHostSuspendedHtmlResponse;
+    globalThis.__t11TrustedOrigin = mhb.isTrustedManagedCloudApiOrigin;
+    globalThis.__t11TrustedStage = mhb.normalizeTrustedManagedCloudStage;
+    const clientMod = await import(
+      `data:text/javascript;base64,${Buffer.from(
+        ts.transpileModule(
+          `
+          const isManagedHostSuspendedHtmlResponse = globalThis.__t11Suspended;
+          const isTrustedManagedCloudApiOrigin = globalThis.__t11TrustedOrigin;
+          const normalizeTrustedManagedCloudStage = globalThis.__t11TrustedStage;
+          ${getClientDecl("HOST_CLIENT_REVOCATION_CODES")}
+          ${getClientDecl("extractClientRevocationCode")}
+          ${getClientDecl("evaluateManagedFeedReconnectRevocation")}
+          ${getClientDecl("createManagedFeedRevocationGuard")}
+          export { evaluateManagedFeedReconnectRevocation, createManagedFeedRevocationGuard };
+          `,
+          { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+        ).outputText
+      ).toString("base64")}`
+    );
+    delete globalThis.__t11Suspended;
+    delete globalThis.__t11TrustedOrigin;
+    delete globalThis.__t11TrustedStage;
+
+    for (const badPresence of [
+      { host_id: "h-case1t11host0001", cloud_api_url: "https://h-attacker00000001.tunnel.oysterun.com", cloud_api_stage: "prod" },
+      { host_id: "h-case1t11host0001", cloud_api_url: "https://evil--sites.tunnel.oysterun.com", cloud_api_stage: "prod" },
+      { host_id: "h-case1t11host0001", cloud_api_url: "https://api.oysterun.com", cloud_api_stage: "staging" },
+      { host_id: "h-case1t11host0001", cloud_api_url: "https://api.oysterun.com", cloud_api_stage: "" },
+    ]) {
+      let identityReads = 0;
+      const fetchedUrls = [];
+      const guard = clientMod.createManagedFeedRevocationGuard({
+        isSignedOut: () => false,
+        getSignInEpoch: () => 1,
+        getScope: () => `${currentOrigin}:tok-t11`,
+        getToken: () => "tok-t11",
+        isManagedTransportEnabled: () => true,
+        getPresenceConfig: () => badPresence,
+        loadInstallationIdentity: async () => {
+          identityReads += 1;
+          return { installation_id: "inst-secret", installation_credential: "cred-secret" };
+        },
+        hasPriorPairing: () => true,
+        recordPriorPairing: () => {},
+        clearPriorPairing: () => {},
+        announceRevoked: () => {},
+        announceAuthRejected: () => {},
+        evaluateRevocation: (opts) =>
+          clientMod.evaluateManagedFeedReconnectRevocation({
+            ...opts,
+            fetchImpl: async (url) => {
+              fetchedUrls.push(String(url));
+              return new Response("not found", { status: 404 });
+            },
+          }),
+      });
+      const outcome = await guard.onBeforeReconnect({ generation: 1, isCurrent: () => true });
+      assert.equal(identityReads, 0, `Denied Cloud config ${JSON.stringify(badPresence)} must cause ZERO native/stored identity reads`);
+      assert.deepEqual(fetchedUrls, ["/auth/status"], `Denied Cloud config ${JSON.stringify(badPresence)} must cause ZERO Cloud credentialed fetches`);
+      assert.equal(outcome.action, "reconnect");
+    }
+
+    // Also prove resolveTrustedWebMyHostsExitUrl uses the same shared validation and rejects tenant/tunnel/--sites!
+    const authBoundarySrc = readFileSync(join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"), "utf8");
+    const authAst = ts.createSourceFile("OysterunHostAuthBoundary.tsx", authBoundarySrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const getAuthDecl = (name) => {
+      for (const stmt of authAst.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+          return stmt.getText(authAst).replace(/^export\s+/, "");
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const match = stmt.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+          if (match) return stmt.getText(authAst).replace(/^export\s+/, "");
+        }
+      }
+      throw new Error(`Missing declaration ${name}`);
+    };
+    globalThis.__t11AuthTrustedOrigin = mhb.isTrustedManagedCloudApiOrigin;
+    const authRedirectMod = await import(
+      `data:text/javascript;base64,${Buffer.from(
+        ts.transpileModule(
+          `
+          const document = { getElementById: () => null };
+          const window = { location: { href: 'https://h-case1t11host0001.tunnel.oysterun.com/app/sessions' } };
+          const isTrustedManagedCloudApiOrigin = globalThis.__t11AuthTrustedOrigin;
+          ${getAuthDecl("HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY")}
+          ${getAuthDecl("DEFAULT_MANAGED_TUNNEL_DOMAIN")}
+          ${getAuthDecl("DEFAULT_TRUSTED_CLOUD_API_ORIGIN")}
+          ${getAuthDecl("isTrustedManagedCloudOrigin")}
+          ${getAuthDecl("isManagedWebBrowserHostname")}
+          ${getAuthDecl("readTrustedHostDocumentJsonString")}
+          ${getAuthDecl("resolveTrustedWebMyHostsExitUrl")}
+          export { resolveTrustedWebMyHostsExitUrl };
+          `,
+          { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+        ).outputText
+      ).toString("base64")}`
+    );
+    delete globalThis.__t11AuthTrustedOrigin;
+    for (const denied of deniedOrigins) {
+      assert.equal(
+        authRedirectMod.resolveTrustedWebMyHostsExitUrl({
+          locationHref: "https://h-case1t11host0001.rehearsal-tunnel.oysterun.com/app/sessions",
+          managedDomain: "rehearsal-tunnel.oysterun.com",
+          configuredCloudApiUrl: denied,
+          code: "connectivity_credential_revoked",
+        }),
+        null,
+        `My Hosts redirect MUST refuse tenant/untrusted origin: ${denied}`
+      );
+    }
+    assert.equal(
+      authRedirectMod.resolveTrustedWebMyHostsExitUrl({
+        locationHref: "https://h-case1t11host0001.rehearsal-tunnel.oysterun.com/app/sessions",
+        managedDomain: "rehearsal-tunnel.oysterun.com",
+        configuredCloudApiUrl: "https://beta-api.oysterun.com",
+        code: "connectivity_credential_revoked",
+      }),
+      "https://beta-api.oysterun.com/account/status"
+    );
+
+    // =========================================================================
+    // 2. Closed singleton same-page sign-in recovery (Item 3):
+    //    (a) Managed fallback: close -> no premature reopen while revoked ->
+    //        refreshManagedHostAuthentication() recreates working successor &
+    //        rebinds subscriptions with zero stale callbacks from retired instance.
+    //    (b) Direct/Local: close -> stays closed while revoked ->
+    //        ensureManagedHostBrowserConnectionActive() recreates working Direct
+    //        transport & subscriptions with zero stale callbacks!
+    // =========================================================================
+    {
+      setMockOrigin("https://h-case1t11host0001.tunnel.oysterun.com");
+      const mhbManaged = await import(`${mhbUrl.href}?t11_singleton_managed=${Date.now()}`);
+      const statusEvents = [];
+      const unsub = mhbManaged.subscribeManagedHostConnectionStatus((st) => statusEvents.push(st));
+      const firstConn = mhbManaged.getManagedHostBrowserConnection();
+      assert.equal(firstConn.closed, false);
+
+      // Non-navigating revocation closes singleton
+      await mhbManaged.closeManagedHostBrowserConnection();
+      assert.equal(firstConn.closed, true);
+      // While still revoked, reading status / connection / availability MUST NOT prematurely reopen!
+      assert.equal(mhbManaged.getManagedHostBrowserConnection(), firstConn, "Must NOT prematurely reopen while revoked");
+      assert.equal(await mhbManaged.waitForManagedHostAvailability(), false);
+      await assert.rejects(
+        mhbManaged.managedHostFetch("/sessions/previews", { method: "GET" }),
+        (err) => err?.code === "managed_host_connection_closed"
+      );
+
+      // New in-page login recreates working successor and rebinds subscriptions!
+      fetchHandler = async () => Response.json({ sessions: ["recovered"] });
+      const successor = mhbManaged.ensureManagedHostBrowserConnectionActive();
+      assert.notEqual(successor, firstConn, "In-page relogin must create a fresh successor transport");
+      assert.equal(successor.closed, false);
+      successor.start = async () => {};
+      successor.restartWebRtc = async () => {};
+      const res = await mhbManaged.managedHostFetch("/sessions/previews", { method: "GET" });
+      assert.equal(res.status, 200);
+      const countBeforeStale = statusEvents.length;
+      // Stale status notification from retired instance MUST NOT reach subscriber!
+      firstConn.notifyStatusListeners?.();
+      assert.equal(statusEvents.length, countBeforeStale, "Retired closed singleton must deliver ZERO stale callbacks");
+      // Successor status updates DO reach the original subscriber!
+      successor.markRequestResult?.(true, "/sessions/previews");
+      assert.ok(statusEvents.length > countBeforeStale, "Original subscription must stay live on successor");
+      unsub();
+      await successor.close();
+    }
+
+    {
+      setMockOrigin("http://127.0.0.1:8802");
+      const mhbDirect = await import(`${mhbUrl.href}?t11_singleton_direct=${Date.now()}`);
+      const directStatusEvents = [];
+      const unsub = mhbDirect.subscribeManagedHostConnectionStatus((st) => directStatusEvents.push(st));
+      const firstDirect = mhbDirect.getManagedHostBrowserConnection();
+      assert.equal(firstDirect.closed, false);
+
+      await mhbDirect.closeManagedHostBrowserConnection();
+      assert.equal(firstDirect.closed, true);
+      assert.equal(mhbDirect.getManagedHostBrowserConnection(), firstDirect, "Direct singleton stays closed while revoked");
+
+      // Same-page local login revives a fresh working DirectHostBrowserConnection
+      fetchHandler = async () => Response.json({ ok: true });
+      await mhbDirect.refreshManagedHostAuthentication();
+      const nextDirect = mhbDirect.getManagedHostBrowserConnection();
+      assert.notEqual(nextDirect, firstDirect);
+      assert.equal(nextDirect.closed, false);
+      const res = await mhbDirect.managedHostFetch("/auth/status", { method: "GET" });
+      assert.equal(res.status, 200);
+      const beforeStale = directStatusEvents.length;
+      firstDirect.notifyStatusListeners?.();
+      assert.equal(directStatusEvents.length, beforeStale, "Retired direct singleton must deliver ZERO stale callbacks");
+      nextDirect.markRequestResult?.(true, "/auth/status");
+      assert.ok(directStatusEvents.length > beforeStale, "Direct subscription must stay live on successor");
+      unsub();
+      await nextDirect.close();
+    }
+
+    // =========================================================================
+    // 3. enterExpiredSignIn cancels browser checks & runBrowserCheck().catch
+    //    guards epoch/generation against deferred failure after revocation + re-login (Item 4)!
+    // =========================================================================
+    assert.match(
+      authBoundarySrc,
+      /const enterExpiredSignIn = useCallback\(\(\) => \{\s*bumpHostAuthBoundarySessionEpoch\(\);\s*cancelAppCheck\(\);\s*cancelBrowserCheck\(\);\s*cancelReconnectCheck\(\);/,
+      "enterExpiredSignIn must cancel in-flight browser checks alongside app/reconnect checks"
+    );
+    assert.match(
+      authBoundarySrc,
+      /\.catch\(\(error: unknown\) => \{\s*if \(\s*generation !== browserCheckGeneration\.current \|\|\s*epochAtCheck !== hostAuthBoundarySessionEpoch\s*\)/,
+      "runBrowserCheck().catch must guard against changed generation OR epoch"
+    );
+
+    // Executable deferred rejection proof matching exact runBrowserCheck().catch + enterExpiredSignIn contract:
+    let browserCheckGen = 1;
+    let sessionEpoch = 1;
+    let reconnectStates = [];
+    let retryTimersArmed = 0;
+    let loggedOutCalls = 0;
+    let state = "checking";
+    const cancelBrowserCheckSim = () => {
+      browserCheckGen += 1;
+    };
+    const enterExpiredSignInSim = () => {
+      sessionEpoch += 1;
+      cancelBrowserCheckSim();
+      state = "unauthenticated";
+    };
+    let rejectDeferredBrowserCheck;
+    const deferredBrowserCheck = new Promise((_res, rej) => {
+      rejectDeferredBrowserCheck = rej;
+    });
+    const genAtStart = browserCheckGen;
+    const epochAtStart = sessionEpoch;
+    const settled = deferredBrowserCheck.catch((error) => {
+      if (genAtStart !== browserCheckGen || epochAtStart !== sessionEpoch) return;
+      const answeredStatus = error?.oysterunAuthStatus;
+      if (answeredStatus === undefined || answeredStatus === 401 || answeredStatus === 403) {
+        loggedOutCalls += 1;
+        return;
+      }
+      reconnectStates.push("reconnecting");
+      retryTimersArmed += 1;
+    });
+
+    // Revocation triggers enterExpiredSignIn, then user signs back in on same page (successor authenticated)
+    enterExpiredSignInSim();
+    sessionEpoch += 1;
+    state = "authenticated";
+
+    // Now the old deferred browser check rejects with 502 (or transport error)!
+    rejectDeferredBrowserCheck(Object.assign(new Error("Stale 502"), { oysterunAuthStatus: 502 }));
+    await settled;
+    assert.equal(state, "authenticated", "Successor sign-in must stay authenticated");
+    assert.deepEqual(reconnectStates, [], "Stale rejection must NOT enter reconnecting state");
+    assert.equal(retryTimersArmed, 0, "Stale rejection must NOT arm browserRetryTimer");
+    assert.equal(loggedOutCalls, 0, "Stale rejection must NOT log out the successor");
+  } finally {
+    delete globalThis.__t11Suspended;
+    delete globalThis.__t11TrustedOrigin;
+    delete globalThis.__t11TrustedStage;
+    delete globalThis.__t11AuthTrustedOrigin;
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocalStorage;
     globalThis.fetch = prevFetch;

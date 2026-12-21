@@ -95,7 +95,22 @@ function managedHostRemoteRevokedError(code, status = 403) {
   );
 }
 
-export function isTrustedManagedCloudApiOrigin(rawUrl) {
+const TRUSTED_CLOUD_STAGES = Object.freeze(new Set(["prod", "beta", "dev"]));
+// Strict first-party Cloud/API hostnames only: never broad *.oysterun.com and
+// never any Managed tunnel / tenant Host / --sites website domain.
+const TRUSTED_CLOUD_SINGLE_LABEL_PATTERN =
+  /^(?:api|cloud|(?:beta|dev|staging|rehearsal)(?:-api|-cloud)?|(?:api|cloud)-(?:beta|dev|staging|rehearsal))$/;
+
+export function normalizeTrustedManagedCloudStage(rawStage) {
+  if (typeof rawStage !== "string") return null;
+  const normalized = rawStage.trim().toLowerCase();
+  return TRUSTED_CLOUD_STAGES.has(normalized) ? normalized : null;
+}
+
+export function isTrustedManagedCloudApiOrigin(
+  rawUrl,
+  { managedDomain } = {}
+) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
   let parsed;
   try {
@@ -108,16 +123,38 @@ export function isTrustedManagedCloudApiOrigin(rawUrl) {
   }
   if (parsed.pathname && parsed.pathname !== "/") return false;
   const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!hostname || hostname.endsWith(".")) return false;
   if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1") {
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   }
   if (parsed.protocol !== "https:") return false;
-  return hostname === "oysterun.com" || hostname.endsWith(".oysterun.com");
+  const configuredManagedDomain =
+    typeof managedDomain === "string" && managedDomain.trim()
+      ? managedDomain.trim().toLowerCase()
+      : hostManagedDomain();
+  for (const deniedDomain of new Set([
+    DEFAULT_MANAGED_DOMAIN,
+    configuredManagedDomain,
+  ])) {
+    if (
+      deniedDomain &&
+      (hostname === deniedDomain || hostname.endsWith(`.${deniedDomain}`))
+    ) {
+      return false;
+    }
+  }
+  if (hostname.includes("--sites")) return false;
+  if (hostname === "oysterun.com") return true;
+  if (!hostname.endsWith(".oysterun.com")) return false;
+  const label = hostname.slice(0, -".oysterun.com".length);
+  if (!label || label.includes(".")) return false;
+  return TRUSTED_CLOUD_SINGLE_LABEL_PATTERN.test(label);
 }
 
 export function readTrustedDocumentManagedHostIdentity({
   documentObj = globalThis.document,
   origin = globalThis.window?.location?.origin,
+  managedDomain,
 } = {}) {
   if (!origin || classifyManagedHostBrowserOrigin(origin).managed_transport_enabled !== true) {
     return null;
@@ -131,15 +168,12 @@ export function readTrustedDocumentManagedHostIdentity({
     if (!hostId || !/^[a-zA-Z0-9._-]{4,128}$/.test(hostId)) return null;
     const rawCloudUrl =
       typeof raw.cloud_api_url === "string" ? raw.cloud_api_url.trim() : "";
-    if (!isTrustedManagedCloudApiOrigin(rawCloudUrl)) return null;
+    if (!isTrustedManagedCloudApiOrigin(rawCloudUrl, { managedDomain })) {
+      return null;
+    }
     const cloudApiUrl = new URL(rawCloudUrl).origin;
-    const rawStage =
-      typeof raw.cloud_api_stage === "string"
-        ? raw.cloud_api_stage.trim().toLowerCase()
-        : "prod";
-    const cloudApiStage = ["prod", "beta", "dev"].includes(rawStage)
-      ? rawStage
-      : "prod";
+    const cloudApiStage = normalizeTrustedManagedCloudStage(raw.cloud_api_stage);
+    if (!cloudApiStage) return null;
     return {
       host_id: hostId,
       cloud_api_url: cloudApiUrl,
@@ -776,27 +810,15 @@ function normalizePresenceConfiguration(configuration, origin) {
     typeof configuration.host_id === "string"
       ? configuration.host_id.trim()
       : "";
-  const cloudStage =
-    typeof configuration.cloud_api_stage === "string"
-      ? configuration.cloud_api_stage.trim().toLowerCase()
-      : "";
-  if (!hostId || !["prod", "beta", "dev"].includes(cloudStage)) return null;
+  const cloudStage = normalizeTrustedManagedCloudStage(
+    configuration.cloud_api_stage
+  );
+  if (!hostId || !cloudStage) return null;
+  if (!isTrustedManagedCloudApiOrigin(configuration.cloud_api_url)) return null;
   let cloudApiUrl;
   try {
     cloudApiUrl = new URL(configuration.cloud_api_url);
   } catch {
-    return null;
-  }
-  const localCloud =
-    cloudApiUrl.hostname === "127.0.0.1" ||
-    cloudApiUrl.hostname === "localhost";
-  if (
-    (cloudApiUrl.protocol !== "https:" && !localCloud) ||
-    cloudApiUrl.username ||
-    cloudApiUrl.password ||
-    cloudApiUrl.search ||
-    cloudApiUrl.hash
-  ) {
     return null;
   }
   return {
@@ -3994,6 +4016,55 @@ let configuredTicketProvider = null;
 let managedHostAvailabilityProbePromise = null;
 let managedHostAvailabilityEpoch = 0;
 let browserLifecycleDiagnosticsInstalled = false;
+const managedHostStatusSubscriptions = new Set();
+
+function createHostBrowserConnectionInstance() {
+  return classifyManagedHostBrowserOrigin().managed_transport_enabled === true
+    ? new ManagedHostBrowserConnection({
+        ticketProvider: configuredTicketProvider,
+      })
+    : new DirectHostBrowserConnection();
+}
+
+function attachStatusSubscriptionToSingleton(entry, connection) {
+  try {
+    entry.unsubscribeCurrent?.();
+  } catch {
+    // Ignore cleanup errors on retired connections.
+  }
+  entry.unsubscribeCurrent = null;
+  if (!connection) return;
+  const guardedListener = (status) => {
+    if (singleton !== connection) return;
+    entry.listener(status);
+  };
+  if (typeof connection.subscribeStatus === "function") {
+    entry.unsubscribeCurrent = connection.subscribeStatus(
+      guardedListener,
+      entry.options
+    );
+  } else {
+    guardedListener(connection.status());
+  }
+}
+
+function recreateManagedHostBrowserConnectionIfClosed() {
+  if (!singleton || singleton.closed !== true) {
+    return getManagedHostBrowserConnection();
+  }
+  invalidateManagedHostAvailabilityProbes();
+  const nextConnection = createHostBrowserConnectionInstance();
+  singleton = nextConnection;
+  for (const entry of [...managedHostStatusSubscriptions]) {
+    attachStatusSubscriptionToSingleton(entry, nextConnection);
+  }
+  return nextConnection;
+}
+
+export function ensureManagedHostBrowserConnectionActive() {
+  installBrowserLifecycleDiagnostics();
+  return recreateManagedHostBrowserConnectionIfClosed();
+}
 
 export function invalidateManagedHostAvailabilityProbes() {
   managedHostAvailabilityEpoch += 1;
@@ -4037,12 +4108,7 @@ function installBrowserLifecycleDiagnostics() {
 
 export function getManagedHostBrowserConnection() {
   installBrowserLifecycleDiagnostics();
-  singleton ??=
-    classifyManagedHostBrowserOrigin().managed_transport_enabled === true
-      ? new ManagedHostBrowserConnection({
-          ticketProvider: configuredTicketProvider,
-        })
-      : new DirectHostBrowserConnection();
+  singleton ??= createHostBrowserConnectionInstance();
   return singleton;
 }
 
@@ -4069,7 +4135,7 @@ export function startManagedHostConnection() {
 // retire that connection rather than send a new bearer through the old peer.
 export async function refreshManagedHostAuthentication() {
   invalidateManagedHostAvailabilityProbes();
-  const connection = getManagedHostBrowserConnection();
+  const connection = ensureManagedHostBrowserConnectionActive();
   if (connection instanceof ManagedHostBrowserConnection) {
     await connection.restartWebRtc("dashboard_login", { initiator: "browser" });
   }
@@ -4201,11 +4267,22 @@ export function getManagedHostConnectionStatus() {
 
 export function subscribeManagedHostConnectionStatus(listener, options = {}) {
   const connection = getManagedHostBrowserConnection();
-  if (typeof connection.subscribeStatus === "function") {
-    return connection.subscribeStatus(listener, options);
-  }
-  listener(connection.status());
-  return () => {};
+  const entry = {
+    listener,
+    options,
+    unsubscribeCurrent: null,
+  };
+  managedHostStatusSubscriptions.add(entry);
+  attachStatusSubscriptionToSingleton(entry, connection);
+  return () => {
+    managedHostStatusSubscriptions.delete(entry);
+    try {
+      entry.unsubscribeCurrent?.();
+    } catch {
+      // Ignore unsubscribe errors on retired connections.
+    }
+    entry.unsubscribeCurrent = null;
+  };
 }
 
 export function recordManagedHostMatrixSyncDiagnostic(event = {}) {

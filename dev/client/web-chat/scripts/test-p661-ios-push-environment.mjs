@@ -49,11 +49,19 @@ const nativeStubPlugin = {
         // The Host transport is not under test: a Host request is a plain fetch.
         return {
           contents: [
+            'export const classifyManagedHostBrowserOrigin = () => ({ kind: "direct_host", managed_transport_enabled: false });',
+            'export const closeManagedHostBrowserConnection = async () => {};',
             'export const configureManagedHostTicketProvider = () => {};',
+            'export const ensureManagedHostBrowserConnectionActive = () => null;',
+            'export const getManagedHostCloudIdentity = () => null;',
             'export const getManagedHostConnectionStatus = () => ({ state: "connected" });',
+            'export const getManagedHostPresenceConfiguration = () => null;',
+            'export const invalidateManagedHostAvailabilityProbes = () => {};',
+            'export const isTrustedManagedCloudApiOrigin = () => false;',
             'export const managedBlobDownload = async () => { throw new Error("not used"); };',
             'export const managedBlobUpload = async () => { throw new Error("not used"); };',
             'export const managedHostFetch = (path, init) => globalThis.window.fetch(path, init);',
+            'export const normalizeTrustedManagedCloudStage = (value) => { const s = String(value || "").trim().toLowerCase(); return ["prod", "beta", "dev"].includes(s) ? s : null; };',
             'export const subscribeManagedHostConnectionStatus = () => () => {};',
             'export const waitForManagedHostAvailability = async () => {};',
           ].join('\n'),
