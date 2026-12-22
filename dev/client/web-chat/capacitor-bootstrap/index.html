@@ -1581,6 +1581,8 @@
         let activeBindContext = null;
         let confirmAccountBindInFlight = false;
         let bindRemoteReadyPollTimer = null;
+        let bindRemoteReadyDeadlineTimer = null;
+        let bindRemoteReadyAbortController = null;
         let bindRemoteReadyGen = 0;
         let noticeTimer = null;
         const hostInput = document.getElementById('host-url');
@@ -1809,6 +1811,17 @@
           if (bindRemoteReadyPollTimer) {
             window.clearTimeout(bindRemoteReadyPollTimer);
             bindRemoteReadyPollTimer = null;
+          }
+          if (bindRemoteReadyDeadlineTimer) {
+            window.clearTimeout(bindRemoteReadyDeadlineTimer);
+            bindRemoteReadyDeadlineTimer = null;
+          }
+          if (bindRemoteReadyAbortController) {
+            const controller = bindRemoteReadyAbortController;
+            bindRemoteReadyAbortController = null;
+            try {
+              controller.abort();
+            } catch {}
           }
         }
 
@@ -2443,6 +2456,7 @@
         const nativePairings = typeof appHosts?.loadPairings === 'function' && typeof appHosts?.savePairings === 'function';
         let nativeRecords = null;
         let pendingSave = Promise.resolve();
+        let savedTargetWriteSeq = 0;
 
         function readSavedTargets() {
           let raw;
@@ -2500,9 +2514,13 @@
                 try {
                   await appHosts.savePairings({ records });
                   nativeRecords = records;
+                  savedTargetWriteSeq += 1;
                 } catch {}
               } else {
-                try { localStorage.setItem(targetKey, records); } catch {}
+                try {
+                  localStorage.setItem(targetKey, records);
+                  savedTargetWriteSeq += 1;
+                } catch {}
               }
               renderSavedHosts();
             }
@@ -2597,7 +2615,55 @@
           return save;
         }
 
-        async function persistTarget(origin, displayName, pairing, verifiedId) {
+        function saveOwnedTarget(origin, displayName, pairing, verifiedId, shouldCommit) {
+          const save = pendingSave.then(async () => {
+            if (shouldCommit && !shouldCommit()) {
+              return { skipped: true, seq: 0, priorRaw: null, hadPrior: false };
+            }
+            let priorRaw = null;
+            let hadPrior = false;
+            try {
+              priorRaw = nativePairings ? nativeRecords : localStorage.getItem(targetKey);
+              hadPrior = priorRaw !== null && priorRaw !== undefined;
+            } catch {
+              priorRaw = null;
+              hadPrior = false;
+            }
+            const committed = await persistTarget(origin, displayName, pairing, verifiedId, shouldCommit);
+            if (!committed) {
+              return { skipped: true, seq: 0, priorRaw, hadPrior };
+            }
+            return { skipped: false, seq: savedTargetWriteSeq, priorRaw, hadPrior };
+          });
+          pendingSave = save.catch(() => {});
+          return save;
+        }
+
+        function rollbackOwnedTarget(targetReceipt) {
+          if (!targetReceipt || targetReceipt.skipped || !targetReceipt.seq) {
+            return Promise.resolve(false);
+          }
+          const rollback = pendingSave.then(async () => {
+            if (savedTargetWriteSeq !== targetReceipt.seq) return false;
+            if (nativePairings) {
+              const restoreRecords = targetReceipt.hadPrior ? targetReceipt.priorRaw : '[]';
+              await appHosts.savePairings({ records: restoreRecords });
+              nativeRecords = targetReceipt.hadPrior ? targetReceipt.priorRaw : null;
+            } else if (targetReceipt.hadPrior) {
+              localStorage.setItem(targetKey, targetReceipt.priorRaw);
+            } else {
+              localStorage.removeItem(targetKey);
+            }
+            savedTargetWriteSeq += 1;
+            renderSavedHosts();
+            return true;
+          });
+          pendingSave = rollback.catch(() => {});
+          return rollback;
+        }
+
+        async function persistTarget(origin, displayName, pairing, verifiedId, shouldCommit = null) {
+          if (shouldCommit && !shouldCommit()) return false;
           const normalizedOrigin = normalizeHostOrigin(origin);
           const defaultDisplayName = getDefaultHostDisplayNameForOrigin(normalizedOrigin);
           const normalizedName =
@@ -2605,7 +2671,7 @@
               ? displayName.trim()
               : defaultDisplayName || normalizedOrigin;
           const saved = readSavedTargets();
-          if (!['absent', 'valid'].includes(saved.status)) return;
+          if (!['absent', 'valid'].includes(saved.status)) return false;
           const previous = saved.targets.find((entry) => entry.direct_host_url === normalizedOrigin);
           const target = {
             direct_host_url: normalizedOrigin,
@@ -2627,13 +2693,16 @@
             ),
           ];
           const records = JSON.stringify(nextTargets.slice(0, 10));
+          if (shouldCommit && !shouldCommit()) return false;
           if (nativePairings) {
             await appHosts.savePairings({ records });
             nativeRecords = records;
           } else {
             localStorage.setItem(targetKey, records);
           }
+          savedTargetWriteSeq += 1;
           renderSavedHosts();
+          return true;
         }
 
         function renderSavedHosts() {
@@ -2858,10 +2927,10 @@
           });
         }
 
-        async function requestAppDashboardHandoff(origin, token, pin, route) {
+        async function requestAppDashboardHandoff(origin, token, pin, route, signal) {
           let response;
           try {
-            response = await fetchAppDashboardHandoff(origin, token, route, pin);
+            response = await fetchAppDashboardHandoff(origin, token, route, pin, signal);
           } catch (err) {
             if (err?.trustError) throw err;
             throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
@@ -2939,20 +3008,129 @@
           return `${targetKey}.dashboard_token.${encodeURIComponent(origin)}`;
         }
 
+        let dashboardTokenWriteSeq = 0;
+        const dashboardTokenOwners = new Map();
+        const pendingDashboardTokenOps = new Map();
+
+        function enqueueDashboardTokenOp(normalizedOrigin, task) {
+          const prev = pendingDashboardTokenOps.get(normalizedOrigin) || Promise.resolve();
+          const next = prev.then(task);
+          const settled = next.catch(() => {});
+          pendingDashboardTokenOps.set(normalizedOrigin, settled);
+          void settled.then(() => {
+            if (pendingDashboardTokenOps.get(normalizedOrigin) === settled) {
+              pendingDashboardTokenOps.delete(normalizedOrigin);
+            }
+          });
+          return next;
+        }
+
         async function saveDashboardToken(origin, token) {
           const normalizedOrigin = normalizeHostOrigin(origin);
           const normalizedToken = String(token || '').trim();
           if (!normalizedToken) throw new Error('Dashboard token is required.');
-          const store = getDashboardAuthStore();
-          if (store) {
-            await store.save({
-              origin: normalizedOrigin,
-              token: normalizedToken,
-            });
-            return true;
+          return enqueueDashboardTokenOp(normalizedOrigin, async () => {
+            const store = getDashboardAuthStore();
+            const previousOwner = dashboardTokenOwners.get(normalizedOrigin) || null;
+            const seq = ++dashboardTokenWriteSeq;
+            dashboardTokenOwners.set(normalizedOrigin, { seq, token: normalizedToken });
+            try {
+              if (store) {
+                await store.save({
+                  origin: normalizedOrigin,
+                  token: normalizedToken,
+                });
+                return true;
+              }
+              localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), normalizedToken);
+              return false;
+            } catch (err) {
+              if (dashboardTokenOwners.get(normalizedOrigin)?.seq === seq) {
+                if (previousOwner) dashboardTokenOwners.set(normalizedOrigin, previousOwner);
+                else dashboardTokenOwners.delete(normalizedOrigin);
+              }
+              throw err;
+            }
+          });
+        }
+
+        async function saveOwnedDashboardToken(origin, token, shouldCommit) {
+          const normalizedOrigin = normalizeHostOrigin(origin);
+          const normalizedToken = String(token || '').trim();
+          if (!normalizedToken) throw new Error('Dashboard token is required.');
+          return enqueueDashboardTokenOp(normalizedOrigin, async () => {
+            if (shouldCommit && !shouldCommit()) {
+              return { skipped: true, usedNativeStore: false, seq: 0, origin: normalizedOrigin, token: normalizedToken, priorToken: '' };
+            }
+            const priorLoaded = await loadDashboardToken(normalizedOrigin);
+            const priorToken = priorLoaded.status === 'success_with_token' ? priorLoaded.token : '';
+            if (shouldCommit && !shouldCommit()) {
+              return { skipped: true, usedNativeStore: false, seq: 0, origin: normalizedOrigin, token: normalizedToken, priorToken };
+            }
+            const store = getDashboardAuthStore();
+            const previousOwner = dashboardTokenOwners.get(normalizedOrigin) || null;
+            const seq = ++dashboardTokenWriteSeq;
+            dashboardTokenOwners.set(normalizedOrigin, { seq, token: normalizedToken });
+            try {
+              if (store) {
+                await store.save({
+                  origin: normalizedOrigin,
+                  token: normalizedToken,
+                });
+                return { skipped: false, usedNativeStore: true, seq, origin: normalizedOrigin, token: normalizedToken, priorToken };
+              }
+              localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), normalizedToken);
+              return { skipped: false, usedNativeStore: false, seq, origin: normalizedOrigin, token: normalizedToken, priorToken };
+            } catch (err) {
+              if (dashboardTokenOwners.get(normalizedOrigin)?.seq === seq) {
+                if (previousOwner) dashboardTokenOwners.set(normalizedOrigin, previousOwner);
+                else dashboardTokenOwners.delete(normalizedOrigin);
+              }
+              throw err;
+            }
+          });
+        }
+
+        function rollbackOwnedDashboardToken(tokenReceipt) {
+          if (!tokenReceipt || tokenReceipt.skipped || !tokenReceipt.seq) {
+            return Promise.resolve(false);
           }
-          localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), normalizedToken);
-          return false;
+          const normalizedOrigin = tokenReceipt.origin;
+          return enqueueDashboardTokenOp(normalizedOrigin, async () => {
+            const owner = dashboardTokenOwners.get(normalizedOrigin);
+            if (!owner || owner.seq !== tokenReceipt.seq || owner.token !== tokenReceipt.token) {
+              return false;
+            }
+            const current = await loadDashboardToken(normalizedOrigin);
+            if (current.status === 'success_with_token' && current.token !== tokenReceipt.token) {
+              return false;
+            }
+            const latestOwner = dashboardTokenOwners.get(normalizedOrigin);
+            if (!latestOwner || latestOwner.seq !== tokenReceipt.seq) {
+              return false;
+            }
+            const store = getDashboardAuthStore();
+            if (tokenReceipt.priorToken) {
+              const restoredSeq = ++dashboardTokenWriteSeq;
+              dashboardTokenOwners.set(normalizedOrigin, { seq: restoredSeq, token: tokenReceipt.priorToken });
+              if (store) {
+                await store.save({
+                  origin: normalizedOrigin,
+                  token: tokenReceipt.priorToken,
+                });
+              } else {
+                localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), tokenReceipt.priorToken);
+              }
+            } else {
+              dashboardTokenWriteSeq += 1;
+              dashboardTokenOwners.delete(normalizedOrigin);
+              if (store) {
+                await store.clear({ origin: normalizedOrigin });
+              }
+              localStorage.removeItem(getDashboardTokenStorageKey(normalizedOrigin));
+            }
+            return true;
+          });
         }
 
         async function loadDashboardToken(origin) {
@@ -2976,11 +3154,15 @@
 
         async function clearDashboardToken(origin) {
           const normalizedOrigin = normalizeHostOrigin(origin);
-          const store = getDashboardAuthStore();
-          if (store) {
-            await store.clear({ origin: normalizedOrigin });
-          }
-          localStorage.removeItem(getDashboardTokenStorageKey(normalizedOrigin));
+          return enqueueDashboardTokenOp(normalizedOrigin, async () => {
+            dashboardTokenWriteSeq += 1;
+            dashboardTokenOwners.delete(normalizedOrigin);
+            const store = getDashboardAuthStore();
+            if (store) {
+              await store.clear({ origin: normalizedOrigin });
+            }
+            localStorage.removeItem(getDashboardTokenStorageKey(normalizedOrigin));
+          });
         }
 
         async function readJson(response) {
@@ -2991,11 +3173,12 @@
           }
         }
 
-        async function loginWithCloudToken(origin, accessToken, pin) {
+        async function loginWithCloudToken(origin, accessToken, pin, signal) {
           if (!accessToken) throw new Error('Cloud access token is missing.');
           let response;
           try {
             response = await sendCredentialRequest(origin, '/auth/cloud-token-login', pin, {
+              signal,
               method: 'POST',
               headers: {
                 Accept: 'application/json',
@@ -3344,6 +3527,9 @@
           }
           const gen = bindRemoteReadyGen;
           const startedAt = Date.now();
+          const deadlineAt = startedAt + BIND_REMOTE_READY_MAX_WAIT_MS;
+          const abortController = typeof AbortController === 'function' ? new AbortController() : null;
+          bindRemoteReadyAbortController = abortController;
           let sawBoundHostInList = false;
           if (accountBindWaitingBox) accountBindWaitingBox.hidden = false;
           if (accountBindWaitingCopy) {
@@ -3367,22 +3553,47 @@
             );
           };
 
+          const isWaitCurrent = () =>
+            isBindRemoteReadyActive(gen, accountSession) && Date.now() < deadlineAt;
+
+          const cleanupIfSessionChanged = () => {
+            if (gen === bindRemoteReadyGen && !isAccountSessionMatching(accountSession)) {
+              closeAccountBindOverlay();
+              return true;
+            }
+            return false;
+          };
+
+          bindRemoteReadyDeadlineTimer = window.setTimeout(() => {
+            bindRemoteReadyDeadlineTimer = null;
+            if (cleanupIfSessionChanged()) return;
+            if (!isBindRemoteReadyActive(gen, accountSession)) return;
+            finishAtDeadline();
+          }, BIND_REMOTE_READY_MAX_WAIT_MS);
+
           const poll = async () => {
+            if (cleanupIfSessionChanged()) return;
             if (!isBindRemoteReadyActive(gen, accountSession)) return;
             bindRemoteReadyPollTimer = null;
-            if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+            if (Date.now() >= deadlineAt) {
               finishAtDeadline();
               return;
             }
             try {
               const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
+                signal: abortController?.signal,
                 headers: {
                   Authorization: `Bearer ${accountSession.session_token}`,
                   Accept: 'application/json',
                 },
               });
               const data = await readJson(resp);
+              if (cleanupIfSessionChanged()) return;
               if (!isBindRemoteReadyActive(gen, accountSession)) return;
+              if (Date.now() >= deadlineAt) {
+                finishAtDeadline();
+                return;
+              }
               if (resp.status === 401) {
                 stopBindRemoteReadyPoll();
                 closeAccountBindOverlay();
@@ -3438,7 +3649,7 @@
                     return;
                   }
                   if (match.online === true && readyUrl) {
-                    if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+                    if (Date.now() >= deadlineAt) {
                       finishAtDeadline();
                       return;
                     }
@@ -3446,8 +3657,16 @@
                       targetPath: '/app/sessions',
                       expectedHostId: hostId,
                       deferTransientTransportError: true,
-                      shouldContinue: () => isBindRemoteReadyActive(gen, accountSession),
+                      signal: abortController?.signal,
+                      shouldContinue: isWaitCurrent,
                     });
+                    if (handoffResult?.status === 'cancelled') {
+                      if (cleanupIfSessionChanged()) return;
+                      if (isBindRemoteReadyActive(gen, accountSession) && Date.now() >= deadlineAt) {
+                        finishAtDeadline();
+                      }
+                      return;
+                    }
                     if (handoffResult?.status !== 'transient_transport_failure') {
                       return;
                     }
@@ -3463,14 +3682,16 @@
             } catch {
               // Retry until timeout.
             }
+            if (cleanupIfSessionChanged()) return;
             if (!isBindRemoteReadyActive(gen, accountSession)) return;
-            if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+            const remainingMs = deadlineAt - Date.now();
+            if (remainingMs <= 0) {
               finishAtDeadline();
               return;
             }
             bindRemoteReadyPollTimer = window.setTimeout(
               () => void poll(),
-              BIND_REMOTE_READY_POLL_INTERVAL_MS
+              Math.min(BIND_REMOTE_READY_POLL_INTERVAL_MS, remainingMs)
             );
           };
           void poll();
@@ -3674,12 +3895,27 @@
             setBusy(true);
             setStatus(`Opening ${host.display_name || host.host_id}...`);
           }
+          let ownedTokenReceipt = null;
+          let ownedTargetReceipt = null;
+          const rollbackPostBindWrites = async () => {
+            if (ownedTokenReceipt) {
+              const receipt = ownedTokenReceipt;
+              ownedTokenReceipt = null;
+              await rollbackOwnedDashboardToken(receipt).catch(() => {});
+            }
+            if (ownedTargetReceipt) {
+              const receipt = ownedTargetReceipt;
+              ownedTargetReceipt = null;
+              await rollbackOwnedTarget(receipt).catch(() => {});
+            }
+          };
           try {
             let tokenResp;
             try {
               tokenResp = await fetch(
                 `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
                 {
+                  signal: options.signal,
                   method: 'POST',
                   headers: {
                     Authorization: `Bearer ${accountSession.session_token}`,
@@ -3727,29 +3963,63 @@
               }
               if (isCancelled()) return { status: 'cancelled' };
             }
-            const dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin);
+            const dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
             if (isCancelled()) return { status: 'cancelled' };
-            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath);
+            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath, options.signal);
             if (isCancelled()) return { status: 'cancelled' };
-            await persistDashboardTokenForLogin(savedOrigin, dashToken, 'account');
-            if (isCancelled()) {
-              await clearDashboardToken(savedOrigin).catch(() => {});
-              return { status: 'cancelled' };
-            }
-            await saveTarget(
-              savedOrigin,
-              host.display_name || '',
-              targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
-              pin
-            );
-            if (isCancelled()) {
-              await clearDashboardToken(savedOrigin).catch(() => {});
-              return { status: 'cancelled' };
-            }
-            await allowAppHostOrigin(targetOrigin);
-            if (isCancelled()) {
-              await clearDashboardToken(savedOrigin).catch(() => {});
-              return { status: 'cancelled' };
+            if (deferTransient) {
+              // Drain any queued target writes before mutating local state so cancellation
+              // during an earlier queued save skips all post-bind writes and allow().
+              await pendingSave;
+              if (isCancelled()) return { status: 'cancelled' };
+              ownedTargetReceipt = await saveOwnedTarget(
+                savedOrigin,
+                host.display_name || '',
+                targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
+                pin,
+                () => !isCancelled()
+              );
+              if (ownedTargetReceipt.skipped || isCancelled()) {
+                await rollbackPostBindWrites();
+                return { status: 'cancelled' };
+              }
+              try {
+                ownedTokenReceipt = await saveOwnedDashboardToken(
+                  savedOrigin,
+                  dashToken,
+                  () => !isCancelled()
+                );
+                if (!ownedTokenReceipt.skipped) {
+                  recordCapacitorBootstrapDiagnostic(savedOrigin, 'dashboard_token_saved', {
+                    dashboard_token_saved: true,
+                    native_auth_store_available: ownedTokenReceipt.usedNativeStore,
+                  });
+                }
+              } catch (saveErr) {
+                recordCapacitorBootstrapDiagnostic(savedOrigin, 'dashboard_token_save_error', {
+                  dashboard_token_saved: false,
+                  error_message: saveErr?.message || String(saveErr),
+                });
+                throw saveErr;
+              }
+              if (ownedTokenReceipt.skipped || isCancelled()) {
+                await rollbackPostBindWrites();
+                return { status: 'cancelled' };
+              }
+              await allowAppHostOrigin(targetOrigin);
+              if (isCancelled()) {
+                await rollbackPostBindWrites();
+                return { status: 'cancelled' };
+              }
+            } else {
+              await persistDashboardTokenForLogin(savedOrigin, dashToken, 'account');
+              await saveTarget(
+                savedOrigin,
+                host.display_name || '',
+                targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
+                pin
+              );
+              await allowAppHostOrigin(targetOrigin);
             }
             localStorage.setItem(
               ACCOUNT_ACTIVE_HOST_KEY,
@@ -3769,6 +4039,9 @@
             window.location.assign(buildAppUrl(targetOrigin, handoff.code, handoff.target_path || options.targetPath));
             return { status: 'opened' };
           } catch (err) {
+            if (deferTransient) {
+              await rollbackPostBindWrites();
+            }
             if (isCancelled()) {
               return { status: 'cancelled' };
             }
