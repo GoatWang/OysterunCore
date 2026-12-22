@@ -428,13 +428,70 @@ function explicitOrigin(options) {
   return values[0] || "";
 }
 
+const PIN_HEX_RE = /^[0-9a-f]{64}$/;
+
+function canonicalLocalHostId(pin) {
+  return typeof pin === "string" && PIN_HEX_RE.test(pin) ? `local-${pin}` : "";
+}
+
+function isVerifiedLocalPromotion(previousHostId, binding) {
+  if (!binding || typeof previousHostId !== "string" || !previousHostId) return false;
+  const localId = canonicalLocalHostId(binding.pin);
+  if (!localId || previousHostId !== localId) return false;
+  if (binding.local_host_id !== undefined && binding.local_host_id !== localId) return false;
+  return typeof binding.host_id === "string" && binding.host_id.length > 0 && binding.host_id !== localId;
+}
+
+function isPromotedBindingHostId(previousHostId, binding) {
+  return Boolean(
+    binding &&
+      typeof previousHostId === "string" &&
+      previousHostId &&
+      (previousHostId === binding.host_id || isVerifiedLocalPromotion(previousHostId, binding))
+  );
+}
+
+function savedLocalPromotionProfile(store, binding) {
+  if (!binding) return null;
+  const localId = canonicalLocalHostId(binding.pin);
+  if (!isVerifiedLocalPromotion(localId, binding)) return null;
+  const row = store.hosts[localId];
+  return row && row.host_id === localId ? row : null;
+}
+
+function selectProfileForTarget(store, origin, binding) {
+  const byOrigin = savedAt(store, origin);
+  if (!binding) return byOrigin || null;
+  const byHostId = store.hosts[binding.host_id] || null;
+  if (byOrigin) {
+    if (byOrigin.host_id && !isPromotedBindingHostId(byOrigin.host_id, binding)) {
+      return byOrigin;
+    }
+    if (byHostId) return byHostId;
+    return byOrigin;
+  }
+  return byHostId || savedLocalPromotionProfile(store, binding);
+}
+
+function defaultLocalBindingForOrigin(origin) {
+  try {
+    const candidate = bindingAt(getConfigDir());
+    return matchesBinding(candidate, origin) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 function bindingAt(root) {
   const file = localListenerBindingPath(root);
   if (!existsSync(file)) return null;
   if (statSync(file).mode & 0o077) fail("Host listener binding must be private");
   const value = readJsonFile(file);
-  if (value.version !== 1 || !value.host_id || !/^[0-9a-f]{64}$/.test(value.pin) ||
-      !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || !Array.isArray(value.origins))
+  const localId = canonicalLocalHostId(value.pin);
+  if (value.version !== 1 || !value.host_id || !localId ||
+      !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || !Array.isArray(value.origins) ||
+      (value.host_id.startsWith("local-") && value.host_id !== localId) ||
+      (value.local_host_id !== undefined && value.local_host_id !== localId))
     fail("Invalid local Host binding");
   if (value.config_dir !== assertStorageRoot(root)) fail("Host listener configuration has moved");
   // The binding is the running Host's own record of its port (which an
@@ -475,10 +532,24 @@ function hostContext(scope, env) {
   const { runtime, injected, explicit, inherited } = scope;
   const root = env.OYSTERUN_CONFIG_DIR;
   const selectedRoot = Boolean(root && !runtime);
-  let local = injected || (!runtime && (selectedRoot || !explicit || isLoopback(explicit)) ? bindingAt(root || getConfigDir()) : null);
+  let local = injected || (
+    !runtime
+      ? (selectedRoot || !explicit || isLoopback(explicit)
+          ? bindingAt(root || getConfigDir())
+          : defaultLocalBindingForOrigin(explicit))
+      : null
+  );
+  if (injected && injected.local_host_id !== undefined && injected.local_host_id !== canonicalLocalHostId(injected.pin))
+    fail("Host listener binding changed. Resume the Session for a new grant.");
   if (injected?.config_dir) {
+    const injectedLocalId = canonicalLocalHostId(injected.pin);
     const current = bindingAt(injected.config_dir);
-    if (!current || current.host_id !== injected.host_id || current.pin !== injected.pin)
+    if (
+      !injectedLocalId ||
+      !current ||
+      current.pin !== injected.pin ||
+      !isPromotedBindingHostId(injected.host_id, current)
+    )
       fail("Host listener binding changed. Resume the Session for a new grant.");
     local = current;
   }
@@ -486,7 +557,9 @@ function hostContext(scope, env) {
   if (selectedRoot && explicit && (!local || !matchesBinding(local, explicit)))
     fail("Explicit Host configuration conflicts with the requested Host or has no verified listener");
   if (selectedRoot && inherited && !matchesBinding(local, inherited)) fail("Inherited Host conflicts with selected configuration");
-  return { ...scope, local, selectedRoot };
+  const own = runtime ? Boolean(scope.own || (injected && matchesBinding(local, explicit))) : scope.own;
+  const canUseStore = !runtime || Boolean(explicit && !own && normalizeString(env.OYSTERUN_CLI_PROFILE_PATH));
+  return { ...scope, own, canUseStore, local, selectedRoot };
 }
 
 function loginStoreFor(scope, env) {
@@ -504,7 +577,11 @@ function targetFromStore({ explicit, inherited, runtime, injected, own, canUseSt
   const legacyDefault = isPermanent(store.profiles.default?.origin) ? store.profiles.default.origin : eligibleLegacy[0]?.origin;
   const localOrigin = local?.origins.find(isPermanent) || (local ? `http://127.0.0.1:${local.port}` : "");
   const runtimeOrigin = own && injected && (!explicit || isLoopback(explicit)) ? `http://127.0.0.1:${local.port}` : inherited;
-  let origin = (own && injected && explicit === inherited ? runtimeOrigin : explicit) || runtimeOrigin || (selectedRoot ? localOrigin : "") || current?.origin ||
+  const currentOrigin =
+    current && local && !matchesBinding(local, current.origin) && isPromotedBindingHostId(current.host_id, local)
+      ? localOrigin
+      : current?.origin;
+  let origin = (own && injected && explicit === inherited ? runtimeOrigin : explicit) || runtimeOrigin || (selectedRoot ? localOrigin : "") || currentOrigin ||
     (legacyDefault && isPermanent(legacyDefault) ? legacyDefault : "") || localOrigin;
   if (!origin) {
     if (selectedRoot && !local) fail("Selected Host configuration has no verified listener");
@@ -514,10 +591,10 @@ function targetFromStore({ explicit, inherited, runtime, injected, own, canUseSt
   if (!origin) fail("Host origin is required. Use auth login --host <Host URL> or select a local Host.");
   origin = hostOrigin(origin);
   const binding = matchesBinding(local, origin) ? local : null;
-  const profile = canUseStore ? savedAt(store, origin) || (binding ? store.hosts[binding.host_id] : null) : null;
+  const profile = canUseStore ? selectProfileForTarget(store, origin, binding) : null;
   return { origin, profile, binding, store, own, canUseStore, runtime, explicit, inherited,
     legacyRuntime: Boolean(own && !injected && origin === inherited),
-    requireLocal: Boolean(selectedRoot || (own && injected) || isLoopback(origin)),
+    requireLocal: Boolean(selectedRoot || (own && injected) || isLoopback(origin) || (binding && isVerifiedLocalPromotion(profile?.host_id, binding))),
     envCredentials: Boolean(!runtime && ((inherited && origin === inherited) || binding)),
   };
 }
@@ -537,10 +614,25 @@ function openRoute(spec, transport, fetchFn) {
 async function routeFor(target, fetchFn) {
   if (!target.route) {
     target.route = await openRoute(target, target.transport, fetchFn);
-    if (target.canUseStore && !target.profile && target.route.hostId)
-      target.profile = target.store.hosts[target.route.hostId] || null;
-    if (target.profile?.host_id && target.route.hostId && target.profile.host_id !== target.route.hostId)
-      fail("Host login belongs to a different Host");
+    if (target.canUseStore && !target.profile && target.route.hostId) {
+      target.profile = target.store.hosts[target.route.hostId] ||
+        (target.binding && target.requireLocal && target.route.hostId === target.binding.host_id
+          ? savedLocalPromotionProfile(target.store, target.binding)
+          : null);
+    }
+    if (target.profile?.host_id && target.route.hostId) {
+      const exact = target.profile.host_id === target.route.hostId;
+      const promoted = Boolean(
+        target.binding &&
+        target.requireLocal &&
+        target.route.hostId === target.binding.host_id &&
+        isVerifiedLocalPromotion(target.profile.host_id, target.binding)
+      );
+      if (!exact && !promoted) fail("Host login belongs to a different Host");
+      if (exact && !isLoopback(target.origin) && target.profile.host_id.startsWith("local-")) {
+        fail("Host login belongs to a different Host");
+      }
+    }
   }
   return target.route;
 }
@@ -1491,13 +1583,30 @@ async function runAuth({ action, options, env, fetchFn, stdout, lease = null }) 
       latest.store.contract = P86_CLI_PROFILE_CONTRACT;
       latest.store.version = 2;
       const hostKey = route.hostId || route.permanent;
+      const promotedLocalId =
+        target.binding && route.hostId === target.binding.host_id &&
+        isVerifiedLocalPromotion(canonicalLocalHostId(target.binding.pin), target.binding)
+          ? canonicalLocalHostId(target.binding.pin)
+          : "";
+      const localListenerOrigin = target.binding?.port ? `http://127.0.0.1:${target.binding.port}` : null;
       latest.store.current_host = hostKey;
       latest.store.hosts[hostKey] = {
         host_id: route.hostId, origin: route.permanent,
-        origins: [...new Set([target.origin, route.permanent, ...(target.binding?.origins || [])])], token: data.token,
+        origins: [
+          ...new Set([
+            target.origin,
+            route.permanent,
+            ...(target.binding?.origins || []),
+            ...(localListenerOrigin ? [localListenerOrigin] : []),
+          ]),
+        ],
+        token: data.token,
         updated_at: new Date().toISOString(),
         token_storage: "cli_profile_0600_fallback",
       };
+      if (promotedLocalId && promotedLocalId !== hostKey) {
+        delete latest.store.hosts[promotedLocalId];
+      }
       writeProfiles(profilePath, latest.store);
     });
     return {
@@ -2581,21 +2690,22 @@ export async function dispatchProductCommand({ module, action, rest, options = {
   async function getTarget() {
     if (!target) {
       const context = hostContext(scope, commandEnv);
-      const store = await migrateSelectedLogin(scope, loginStoreFor(scope, commandEnv), commandEnv, fetchFn, transport);
+      const store = await migrateSelectedLogin(context, loginStoreFor(context, commandEnv), commandEnv, fetchFn, transport);
       target = targetFromStore(context, store);
       target.transport = transport;
     }
     return target;
   }
   options = { ...options, [COMMAND_TARGET]: getTarget };
-  if (scope.runtime && !scope.own) {
-    env = { ...env, OYSTERUN_SESSION_ID: "", OYSTERUN_AGENT_ID: "", OYSTERUN_CAPABILITY_TOKEN: "",
-      OYSTERUN_SCHEDULE_ID: "", OYSTERUN_SCHEDULE_RUN_ID: "", OYSTERUN_MAIL_WRITE_TOKEN: "",
-      OYSTERUN_DASHBOARD_TOKEN: "", OYSTERUN_DASHBOARD_PASSWORD: "", OYSTERUN_DASHBOARD_BOOTSTRAP_TOKEN: "" };
-  }
   try {
     const preview = options.dryRun === true || (DANGEROUS_OPERATIONS.has(module + " " + action) && !options.confirm);
     if (!preview) await getTarget();
+    const effectiveOwn = target ? target.own : scope.own;
+    if (scope.runtime && !effectiveOwn) {
+      env = { ...env, OYSTERUN_SESSION_ID: "", OYSTERUN_AGENT_ID: "", OYSTERUN_CAPABILITY_TOKEN: "",
+        OYSTERUN_SCHEDULE_ID: "", OYSTERUN_SCHEDULE_RUN_ID: "", OYSTERUN_MAIL_WRITE_TOKEN: "",
+        OYSTERUN_DASHBOARD_TOKEN: "", OYSTERUN_DASHBOARD_PASSWORD: "", OYSTERUN_DASHBOARD_BOOTSTRAP_TOKEN: "" };
+    }
     return await dispatchSelectedCommand({ module, action, rest, options, env, fetchFn });
   } finally { target?.route?.close?.(); }
 }

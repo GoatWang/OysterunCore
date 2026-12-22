@@ -3475,6 +3475,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p848-cli-first-bind-continuity.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p848-local-first-host.mjs",
       "tier": "landing"
     },
