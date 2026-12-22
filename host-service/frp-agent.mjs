@@ -745,7 +745,10 @@ export class FrpAgent extends EventEmitter {
     this._presenceWatchDisabled = false;
     this._presenceWatchAbortController = null;
     this._presenceWatchRetryTimer = null;
+    this._presenceWatchDelayCancel = null;
+    this._presenceWatchLoopPromise = null;
     this._presenceWatchFailures = 0;
+    this._lastRefreshHeartbeatOutcome = null;
     this._disconnectReported = false;
     this._credentialRefreshTimer = null;
     this._credentialRefreshFailures = 0;
@@ -1028,9 +1031,11 @@ export class FrpAgent extends EventEmitter {
       // the new credential only when it is started again
       // (_recoverRejectedConnectorLogin).
       this._scheduleCredentialRefresh();
+      let heartbeatOutcome = null;
       if (this._alive) {
-        await this._sendHeartbeat();
+        heartbeatOutcome = await this._sendHeartbeat();
       }
+      this._lastRefreshHeartbeatOutcome = heartbeatOutcome;
       return credential;
     })()
       .catch((err) => {
@@ -1158,6 +1163,7 @@ export class FrpAgent extends EventEmitter {
    * running frpc keeps its connection (P340).
    */
   async _scheduledRouteAndCredentialRefresh() {
+    this._lastRefreshHeartbeatOutcome = null;
     const previous = this.route;
     let route;
     try {
@@ -1338,7 +1344,14 @@ export class FrpAgent extends EventEmitter {
   }
 
   async _sendHeartbeat() {
-    if (this._stopping || !this.connectorCredential || !this.route) return;
+    if (this._stopping || !this.connectorCredential || !this.route) {
+      return {
+        ok: false,
+        confirmedHealthy: false,
+        revoked: Boolean(this._revokedCode),
+        presenceRevision: null,
+      };
+    }
     if (this._heartbeatPromise) return this._heartbeatPromise;
     const run = (async () => {
     try {
@@ -1353,7 +1366,14 @@ export class FrpAgent extends EventEmitter {
           },
         },
       );
-      if (this._stopping) return;
+      if (this._stopping) {
+        return {
+          ok: false,
+          confirmedHealthy: false,
+          revoked: Boolean(this._revokedCode),
+          presenceRevision: null,
+        };
+      }
       if (
         response.host_id !== this.deviceId ||
         response.route_id !== this.route.routeId ||
@@ -1364,11 +1384,18 @@ export class FrpAgent extends EventEmitter {
         throw mismatch;
       }
       this.route.status = response.status;
+      let responsePresenceRevision = null;
       if (
-        Number.isInteger(response.presence_revision) &&
+        Number.isSafeInteger(response.presence_revision) &&
         response.presence_revision >= 0
       ) {
-        this._presenceRevision = response.presence_revision;
+        responsePresenceRevision = response.presence_revision;
+        if (
+          this._presenceRevision === null ||
+          responsePresenceRevision >= this._presenceRevision
+        ) {
+          this._presenceRevision = responsePresenceRevision;
+        }
       }
       this.lastHeartbeatAt = requiredString(
         response.connector_last_seen_at,
@@ -1383,13 +1410,31 @@ export class FrpAgent extends EventEmitter {
       this._clearHeartbeatRetry();
       this.emit("heartbeat_ok");
       this._ensurePresenceWatch();
+      return {
+        ok: true,
+        confirmedHealthy: response.status === "healthy",
+        revoked: false,
+        presenceRevision: responsePresenceRevision,
+      };
     } catch (err) {
-      if (this._stopping) return;
+      if (this._stopping) {
+        return {
+          ok: false,
+          confirmedHealthy: false,
+          revoked: Boolean(this._revokedCode),
+          presenceRevision: null,
+        };
+      }
       this.lastError = err.message;
       console.error(`[frp-agent] Connector heartbeat failed: ${err.message}`);
       this.emit("heartbeat_error", err);
       if (this._handleRevocationError(err, { allowHeartbeatCredentialRefresh: true })) {
-        return;
+        return {
+          ok: false,
+          confirmedHealthy: false,
+          revoked: true,
+          presenceRevision: null,
+        };
       }
       if (err.httpStatus === undefined && !err.heartbeatBindingMismatch) {
         this._scheduleHeartbeatRetry();
@@ -1414,6 +1459,16 @@ export class FrpAgent extends EventEmitter {
           // (a custom name restored after a rollback); re-read the route like
           // the scheduled refresh, which restarts frpc only if the names changed.
           await this._scheduledRouteAndCredentialRefresh();
+          const recovered = this._lastRefreshHeartbeatOutcome;
+          if (recovered && typeof recovered === "object") {
+            return recovered;
+          }
+          return {
+            ok: !this._stopping,
+            confirmedHealthy: false,
+            revoked: Boolean(this._revokedCode),
+            presenceRevision: null,
+          };
         } catch (refreshError) {
           this._handleRevocationError(refreshError);
           console.error(
@@ -1421,11 +1476,17 @@ export class FrpAgent extends EventEmitter {
           );
         }
       }
+      return {
+        ok: false,
+        confirmedHealthy: false,
+        revoked: Boolean(this._revokedCode),
+        presenceRevision: null,
+      };
     }
     })();
     this._heartbeatPromise = run;
     try {
-      await run;
+      return await run;
     } finally {
       if (this._heartbeatPromise === run) {
         this._heartbeatPromise = null;
@@ -1442,20 +1503,28 @@ export class FrpAgent extends EventEmitter {
       !this._heartbeatTimer ||
       this._presenceWatchActive ||
       !this.route?.routeToken ||
-      !Number.isInteger(this._presenceRevision) ||
+      !Number.isSafeInteger(this._presenceRevision) ||
       this._presenceRevision < 0
     ) {
       return;
     }
     this._presenceWatchActive = true;
     const generation = this._presenceWatchGeneration;
-    void this._runPresenceWatchLoop(generation);
+    const loopPromise = this._runPresenceWatchLoop(generation);
+    this._presenceWatchLoopPromise = loopPromise;
+    void loopPromise;
   }
 
   _stopPresenceWatch() {
     this._presenceWatchGeneration += 1;
     this._presenceWatchActive = false;
+    this._presenceWatchLoopPromise = null;
     this._presenceWatchFailures = 0;
+    const cancelDelay = this._presenceWatchDelayCancel;
+    this._presenceWatchDelayCancel = null;
+    if (cancelDelay) {
+      cancelDelay();
+    }
     if (this._presenceWatchRetryTimer) {
       clearTimeout(this._presenceWatchRetryTimer);
       this._presenceWatchRetryTimer = null;
@@ -1476,16 +1545,33 @@ export class FrpAgent extends EventEmitter {
         resolve(false);
         return;
       }
-      const timer = setTimeout(() => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (this._presenceWatchRetryTimer === timer) {
           this._presenceWatchRetryTimer = null;
         }
-        resolve(!this._stopping && generation === this._presenceWatchGeneration);
+        if (this._presenceWatchDelayCancel === cancel) {
+          this._presenceWatchDelayCancel = null;
+        }
+        resolve(value);
+      };
+      const cancel = () => finish(false);
+      if (this._presenceWatchDelayCancel) {
+        const previousCancel = this._presenceWatchDelayCancel;
+        this._presenceWatchDelayCancel = null;
+        previousCancel();
+      }
+      const timer = setTimeout(() => {
+        finish(!this._stopping && generation === this._presenceWatchGeneration);
       }, delayMs);
       if (typeof timer.unref === "function") {
         timer.unref();
       }
       this._presenceWatchRetryTimer = timer;
+      this._presenceWatchDelayCancel = cancel;
     });
   }
 
@@ -1522,6 +1608,9 @@ export class FrpAgent extends EventEmitter {
         return { unsupported: true, status: response.status };
       }
       const responseText = await response.text();
+      if (this._stopping || generation !== this._presenceWatchGeneration) {
+        return { stopped: true };
+      }
       if (!response.ok) {
         const error = new Error(
           `/api/connectivity/route-presence/wait returned ${response.status}`,
@@ -1529,19 +1618,54 @@ export class FrpAgent extends EventEmitter {
         error.httpStatus = response.status;
         throw error;
       }
-      let payload = {};
+      if (!responseText || !responseText.trim()) {
+        throw new Error("/api/connectivity/route-presence/wait returned empty response");
+      }
+      let parsed;
       try {
-        payload = responseText ? JSON.parse(responseText) : {};
+        parsed = JSON.parse(responseText);
       } catch {
         throw new Error("/api/connectivity/route-presence/wait returned non-JSON response");
       }
-      return { payload };
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("/api/connectivity/route-presence/wait returned invalid payload");
+      }
+      const routeStatus = normalizeString(parsed.route_status);
+      if (!routeStatus) {
+        throw new Error("/api/connectivity/route-presence/wait missing valid route_status");
+      }
+      if (typeof parsed.route_available !== "boolean") {
+        throw new Error("/api/connectivity/route-presence/wait missing valid route_available");
+      }
+      if (
+        !Number.isSafeInteger(parsed.presence_revision) ||
+        parsed.presence_revision < 0
+      ) {
+        throw new Error("/api/connectivity/route-presence/wait missing valid presence_revision");
+      }
+      return {
+        payload: {
+          route_status: routeStatus,
+          route_available: parsed.route_available,
+          presence_revision: parsed.presence_revision,
+          changed: parsed.changed === true,
+          wait_timed_out: parsed.wait_timed_out === true,
+        },
+      };
     } finally {
       clearTimeout(timer);
       if (this._presenceWatchAbortController === controller) {
         this._presenceWatchAbortController = null;
       }
     }
+  }
+
+  _nextPresenceWatchBackoffMs() {
+    this._presenceWatchFailures += 1;
+    return Math.min(
+      this.presenceWatchRetryMs * 2 ** (this._presenceWatchFailures - 1),
+      Math.max(this.presenceWatchRetryMs, MAX_PRESENCE_WATCH_RETRY_MS),
+    );
   }
 
   async _runPresenceWatchLoop(generation) {
@@ -1552,7 +1676,7 @@ export class FrpAgent extends EventEmitter {
         !this._presenceWatchDisabled &&
         generation === this._presenceWatchGeneration &&
         this.route?.routeToken &&
-        Number.isInteger(this._presenceRevision) &&
+        Number.isSafeInteger(this._presenceRevision) &&
         this._presenceRevision >= 0
       ) {
         let outcome;
@@ -1563,16 +1687,14 @@ export class FrpAgent extends EventEmitter {
             waitSeconds: this.presenceWatchWaitSeconds,
             generation,
           });
-        } catch (err) {
+        } catch {
           if (this._stopping || generation !== this._presenceWatchGeneration) {
             return;
           }
-          this._presenceWatchFailures += 1;
-          const backoffMs = Math.min(
-            this.presenceWatchRetryMs * 2 ** (this._presenceWatchFailures - 1),
-            Math.max(this.presenceWatchRetryMs, MAX_PRESENCE_WATCH_RETRY_MS),
+          const ok = await this._waitPresenceDelay(
+            this._nextPresenceWatchBackoffMs(),
+            generation,
           );
-          const ok = await this._waitPresenceDelay(backoffMs, generation);
           if (!ok) return;
           continue;
         }
@@ -1587,37 +1709,56 @@ export class FrpAgent extends EventEmitter {
           this._presenceWatchDisabled = true;
           return;
         }
-        this._presenceWatchFailures = 0;
-        const payload = outcome?.payload;
+        const payload = outcome.payload;
+        const signalRevision = payload.presence_revision;
         if (
-          Number.isInteger(payload?.presence_revision) &&
-          payload.presence_revision >= 0
+          this._presenceRevision === null ||
+          signalRevision >= this._presenceRevision
         ) {
-          this._presenceRevision = payload.presence_revision;
+          this._presenceRevision = signalRevision;
         }
         const routeUnavailable =
-          payload?.route_available === false ||
-          (typeof payload?.route_status === "string" &&
-            payload.route_status !== "healthy");
-        if (routeUnavailable) {
-          await this._sendHeartbeat();
+          payload.route_available === false ||
+          payload.route_status !== "healthy";
+        if (!routeUnavailable) {
+          this._presenceWatchFailures = 0;
+          continue;
+        }
+        let hb = await this._sendHeartbeat();
+        if (this._stopping || generation !== this._presenceWatchGeneration) {
+          return;
+        }
+        // If we coalesced onto an older in-flight heartbeat that predated this
+        // presence revision, send one fresh authoritative heartbeat now.
+        if (
+          hb?.confirmedHealthy &&
+          hb.presenceRevision !== null &&
+          hb.presenceRevision < signalRevision
+        ) {
+          hb = await this._sendHeartbeat();
           if (this._stopping || generation !== this._presenceWatchGeneration) {
             return;
           }
-          // If heartbeat could not confirm healthy or revocation (e.g., transient error),
-          // pause briefly before re-polling so we never hot-loop on an unavailable route.
-          if (this.route?.status !== "healthy") {
-            const ok = await this._waitPresenceDelay(
-              this.presenceWatchRetryMs,
-              generation,
-            );
-            if (!ok) return;
-          }
+        }
+        if (
+          hb?.confirmedHealthy &&
+          (hb.presenceRevision === null || hb.presenceRevision >= signalRevision)
+        ) {
+          this._presenceWatchFailures = 0;
+        } else {
+          // Heartbeat failed transiently (direct or coalesced) and did not confirm
+          // healthy or revocation: back off exponentially instead of hot-looping.
+          const ok = await this._waitPresenceDelay(
+            this._nextPresenceWatchBackoffMs(),
+            generation,
+          );
+          if (!ok) return;
         }
       }
     } finally {
       if (generation === this._presenceWatchGeneration) {
         this._presenceWatchActive = false;
+        this._presenceWatchLoopPromise = null;
       }
     }
   }

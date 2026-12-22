@@ -594,6 +594,7 @@ test("R7-B3 T2: FrpAgent detects revocation within 15s bound (both in-process no
     await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
     t.after(() => {
       for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
       return new Promise((done) => fakeCloud.close(done));
     });
 
@@ -911,6 +912,823 @@ test("R7-B2/B3 T3: Preserves ordinary P568 credential rotation, unaffected healt
     assert.equal(revokedEvents.length, 0);
     assert.equal(agent._stopping, false);
     agent.stop();
+  }
+
+  // 3E: Transient 503 on /route-presence/.../wait backs off exponentially with bounded calls, never revokes, and resets failures on valid 200 recovery.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "r7-t3-503-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const waitTimes = [];
+    const activeTimers = [];
+    const fakeCloud = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: "h-r7t35030000001",
+            route_id: "route-h-r7t35030000001",
+            route_epoch: 1,
+            status: "healthy",
+            presence_revision: 1,
+            connector_last_seen_at: new Date().toISOString(),
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/route-presence/abcd2345retry503/wait" && req.method === "GET") {
+        waitTimes.push(Date.now());
+        if (waitTimes.length <= 2) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ detail: "service_unavailable" }));
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "healthy",
+              route_available: true,
+              presence_revision: 1,
+              changed: false,
+              wait_timed_out: true,
+            })
+          );
+        }, waitTimes.length === 3 ? 10 : 500);
+        activeTimers.push(timer);
+        req.once("close", () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "not_found" }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
+      return new Promise((done) => fakeCloud.close(done));
+    });
+
+    const revokedEvents = [];
+    const agent = new FrpAgent({
+      deviceId: "h-r7t35030000001",
+      backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+      localPort: 9903,
+      heartbeatInterval: 60_000,
+      presenceWatchWaitSeconds: 0.5,
+      presenceWatchRetryMs: 50,
+      deviceToken: "synthetic-device-token",
+      configDir: dir,
+      onRevoked: (info) => revokedEvents.push(info),
+    });
+    agent.route = {
+      hostId: "h-r7t35030000001",
+      routeId: "route-h-r7t35030000001",
+      routeToken: "abcd2345retry503",
+      routeEpoch: 1,
+      managedEndpoint: "https://h-abcd2345retry503.tunnel.oysterun.com",
+      managedHostname: "h-abcd2345retry503.tunnel.oysterun.com",
+      status: "healthy",
+      healthy: true,
+    };
+    agent.connectorCredential = "synthetic-cred-503";
+    agent._alive = true;
+    agent._startHeartbeat();
+    await agent._sendHeartbeat();
+    const deadline = Date.now() + 2_000;
+    while (waitTimes.length < 4 && Date.now() < deadline) await wait(15);
+    assert.ok(waitTimes.length >= 4, `expected 2x 503 + 200 recovery + next wait, got ${waitTimes.length}`);
+    const gap1 = waitTimes[1] - waitTimes[0];
+    const gap2 = waitTimes[2] - waitTimes[1];
+    assert.ok(gap1 >= 35, `first 503 backoff must pause (~50ms), got ${gap1}ms`);
+    assert.ok(gap2 >= 75, `second 503 backoff must double (~100ms), got ${gap2}ms`);
+    assert.equal(agent._presenceWatchFailures, 0, "valid 200 recovery must reset failure counter");
+    assert.equal(revokedEvents.length, 0, "transient 503 must never trigger revocation");
+    assert.equal(agent._stopping, false);
+    agent.stop();
+  }
+});
+
+test("R7-B3 T5 (Review Finding #1): Empty, non-object, and malformed 200 /route-presence/.../wait payloads back off with bounded calls, preserve failure count and revision, never revoke, and recover on valid 200", async (t) => {
+  const invalidPayloads = [
+    { name: "empty body", body: "" },
+    { name: "whitespace body", body: "   " },
+    { name: "JSON null", body: "null" },
+    { name: "JSON array", body: "[]" },
+    { name: "JSON primitive string", body: '"ok"' },
+    { name: "empty object {}", body: "{}" },
+    {
+      name: "empty route_status",
+      body: JSON.stringify({ route_status: "  ", route_available: true, presence_revision: 9 }),
+    },
+    {
+      name: "non-boolean route_available",
+      body: JSON.stringify({ route_status: "healthy", route_available: "true", presence_revision: 9 }),
+    },
+    {
+      name: "negative presence_revision",
+      body: JSON.stringify({ route_status: "healthy", route_available: true, presence_revision: -1 }),
+    },
+    {
+      name: "non-integer presence_revision",
+      body: JSON.stringify({ route_status: "healthy", route_available: true, presence_revision: 2.5 }),
+    },
+    {
+      name: "string presence_revision",
+      body: JSON.stringify({ route_status: "healthy", route_available: true, presence_revision: "2" }),
+    },
+    {
+      name: "missing route_available even with route_status disconnected",
+      body: JSON.stringify({ route_status: "disconnected", presence_revision: 9 }),
+    },
+  ];
+
+  for (const tc of invalidPayloads) {
+    const dir = mkdtempSync(join(tmpdir(), "r7-t5-inv200-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const waitTimes = [];
+    let heartbeatCalls = 0;
+    let serveValid = false;
+    const activeTimers = [];
+
+    const fakeCloud = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+        heartbeatCalls += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: "h-r7t5inv2000001",
+            route_id: "route-h-r7t5inv2000001",
+            route_epoch: 1,
+            status: "healthy",
+            presence_revision: 4,
+            connector_last_seen_at: new Date().toISOString(),
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/route-presence/abcd2345inv23456/wait" && req.method === "GET") {
+        waitTimes.push(Date.now());
+        if (!serveValid) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(tc.body);
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "healthy",
+              route_available: true,
+              presence_revision: 5,
+              changed: true,
+              wait_timed_out: false,
+            })
+          );
+        }, 10);
+        activeTimers.push(timer);
+        req.once("close", () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "not_found" }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
+      return new Promise((done) => fakeCloud.close(done));
+    });
+
+    const revokedEvents = [];
+    const agent = new FrpAgent({
+      deviceId: "h-r7t5inv2000001",
+      backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+      localPort: 9905,
+      heartbeatInterval: 60_000,
+      presenceWatchWaitSeconds: 0.5,
+      presenceWatchRetryMs: 45,
+      deviceToken: "synthetic-device-token",
+      configDir: dir,
+      onRevoked: (info) => revokedEvents.push(info),
+    });
+    agent.route = {
+      hostId: "h-r7t5inv2000001",
+      routeId: "route-h-r7t5inv2000001",
+      routeToken: "abcd2345inv23456",
+      routeEpoch: 1,
+      managedEndpoint: "https://h-abcd2345inv23456.tunnel.oysterun.com",
+      managedHostname: "h-abcd2345inv23456.tunnel.oysterun.com",
+      status: "healthy",
+      healthy: true,
+    };
+    agent.connectorCredential = "synthetic-cred-inv200";
+    agent._alive = true;
+    agent._startHeartbeat();
+    await agent._sendHeartbeat();
+
+    // Observe for 170ms with presenceWatchRetryMs=45ms (backoff 45ms -> 90ms -> 180ms):
+    // a broken tight loop issues dozens/hundreds of calls; valid backoff allows at most 3 calls.
+    await wait(170);
+    assert.ok(
+      waitTimes.length >= 2 && waitTimes.length <= 3,
+      `${tc.name}: expected bounded 2..3 backed-off /wait calls in 170ms, got ${waitTimes.length}`
+    );
+    assert.ok(
+      waitTimes[1] - waitTimes[0] >= 30,
+      `${tc.name}: must back off before retrying invalid 200 (gap=${waitTimes[1] - waitTimes[0]}ms)`
+    );
+    assert.ok(agent._presenceWatchFailures >= 2, `${tc.name}: failure counter must NOT reset on invalid 200`);
+    assert.equal(agent._presenceRevision, 4, `${tc.name}: invalid 200 must NOT advance _presenceRevision`);
+    assert.equal(heartbeatCalls, 1, `${tc.name}: invalid 200 must NOT trigger spurious heartbeat`);
+    assert.equal(revokedEvents.length, 0, `${tc.name}: invalid 200 must NOT trigger revocation`);
+
+    // Now allow valid 200 and verify clean recovery (revision advances to 5 and failures reset to 0).
+    serveValid = true;
+    const recoverDeadline = Date.now() + 1_000;
+    while (agent._presenceRevision !== 5 && Date.now() < recoverDeadline) await wait(15);
+    assert.equal(agent._presenceRevision, 5, `${tc.name}: valid 200 must advance revision after backoff`);
+    assert.equal(agent._presenceWatchFailures, 0, `${tc.name}: valid 200 must reset failure count`);
+    assert.equal(revokedEvents.length, 0);
+    agent.stop();
+  }
+});
+
+test("R7-B3 T6 (Review Finding #2A): Stopping watcher during backoff settles pending delay and coroutine immediately with generation isolation", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "r7-t6-cancel-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let waitCalls = 0;
+  let serveHealthyAfterGen2 = false;
+  const activeTimers = [];
+
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          host_id: "h-r7t6cancel0001",
+          route_id: "route-h-r7t6cancel0001",
+          route_epoch: 1,
+          status: "healthy",
+          presence_revision: 1,
+          connector_last_seen_at: new Date().toISOString(),
+        })
+      );
+      return;
+    }
+    if (u.pathname === "/api/connectivity/route-presence/abcd2345cancel23/wait" && req.method === "GET") {
+      waitCalls += 1;
+      if (!serveHealthyAfterGen2) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "backoff_now" }));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (res.writableEnded) return;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            route_status: "healthy",
+            route_available: true,
+            presence_revision: 2,
+            changed: true,
+            wait_timed_out: false,
+          })
+        );
+      }, 20);
+      activeTimers.push(timer);
+      req.once("close", () => clearTimeout(timer));
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ detail: "not_found" }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  t.after(() => {
+    for (const timer of activeTimers) clearTimeout(timer);
+    return new Promise((done) => fakeCloud.close(done));
+  });
+
+  const agent = new FrpAgent({
+    deviceId: "h-r7t6cancel0001",
+    backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+    localPort: 9906,
+    heartbeatInterval: 60_000,
+    presenceWatchWaitSeconds: 0.5,
+    presenceWatchRetryMs: 30_000, // Long 30s backoff to prove cancellation settles immediately, never waits 30s!
+    deviceToken: "synthetic-device-token",
+    configDir: dir,
+  });
+  agent.route = {
+    hostId: "h-r7t6cancel0001",
+    routeId: "route-h-r7t6cancel0001",
+    routeToken: "abcd2345cancel23",
+    routeEpoch: 1,
+    managedEndpoint: "https://h-abcd2345cancel23.tunnel.oysterun.com",
+    managedHostname: "h-abcd2345cancel23.tunnel.oysterun.com",
+    status: "healthy",
+    healthy: true,
+  };
+  agent.connectorCredential = "synthetic-cred-cancel";
+  agent._alive = true;
+  agent._startHeartbeat();
+  await agent._sendHeartbeat();
+
+  // Wait until watcher hits 503 and parks inside _waitPresenceDelay(30_000).
+  const parkDeadline = Date.now() + 2_000;
+  while (!agent._presenceWatchRetryTimer && Date.now() < parkDeadline) await wait(15);
+  assert.ok(agent._presenceWatchRetryTimer, "watcher must be parked in backoff timer");
+  const gen1LoopPromise = agent._presenceWatchLoopPromise;
+  assert.ok(gen1LoopPromise && typeof gen1LoopPromise.then === "function", "watcher must expose active loop promise");
+
+  // Direct _waitPresenceDelay settlement + generation isolation check:
+  // stop generation 1 while sleeping in 30s backoff, and immediately start generation 2.
+  serveHealthyAfterGen2 = true;
+  const stopAt = Date.now();
+  agent._stopPresenceWatch();
+  agent._ensurePresenceWatch();
+  const gen2LoopPromise = agent._presenceWatchLoopPromise;
+  assert.notEqual(gen2LoopPromise, gen1LoopPromise, "new generation must have distinct loop promise");
+
+  // Generation 1 coroutine MUST settle immediately (< 250ms, NOT 30s) and MUST NOT clobber generation 2!
+  const settled = await Promise.race([
+    gen1LoopPromise.then(() => "settled"),
+    wait(300).then(() => "leaked_unsettled"),
+  ]);
+  assert.equal(settled, "settled", "stopping watcher during backoff must settle suspended loop coroutine immediately");
+  assert.ok(Date.now() - stopAt < 300);
+
+  // Generation 2 must remain active and cleanly advance revision to 2.
+  const gen2Deadline = Date.now() + 1_000;
+  while (agent._presenceRevision !== 2 && Date.now() < gen2Deadline) await wait(15);
+  assert.equal(agent._presenceRevision, 2, "generation 2 must stay active and unaffected by generation 1 teardown");
+  assert.equal(agent._presenceWatchActive, true, "generation 1 finally must not clear generation 2 active flag");
+
+  // Now verify full agent.stop() also settles a direct _waitPresenceDelay(30_000) immediately with false.
+  const delayPromise = agent._waitPresenceDelay(30_000, agent._presenceWatchGeneration);
+  agent.stop();
+  const delayResult = await Promise.race([
+    delayPromise.then((v) => ({ settled: true, value: v })),
+    wait(300).then(() => ({ settled: false })),
+  ]);
+  assert.deepEqual(delayResult, { settled: true, value: false }, "stop() must settle pending _waitPresenceDelay with false");
+  const gen2Settled = await Promise.race([
+    gen2LoopPromise.then(() => "settled"),
+    wait(300).then(() => "leaked_unsettled"),
+  ]);
+  assert.equal(gen2Settled, "settled", "stop() must settle active loop coroutine cleanly");
+  assert.equal(agent._presenceWatchActive, false);
+  assert.equal(agent._presenceWatchRetryTimer, null);
+});
+
+test("R7-B3 T7 (Review Finding #2B): Transient heartbeat failure (direct & coalesced) after routeUnavailable backs off instead of using cached route.status, handles stale coalesced heartbeat, and recovers cleanly", async (t) => {
+  // 7A: Direct transient heartbeat 503 after routeUnavailable must pause via backoff despite cached route.status === "healthy", then recover on 200.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "r7-t7-hb503-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let heartbeatCalls = 0;
+    const unavailableWaitTimes = [];
+    let routeHealthy = true;
+    let presenceRev = 1;
+    let failNextHeartbeats = 0;
+    const activeTimers = [];
+
+    const fakeCloud = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+        heartbeatCalls += 1;
+        if (failNextHeartbeats > 0) {
+          failNextHeartbeats -= 1;
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ detail: "transient_heartbeat_outage" }));
+          return;
+        }
+        if (!routeHealthy) {
+          routeHealthy = true;
+          presenceRev += 1;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: "h-r7t7hb50300001",
+            route_id: "route-h-r7t7hb50300001",
+            route_epoch: 1,
+            status: "healthy",
+            presence_revision: presenceRev,
+            connector_last_seen_at: new Date().toISOString(),
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/route-presence/abcd2345hbout234/wait" && req.method === "GET") {
+        if (!routeHealthy) {
+          unavailableWaitTimes.push(Date.now());
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "disconnected",
+              route_available: false,
+              presence_revision: presenceRev,
+              changed: true,
+              wait_timed_out: false,
+            })
+          );
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "healthy",
+              route_available: true,
+              presence_revision: presenceRev,
+              changed: false,
+              wait_timed_out: true,
+            })
+          );
+        }, 500);
+        activeTimers.push(timer);
+        req.once("close", () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "not_found" }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
+      return new Promise((done) => fakeCloud.close(done));
+    });
+
+    const revokedEvents = [];
+    const agent = new FrpAgent({
+      deviceId: "h-r7t7hb50300001",
+      backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+      localPort: 9907,
+      heartbeatInterval: 60_000,
+      presenceWatchWaitSeconds: 0.5,
+      presenceWatchRetryMs: 60,
+      deviceToken: "synthetic-device-token",
+      configDir: dir,
+      onRevoked: (info) => revokedEvents.push(info),
+    });
+    agent.route = {
+      hostId: "h-r7t7hb50300001",
+      routeId: "route-h-r7t7hb50300001",
+      routeToken: "abcd2345hbout234",
+      routeEpoch: 1,
+      managedEndpoint: "https://h-abcd2345hbout234.tunnel.oysterun.com",
+      managedHostname: "h-abcd2345hbout234.tunnel.oysterun.com",
+      status: "healthy",
+      healthy: true,
+    };
+    agent.connectorCredential = "synthetic-cred-hb503";
+    agent._alive = true;
+    agent._startHeartbeat();
+    // Initial heartbeat sets cached agent.route.status === "healthy" and starts watcher.
+    await agent._sendHeartbeat();
+    assert.equal(agent.route.status, "healthy");
+
+    // Flip to unavailable + 2 transient heartbeat 503 failures, then recovery on 3rd heartbeat.
+    routeHealthy = false;
+    presenceRev = 2;
+    failNextHeartbeats = 2;
+    // Wait for initial parked /wait to finish or flip cleanly: restart watch on fresh state via stop/ensure.
+    agent._stopPresenceWatch();
+    agent._ensurePresenceWatch();
+
+    const recoverDeadline = Date.now() + 2_500;
+    while (!routeHealthy && Date.now() < recoverDeadline) await wait(15);
+    assert.equal(routeHealthy, true, "heartbeat must eventually recover route to healthy");
+    assert.equal(heartbeatCalls, 4, "1 initial + 2 failed 503 + 1 recovered 200 heartbeat");
+    assert.equal(unavailableWaitTimes.length, 3, `expected exactly 3 unavailable /wait calls (2 failed + 1 recovered), got ${unavailableWaitTimes.length}`);
+    const gap1 = unavailableWaitTimes[1] - unavailableWaitTimes[0];
+    const gap2 = unavailableWaitTimes[2] - unavailableWaitTimes[1];
+    assert.ok(
+      gap1 >= 45,
+      `watcher MUST back off after 1st transient heartbeat 503 even though cached route.status stayed healthy (gap=${gap1}ms)`
+    );
+    assert.ok(
+      gap2 >= 90,
+      `watcher MUST exponentially back off after 2nd transient heartbeat 503 (gap=${gap2}ms)`
+    );
+    assert.equal(agent._presenceRevision, 3, "presence revision must advance to 3 after recovery");
+    assert.equal(agent._presenceWatchFailures, 0, "successful recovery heartbeat must reset failure counter");
+    assert.equal(revokedEvents.length, 0, "transient heartbeat outage must never trigger revocation");
+    agent.stop();
+  }
+
+  // 7B: Coalesced in-flight heartbeat failing transiently while /wait returns routeUnavailable must also back off (never treat coalesced failure as healthy).
+  {
+    const dir = mkdtempSync(join(tmpdir(), "r7-t7-coalesce-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let heartbeatCalls = 0;
+    let releaseSlowHeartbeat = null;
+    const waitTimes = [];
+    let routeHealthy = true;
+    let presenceRev = 1;
+    const activeTimers = [];
+
+    const fakeCloud = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+        heartbeatCalls += 1;
+        if (heartbeatCalls === 1) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              host_id: "h-r7t7coal000001",
+              route_id: "route-h-r7t7coal000001",
+              route_epoch: 1,
+              status: "healthy",
+              presence_revision: 1,
+              connector_last_seen_at: new Date().toISOString(),
+            })
+          );
+          return;
+        }
+        if (heartbeatCalls === 2) {
+          // Slow in-flight heartbeat that fails with 503 while watcher coalesces onto it!
+          releaseSlowHeartbeat = () => {
+            if (res.writableEnded) return;
+            res.writeHead(503, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ detail: "coalesced_transient_503" }));
+          };
+          return;
+        }
+        routeHealthy = true;
+        presenceRev = 3;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            host_id: "h-r7t7coal000001",
+            route_id: "route-h-r7t7coal000001",
+            route_epoch: 1,
+            status: "healthy",
+            presence_revision: presenceRev,
+            connector_last_seen_at: new Date().toISOString(),
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/connectivity/route-presence/abcd2345coal2345/wait" && req.method === "GET") {
+        waitTimes.push(Date.now());
+        if (!routeHealthy) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "disconnected",
+              route_available: false,
+              presence_revision: presenceRev,
+              changed: true,
+              wait_timed_out: false,
+            })
+          );
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "healthy",
+              route_available: true,
+              presence_revision: presenceRev,
+              changed: false,
+              wait_timed_out: true,
+            })
+          );
+        }, 500);
+        activeTimers.push(timer);
+        req.once("close", () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "not_found" }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
+      return new Promise((done) => fakeCloud.close(done));
+    });
+
+    const agent = new FrpAgent({
+      deviceId: "h-r7t7coal000001",
+      backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+      localPort: 9907,
+      heartbeatInterval: 60_000,
+      presenceWatchWaitSeconds: 0.5,
+      presenceWatchRetryMs: 70,
+      deviceToken: "synthetic-device-token",
+      configDir: dir,
+    });
+    agent.route = {
+      hostId: "h-r7t7coal000001",
+      routeId: "route-h-r7t7coal000001",
+      routeToken: "abcd2345coal2345",
+      routeEpoch: 1,
+      managedEndpoint: "https://h-abcd2345coal2345.tunnel.oysterun.com",
+      managedHostname: "h-abcd2345coal2345.tunnel.oysterun.com",
+      status: "healthy",
+      healthy: true,
+    };
+    agent.connectorCredential = "synthetic-cred-coal";
+    agent._alive = true;
+    agent._startHeartbeat();
+    await agent._sendHeartbeat();
+
+    // Start a slow heartbeat (heartbeat #2) in flight BEFORE triggering unavailable /wait.
+    const slowHbPromise = agent._sendHeartbeat();
+    const waitSlow = Date.now() + 1_000;
+    while (!releaseSlowHeartbeat && Date.now() < waitSlow) await wait(10);
+    assert.ok(releaseSlowHeartbeat, "slow heartbeat #2 must be in flight");
+
+    routeHealthy = false;
+    presenceRev = 2;
+    agent._stopPresenceWatch();
+    const waitCountBeforeFlip = waitTimes.length;
+    agent._ensurePresenceWatch();
+
+    // Wait for watcher to receive unavailable /wait and coalesce onto heartbeat #2.
+    const waitCoal = Date.now() + 1_000;
+    while (waitTimes.length <= waitCountBeforeFlip && Date.now() < waitCoal) await wait(10);
+    await wait(25);
+    assert.equal(heartbeatCalls, 2, "watcher must coalesce onto the in-flight heartbeat #2");
+
+    // Now fail heartbeat #2 with 503 and measure backoff before watcher sends next /wait!
+    const failedAt = Date.now();
+    releaseSlowHeartbeat();
+    await slowHbPromise;
+
+    const recoverDeadline = Date.now() + 2_000;
+    while (!routeHealthy && Date.now() < recoverDeadline) await wait(15);
+    assert.equal(routeHealthy, true, "watcher must recover cleanly after coalesced 503 backoff");
+    assert.equal(heartbeatCalls, 3);
+    const nextWaitAfterCoalescedFailure = waitTimes[waitCountBeforeFlip + 1];
+    assert.ok(
+      nextWaitAfterCoalescedFailure - failedAt >= 50,
+      `coalesced heartbeat 503 must trigger backoff (>= 50ms), got ${nextWaitAfterCoalescedFailure - failedAt}ms`
+    );
+    assert.equal(agent._presenceRevision, 3);
+    agent.stop();
+  }
+
+  // 7C: Coalesced stale pre-event healthy heartbeat (presence_revision < signalRevision) must NOT
+  // regress _presenceRevision or swallow revocation; watcher issues a fresh authoritative heartbeat.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "r7-t7-stale-coal-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let heartbeatCalls = 0;
+    let releaseStaleHealthyHeartbeat = null;
+    let routeHealthy = true;
+    let presenceRev = 1;
+    const activeTimers = [];
+
+    const fakeCloud = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      if (u.pathname === "/api/connectivity/connector/heartbeat" && req.method === "POST") {
+        heartbeatCalls += 1;
+        if (heartbeatCalls === 1) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              host_id: "h-r7t7stalecoal1",
+              route_id: "route-h-r7t7stalecoal1",
+              route_epoch: 1,
+              status: "healthy",
+              presence_revision: 1,
+              connector_last_seen_at: new Date().toISOString(),
+            })
+          );
+          return;
+        }
+        if (heartbeatCalls === 2) {
+          // Started before revocation: responds 200 with stale presence_revision=1!
+          releaseStaleHealthyHeartbeat = () => {
+            if (res.writableEnded) return;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                host_id: "h-r7t7stalecoal1",
+                route_id: "route-h-r7t7stalecoal1",
+                route_epoch: 1,
+                status: "healthy",
+                presence_revision: 1,
+                connector_last_seen_at: new Date().toISOString(),
+              })
+            );
+          };
+          return;
+        }
+        // Heartbeat #3 reflects the actual revocation!
+        res.writeHead(403, { "Content-Type": "application/json", "X-Oysterun-Error-Code": "http_403" });
+        res.end(JSON.stringify({ detail: "connectivity_credential_revoked" }));
+        return;
+      }
+      if (u.pathname === "/api/connectivity/host/route" && req.method === "POST") {
+        res.writeHead(403, { "Content-Type": "application/json", "X-Oysterun-Error-Code": "account_suspended" });
+        res.end(JSON.stringify({ detail: "account_suspended" }));
+        return;
+      }
+      if (u.pathname === "/api/connectivity/route-presence/abcd2345stalec23/wait" && req.method === "GET") {
+        if (!routeHealthy) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "disconnected",
+              route_available: false,
+              presence_revision: presenceRev,
+              changed: true,
+              wait_timed_out: false,
+            })
+          );
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              route_status: "healthy",
+              route_available: true,
+              presence_revision: presenceRev,
+              changed: false,
+              wait_timed_out: true,
+            })
+          );
+        }, 500);
+        activeTimers.push(timer);
+        req.once("close", () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "not_found" }));
+    });
+    await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      fakeCloud.closeAllConnections?.();
+      return new Promise((done) => fakeCloud.close(done));
+    });
+
+    const revokedEvents = [];
+    const agent = new FrpAgent({
+      deviceId: "h-r7t7stalecoal1",
+      backendUrl: `http://127.0.0.1:${fakeCloud.address().port}`,
+      localPort: 9907,
+      heartbeatInterval: 60_000,
+      presenceWatchWaitSeconds: 0.5,
+      presenceWatchRetryMs: 50,
+      deviceToken: "synthetic-device-token",
+      configDir: dir,
+      onRevoked: (info) => revokedEvents.push(info),
+    });
+    agent.route = {
+      hostId: "h-r7t7stalecoal1",
+      routeId: "route-h-r7t7stalecoal1",
+      routeToken: "abcd2345stalec23",
+      routeEpoch: 1,
+      managedEndpoint: "https://h-abcd2345stalec23.tunnel.oysterun.com",
+      managedHostname: "h-abcd2345stalec23.tunnel.oysterun.com",
+      status: "healthy",
+      healthy: true,
+    };
+    agent.connectorCredential = "synthetic-cred-stalecoal";
+    agent._alive = true;
+    agent._startHeartbeat();
+    await agent._sendHeartbeat();
+
+    // Start slow pre-event heartbeat #2 before revocation flips presenceRev -> 2.
+    const staleHbPromise = agent._sendHeartbeat();
+    const waitSlow = Date.now() + 1_000;
+    while (!releaseStaleHealthyHeartbeat && Date.now() < waitSlow) await wait(10);
+    assert.ok(releaseStaleHealthyHeartbeat);
+
+    routeHealthy = false;
+    presenceRev = 2;
+    agent._stopPresenceWatch();
+    agent._ensurePresenceWatch();
+    await wait(30);
+    assert.equal(heartbeatCalls, 2, "watcher coalesces onto in-flight pre-event heartbeat #2");
+
+    // Release stale healthy response (presence_revision=1 < signalRevision=2):
+    // watcher must NOT regress _presenceRevision and must immediately send fresh heartbeat #3 -> revoked!
+    releaseStaleHealthyHeartbeat();
+    await staleHbPromise;
+    const revokeDeadline = Date.now() + 1_500;
+    while (revokedEvents.length === 0 && Date.now() < revokeDeadline) await wait(15);
+    assert.equal(revokedEvents.length, 1, "stale coalesced heartbeat must not hide revocation");
+    assert.equal(revokedEvents[0].code, "account_suspended");
+    assert.equal(agent._presenceRevision, 2, "stale heartbeat must never regress _presenceRevision below 2");
+    assert.equal(heartbeatCalls, 3);
+    assert.equal(agent._stopping, true);
   }
 });
 
