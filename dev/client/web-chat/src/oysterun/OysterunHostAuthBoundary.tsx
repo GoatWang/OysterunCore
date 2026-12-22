@@ -962,6 +962,83 @@ export function decideOysterunDashboardAuthentication({
   };
 }
 
+export type OysterunHostRequestRejectionAction =
+  | { action: 'none' }
+  | {
+      action: 'expire_session';
+      reason?: 'inactivity_expired' | 'remote_revoked';
+      code?: string;
+    }
+  | {
+      action: 'show_expired_sign_in';
+      reason?: 'inactivity_expired';
+      markExpired: boolean;
+    };
+
+export function resolveOysterunHostRequestRejectionAction({
+  tokenAtEvent,
+  currentToken,
+  epochAtEvent,
+  currentEpoch,
+  stateAtEvent,
+  currentState,
+  hasExpiredMark,
+  decision,
+}: {
+  tokenAtEvent: string;
+  currentToken: string;
+  epochAtEvent: number;
+  currentEpoch: number;
+  stateAtEvent: 'checking' | 'authenticated' | 'unauthenticated' | 'setup';
+  currentState: 'checking' | 'authenticated' | 'unauthenticated' | 'setup';
+  hasExpiredMark: boolean;
+  decision: OysterunDashboardAuthDecision;
+}): OysterunHostRequestRejectionAction {
+  // An answer about an earlier sign-in (or earlier cookie-only session) never ends one made meanwhile.
+  if (currentToken !== tokenAtEvent || currentEpoch !== epochAtEvent) {
+    return { action: 'none' };
+  }
+  if (decision.status === 'really_expired' && decision.reason === 'remote_revoked') {
+    if (currentState === 'unauthenticated') return { action: 'none' };
+    return { action: 'expire_session', reason: 'remote_revoked', code: decision.code };
+  }
+  if (!tokenAtEvent) {
+    // Already on the login (or setup) screen: never reopen it and disable password/Log in while signing in.
+    if (currentState === 'unauthenticated' || currentState === 'setup') {
+      return { action: 'none' };
+    }
+    const reason =
+      decision.status === 'really_expired' && decision.reason === 'inactivity_expired'
+        ? 'inactivity_expired'
+        : undefined;
+    // P849/Case 1 c-13: an active cookie-only workspace session (state === 'authenticated' with no stored
+    // localStorage token, e.g. P847 single-hop account sign-in) confirmed expired by /auth/status must exit
+    // promptly even without a prior cross-tab expired mark. A logged-out reload (state === 'checking') with
+    // no expired mark is not authenticated and stays out of this branch (preserving P539 Logout reload).
+    if (
+      stateAtEvent === 'authenticated' &&
+      currentState === 'authenticated' &&
+      decision.status === 'really_expired'
+    ) {
+      return { action: 'show_expired_sign_in', reason, markExpired: true };
+    }
+    // P539 cross-tab expiry: another tab already ended the shared sign-in by expiry (not Logout).
+    if (hasExpiredMark) {
+      return { action: 'show_expired_sign_in', reason, markExpired: false };
+    }
+    return { action: 'none' };
+  }
+  if (decision.status === 'really_expired') {
+    if (currentState === 'unauthenticated') return { action: 'none' };
+    return {
+      action: 'expire_session',
+      reason: decision.reason === 'inactivity_expired' ? 'inactivity_expired' : undefined,
+      code: decision.code,
+    };
+  }
+  return { action: 'none' };
+}
+
 type AppAuthCheck = OysterunDashboardAuthDecision;
 
 let hostSignInCheck: { token: string; epoch: number; result: Promise<OysterunDashboardAuthDecision> } | null = null;
@@ -1678,6 +1755,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
           if (result.status === 'valid') {
             clearReconnectUnknown();
             setCheckingMessage('');
+            setHostSignInExpiredMark(false);
             endExpiredHostAuthReconnectState();
             setState('authenticated');
             return;
@@ -1761,6 +1839,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
         if (result.status === 'authenticated') {
           clearReconnectUnknown();
           setCheckingMessage('');
+          setHostSignInExpiredMark(false);
           // A transport failure above set "reconnecting"; the Host answered
           // with the stored sign-in, so it is back (VM-P454 2026-11-03: the
           // state stayed "reconnecting" and the Chat never retried). Without
@@ -2048,29 +2127,24 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     const onRequestRejected = (event: Event) => {
       const tokenAtEvent = storedToken();
       const epochAtEvent = hostAuthBoundarySessionEpoch;
+      const stateAtEvent = stateRef.current;
       if (!isOysterunHostAuthRejection((event as CustomEvent).detail)) return;
       void askSharedHostSignInDecision().then((decision) => {
-        // An answer about an earlier sign-in (or earlier cookie-only session) never ends one made meanwhile.
-        if (storedToken() !== tokenAtEvent || hostAuthBoundarySessionEpoch !== epochAtEvent) return;
-        if (decision.status === 'really_expired' && decision.reason === 'remote_revoked') {
-          expireOysterunHostSession('remote_revoked', decision.code);
-          return;
-        }
-        // No stored sign-in: show the expired page only when another tab ended it by expiry, never after a Logout, and
-        // only when this tab is not on the login yet; reopening it disabled the login while the user signs in again.
-        if (!tokenAtEvent) {
-          if (hasHostSignInExpiredMark() && stateRef.current !== 'unauthenticated') {
-            showExpiredOysterunHostSignIn(
-              decision.status === 'really_expired' && decision.reason === 'inactivity_expired'
-                ? 'inactivity_expired'
-                : undefined
-            );
-          }
-        } else if (decision.status === 'really_expired') {
-          expireOysterunHostSession(
-            decision.reason === 'inactivity_expired' ? 'inactivity_expired' : undefined,
-            decision.code
-          );
+        const outcome = resolveOysterunHostRequestRejectionAction({
+          tokenAtEvent,
+          currentToken: storedToken(),
+          epochAtEvent,
+          currentEpoch: hostAuthBoundarySessionEpoch,
+          stateAtEvent,
+          currentState: stateRef.current,
+          hasExpiredMark: hasHostSignInExpiredMark(),
+          decision,
+        });
+        if (outcome.action === 'expire_session') {
+          expireOysterunHostSession(outcome.reason, outcome.code);
+        } else if (outcome.action === 'show_expired_sign_in') {
+          if (outcome.markExpired) setHostSignInExpiredMark(true);
+          showExpiredOysterunHostSignIn(outcome.reason);
         }
       });
     };

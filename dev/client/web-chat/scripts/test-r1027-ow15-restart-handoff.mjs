@@ -787,6 +787,7 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
   const shellNotices = [];
   const lifecycleReads = [];
   const lifecycleNotices = [];
+  const signedInTransitions = [];
   const location = { pathname: initialPath, search: '' };
   const storage = (map) => ({
     getItem: (key) => (map.has(key) ? map.get(key) : null),
@@ -844,6 +845,7 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
       if (id === '../../../connectivity/managed-host-browser.mjs') return {
         managedHostFetch: fakeFetch,
         async refreshManagedHostAuthentication() {},
+        async closeManagedHostBrowserConnection() {},
       };
       if (id === '../../../connectivity/managed-host-unavailable-response.mjs') return { isManagedHostUnavailableResponse };
       if (id === './OysterunHostAuthBoundary.css') return {};
@@ -857,11 +859,14 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
       if (id === './OysterunCapacitorDashboardAuth') return capacitorAuth.exports;
       if (id === './OysterunNotificationRuntime') return { ensureOysterunIOSPushRegistered: async () => undefined };
       if (id === './OysterunHostClient') return {
+        OYSTERUN_HOST_REQUEST_REJECTED_EVENT: 'oysterun-host-request-rejected',
         requestOysterunSessionSurface: async (path) => {
           lifecycleReads.push(path);
           return { lifecycle_result: lifecycleResult };
         },
-        setOysterunHostSignedIn() {},
+        setOysterunHostSignedIn(signedIn) {
+          signedInTransitions.push(Boolean(signedIn));
+        },
       };
       if (id === './OysterunLifecycleResult') return loadLifecycleResult();
       if (id === './OysterunLifecycleResultNotice') return {
@@ -903,10 +908,11 @@ function boundaryHarness({ path: initialPath = '/app/settings', token = 'dash-to
   const all = (predicate) => renderer.root.findAll(predicate);
   const textOf = (node) => (typeof node === 'string' ? node : (node.children || []).map(textOf).join(''));
   return {
-    clock, fetches, local, session, location, boundary, shellNotices, lifecycleReads, lifecycleNotices,
+    clock, fetches, local, session, location, boundary, shellNotices, lifecycleReads, lifecycleNotices, signedInTransitions,
     async settle(ms = 0) { await act(async () => { await clock.advance(ms); }); },
     authChanged() { window.dispatchEvent(new CustomEvent('oysterun-host-auth-changed')); },
     restartGate() { window.dispatchEvent(new CustomEvent('oysterun-host-restart-gate')); },
+    requestRejected(detail) { window.dispatchEvent(new CustomEvent('oysterun-host-request-rejected', { detail })); },
     app: () => all((node) => node.props.id === 'mail-probe').length === 1,
     mounts: () => mounts,
     reconnectScreen() {
@@ -1889,4 +1895,304 @@ test('P825 H32 (Owner Q1 = 60s): stops polling at 60s with at most one failure n
   await hB.clock.advance(20_000);
   assert.equal(statusCallsB, callsBAt62s, 'observeWhilePending must stop polling after 60s');
   hB.controller.dispose();
+});
+
+function loadRealDirectCollectionOnPayload({ managedTransportEnabled = false, onRejected, onRemoteRevoked }) {
+  const clientFile = path.resolve(here, '../src/oysterun/OysterunHostClient.ts');
+  const clientSrc = fs.readFileSync(clientFile, 'utf8');
+  const start = clientSrc.indexOf('  onPayload: (payload: unknown) => {');
+  const end = clientSrc.indexOf('    const settingsChange = readOysterunHostSettingsChange(payload);', start);
+  assert.ok(start > 0 && end > start, 'OysterunHostClient onPayload block must exist');
+  const fnTs = `const handler = ${clientSrc.slice(start + '  onPayload: '.length, end)}\n  }; export default handler;`;
+  const fnJs = ts.transpileModule(fnTs, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(fnJs, {
+    module: mod,
+    exports: mod.exports,
+    classifyManagedHostBrowserOrigin: () => ({ managed_transport_enabled: managedTransportEnabled }),
+    announceRemoteRevoked: (code, source) => onRemoteRevoked(code, source),
+    announceRejectedHostRequest: (err) => onRejected(err),
+  });
+  return mod.exports.default;
+}
+
+test('P849 Case 1 c-13: direct browser cookie-only account session exits workspace promptly on Host unbind with zero prior cross-tab expired mark', async () => {
+  let accountSessionValid = true;
+  const b = boundaryHarness({
+    path: '/app/sessions',
+    token: '',
+    status: () =>
+      accountSessionValid
+        ? response(200, { authenticated: true })
+        : response(401, { error: 'Authentication required' }),
+    restartStatus: () => response(200, READY),
+    login: () => response(200, { token: 'relogin-tok' }),
+  });
+  await b.settle();
+  assert.equal(b.app(), true, 'cookie-only account session enters /app/sessions workspace');
+  assert.equal(b.local.has('oysterun_token'), false, 'P847 single-hop web account session is HttpOnly cookie-only');
+  assert.equal(b.local.has('oysterun.sign-in-expired'), false, 'no prior cross-tab expired mark');
+  assert.equal(b.signedInTransitions.at(-1), true);
+
+  // Exercise real OysterunHostClient.ts onPayload (direct/local non-managed branch) -> announceRejectedHostRequest -> AuthBoundary onRequestRejected
+  const remoteRevokedCalls = [];
+  const onPayload = loadRealDirectCollectionOnPayload({
+    managedTransportEnabled: false,
+    onRemoteRevoked: (code, source) => remoteRevokedCalls.push({ code, source }),
+    onRejected: (err) => b.requestRejected({ status: err.status, path: err.path }),
+  });
+
+  // Host unbind revokes account session and broadcasts remote_revoked on local WS feed.
+  accountSessionValid = false;
+  onPayload({ change_kinds: ['remote_revoked'], revocation_code: 'account_required_for_managed_tunnel' });
+  await b.settle();
+
+  assert.deepEqual(remoteRevokedCalls, [], 'direct/local origin must verify via /auth/status instead of unconditional managed revoke');
+  assert.equal(b.app(), false, 'revoked cookie-only direct account session MUST exit /app/sessions immediately');
+  assert.equal(b.signedInTransitions.at(-1), false, 'must notify client feeds signed-out to stop showing Connected');
+  const login = b.login();
+  assert.ok(login, 'must render sign-in screen');
+  assert.equal(login.notice, 'Your dashboard session expired. Please log in again.');
+  assert.equal(login.noticeIsError, true);
+  assert.equal(b.local.get('oysterun.sign-in-expired'), '1');
+
+  // Re-authenticating via cookie-only session clears any stale expired mark on confirmed 200.
+  accountSessionValid = true;
+  b.authChanged();
+  await b.settle();
+  assert.equal(b.app(), true);
+  assert.equal(b.local.has('oysterun.sign-in-expired'), false, 'confirmed cookie-only sign-in clears stale expired mark');
+
+  // Cookie-only inactivity_expired also exits with the inactivity notice.
+  accountSessionValid = false;
+  const bInact = boundaryHarness({
+    path: '/app/sessions',
+    token: '',
+    status: (_entry) =>
+      bInactExpired
+        ? response(401, { code: 'dashboard_session_inactivity_expired', error: 'Inactivity expired' })
+        : response(200, { authenticated: true }),
+    restartStatus: () => response(200, READY),
+    login: () => response(200, { token: 'x' }),
+  });
+  let bInactExpired = false;
+  await bInact.settle();
+  assert.equal(bInact.app(), true);
+  bInactExpired = true;
+  bInact.requestRejected({ status: 401, path: '/sessions/collection/stream' });
+  await bInact.settle();
+  assert.equal(bInact.app(), false);
+  assert.equal(bInact.login().notice, 'You were signed out after 30 days of inactivity. Sign in again.');
+
+  b.unmount();
+  bInact.unmount();
+});
+
+test('P849 Case 1 c-13 negative controls: preserves local password session, logged-out reload, existing login, user logout, newer sign-in/epoch change, offline/ambiguous status, and managed revocation', async () => {
+  // (a) Local Host password session on direct/local origin stays Connected when Host broadcasts remote_revoked (Host only revoked account sessions, so /auth/status returns 200)
+  for (const pwdToken of ['local-password-token', '']) {
+    const bPwd = boundaryHarness({
+      path: '/app/sessions',
+      token: pwdToken,
+      status: () => response(200, { authenticated: true }),
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bPwd.settle();
+    assert.equal(bPwd.app(), true);
+    const onPayload = loadRealDirectCollectionOnPayload({
+      managedTransportEnabled: false,
+      onRemoteRevoked: () => { throw new Error('must not remote-revoke direct local password session'); },
+      onRejected: (err) => bPwd.requestRejected({ status: err.status, path: err.path }),
+    });
+    onPayload({ change_kinds: ['remote_revoked'], revocation_code: 'account_required_for_managed_tunnel' });
+    await bPwd.settle();
+    assert.equal(bPwd.app(), true, `local password session (token=${Boolean(pwdToken)}) must stay Connected on Host unbind`);
+    assert.equal(bPwd.login(), null);
+    assert.equal(bPwd.signedInTransitions.at(-1), true);
+    bPwd.unmount();
+  }
+
+  // (b) Deliberate Logout -> reload (state === 'checking', token === '', no expired mark): early 401 rejection must NOT show expired notice
+  {
+    let resolveInitialStatus;
+    let statusCalls = 0;
+    const bReload = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () => {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return new Promise((resolve) => { resolveInitialStatus = resolve; });
+        }
+        return response(401, { error: 'Authentication required' });
+      },
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bReload.settle();
+    assert.equal(bReload.app(), false);
+    assert.equal(bReload.login(), null, 'still checking on logged-out reload');
+    // Refused request arrives during checking with no expired mark -> must NOT mark or show expired notice
+    bReload.requestRejected({ status: 401, path: '/sessions/collection' });
+    await bReload.settle();
+    resolveInitialStatus(response(401, { error: 'Authentication required' }));
+    await bReload.settle();
+    assert.ok(bReload.login(), 'transitions cleanly to login screen');
+    assert.equal(bReload.login().notice, '', 'deliberate Logout reload must NEVER show expired notice');
+    assert.equal(bReload.local.has('oysterun.sign-in-expired'), false);
+    bReload.unmount();
+  }
+
+  // (c) Already on existing Login screen (state === 'unauthenticated'): refused request must NOT reopen login or re-poll /auth/restart-status
+  {
+    const bLogin = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () => response(401, { error: 'Authentication required' }),
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bLogin.settle();
+    assert.ok(bLogin.login());
+    const restartCallsBefore = bLogin.fetches.filter((f) => f.url === '/auth/restart-status').length;
+    bLogin.requestRejected({ status: 401, path: '/sessions/collection' });
+    await bLogin.settle();
+    assert.equal(
+      bLogin.fetches.filter((f) => f.url === '/auth/restart-status').length,
+      restartCallsBefore,
+      'already on login screen: must not reopen login or re-run restart-status check'
+    );
+    assert.equal(bLogin.login().inputDisabled, false);
+    assert.equal(bLogin.login().buttonDisabled, false);
+    assert.equal(bLogin.login().notice, '');
+    bLogin.unmount();
+  }
+
+  // (d) User clicks deliberate Logout while in-flight /auth/status check from rejection is pending -> NO expired notice or mark
+  {
+    let statusCalls = 0;
+    let resolveDeferredStatus;
+    const bLogout = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () => {
+        statusCalls += 1;
+        if (statusCalls === 1) return response(200, { authenticated: true });
+        if (statusCalls === 2) return new Promise((resolve) => { resolveDeferredStatus = resolve; });
+        return response(401, { error: 'Authentication required' });
+      },
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bLogout.settle();
+    assert.equal(bLogout.app(), true);
+    bLogout.requestRejected({ status: 401, path: '/sessions/collection/stream' });
+    await bLogout.settle();
+    assert.equal(typeof resolveDeferredStatus, 'function');
+    await act(async () => {
+      await bLogout.boundary.logoutOysterunHost();
+    });
+    await bLogout.settle();
+    resolveDeferredStatus(response(401, { error: 'Authentication required' }));
+    await bLogout.settle();
+    assert.ok(bLogout.login());
+    assert.equal(bLogout.login().notice, '', 'deliberate Logout must win over stale rejection without expired notice');
+    assert.equal(bLogout.local.has('oysterun.sign-in-expired'), false);
+    bLogout.unmount();
+  }
+
+  // (e) Concurrent newer sign-in / epoch change while /auth/status rejection check is in flight -> newer session preserved
+  {
+    let statusCalls = 0;
+    let resolveStaleStatus;
+    const bEpoch = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () => {
+        statusCalls += 1;
+        if (statusCalls === 1) return response(200, { authenticated: true });
+        if (statusCalls === 2) return new Promise((resolve) => { resolveStaleStatus = resolve; });
+        return response(200, { authenticated: true });
+      },
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bEpoch.settle();
+    assert.equal(bEpoch.app(), true);
+    bEpoch.requestRejected({ status: 401, path: '/sessions/collection/stream' });
+    await bEpoch.settle();
+    assert.equal(typeof resolveStaleStatus, 'function');
+    // Newer sign-in bumps epoch and authenticates cleanly before stale 401 resolves
+    bEpoch.authChanged();
+    await bEpoch.settle();
+    assert.equal(bEpoch.app(), true);
+    resolveStaleStatus(response(401, { error: 'Authentication required' }));
+    await bEpoch.settle();
+    assert.equal(bEpoch.app(), true, 'stale rejection must NEVER sign out a newer session/epoch');
+    assert.equal(bEpoch.login(), null);
+    bEpoch.unmount();
+  }
+
+  // (f) Ambiguous / offline / 503 responses on /auth/status never sign out active cookie-only workspace
+  for (const [label, responder] of [
+    ['offline network error', () => { throw new TypeError('Failed to fetch'); }],
+    ['503 service unavailable', () => response(503, { error: 'Service Unavailable' })],
+    ['ambiguous 401 body', () => response(401, { error: 'Unexpected upstream gateway text' })],
+  ]) {
+    let first = true;
+    const bAmb = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () => {
+        if (first) {
+          first = false;
+          return response(200, { authenticated: true });
+        }
+        return responder();
+      },
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bAmb.settle();
+    assert.equal(bAmb.app(), true);
+    bAmb.requestRejected({ status: 401, path: '/sessions/collection/stream' });
+    await bAmb.settle();
+    assert.equal(bAmb.app(), true, `active cookie-only session must stay connected on ${label}`);
+    assert.equal(bAmb.login(), null);
+    assert.equal(bAmb.local.has('oysterun.sign-in-expired'), false);
+    bAmb.unmount();
+  }
+
+  // (g) Managed revocation (403 with explicit revocation code) preserves remote_revoked exit & notice
+  {
+    let revoked = false;
+    const bRev = boundaryHarness({
+      path: '/app/sessions',
+      token: '',
+      status: () =>
+        revoked
+          ? {
+              ok: false,
+              status: 403,
+              headers: new Headers({ 'X-Oysterun-Error-Code': 'account_suspended' }),
+              text: async () => JSON.stringify({ detail: 'account_suspended' }),
+              json: async () => ({ detail: 'account_suspended' }),
+            }
+          : response(200, { authenticated: true }),
+      restartStatus: () => response(200, READY),
+      login: () => response(200, { token: 'unused' }),
+    });
+    await bRev.settle();
+    assert.equal(bRev.app(), true);
+    revoked = true;
+    bRev.requestRejected({ status: 403, path: '/sessions/collection/stream' });
+    await bRev.settle();
+    assert.equal(bRev.app(), false);
+    assert.match(bRev.login().notice, /account has been suspended/i);
+    assert.equal(bRev.login().noticeIsError, true);
+    bRev.unmount();
+  }
 });
