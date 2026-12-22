@@ -31,6 +31,8 @@ function mountBootstrap({
   dashboardTokens = {},
   query = "",
   responder = null,
+  bindPairImpl = null,
+  nowFn = null,
 } = {}) {
   const virtualConsole = new VirtualConsole();
   const navigationErrors = [];
@@ -86,7 +88,7 @@ function mountBootstrap({
         savePairings: async ({ records }) => {
           savedPairingsRecords = records;
         },
-        bindPair: async () => ({ bound: true }),
+        bindPair: async (args) => (bindPairImpl ? bindPairImpl(args) : { bound: true }),
         allow: async ({ origin }) => {
           allowedOrigins.push(origin);
         },
@@ -131,6 +133,9 @@ function mountBootstrap({
   if (session) w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(session));
   if (savedTargets) w.localStorage.setItem(SAVED_TARGET_KEY, JSON.stringify(savedTargets));
 
+  if (nowFn) {
+    w.Date.now = nowFn;
+  }
   w.eval(navigationJs);
   const inlineScript = [...bootstrapHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
   w.eval(inlineScript);
@@ -145,6 +150,7 @@ function mountBootstrap({
     getPushUnregisterCalls: () => pushUnregisterCalls,
     getClearedTokenOrigins: () => clearedTokenOrigins,
     getSavedPairings: () => (savedPairingsRecords ? JSON.parse(savedPairingsRecords) : []),
+    getDashboardTokens: () => ({ ...tokenStore }),
     getAllowedOrigins: () => allowedOrigins,
     triggerAppUrlOpen: (url) => appUrlOpenListener && appUrlOpenListener({ url }),
     finishColdStartPushReplay: async () => {
@@ -3331,5 +3337,1153 @@ test("P849 Case1 T12: neutral 403 remote-disabled HTML exit with & without X-Oys
     globalThis.localStorage = prevLocalStorage;
     globalThis.dispatchEvent = prevDispatchEvent;
     globalThis.RTCPeerConnection = prevRTC;
+  }
+});
+
+function wireScanBindQr(app, payload) {
+  let nextValue = JSON.stringify(payload);
+  app.w.navigator.mediaDevices = {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  };
+  app.w.HTMLVideoElement.prototype.play = async () => {};
+  app.w.requestAnimationFrame = (cb) => {
+    void cb();
+    return 1;
+  };
+  app.w.cancelAnimationFrame = () => {};
+  app.w.BarcodeDetector = class {
+    async detect() {
+      const val = nextValue;
+      nextValue = "";
+      return val ? [{ rawValue: val }] : [];
+    }
+  };
+}
+
+async function fireScheduledTimers(app, delay) {
+  const pending = app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === delay);
+  for (const tm of pending) {
+    tm.cleared = true;
+    tm.fn();
+  }
+  await flush(80);
+  return pending.length;
+}
+
+test("P849 Case1 c-16 T13: Post-bind auto-entry recovers cleanly across transient transport failures on cloud-token-login and app-handoff without duplicate bind or error flicker", async (t) => {
+  const session = {
+    session_token: "sess-c16-recover",
+    user_id: "usr-c16-recover",
+    provider: "apple",
+    email_display: "owner@example.com",
+  };
+  const bindHostId = "h-c16recover000001";
+  const permanentUrl = "https://h-c16recover000001.tunnel.oysterun.com";
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+
+  // Subcase A: transient transport throw on first /auth/cloud-token-login, recovers on next bounded poll tick
+  {
+    let loginAttempts = 0;
+    let hostsAfterBindPolls = 0;
+    let boundDone = false;
+    const app = mountBootstrap({
+      session,
+      responder: (url, init) => {
+        const body = init.body ? JSON.parse(init.body) : {};
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "WaveB R2 Host C",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 2,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              status: "bound",
+              host_id: bindHostId,
+              user_id: session.user_id,
+              bound_hosts_count: 3,
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          if (boundDone) hostsAfterBindPolls += 1;
+          const hosts = boundDone
+            ? [
+                {
+                  host_id: bindHostId,
+                  display_name: "WaveB R2 Host C",
+                  permanent_url: permanentUrl,
+                  online: true,
+                  bound: true,
+                  remote_eligible: true,
+                },
+              ]
+            : [];
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ hosts, max_hosts_per_account: 5 }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ access_token: `cloud-tok-${hostsAfterBindPolls}`, expires_in_seconds: 900 }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          loginAttempts += 1;
+          if (loginAttempts === 1) {
+            throw new TypeError("Load failed");
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-c16-ok" }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+          assert.equal(body.target_path, "/app/sessions");
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: "handoff-c16-1", target_path: "/app/sessions" }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-c16-a",
+      host_id: bindHostId,
+      host_display_name: "WaveB R2 Host C",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(100);
+
+    // Right after Attempt #1 transient transport failure: MUST stay in bounded wait, zero error banner, zero partial credentials, 1 scheduled retry
+    assert.equal(loginAttempts, 1, "Attempt #1 must have hit /auth/cloud-token-login");
+    assert.equal(
+      app.fetches.filter((f) => f.url.endsWith("/v1/account/bind")).length,
+      1,
+      "Must NEVER duplicate POST /v1/account/bind"
+    );
+    assert.equal(
+      app.el("account-bind-confirm-overlay").hidden,
+      false,
+      "Waiting overlay must stay visible through transient transport failure"
+    );
+    assert.equal(app.el("account-bind-waiting-box").hidden, false);
+    assert.equal(
+      app.el("p449-notice-slot").hidden,
+      true,
+      `Must NOT flash reachability error banner on My Hosts during bounded post-bind wait (got: ${app.el("status").textContent})`
+    );
+    assert.deepEqual(app.getDashboardTokens(), {}, "Must not persist dashboard token before handoff succeeds");
+    assert.equal(app.w.localStorage.getItem("oysterun.account.active_host.v1"), null);
+    assert.deepEqual(app.getAllowedOrigins(), []);
+    assert.equal(app.navigationErrors.length, 0);
+    assert.equal(
+      app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length,
+      1,
+      "Must schedule exactly one bounded 1500ms retry poll"
+    );
+
+    // Advance one bounded poll tick -> re-validates GET /v1/account/hosts (not blind replay!) and completes handoff
+    const fired = await fireScheduledTimers(app, 1500);
+    assert.equal(fired, 1);
+    assert.equal(hostsAfterBindPolls, 2, "Retry must re-check authoritative GET /v1/account/hosts before retrying");
+    assert.equal(loginAttempts, 2);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith("/v1/account/bind")).length, 1);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true, "Overlay closes once navigation starts");
+    assert.ok(app.getAllowedOrigins().includes(permanentUrl));
+    assert.equal(app.getDashboardTokens()[permanentUrl], "dash-c16-ok");
+    assert.ok(app.w.localStorage.getItem("oysterun.account.active_host.v1"));
+    assert.ok(app.navigationErrors.some((msg) => /navigation/i.test(msg)), "Must navigate to /app/sessions on recovery");
+    assert.equal(app.fetches.filter((f) => f.url.endsWith("/auth/login")).length, 0, "Zero password prompts");
+  }
+
+  // Subcase B: transient transport throw on first /auth/app-handoff (after cloud-token-login 200), recovers on next poll
+  {
+    let handoffAttempts = 0;
+    let boundDone = false;
+    const app = mountBootstrap({
+      session,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "WaveB R2 Host C",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 1,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ status: "bound", host_id: bindHostId, user_id: session.user_id }),
+          };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [
+                    {
+                      host_id: bindHostId,
+                      display_name: "WaveB R2 Host C",
+                      permanent_url: permanentUrl,
+                      online: true,
+                      remote_eligible: true,
+                    },
+                  ]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ access_token: "cloud-tok-handoff", expires_in_seconds: 900 }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-c16-h2" }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+          handoffAttempts += 1;
+          if (handoffAttempts === 1) throw new TypeError("Failed to fetch");
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: "handoff-c16-2", target_path: "/app/sessions" }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-c16-b",
+      host_id: bindHostId,
+      host_display_name: "WaveB R2 Host C",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(100);
+
+    assert.equal(handoffAttempts, 1);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+    assert.equal(app.el("p449-notice-slot").hidden, true, "Must not misclassify /auth/app-handoff transport failure as Cloud offline");
+    assert.deepEqual(app.getDashboardTokens(), {}, "Must not persist dashboard token before /auth/app-handoff succeeds");
+    assert.equal(app.w.localStorage.getItem("oysterun.account.active_host.v1"), null);
+    assert.deepEqual(app.getSavedPairings(), []);
+
+    await fireScheduledTimers(app, 1500);
+    assert.equal(handoffAttempts, 2);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    assert.equal(app.getDashboardTokens()[permanentUrl], "dash-c16-h2");
+    assert.ok(app.navigationErrors.some((msg) => /navigation/i.test(msg)));
+  }
+});
+
+test("P849 Case1 c-16 T14: Post-bind wait stops immediately with zero retries on explicit denial, revocation, auth failure, trust/identity mismatch, or mid-wait unbind/suspension", async (t) => {
+  const session = {
+    session_token: "sess-c16-neg",
+    user_id: "usr-c16-neg",
+    provider: "google",
+    email_display: "neg@example.com",
+  };
+  const bindHostId = "h-c16negtest000001";
+  const permanentUrl = "https://h-c16negtest000001.tunnel.oysterun.com";
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+
+  async function runBindCase({ name, customResponder, bindPairImpl = null, postAssert }) {
+    let boundDone = false;
+    const app = mountBootstrap({
+      session,
+      bindPairImpl,
+      responder: (url, init) => {
+        if (customResponder) {
+          const override = customResponder(url, init, { getBoundDone: () => boundDone, setBoundDone: (v) => { boundDone = v; } });
+          if (override !== undefined) return override;
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Neg Host",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ status: "bound", host_id: bindHostId, user_id: session.user_id }),
+          };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [{ host_id: bindHostId, display_name: "Neg Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ access_token: "cloud-tok-neg", expires_in_seconds: 900 }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    try {
+      await app.finishColdStartPushReplay();
+      wireScanBindQr(app, {
+        type: "oysterun_account_bind",
+        version: 1,
+        bind_code: `bind-neg-${name}`,
+        host_id: bindHostId,
+        host_display_name: "Neg Host",
+        expires_at: futureExp,
+      });
+      app.el("empty-scan-qr-btn").click();
+      await flush(40);
+      app.el("account-bind-confirm-btn").click();
+      await flush(100);
+      await postAssert(app);
+    } finally {
+      app.dom.window.close();
+    }
+  }
+
+  // (a) Explicit HTTP 403 non-revocation denial on /auth/cloud-token-login -> ZERO retries
+  await runBindCase({
+    name: "explicit-403",
+    customResponder: (url) => {
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers(),
+          json: async () => ({ error: "Host rejected this login request." }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true, "Explicit 403 must close waiting overlay");
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries after explicit 403");
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /Host rejected this login request/i);
+    },
+  });
+
+  // (b) Explicit 403 revocation on /auth/cloud-token-login -> ZERO retries, shows revocation notice
+  await runBindCase({
+    name: "revoked-403",
+    customResponder: (url) => {
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "X-Oysterun-Error-Code": "connectivity_credential_revoked" }),
+          json: async () => ({ error: "Revoked" }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries after revocation");
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /revoked/i);
+    },
+  });
+
+  // (c) Auth failure 401 on /auth/cloud-token-login -> ZERO retries
+  await runBindCase({
+    name: "auth-401",
+    customResponder: (url) => {
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          json: async () => ({ error: "Invalid cloud token" }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries after 401");
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /Invalid cloud token/i);
+    },
+  });
+
+  // (d) Auth failure 401 on /access-token -> clears session, closes overlay, ZERO retries
+  await runBindCase({
+    name: "access-token-401",
+    customResponder: (url) => {
+      if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+        return { ok: false, status: 401, headers: new Headers(), json: async () => ({ detail: "expired" }) };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+      assert.equal(app.navigationErrors.length, 0);
+    },
+  });
+
+  // (e) Mismatched Host identity returned by POST /v1/account/bind -> fails closed, ZERO polling/navigation
+  await runBindCase({
+    name: "bind-host-mismatch",
+    customResponder: (url) => {
+      if (url.pathname === "/v1/account/bind") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ status: "bound", host_id: "h-wronghost0000001", user_id: session.user_id }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+      assert.equal(app.fetches.filter((f) => f.url.includes("/access-token")).length, 0);
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /identity/i);
+    },
+  });
+
+  // (e2) Mismatched host_id returned by POST /v1/account/hosts/:id/access-token -> fails closed, ZERO retries
+  await runBindCase({
+    name: "access-token-host-mismatch",
+    customResponder: (url) => {
+      if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            access_token: "tok-wrong-host",
+            host_id: "h-otherhost0000001",
+            expires_in_seconds: 900,
+          }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+      assert.equal(app.fetches.filter((f) => f.url.endsWith("/auth/cloud-token-login")).length, 0);
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /identity/i);
+    },
+  });
+
+  // (e3) Explicit non-revocation HTTP 403 denial on GET /v1/account/hosts during post-bind wait -> stops immediately, ZERO retries
+  await runBindCase({
+    name: "hosts-explicit-403",
+    customResponder: (url, _init, state) => {
+      if (url.pathname === "/v1/account/hosts" && state.getBoundDone()) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers(),
+          json: async () => ({ detail: "Forbidden by policy" }),
+        };
+      }
+      return undefined;
+    },
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+      assert.equal(app.fetches.filter((f) => f.url.includes("/access-token")).length, 0);
+      assert.match(app.el("status").textContent || "", /Forbidden by policy/i);
+    },
+  });
+
+  // (f) Native pin trust failure (bindPair returns { bound: false }) -> fails closed, ZERO retries
+  await runBindCase({
+    name: "pin-trust-failure",
+    bindPairImpl: async () => ({ bound: false }),
+    postAssert: (app) => {
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries on trust failure");
+      assert.equal(app.fetches.filter((f) => f.url.endsWith("/auth/cloud-token-login")).length, 0);
+      assert.equal(app.navigationErrors.length, 0);
+      assert.match(app.el("status").textContent || "", /Could not verify/i);
+    },
+  });
+
+  // (g) Host becomes suspended between Poll #1 transient failure and Poll #2 -> stops immediately, ZERO retries
+  let pollSeq = 0;
+  await runBindCase({
+    name: "mid-wait-suspended",
+    customResponder: (url, _init, state) => {
+      if (url.pathname === "/v1/account/hosts") {
+        if (!state.getBoundDone()) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+        }
+        pollSeq += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            hosts: [
+              {
+                host_id: bindHostId,
+                display_name: "Neg Host",
+                permanent_url: permanentUrl,
+                online: pollSeq === 1,
+                remote_eligible: pollSeq === 1,
+                suspension: pollSeq >= 2 ? "connectivity_route_suspended" : null,
+              },
+            ],
+            max_hosts_per_account: 5,
+          }),
+        };
+      }
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        throw new TypeError("Load failed");
+      }
+      return undefined;
+    },
+    postAssert: async (app) => {
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 1);
+      await fireScheduledTimers(app, 1500);
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries once Host is suspended");
+      assert.equal(app.fetches.filter((f) => f.url.includes("/access-token")).length, 1, "Must NOT request second access-token after suspension");
+      assert.match(app.el("status").textContent || "", /suspended/i);
+    },
+  });
+
+  // (h) Host is unbound (disappears from /v1/account/hosts) after Poll #1 transient failure -> stops immediately
+  let unbindPollSeq = 0;
+  await runBindCase({
+    name: "mid-wait-unbound",
+    customResponder: (url, _init, state) => {
+      if (url.pathname === "/v1/account/hosts") {
+        if (!state.getBoundDone()) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+        }
+        unbindPollSeq += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            hosts:
+              unbindPollSeq === 1
+                ? [{ host_id: bindHostId, display_name: "Neg Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+            max_hosts_per_account: 5,
+          }),
+        };
+      }
+      if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+        throw new TypeError("Load failed");
+      }
+      return undefined;
+    },
+    postAssert: async (app) => {
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 1);
+      await fireScheduledTimers(app, 1500);
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+      assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries once Host disappears (unbound)");
+      assert.equal(app.fetches.filter((f) => f.url.includes("/access-token")).length, 1);
+      assert.match(app.el("status").textContent || "", /no longer bound|Local only/i);
+    },
+  });
+});
+
+test("P849 Case1 c-16 T15: Cancellation, logout, account switch, duplicate bind click, and deadline prevent stale navigation and duplicate binds", async (t) => {
+  const sessionA = {
+    session_token: "sess-user-a",
+    user_id: "usr-a",
+    provider: "apple",
+    email_display: "a@example.com",
+  };
+  const sessionB = {
+    session_token: "sess-user-b",
+    user_id: "usr-b",
+    provider: "google",
+    email_display: "b@example.com",
+  };
+  const bindHostId = "h-c16ctrl000000001";
+  const permanentUrl = "https://h-c16ctrl000000001.tunnel.oysterun.com";
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+
+  // (a) User clicks "Go to My Hosts" while /auth/cloud-token-login is in flight -> late 200 MUST NOT navigate or persist credentials
+  {
+    let resolveLogin;
+    let boundDone = false;
+    const app = mountBootstrap({
+      session: sessionA,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Ctrl Host",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ status: "bound", host_id: bindHostId, user_id: sessionA.user_id }),
+          };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [{ host_id: bindHostId, display_name: "Ctrl Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-ctrl", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          return new Promise((resolve) => {
+            resolveLogin = resolve;
+          });
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ code: "stale-code", target_path: "/app/sessions" }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-ctrl-cancel",
+      host_id: bindHostId,
+      host_display_name: "Ctrl Host",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(60);
+
+    assert.equal(typeof resolveLogin, "function", "Expected in-flight /auth/cloud-token-login");
+    // Cancel via "Go to My Hosts" button while login is in flight
+    app.el("account-bind-cancel-btn").click();
+    await flush(20);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith("/v1/account/bind/cancel")).length, 0, "Must not call /bind/cancel after bind already succeeded");
+
+    // Late 200 resolves -> MUST NOT call /auth/app-handoff, persist token, allow origin, or navigate!
+    resolveLogin({ ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "stale-dash-tok" }) });
+    await flush(80);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith("/auth/app-handoff")).length, 0);
+    assert.deepEqual(app.getDashboardTokens(), {});
+    assert.deepEqual(app.getAllowedOrigins(), []);
+    assert.equal(app.navigationErrors.length, 0);
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+  }
+
+  // (b) Logout / account switch while /auth/app-handoff is in flight -> late 200 MUST NOT navigate or persist credentials
+  {
+    let resolveHandoff;
+    let boundDone = false;
+    const app = mountBootstrap({
+      session: sessionA,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Ctrl Host",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: "bound", host_id: bindHostId, user_id: sessionA.user_id }) };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [{ host_id: bindHostId, display_name: "Ctrl Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-ctrl-b", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-before-switch" }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+          return new Promise((resolve) => {
+            resolveHandoff = resolve;
+          });
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-ctrl-switch",
+      host_id: bindHostId,
+      host_display_name: "Ctrl Host",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(80);
+
+    assert.equal(typeof resolveHandoff, "function");
+    // Simulate account switch (or logout) while /auth/app-handoff is still in flight
+    app.w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(sessionB));
+    resolveHandoff({ ok: true, status: 200, headers: new Headers(), json: async () => ({ code: "stale-handoff", target_path: "/app/sessions" }) });
+    await flush(80);
+
+    assert.deepEqual(app.getDashboardTokens(), {}, "Switched account must not persist User A's Host dashboard token");
+    assert.deepEqual(app.getAllowedOrigins(), []);
+    assert.equal(app.navigationErrors.length, 0, "Switched account must not navigate into User A's bound Host");
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0);
+  }
+
+  // (b2) Explicit logout click (#my-hosts-sign-out-btn) while waiting for retry -> clears session, closes overlay, ZERO retries
+  {
+    let boundDone = false;
+    const app = mountBootstrap({
+      session: sessionA,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Ctrl Host",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: "bound", host_id: bindHostId, user_id: sessionA.user_id }) };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [{ host_id: bindHostId, display_name: "Ctrl Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-logout", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          throw new TypeError("Load failed");
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-ctrl-logout",
+      host_id: bindHostId,
+      host_display_name: "Ctrl Host",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(100);
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 1);
+
+    app.el("my-hosts-sign-out-btn").click();
+    await flush(40);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null);
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Sign-out must clear pending 1500ms retry timer");
+    assert.equal(app.navigationErrors.length, 0);
+  }
+
+  // (c) Double-click Bind & Connect while POST /v1/account/bind is in flight -> ZERO duplicate bind
+  {
+    let resolveBind;
+    const app = mountBootstrap({
+      session: sessionA,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Ctrl Host",
+              expires_at: futureExp,
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          return new Promise((resolve) => {
+            resolveBind = resolve;
+          });
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-ctrl-double",
+      host_id: bindHostId,
+      host_display_name: "Ctrl Host",
+      expires_at: futureExp,
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    app.el("account-bind-confirm-btn").disabled = false;
+    app.el("account-bind-confirm-btn").click();
+    await flush(30);
+    assert.equal(
+      app.fetches.filter((f) => f.url.endsWith("/v1/account/bind")).length,
+      1,
+      "Re-entrant Bind & Connect click must never send a duplicate POST /v1/account/bind"
+    );
+    resolveBind({ ok: true, status: 200, headers: new Headers(), json: async () => ({ status: "bound", host_id: bindHostId, user_id: sessionA.user_id }) });
+    await flush(40);
+  }
+
+  // (d) Persistent transport failure reaches BIND_REMOTE_READY_MAX_WAIT_MS deadline -> exits cleanly to My Hosts, zero further retries
+  {
+    let fakeNow = 1_700_000_000_000;
+    let boundDone = false;
+    const app = mountBootstrap({
+      session: sessionA,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/bind/preview") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: bindHostId,
+              host_display_name: "Deadline Host",
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          boundDone = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: "bound", host_id: bindHostId, user_id: sessionA.user_id }) };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: boundDone
+                ? [{ host_id: bindHostId, display_name: "Deadline Host", permanent_url: permanentUrl, online: true, remote_eligible: true }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${bindHostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-deadline", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          throw new TypeError("Load failed");
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-ctrl-deadline",
+      host_id: bindHostId,
+      host_display_name: "Deadline Host",
+      expires_at: new Date(fakeNow + 600_000).toISOString(),
+    });
+    app.el("empty-scan-qr-btn").click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(100);
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 1);
+
+    // Advance clock past BIND_REMOTE_READY_MAX_WAIT_MS (45000ms) and fire the pending retry
+    fakeNow += 46_000;
+    await fireScheduledTimers(app, 1500);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true, "Deadline must close waiting overlay");
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries after deadline");
+    assert.equal(app.navigationErrors.length, 0);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith("/v1/account/bind")).length, 1);
+    assert.match(app.el("status").textContent || "", /still enabling Remote Access/i);
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false, "Deadline uses P449 non-error reminder notice");
+  }
+});
+
+test("P849 Case1 c-16 T16: Manual My Hosts Open preserves immediate single-shot error, Cloud offline fallback, and cross-version 404/405 handoff notice", async (t) => {
+  const session = {
+    session_token: "sess-c16-manual",
+    user_id: "usr-c16-manual",
+    provider: "apple",
+    email_display: "manual@example.com",
+  };
+  const hostId = "h-c16manual0000001";
+  const permanentUrl = "https://h-c16manual0000001.tunnel.oysterun.com";
+
+  // (a) Manual Open with Host transport failure -> single shot, immediate P449 pink reachability notice, zero 1500ms retry
+  {
+    const app = mountBootstrap({
+      session,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: [{ host_id: hostId, display_name: "Manual Mac", permanent_url: permanentUrl, online: true, remote_eligible: true }],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${hostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-man-1", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          throw new TypeError("Load failed");
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    const openBtn = app.w.document.querySelector('[data-host-action="open"]');
+    assert.ok(openBtn, "My Hosts must render Open button for online Host");
+    openBtn.click();
+    await flush(80);
+    assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Manual Open must NOT schedule post-bind retry");
+    assert.match(app.el("status").textContent || "", /Cannot reach an Oysterun Host at/i);
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
+  }
+
+  // (b) Manual Open with Cloud /access-token network failure -> preserves exact Cloud unreachable fallback to Host password
+  {
+    const app = mountBootstrap({
+      session,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: [{ host_id: hostId, display_name: "Manual Mac", permanent_url: permanentUrl, online: true, remote_eligible: true }],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${hostId}/access-token`) {
+          throw new TypeError("Failed to fetch");
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    const openBtn = app.w.document.querySelector('[data-host-action="open"]');
+    openBtn.click();
+    await flush(80);
+    assert.match(app.el("status").textContent || "", /Oysterun Cloud cannot be reached right now/i);
+    assert.match(app.el("manual-back-label").textContent || "", /Retry My Hosts/i);
+  }
+
+  // (c) Manual Open with older Host returning 404 on /auth/app-handoff -> preserves cross-version update notice and does not persist active host
+  {
+    const app = mountBootstrap({
+      session,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: [{ host_id: hostId, display_name: "Manual Mac", permanent_url: permanentUrl, online: true, remote_eligible: true }],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.pathname === `/v1/account/hosts/${hostId}/access-token`) {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ access_token: "tok-man-old", expires_in_seconds: 900 }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/cloud-token-login") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-man-old" }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === "/auth/app-handoff") {
+          return { ok: false, status: 404, headers: new Headers(), json: async () => ({ error: "Not found" }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    const openBtn = app.w.document.querySelector('[data-host-action="open"]');
+    openBtn.click();
+    await flush(80);
+    assert.match(app.el("status").textContent || "", /This App requires a newer Oysterun Host/i);
+    assert.equal(app.w.localStorage.getItem("oysterun.account.active_host.v1"), null);
   }
 });

@@ -1579,6 +1579,7 @@
         let currentMyHosts = [];
         let currentMaxHostsPerAccount = 5;
         let activeBindContext = null;
+        let confirmAccountBindInFlight = false;
         let bindRemoteReadyPollTimer = null;
         let bindRemoteReadyGen = 0;
         let noticeTimer = null;
@@ -1811,6 +1812,17 @@
           }
         }
 
+        function isAccountSessionMatching(expectedSession, currentSession = readAccountSession()) {
+          if (!expectedSession?.session_token || !currentSession?.session_token) return false;
+          if (currentSession.session_token !== expectedSession.session_token) return false;
+          if (expectedSession.user_id && currentSession.user_id !== expectedSession.user_id) return false;
+          return true;
+        }
+
+        function isBindRemoteReadyActive(gen, expectedAccountSession) {
+          return gen === bindRemoteReadyGen && isAccountSessionMatching(expectedAccountSession);
+        }
+
         function closeAccountBindOverlay() {
           stopBindRemoteReadyPoll();
           activeBindContext = null;
@@ -1854,6 +1866,7 @@
 
         function writeAccountSession(session) {
           if (!session || !session.session_token) {
+            stopBindRemoteReadyPoll();
             localStorage.removeItem(ACCOUNT_SESSION_STORAGE_KEY);
             localStorage.removeItem(ACCOUNT_ACTIVE_HOST_KEY);
             return;
@@ -2563,6 +2576,8 @@
           clearSavedDashboardRestoreRetryTimer();
           resetSavedRestoreConnectivityRetryState();
           savedRestoreDecisionSurfaceOpen = true;
+          stopBindRemoteReadyPoll();
+          closeAccountBindOverlay();
           await removeSavedTargetForRevokedHost({ origin, hostId });
           if (isAccountRevocationCode(code)) {
             await handleRevokedAccountError({ code, message });
@@ -2811,10 +2826,18 @@
         }
 
         function sendCredentialRequest(origin, path, pin, init) {
-          if (new URL(origin).hostname.endsWith(managedSuffix) && !pin) {
-            throw new Error('A verified Host pairing is required.');
+          let targetUrl;
+          try {
+            const parsedOrigin = new URL(origin);
+            if (parsedOrigin.hostname.endsWith(managedSuffix) && !pin) {
+              throw Object.assign(new Error('A verified Host pairing is required.'), { trustError: true });
+            }
+            targetUrl = new URL(path, origin);
+          } catch (err) {
+            if (err?.trustError) throw err;
+            throw Object.assign(new Error('Invalid Host address.'), { trustError: true });
           }
-          return fetch(new URL(path, origin), { ...init, redirect: 'error',
+          return fetch(targetUrl, { ...init, redirect: 'error',
             headers: pin && legacyPermanentPins.get(origin) !== pin ? { ...init.headers, [pinHeader]: pin } : init.headers });
         }
 
@@ -2836,8 +2859,23 @@
         }
 
         async function requestAppDashboardHandoff(origin, token, pin, route) {
-          const response = await fetchAppDashboardHandoff(origin, token, route, pin);
+          let response;
+          try {
+            response = await fetchAppDashboardHandoff(origin, token, route, pin);
+          } catch (err) {
+            if (err?.trustError) throw err;
+            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
+              hostTransportUnavailable: true,
+            });
+          }
           if (!response.ok) {
+            const rejection = await readJson(response);
+            const errCode = extractResponseErrorCode(response, rejection);
+            if (response.status === 403 && isRemoteRevocationCode(errCode)) {
+              const err = new Error(formatRevocationNotice(errCode, rejection.error));
+              err.revokedCode = errCode;
+              throw err;
+            }
             if (response.status === 404 || response.status === 405) {
               throw new Error(
                 'This App requires a newer Oysterun Host. Update the Host and try again.'
@@ -2966,8 +3004,11 @@
               },
               body: JSON.stringify({}),
             });
-          } catch {
-            throw new Error(buildHostUnreachableMessage(origin));
+          } catch (err) {
+            if (err?.trustError) throw err;
+            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
+              hostTransportUnavailable: true,
+            });
           }
           const data = await readJson(response);
           if (!response.ok || typeof data.token !== 'string') {
@@ -3115,6 +3156,7 @@
           if (!response.ok || !data.session_token) {
             throw new Error(data?.detail?.message || data?.detail || 'Account sign-in exchange failed.');
           }
+          closeAccountBindOverlay();
           writeAccountSession({
             session_token: data.session_token,
             user_id: data.user_id,
@@ -3160,6 +3202,7 @@
         }
 
         async function openAccountBindConfirm(bindQr) {
+          stopBindRemoteReadyPoll();
           const accountSession = readAccountSession();
           if (!accountSession) {
             writePendingBindQr(bindQr);
@@ -3295,8 +3338,13 @@
 
         function waitForBoundHostRemoteReady(hostId, hostDisplayName, accountSession) {
           stopBindRemoteReadyPoll();
+          if (!hostId || !isAccountSessionMatching(accountSession)) {
+            closeAccountBindOverlay();
+            return;
+          }
           const gen = bindRemoteReadyGen;
           const startedAt = Date.now();
+          let sawBoundHostInList = false;
           if (accountBindWaitingBox) accountBindWaitingBox.hidden = false;
           if (accountBindWaitingCopy) {
             accountBindWaitingCopy.textContent = `Account bound. Waiting for ${hostDisplayName} to reach Remote Ready…`;
@@ -3310,9 +3358,22 @@
             accountBindCancelBtn.textContent = 'Go to My Hosts';
           }
 
+          const finishAtDeadline = () => {
+            closeAccountBindOverlay();
+            manualEntryOrigin = 'none';
+            setConnectSurfaceVisible(true);
+            setStatus(
+              `${hostDisplayName} is bound to your account and still enabling Remote Access. Tap Refresh Hosts in a moment to open it.`
+            );
+          };
+
           const poll = async () => {
-            if (gen !== bindRemoteReadyGen) return;
+            if (!isBindRemoteReadyActive(gen, accountSession)) return;
             bindRemoteReadyPollTimer = null;
+            if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+              finishAtDeadline();
+              return;
+            }
             try {
               const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
                 headers: {
@@ -3321,7 +3382,7 @@
                 },
               });
               const data = await readJson(resp);
-              if (gen !== bindRemoteReadyGen) return;
+              if (!isBindRemoteReadyActive(gen, accountSession)) return;
               if (resp.status === 401) {
                 stopBindRemoteReadyPoll();
                 closeAccountBindOverlay();
@@ -3334,47 +3395,77 @@
               }
               if (resp.status === 403) {
                 const errCode = extractResponseErrorCode(resp, data);
+                const errMessage =
+                  data?.detail?.message ||
+                  (typeof data?.detail === 'string' ? data.detail : '') ||
+                  data?.error ||
+                  '';
                 if (isRemoteRevocationCode(errCode)) {
                   await handleRevokedAccountError({
                     code: errCode,
-                    message:
-                      data?.detail?.message ||
-                      (typeof data?.detail === 'string' ? data.detail : '') ||
-                      data?.error ||
-                      '',
+                    message: errMessage,
                   });
                   return;
                 }
+                closeAccountBindOverlay();
+                setStatus(errMessage || 'Could not load bound Hosts.', 'error');
+                return;
               }
               if (resp.ok && Array.isArray(data?.hosts)) {
                 const maxHosts = Number(data.max_hosts_per_account) || currentMaxHostsPerAccount;
                 renderMyHostsList(data.hosts, accountSession, maxHosts);
                 const match = data.hosts.find((item) => item?.host_id === hostId);
-                const readyUrl = match && String(match.custom_url || match.permanent_url || '').trim();
-                if (
-                  match &&
-                  match.online === true &&
-                  readyUrl &&
-                  match.suspension !== 'host_abuse_suspended' &&
-                  match.suspension !== 'connectivity_route_suspended' &&
-                  match.remote_eligible !== false
-                ) {
-                  closeAccountBindOverlay();
-                  await openHostFromMyHosts(match, accountSession, { targetPath: '/app/sessions' });
+                if (match) {
+                  sawBoundHostInList = true;
+                  const readyUrl = String(match.custom_url || match.permanent_url || '').trim();
+                  if (
+                    match.suspension === 'host_abuse_suspended' ||
+                    match.suspension === 'connectivity_route_suspended'
+                  ) {
+                    await handleRevokedHostError({
+                      origin: match.permanent_url || match.custom_url || '',
+                      hostId: match.host_id,
+                      code: match.suspension,
+                    });
+                    return;
+                  }
+                  if (match.remote_eligible === false) {
+                    await handleRevokedHostError({
+                      origin: match.permanent_url || match.custom_url || '',
+                      hostId: match.host_id,
+                      code: 'account_required_for_managed_tunnel',
+                    });
+                    return;
+                  }
+                  if (match.online === true && readyUrl) {
+                    if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
+                      finishAtDeadline();
+                      return;
+                    }
+                    const handoffResult = await openHostFromMyHosts(match, accountSession, {
+                      targetPath: '/app/sessions',
+                      expectedHostId: hostId,
+                      deferTransientTransportError: true,
+                      shouldContinue: () => isBindRemoteReadyActive(gen, accountSession),
+                    });
+                    if (handoffResult?.status !== 'transient_transport_failure') {
+                      return;
+                    }
+                  }
+                } else if (sawBoundHostInList) {
+                  await handleRevokedHostError({
+                    hostId,
+                    code: 'account_required_for_managed_tunnel',
+                  });
                   return;
                 }
               }
             } catch {
               // Retry until timeout.
             }
-            if (gen !== bindRemoteReadyGen) return;
+            if (!isBindRemoteReadyActive(gen, accountSession)) return;
             if (Date.now() - startedAt >= BIND_REMOTE_READY_MAX_WAIT_MS) {
-              closeAccountBindOverlay();
-              manualEntryOrigin = 'none';
-              setConnectSurfaceVisible(true);
-              setStatus(
-                `${hostDisplayName} is bound to your account and still enabling Remote Access. Tap Refresh Hosts in a moment to open it.`
-              );
+              finishAtDeadline();
               return;
             }
             bindRemoteReadyPollTimer = window.setTimeout(
@@ -3386,12 +3477,15 @@
         }
 
         async function confirmAccountBind() {
+          if (confirmAccountBindInFlight) return;
           const ctx = activeBindContext;
           const accountSession = readAccountSession();
           if (!ctx?.bind_code || !accountSession?.session_token) {
             closeAccountBindOverlay();
             return;
           }
+          confirmAccountBindInFlight = true;
+          const bindGen = bindRemoteReadyGen;
           if (accountBindConfirmBtn) {
             accountBindConfirmBtn.disabled = true;
             accountBindConfirmBtn.textContent = 'Binding…';
@@ -3411,6 +3505,9 @@
               body: JSON.stringify({ bind_code: ctx.bind_code }),
             });
             const data = await readJson(resp);
+            if (bindGen !== bindRemoteReadyGen || !isAccountSessionMatching(accountSession)) {
+              return;
+            }
             if (resp.status === 401) {
               closeAccountBindOverlay();
               writeAccountSession(null);
@@ -3432,13 +3529,31 @@
               setStatus(formatBindErrorMessage(code, data), 'error');
               return;
             }
+            const boundHostId =
+              typeof data.host_id === 'string' && data.host_id.trim()
+                ? data.host_id.trim()
+                : ctx.host_id;
+            const hostIdentityMismatch = Boolean(ctx.host_id && boundHostId && boundHostId !== ctx.host_id);
+            const userIdentityMismatch = Boolean(
+              data.user_id && accountSession.user_id && data.user_id !== accountSession.user_id
+            );
+            if (!boundHostId || hostIdentityMismatch || userIdentityMismatch) {
+              writePendingBindQr(null);
+              closeAccountBindOverlay();
+              setStatus('Could not verify the bound Host identity.', 'error');
+              return;
+            }
+            activeBindContext = null;
             writePendingBindQr(null);
             waitForBoundHostRemoteReady(
-              data.host_id || ctx.host_id,
+              boundHostId,
               ctx.host_display_name,
               accountSession
             );
           } catch {
+            if (bindGen !== bindRemoteReadyGen || !isAccountSessionMatching(accountSession)) {
+              return;
+            }
             if (accountBindConfirmBtn) {
               accountBindConfirmBtn.disabled = false;
               accountBindConfirmBtn.textContent = 'Bind & Connect';
@@ -3447,6 +3562,8 @@
               accountBindWarning.hidden = false;
               accountBindWarning.textContent = 'Could not reach Oysterun Cloud. Check your connection and try again.';
             }
+          } finally {
+            confirmAccountBindInFlight = false;
           }
         }
 
@@ -3532,32 +3649,58 @@
         }
 
         async function openHostFromMyHosts(host, accountSession, options = {}) {
+          const shouldContinue = typeof options.shouldContinue === 'function' ? options.shouldContinue : null;
+          const deferTransient = Boolean(options.deferTransientTransportError);
+          const isCancelled = () => Boolean(shouldContinue && !shouldContinue());
+          if (isCancelled()) return { status: 'cancelled' };
+
+          const expectedHostId =
+            typeof options.expectedHostId === 'string' ? options.expectedHostId.trim() : '';
+          const pin = typeof host?.host_id === 'string' ? host.host_id.trim() : '';
+          if (expectedHostId && pin !== expectedHostId) {
+            if (deferTransient) closeAccountBindOverlay();
+            setStatus('Could not verify the bound Host identity.', 'error');
+            return { status: 'handled_terminal' };
+          }
+
           const targetOrigin = host.custom_url || host.permanent_url;
           const savedOrigin = host.permanent_url || targetOrigin;
           if (!targetOrigin) {
+            if (deferTransient) closeAccountBindOverlay();
             setStatus('This Host does not have a reachable URL yet.', 'error');
-            return;
+            return { status: 'handled_terminal' };
           }
-          setBusy(true);
-          setStatus(`Opening ${host.display_name || host.host_id}...`);
+          if (!deferTransient) {
+            setBusy(true);
+            setStatus(`Opening ${host.display_name || host.host_id}...`);
+          }
           try {
-            const tokenResp = await fetch(
-              `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
-              {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accountSession.session_token}`,
-                  Accept: 'application/json',
-                },
-              }
-            );
+            let tokenResp;
+            try {
+              tokenResp = await fetch(
+                `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accountSession.session_token}`,
+                    Accept: 'application/json',
+                  },
+                }
+              );
+            } catch (err) {
+              if (isCancelled()) return { status: 'cancelled' };
+              if (deferTransient) return { status: 'transient_transport_failure' };
+              throw err;
+            }
             const tokenData = await readJson(tokenResp);
+            if (isCancelled()) return { status: 'cancelled' };
             if (!tokenResp.ok || !tokenData.access_token) {
               if (tokenResp.status === 401) {
+                if (deferTransient) closeAccountBindOverlay();
                 writeAccountSession(null);
                 setConnectSurfaceVisible(true);
                 setStatus('Account session expired. Please sign in again.', 'error');
-                return;
+                return { status: 'handled_terminal' };
               }
               const errCode = extractResponseErrorCode(tokenResp, tokenData);
               if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
@@ -3567,19 +3710,47 @@
                   code: errCode,
                   message: tokenData?.detail?.message || tokenData?.detail,
                 });
-                return;
+                return { status: 'handled_terminal' };
               }
               throw new Error(tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.');
             }
-            const pin = host.host_id;
+            if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
+              throw new Error('Could not verify the bound Host identity.');
+            }
             if (!(await bindCredentialPin(savedOrigin, pin, true))) {
               throw new Error('Could not verify the permanent Host address.');
             }
+            if (isCancelled()) return { status: 'cancelled' };
             if (targetOrigin !== savedOrigin) {
-              await bindCredentialPin(targetOrigin, pin, true);
+              if (!(await bindCredentialPin(targetOrigin, pin, true))) {
+                throw new Error('Could not verify the Host address.');
+              }
+              if (isCancelled()) return { status: 'cancelled' };
             }
             const dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin);
+            if (isCancelled()) return { status: 'cancelled' };
+            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath);
+            if (isCancelled()) return { status: 'cancelled' };
             await persistDashboardTokenForLogin(savedOrigin, dashToken, 'account');
+            if (isCancelled()) {
+              await clearDashboardToken(savedOrigin).catch(() => {});
+              return { status: 'cancelled' };
+            }
+            await saveTarget(
+              savedOrigin,
+              host.display_name || '',
+              targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
+              pin
+            );
+            if (isCancelled()) {
+              await clearDashboardToken(savedOrigin).catch(() => {});
+              return { status: 'cancelled' };
+            }
+            await allowAppHostOrigin(targetOrigin);
+            if (isCancelled()) {
+              await clearDashboardToken(savedOrigin).catch(() => {});
+              return { status: 'cancelled' };
+            }
             localStorage.setItem(
               ACCOUNT_ACTIVE_HOST_KEY,
               JSON.stringify({
@@ -3591,17 +3762,19 @@
                 expires_in_seconds: tokenData.expires_in_seconds || 900,
               })
             );
-            await saveTarget(
-              savedOrigin,
-              host.display_name || '',
-              targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
-              pin
-            );
+            if (deferTransient) {
+              closeAccountBindOverlay();
+            }
             setStatus('Opening Oysterun...', 'ok');
-            const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath);
-            await allowAppHostOrigin(targetOrigin);
             window.location.assign(buildAppUrl(targetOrigin, handoff.code, handoff.target_path || options.targetPath));
+            return { status: 'opened' };
           } catch (err) {
+            if (isCancelled()) {
+              return { status: 'cancelled' };
+            }
+            if (deferTransient && err?.hostTransportUnavailable) {
+              return { status: 'transient_transport_failure' };
+            }
             if (err?.revokedCode) {
               await handleRevokedHostError({
                 origin: savedOrigin,
@@ -3609,13 +3782,16 @@
                 code: err.revokedCode,
                 message: err.message,
               });
-              return;
+              return { status: 'handled_terminal' };
+            }
+            if (deferTransient) {
+              closeAccountBindOverlay();
             }
             const offlineMessage =
               err instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(err?.message || ''))
                 ? 'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.'
                 : err?.message || 'Could not open Host.';
-            if (/Oysterun Cloud cannot be reached/i.test(offlineMessage)) {
+            if (!deferTransient && /Oysterun Cloud cannot be reached/i.test(offlineMessage)) {
               manualEntryOrigin = 'offline';
               setConnectSurfaceVisible(true);
               if (savedOrigin) {
@@ -3624,8 +3800,11 @@
               }
             }
             setStatus(offlineMessage, 'error');
+            return { status: 'handled_terminal' };
           } finally {
-            setBusy(false);
+            if (!deferTransient) {
+              setBusy(false);
+            }
           }
         }
 
@@ -4927,6 +5106,7 @@
         }
         if (myHostsSignOutBtn) {
           myHostsSignOutBtn.addEventListener('click', async () => {
+            closeAccountBindOverlay();
             const session = readAccountSession();
             if (session?.session_token) {
               try {
@@ -4957,6 +5137,7 @@
         }
         if (accountDeleteConfirmBtn) {
           accountDeleteConfirmBtn.addEventListener('click', () => {
+            closeAccountBindOverlay();
             accountDeleteOverlay.hidden = true;
             void startAccountAuthFlow('delete').catch((err) => {
               setStatus(err?.message || 'Could not start account deletion.', 'error');
