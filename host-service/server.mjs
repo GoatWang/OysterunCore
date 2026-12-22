@@ -1452,6 +1452,8 @@ async function handleRemoteRevocation({ code = "remote_revoked", status = 403, m
     const shouldClearBinding = [
       "account_required_for_managed_tunnel",
       "verified_account_binding_required",
+      "account_not_active",
+      "host_deprovisioned",
       "connectivity_credential_revoked",
     ].includes(code);
     await teardownManagedTunnelRuntime({

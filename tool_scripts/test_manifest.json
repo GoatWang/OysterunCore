@@ -3487,6 +3487,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p849-host-revocation-detection.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p850-ubuntu-regression-and-cli.mjs",
       "tier": "landing"
     },

@@ -37,8 +37,10 @@ export const REMOTE_REVOCATION_ERROR_CODES = Object.freeze(
   new Set([
     "account_required_for_managed_tunnel",
     "verified_account_binding_required",
+    "account_not_active",
     "account_suspended",
     "host_abuse_suspended",
+    "host_deprovisioned",
     "connectivity_route_suspended",
     "connectivity_credential_revoked",
   ])

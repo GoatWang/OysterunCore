@@ -43,6 +43,14 @@ const DEFAULT_CREDENTIAL_REFRESH_RETRY_MS = 30 * 1000;
 // until one succeeds, instead of waiting for the next 60 s cycle.
 const DEFAULT_HEARTBEAT_RETRY_FIRST_MS = 5 * 1000;
 const DEFAULT_HEARTBEAT_RETRY_MS = 10 * 1000;
+// P849 R-03: watch Cloud's existing route-presence long-poll so an idle Host detects
+// revocation within the 15 s operational cutoff without waiting for the 60 s heartbeat
+// or adding write-heavy heartbeat polling. 8 s guarantees <= ~8.5 s even for
+// out-of-process CLI suspensions while in-process revocations wake immediately.
+const DEFAULT_PRESENCE_WATCH_WAIT_SECONDS = 8;
+const MAX_PRESENCE_WATCH_WAIT_SECONDS = 55;
+const DEFAULT_PRESENCE_WATCH_RETRY_MS = 5 * 1000;
+const MAX_PRESENCE_WATCH_RETRY_MS = 30 * 1000;
 // P656: a failed refresh is retried with back-off (30 s, 60 s, ... up to 5 min) until one succeeds.
 const MAX_CREDENTIAL_REFRESH_RETRY_MS = 5 * 60 * 1000;
 const ROUTE_TOKEN_PATTERN = /^[a-z2-7]{16,32}$/;
@@ -654,6 +662,9 @@ export class FrpAgent extends EventEmitter {
     credentialRefreshRetryMs = DEFAULT_CREDENTIAL_REFRESH_RETRY_MS,
     heartbeatRetryFirstMs = DEFAULT_HEARTBEAT_RETRY_FIRST_MS,
     heartbeatRetryMs = DEFAULT_HEARTBEAT_RETRY_MS,
+    presenceWatchWaitSeconds = DEFAULT_PRESENCE_WATCH_WAIT_SECONDS,
+    presenceWatchRetryMs = DEFAULT_PRESENCE_WATCH_RETRY_MS,
+    presenceWatchEnabled = true,
     resolveTrustedCaFile = resolveRelayTrustedCaFile,
     onRevoked = null,
   }) {
@@ -694,6 +705,22 @@ export class FrpAgent extends EventEmitter {
       heartbeatRetryMs,
       "heartbeatRetryMs",
     );
+    const parsedPresenceWaitSeconds = Number(presenceWatchWaitSeconds);
+    if (
+      !Number.isFinite(parsedPresenceWaitSeconds) ||
+      parsedPresenceWaitSeconds <= 0 ||
+      parsedPresenceWaitSeconds > MAX_PRESENCE_WATCH_WAIT_SECONDS
+    ) {
+      throw new Error(
+        `presenceWatchWaitSeconds must be in (0, ${MAX_PRESENCE_WATCH_WAIT_SECONDS}]`,
+      );
+    }
+    this.presenceWatchWaitSeconds = parsedPresenceWaitSeconds;
+    this.presenceWatchRetryMs = requiredPositiveInteger(
+      presenceWatchRetryMs,
+      "presenceWatchRetryMs",
+    );
+    this.presenceWatchEnabled = presenceWatchEnabled !== false;
 
     this.proc = null;
     this.publicUrl = null;
@@ -711,6 +738,15 @@ export class FrpAgent extends EventEmitter {
     this._heartbeatTimer = null;
     this._heartbeatRetryTimer = null;
     this._heartbeatRetryCount = 0;
+    this._heartbeatPromise = null;
+    this._presenceRevision = null;
+    this._presenceWatchGeneration = 0;
+    this._presenceWatchActive = false;
+    this._presenceWatchDisabled = false;
+    this._presenceWatchAbortController = null;
+    this._presenceWatchRetryTimer = null;
+    this._presenceWatchFailures = 0;
+    this._disconnectReported = false;
     this._credentialRefreshTimer = null;
     this._credentialRefreshFailures = 0;
     this._refreshPromise = null;
@@ -738,6 +774,7 @@ export class FrpAgent extends EventEmitter {
     this._stopping = true;
     this.lastError = err.message;
     this._stopHeartbeat();
+    this._stopPresenceWatch();
     if (this._credentialRefreshTimer) {
       clearTimeout(this._credentialRefreshTimer);
       this._credentialRefreshTimer = null;
@@ -830,18 +867,27 @@ export class FrpAgent extends EventEmitter {
    * get a new credential (it carries the new name), write customDomains and restart frpc.
    */
   async applyCustomNameChange() {
-    const route = validateManagedRoute(
-      await this._requestJson("/api/connectivity/host/route", {
-        method: "POST",
-        authorization: this.deviceToken,
-      }),
-      { deviceId: this.deviceId, managedDomain: this.managedDomain },
-    );
+    let route;
+    try {
+      route = validateManagedRoute(
+        await this._requestJson("/api/connectivity/host/route", {
+          method: "POST",
+          authorization: this.deviceToken,
+        }),
+        { deviceId: this.deviceId, managedDomain: this.managedDomain },
+      );
+    } catch (err) {
+      this.lastError = err.message;
+      this._handleRevocationError(err);
+      throw err;
+    }
+    if (this._stopping) return this.routeNames;
     this.connectorCredential = null;
     this.credentialExpiresAtMs = null;
     await this._refreshCredential({ route });
+    if (this._stopping) return this.routeNames;
     this.emit("route_names_changed", this.routeNames);
-    if (this.proc) await this._restartWithCurrentCredential();
+    if (this.proc && !this._stopping) await this._restartWithCurrentCredential();
     return this.routeNames;
   }
 
@@ -877,6 +923,7 @@ export class FrpAgent extends EventEmitter {
   async start() {
     if (this.proc) return;
     this._stopping = false;
+    this._disconnectReported = false;
     this.connectorInstanceId = randomUUID();
     try {
       await this._ensureAuthority();
@@ -1075,6 +1122,7 @@ export class FrpAgent extends EventEmitter {
       this.proc = null;
       this._alive = false;
       this._stopHeartbeat();
+      this._stopPresenceWatch();
       const failureSummary = this.lastError
         ? `, last_error=${this.lastError}`
         : "";
@@ -1092,6 +1140,7 @@ export class FrpAgent extends EventEmitter {
       if (this.proc === child) this.proc = null;
       this._alive = false;
       this._stopHeartbeat();
+      this._stopPresenceWatch();
       this.lastError = err.message;
       console.error(`[frp-agent] Process error: ${err.message}`);
       this.emit("process_error", err);
@@ -1110,14 +1159,23 @@ export class FrpAgent extends EventEmitter {
    */
   async _scheduledRouteAndCredentialRefresh() {
     const previous = this.route;
-    const route = validateManagedRoute(
-      await this._requestJson("/api/connectivity/host/route", {
-        method: "POST",
-        authorization: this.deviceToken,
-      }),
-      { deviceId: this.deviceId, managedDomain: this.managedDomain },
-    );
+    let route;
+    try {
+      route = validateManagedRoute(
+        await this._requestJson("/api/connectivity/host/route", {
+          method: "POST",
+          authorization: this.deviceToken,
+        }),
+        { deviceId: this.deviceId, managedDomain: this.managedDomain },
+      );
+    } catch (err) {
+      this.lastError = err.message;
+      this._handleRevocationError(err);
+      throw err;
+    }
+    if (this._stopping) return;
     await this._refreshCredential({ route });
+    if (this._stopping) return;
     // Compare with the route actually applied: a refresh already in flight
     // may have applied its own route instead of this one.
     const applied = this.route;
@@ -1129,7 +1187,7 @@ export class FrpAgent extends EventEmitter {
       `[frp-agent] Route names changed at the scheduled refresh: custom name ${previous?.customName || "none"} -> ${route.customName || "none"}`,
     );
     this.emit("route_names_changed", this.routeNames);
-    if (this.proc) await this._restartWithCurrentCredential();
+    if (this.proc && !this._stopping) await this._restartWithCurrentCredential();
   }
 
   async _restartWithCurrentCredential() {
@@ -1280,7 +1338,9 @@ export class FrpAgent extends EventEmitter {
   }
 
   async _sendHeartbeat() {
-    if (!this.connectorCredential || !this.route) return;
+    if (this._stopping || !this.connectorCredential || !this.route) return;
+    if (this._heartbeatPromise) return this._heartbeatPromise;
+    const run = (async () => {
     try {
       const response = await this._requestJson(
         "/api/connectivity/connector/heartbeat",
@@ -1293,6 +1353,7 @@ export class FrpAgent extends EventEmitter {
           },
         },
       );
+      if (this._stopping) return;
       if (
         response.host_id !== this.deviceId ||
         response.route_id !== this.route.routeId ||
@@ -1303,6 +1364,12 @@ export class FrpAgent extends EventEmitter {
         throw mismatch;
       }
       this.route.status = response.status;
+      if (
+        Number.isInteger(response.presence_revision) &&
+        response.presence_revision >= 0
+      ) {
+        this._presenceRevision = response.presence_revision;
+      }
       this.lastHeartbeatAt = requiredString(
         response.connector_last_seen_at,
         "heartbeat.connector_last_seen_at",
@@ -1315,7 +1382,9 @@ export class FrpAgent extends EventEmitter {
       }
       this._clearHeartbeatRetry();
       this.emit("heartbeat_ok");
+      this._ensurePresenceWatch();
     } catch (err) {
+      if (this._stopping) return;
       this.lastError = err.message;
       console.error(`[frp-agent] Connector heartbeat failed: ${err.message}`);
       this.emit("heartbeat_error", err);
@@ -1336,15 +1405,219 @@ export class FrpAgent extends EventEmitter {
             err.responseCode === "connectivity_credential_authority_changed"))
       ) {
         try {
+          // Release coalescing slot before recovery refresh, because _refreshCredential()
+          // calls _sendHeartbeat() once the rotated credential is installed (P568/P656).
+          if (this._heartbeatPromise === run) {
+            this._heartbeatPromise = null;
+          }
           // P568: Cloud revokes the credential when the route's names changed
           // (a custom name restored after a rollback); re-read the route like
           // the scheduled refresh, which restarts frpc only if the names changed.
           await this._scheduledRouteAndCredentialRefresh();
         } catch (refreshError) {
+          this._handleRevocationError(refreshError);
           console.error(
             `[frp-agent] Bootstrap credential recovery failed: ${refreshError.message}`,
           );
         }
+      }
+    }
+    })();
+    this._heartbeatPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this._heartbeatPromise === run) {
+        this._heartbeatPromise = null;
+      }
+    }
+  }
+
+  _ensurePresenceWatch() {
+    if (
+      !this.presenceWatchEnabled ||
+      this._presenceWatchDisabled ||
+      this._stopping ||
+      !this._alive ||
+      !this._heartbeatTimer ||
+      this._presenceWatchActive ||
+      !this.route?.routeToken ||
+      !Number.isInteger(this._presenceRevision) ||
+      this._presenceRevision < 0
+    ) {
+      return;
+    }
+    this._presenceWatchActive = true;
+    const generation = this._presenceWatchGeneration;
+    void this._runPresenceWatchLoop(generation);
+  }
+
+  _stopPresenceWatch() {
+    this._presenceWatchGeneration += 1;
+    this._presenceWatchActive = false;
+    this._presenceWatchFailures = 0;
+    if (this._presenceWatchRetryTimer) {
+      clearTimeout(this._presenceWatchRetryTimer);
+      this._presenceWatchRetryTimer = null;
+    }
+    if (this._presenceWatchAbortController) {
+      try {
+        this._presenceWatchAbortController.abort();
+      } catch {
+        // Ignore abort errors during shutdown.
+      }
+      this._presenceWatchAbortController = null;
+    }
+  }
+
+  _waitPresenceDelay(delayMs, generation) {
+    return new Promise((resolve) => {
+      if (this._stopping || generation !== this._presenceWatchGeneration) {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (this._presenceWatchRetryTimer === timer) {
+          this._presenceWatchRetryTimer = null;
+        }
+        resolve(!this._stopping && generation === this._presenceWatchGeneration);
+      }, delayMs);
+      if (typeof timer.unref === "function") {
+        timer.unref();
+      }
+      this._presenceWatchRetryTimer = timer;
+    });
+  }
+
+  async _fetchPresenceWait({ routeToken, afterRevision, waitSeconds, generation }) {
+    const url = buildCloudApiUrl(
+      this.backendUrl,
+      `/api/connectivity/route-presence/${encodeURIComponent(routeToken)}/wait`,
+      this.backendStage,
+    );
+    url.searchParams.set("after_revision", String(afterRevision));
+    url.searchParams.set("wait_seconds", String(waitSeconds));
+
+    const controller = new AbortController();
+    this._presenceWatchAbortController = controller;
+    const timeoutMs = Math.ceil(waitSeconds * 1000) + 10_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (this._stopping || generation !== this._presenceWatchGeneration) {
+        return { stopped: true };
+      }
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 501
+      ) {
+        return { unsupported: true, status: response.status };
+      }
+      const responseText = await response.text();
+      if (!response.ok) {
+        const error = new Error(
+          `/api/connectivity/route-presence/wait returned ${response.status}`,
+        );
+        error.httpStatus = response.status;
+        throw error;
+      }
+      let payload = {};
+      try {
+        payload = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        throw new Error("/api/connectivity/route-presence/wait returned non-JSON response");
+      }
+      return { payload };
+    } finally {
+      clearTimeout(timer);
+      if (this._presenceWatchAbortController === controller) {
+        this._presenceWatchAbortController = null;
+      }
+    }
+  }
+
+  async _runPresenceWatchLoop(generation) {
+    try {
+      while (
+        !this._stopping &&
+        this._alive &&
+        !this._presenceWatchDisabled &&
+        generation === this._presenceWatchGeneration &&
+        this.route?.routeToken &&
+        Number.isInteger(this._presenceRevision) &&
+        this._presenceRevision >= 0
+      ) {
+        let outcome;
+        try {
+          outcome = await this._fetchPresenceWait({
+            routeToken: this.route.routeToken,
+            afterRevision: this._presenceRevision,
+            waitSeconds: this.presenceWatchWaitSeconds,
+            generation,
+          });
+        } catch (err) {
+          if (this._stopping || generation !== this._presenceWatchGeneration) {
+            return;
+          }
+          this._presenceWatchFailures += 1;
+          const backoffMs = Math.min(
+            this.presenceWatchRetryMs * 2 ** (this._presenceWatchFailures - 1),
+            Math.max(this.presenceWatchRetryMs, MAX_PRESENCE_WATCH_RETRY_MS),
+          );
+          const ok = await this._waitPresenceDelay(backoffMs, generation);
+          if (!ok) return;
+          continue;
+        }
+        if (
+          outcome?.stopped ||
+          this._stopping ||
+          generation !== this._presenceWatchGeneration
+        ) {
+          return;
+        }
+        if (outcome?.unsupported) {
+          this._presenceWatchDisabled = true;
+          return;
+        }
+        this._presenceWatchFailures = 0;
+        const payload = outcome?.payload;
+        if (
+          Number.isInteger(payload?.presence_revision) &&
+          payload.presence_revision >= 0
+        ) {
+          this._presenceRevision = payload.presence_revision;
+        }
+        const routeUnavailable =
+          payload?.route_available === false ||
+          (typeof payload?.route_status === "string" &&
+            payload.route_status !== "healthy");
+        if (routeUnavailable) {
+          await this._sendHeartbeat();
+          if (this._stopping || generation !== this._presenceWatchGeneration) {
+            return;
+          }
+          // If heartbeat could not confirm healthy or revocation (e.g., transient error),
+          // pause briefly before re-polling so we never hot-loop on an unavailable route.
+          if (this.route?.status !== "healthy") {
+            const ok = await this._waitPresenceDelay(
+              this.presenceWatchRetryMs,
+              generation,
+            );
+            if (!ok) return;
+          }
+        }
+      }
+    } finally {
+      if (generation === this._presenceWatchGeneration) {
+        this._presenceWatchActive = false;
       }
     }
   }
@@ -1416,9 +1689,12 @@ export class FrpAgent extends EventEmitter {
           console.error(
             `[frp-agent] Scheduled credential refresh failed: ${error.message}`,
           );
+          if (this._handleRevocationError(error)) {
+            return;
+          }
           // P656: a failure before the credential request (the route read timed out) used to end the schedule, so
           // the credential expired and every heartbeat got 401. A failed credential request already rescheduled.
-          if (!this._credentialRefreshTimer) {
+          if (!this._stopping && !this._credentialRefreshTimer) {
             this._scheduleCredentialRefresh(this._nextCredentialRefreshRetryDelay());
           }
         });
@@ -1662,6 +1938,7 @@ export class FrpAgent extends EventEmitter {
   stop() {
     this._stopping = true;
     this._stopHeartbeat();
+    this._stopPresenceWatch();
     if (this._credentialRefreshTimer) {
       clearTimeout(this._credentialRefreshTimer);
       this._credentialRefreshTimer = null;
@@ -1684,9 +1961,16 @@ export class FrpAgent extends EventEmitter {
   // The Relay's own close report carries the credential frpc logged in with,
   // which Cloud rejects once it has been replaced. Report with the current one.
   async _reportConnectorDisconnect() {
-    if (!this.connectorCredential || !this.route || !this.connectorInstanceId) {
+    if (
+      this._revokedCode ||
+      this._disconnectReported ||
+      !this.connectorCredential ||
+      !this.route ||
+      !this.connectorInstanceId
+    ) {
       return;
     }
+    this._disconnectReported = true;
     try {
       await this._requestJson("/api/connectivity/connector/disconnect", {
         method: "POST",
