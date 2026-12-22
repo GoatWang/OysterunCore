@@ -1168,6 +1168,674 @@ try {
       globals.CustomEvent = origCustomEvent;
     }
   }
+
+  // ── T12c: Real OysterunHostClient + OysterunShellNotice + OysterunNotificationHistory
+  //        sign-out / re-login / newer-quota late marked 429 (throwIfOysterunTrafficLimit consumer).
+  //        Must have ZERO shared state, increase URL, feed stop, notice, history, or event effects
+  //        while preserving the typed OysterunTrafficLimitError for the stale caller and active-scope handling.
+  {
+    const isTrafficLimitActive = trafficLimit.isOysterunTrafficLimitActive;
+    const getHostUrl = trafficLimit.getOysterunTrafficLimitHostUrl;
+    const clearTrafficLimit = trafficLimit.clearOysterunTrafficLimitActive;
+    const makeMarked429ForHost = (hostHeader: string) =>
+      new Response('<html><body>Traffic limit reached</body></html>', {
+        status: 429,
+        headers: {
+          'Content-Type': 'text/html',
+          'X-Oysterun-Relay-Limit': 'oysterun',
+          'X-Oysterun-Relay-Host': hostHeader,
+        },
+      });
+
+    // Ensure clean baseline before T12c
+    hostClient.setOysterunHostSignedIn(true);
+    clearTrafficLimit('t12c_setup');
+    await flush(10);
+    assert.equal(isTrafficLimitActive(), false, 'T12c setup: quota must start inactive');
+    assert.equal(
+      document.querySelectorAll('[data-testid="oysterun-traffic-limit-shell-notice"]').length,
+      0,
+      'T12c setup: no traffic-limit notice mounted'
+    );
+
+    let limitEvents = 0;
+    const onLimitEvent = () => {
+      limitEvents += 1;
+    };
+    window.addEventListener(trafficLimit.OYSTERUN_TRAFFIC_LIMIT_EVENT, onLimitEvent);
+    try {
+      // (1) Pre-sign-out request resolves with marked 429 WHILE signed out -> zero shared effects.
+      quotaMode = 'ok';
+      historyPostCount = 0;
+      const hostUrlBeforeSignOut = getHostUrl();
+      const historyBeforeSignOut = (await historyMod.readOysterunNotificationHistory()).length;
+      heldFetchResponses = [];
+      holdNextPathname = '/sessions/collection';
+      const staleWhileSignedOut = hostClient.requestOysterunSessionSurface('/sessions/collection');
+      await flush(10);
+      assert.equal(heldFetchResponses.length, 1, 'T12c-1: request must be in flight');
+      hostClient.setOysterunHostSignedIn(false);
+      heldFetchResponses.shift()!.resolve(makeMarked429ForHost('h-staleold0001.tunnel.oysterun.com'));
+      let staleErr1: unknown = null;
+      try {
+        await staleWhileSignedOut;
+      } catch (err) {
+        staleErr1 = err;
+      }
+      await flush(20);
+      assert.equal(trafficLimit.isOysterunTrafficLimitError(staleErr1), true, 'T12c-1: stale caller must still receive typed OysterunTrafficLimitError');
+      assert.equal((staleErr1 as { status?: number }).status, 429);
+      assert.equal((staleErr1 as { hostUrl?: string }).hostUrl, 'https://h-staleold0001.tunnel.oysterun.com');
+      assert.equal(isTrafficLimitActive(), false, 'T12c-1: late 429 while signed out must NOT activate quota');
+      assert.equal(getHostUrl(), hostUrlBeforeSignOut, 'T12c-1: late 429 while signed out must NOT overwrite shared increase URL');
+      assert.equal(limitEvents, 0, 'T12c-1: late 429 while signed out must NOT dispatch traffic-limit event');
+      assert.equal(document.querySelectorAll('[data-testid="oysterun-traffic-limit-shell-notice"]').length, 0, 'T12c-1: must NOT show shell notice');
+      assert.equal((await historyMod.readOysterunNotificationHistory()).length, historyBeforeSignOut, 'T12c-1: must NOT append notification history');
+      assert.equal(historyPostCount, 0);
+
+      // (2) Pre-sign-out request resolves with marked 429 AFTER re-login -> zero shared effects.
+      hostClient.setOysterunHostSignedIn(true);
+      await flush(10);
+      const hostUrlBeforeRelogin = getHostUrl();
+      const historyBeforeRelogin = (await historyMod.readOysterunNotificationHistory()).length;
+      heldFetchResponses = [];
+      holdNextPathname = '/sessions/collection';
+      const staleAfterRelogin = hostClient.requestOysterunSessionSurface('/sessions/collection');
+      await flush(10);
+      assert.equal(heldFetchResponses.length, 1, 'T12c-2: request must be in flight');
+      hostClient.setOysterunHostSignedIn(false);
+      hostClient.setOysterunHostSignedIn(true);
+      heldFetchResponses.shift()!.resolve(makeMarked429ForHost('h-staleold0002.tunnel.oysterun.com'));
+      let staleErr2: unknown = null;
+      try {
+        await staleAfterRelogin;
+      } catch (err) {
+        staleErr2 = err;
+      }
+      await flush(20);
+      assert.equal(trafficLimit.isOysterunTrafficLimitError(staleErr2), true, 'T12c-2: stale caller must still receive typed OysterunTrafficLimitError');
+      assert.equal(isTrafficLimitActive(), false, 'T12c-2: late 429 after sign-out/re-login must NOT activate quota');
+      assert.equal(getHostUrl(), hostUrlBeforeRelogin, 'T12c-2: late 429 after re-login must NOT overwrite shared increase URL');
+      assert.equal(limitEvents, 0, 'T12c-2: late 429 after re-login must NOT dispatch traffic-limit event');
+      assert.equal(document.querySelectorAll('[data-testid="oysterun-traffic-limit-shell-notice"]').length, 0, 'T12c-2: must NOT show shell notice');
+      assert.equal((await historyMod.readOysterunNotificationHistory()).length, historyBeforeRelogin, 'T12c-2: must NOT append notification history');
+
+      // (3) Pre-sign-out request resolves AFTER re-login AND a NEWER quota already exists ->
+      //     must NOT overwrite newer increase URL, emit event, or corrupt newer recovery state!
+      heldFetchResponses = [];
+      holdNextPathname = '/sessions/collection';
+      const staleVsNewer = hostClient.requestOysterunSessionSurface('/sessions/collection');
+      await flush(10);
+      assert.equal(heldFetchResponses.length, 1, 'T12c-3: stale request must be in flight');
+      hostClient.setOysterunHostSignedIn(false);
+      hostClient.setOysterunHostSignedIn(true);
+
+      // Activate newer quota on current active scope with newer permanent host URL.
+      const newerQuotaReq = trafficLimit.beginOysterunTrafficLimitRequest('/sessions/collection', {
+        transportKind: 'bootstrap',
+      });
+      const newerQuotaRes = makeMarked429ForHost('h-newerhost0009.tunnel.oysterun.com');
+      newerQuotaReq.bindResponse(newerQuotaRes, { transportKind: 'bootstrap', staleScope: false });
+      try {
+        trafficLimit.throwIfOysterunTrafficLimit(newerQuotaRes, '/sessions/collection');
+      } catch {
+        // expected active-scope error
+      }
+      await flush(20);
+      assert.equal(isTrafficLimitActive(), true, 'T12c-3: newer active-scope quota must be active');
+      assert.equal(getHostUrl(), 'https://h-newerhost0009.tunnel.oysterun.com');
+      const eventsAfterNewer = limitEvents;
+      const historyAfterNewer = (await historyMod.readOysterunNotificationHistory()).length;
+
+      // Now resolve the stale pre-sign-out 429 with an older/different host header.
+      heldFetchResponses.shift()!.resolve(makeMarked429ForHost('h-staleold0003.tunnel.oysterun.com'));
+      let staleErr3: unknown = null;
+      try {
+        await staleVsNewer;
+      } catch (err) {
+        staleErr3 = err;
+      }
+      await flush(20);
+      assert.equal(trafficLimit.isOysterunTrafficLimitError(staleErr3), true, 'T12c-3: stale caller still gets typed error');
+      assert.equal(isTrafficLimitActive(), true, 'T12c-3: newer quota must remain active');
+      assert.equal(
+        getHostUrl(),
+        'https://h-newerhost0009.tunnel.oysterun.com',
+        'T12c-3: stale late 429 MUST NOT overwrite newer quota increase URL'
+      );
+      assert.equal(limitEvents, eventsAfterNewer, 'T12c-3: stale late 429 MUST NOT dispatch extra traffic-limit event');
+      assert.equal((await historyMod.readOysterunNotificationHistory()).length, historyAfterNewer, 'T12c-3: must NOT add history');
+      assert.equal(document.querySelectorAll('[data-testid="oysterun-traffic-limit-shell-notice"]').length, 1);
+
+      // Active-scope recovery still clears cleanly after stale late 429.
+      const recRes = await hostClient.requestOysterunSessionSurface('/sessions/collection');
+      assert.ok(recRes);
+      await flush(10);
+      assert.equal(isTrafficLimitActive(), false, 'T12c-3: fresh active-scope recovery must clear newer quota');
+    } finally {
+      window.removeEventListener(trafficLimit.OYSTERUN_TRAFFIC_LIMIT_EVENT, onLimitEvent);
+      hostClient.setOysterunHostSignedIn(true);
+      clearTrafficLimit('t12c_cleanup');
+      await flush(10);
+    }
+  }
+
+  // ── T12a + T12b: Real custom Host origin (https://myhost.tunnel.oysterun.com) + permanent
+  //        X-Oysterun-Relay-Host increase link + /sites/ helper parity + retired Matrix client
+  //        late marked 429 (both inactive and while newer quota already active).
+  {
+    const req = createRequire(join(webChatRoot, 'package.json'));
+    const esbuild = req('esbuild');
+    const srcRoot = join(webChatRoot, 'src');
+    const stubs: Record<string, string> = {
+      'matrix-js-sdk': `
+        export class IndexedDBStore {
+          constructor(opts) { this.opts = opts; }
+          async startup() {}
+          async save() {}
+          async setSyncData() {}
+          async deleteAllData() {}
+          setFilterIdByName() {}
+          storeFilter() {}
+        }
+        export const Filter = { fromJson: (_u, id, def) => ({ id, def }) };
+        export function createClient(opts) {
+          return {
+            opts,
+            store: opts.store,
+            fetchFn: opts.fetchFn,
+            startCount: 0,
+            stopCount: 0,
+            setMaxListeners() {},
+            on() {},
+            removeListener() {},
+            getSafeUserId: () => opts.userId,
+            async startClient() { this.startCount += 1; },
+            stopClient() { this.stopCount += 1; },
+            async logout() {},
+            async clearStores() {},
+          };
+        }
+      `,
+      'oysterun-device': `
+        export const isOysterunNativeApp = () => false;
+        export const getOysterunAppStartPageUrl = () => '/app/start';
+        export const OYSTERUN_NATIVE_WINDOW_FOCUS_EVENT = 'oysterun-native-window-focus';
+      `,
+      'sw-session': `export const pushSessionToSW = () => {};`,
+      'nav-store': `export const clearNavToActivePathStore = () => {};`,
+      'proof-fields': `export const recordMatrixClientInitProof = () => {};`,
+      'managed-browser': `
+        const transportKinds = new WeakMap();
+        export const classifyManagedHostBrowserOrigin = () => ({ kind: 'managed_endpoint', managed_transport_enabled: true });
+        export const recordManagedHostMatrixSyncDiagnostic = () => {};
+        export const ensureManagedHostBrowserConnectionActive = () => {};
+        export const closeManagedHostBrowserConnection = () => {};
+        export const configureManagedHostTicketProvider = () => {};
+        export const getManagedHostCloudIdentity = () => null;
+        export const getManagedHostPresenceConfiguration = () => null;
+        export const isTrustedManagedCloudApiOrigin = () => false;
+        export const normalizeTrustedManagedCloudStage = (s) => s || 'prod';
+        export const waitForManagedHostAvailability = async () => ({ available: true });
+        export const invalidateManagedHostAvailabilityProbes = () => {};
+        export const subscribeManagedHostConnectionStatus = () => () => {};
+        export const getManagedHostConnectionStatus = () => ({ managed_host_unavailable: false });
+        export const getManagedHostResponseTransportKind = (res) => (res && transportKinds.get(res)) || null;
+        export async function managedHostFetch(input, init, options) {
+          const result = await globalThis.__t12ManagedFetch(input, init, options);
+          if (result && result.response) {
+            if (result.transportKind) {
+              transportKinds.set(result.response, result.transportKind);
+              options?.onDispatch?.(result.transportKind);
+            }
+            return result.response;
+          }
+          return result;
+        }
+        export const managedBlobUpload = managedHostFetch;
+        export const managedBlobDownload = managedHostFetch;
+      `,
+    };
+    const entry = `
+      import * as initMatrix from '${join(srcRoot, 'client/initMatrix.ts')}';
+      import * as hostClient from '${join(srcRoot, 'oysterun/OysterunHostClient.ts')}';
+      import * as trafficLimit from '${join(srcRoot, 'oysterun/oysterunTrafficLimit.ts')}';
+      export { initMatrix, hostClient, trafficLimit };
+    `;
+    const built = await esbuild.build({
+      stdin: { contents: entry, resolveDir: webChatRoot, loader: 'js' },
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      write: false,
+      plugins: [
+        {
+          name: 't12-real-consumer-stubs',
+          setup(build: {
+            onResolve: (o: { filter: RegExp }, cb: (args: { path: string }) => unknown) => void;
+            onLoad: (o: { filter: RegExp; namespace: string }, cb: (args: { path: string }) => unknown) => void;
+          }) {
+            const map: Array<[RegExp, string]> = [
+              [/^matrix-js-sdk$/, 'matrix-js-sdk'],
+              [/\/oysterun\/device\/OysterunDevice$/, 'oysterun-device'],
+              [/\/sw-session$/, 'sw-session'],
+              [/\/app\/state\/navToActivePath$/, 'nav-store'],
+              [/\/oysterun\/OysterunProofFields$/, 'proof-fields'],
+              [/\/connectivity\/managed-host-browser\.mjs$/, 'managed-browser'],
+            ];
+            build.onResolve({ filter: /.*/ }, (args) => {
+              const hit = map.find(([re]) => re.test(args.path));
+              return hit ? { path: hit[1], namespace: 'stub' } : undefined;
+            });
+            build.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => ({
+              contents: stubs[args.path],
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+
+    const origWindow = globals.window;
+    const origCustomEvent = globals.CustomEvent;
+    const t12EventTarget = new EventTarget();
+    const t12Storage = new Map<string, string>();
+    const t12LocalStorage = {
+      getItem: (k: string) => t12Storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { t12Storage.set(k, String(v)); },
+      removeItem: (k: string) => { t12Storage.delete(k); },
+      clear: () => { t12Storage.clear(); },
+    };
+    const t12Window = {
+      addEventListener: t12EventTarget.addEventListener.bind(t12EventTarget),
+      removeEventListener: t12EventTarget.removeEventListener.bind(t12EventTarget),
+      dispatchEvent: t12EventTarget.dispatchEvent.bind(t12EventTarget),
+      location: {
+        href: 'https://myhost.tunnel.oysterun.com/app/sessions/s1/chat',
+        origin: 'https://myhost.tunnel.oysterun.com',
+        protocol: 'https:',
+        host: 'myhost.tunnel.oysterun.com',
+        hostname: 'myhost.tunnel.oysterun.com',
+        pathname: '/app/sessions/s1/chat',
+        search: '',
+        reload: () => {},
+        replace: () => {},
+      },
+      localStorage: t12LocalStorage,
+      sessionStorage: t12LocalStorage,
+      indexedDB: { databases: async () => [], deleteDatabase: () => {} },
+      setTimeout,
+      clearTimeout,
+    };
+    globals.CustomEvent = class<T = unknown> extends Event {
+      detail: T | undefined;
+      constructor(type: string, init?: { detail?: T }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    };
+    globals.window = t12Window;
+    globals.localStorage = t12LocalStorage;
+    globals.global = globalThis;
+    globals.indexedDB = t12Window.indexedDB;
+
+    let t12Requests = 0;
+    const T12_MAX_REQUESTS = 40;
+    const makeResWithUrl = (body: string, status: number, url: string, headers: Record<string, string> = {}) => {
+      const res = new Response(body, { status, headers });
+      Object.defineProperty(res, 'url', { value: url });
+      return res;
+    };
+
+    try {
+      const t12Mod = await import(
+        `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
+      );
+      const { initMatrix: im, hostClient: hc, trafficLimit: tl } = t12Mod;
+
+      let limitEvents = 0;
+      let clearedEvents = 0;
+      t12Window.addEventListener(tl.OYSTERUN_TRAFFIC_LIMIT_EVENT, () => { limitEvents += 1; });
+      t12Window.addEventListener(tl.OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, () => { clearedEvents += 1; });
+
+      // T12a: Custom Host origin recovery + permanent increase link + /sites/ & --sites parity
+      assert.equal(tl.isRelayRecoveryExemptPath('/sites/demo/index.html'), true, 'T12a: /sites/... must be recovery-exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('/sites/'), true, 'T12a: /sites/ must be recovery-exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('/sites'), true, 'T12a: /sites must be recovery-exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('https://myhost.tunnel.oysterun.com/sites/demo/index.html'), true, 'T12a: full URL /sites/ must be exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('https://myhost--sites.tunnel.oysterun.com/sessions/collection'), true, 'T12a: custom --sites origin must be exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('https://h-c17e3host0001--sites.tunnel.oysterun.com/index.html'), true, 'T12a: permanent --sites origin must be exempt');
+      assert.equal(tl.isRelayRecoveryExemptPath('/sites-other'), false, 'T12a: /sites-other must NOT false-positive as /sites/');
+      assert.equal(tl.isRelayRecoveryExemptPath('/sessions/collection'), false, 'T12a: /sessions/collection must NOT be exempt');
+
+      const mxCustom = await im.initClient(
+        { baseUrl: 'https://myhost.tunnel.oysterun.com', accessToken: 't-c', userId: '@u:c', deviceId: 'D-C' },
+        { hostSessionId: 's-custom', matrixRoomId: '!r-custom:c' }
+      );
+      await im.startClient(mxCustom);
+      assert.equal(mxCustom.startCount, 1);
+
+      let mode = 'custom_429';
+      let resolvePreQuotaCustom: ((v: { response: Response; transportKind: string }) => void) | null = null;
+      globals.__t12ManagedFetch = async (input: RequestInfo | URL) => {
+        t12Requests += 1;
+        assert.ok(t12Requests <= T12_MAX_REQUESTS, `T12 request cap exceeded: ${t12Requests}`);
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u.includes('prequota=1')) {
+          return await new Promise<{ response: Response; transportKind: string }>((r) => {
+            resolvePreQuotaCustom = r;
+          });
+        }
+        if (mode === 'custom_429') {
+          return {
+            response: makeResWithUrl(
+              '<html>Traffic limit</html>',
+              429,
+              'https://myhost.tunnel.oysterun.com/sessions/collection',
+              {
+                'Content-Type': 'text/html',
+                'X-Oysterun-Relay-Limit': 'oysterun',
+                'X-Oysterun-Relay-Host': 'h-c17e3host0001.tunnel.oysterun.com',
+              }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_200') {
+          return {
+            response: makeResWithUrl(
+              JSON.stringify({ ok: true, sessions: [], rows: [] }),
+              200,
+              `https://myhost.tunnel.oysterun.com${u.startsWith('/') ? u : new URL(u).pathname}`,
+              { 'Content-Type': 'application/json' }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_200_with_perm_header') {
+          return {
+            response: makeResWithUrl(
+              JSON.stringify({ ok: true, sessions: [], rows: [] }),
+              200,
+              'https://myhost.tunnel.oysterun.com/sessions/collection',
+              {
+                'Content-Type': 'application/json',
+                'X-Oysterun-Relay-Host': 'h-c17e3host0001.tunnel.oysterun.com',
+              }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_200_wrong_header') {
+          return {
+            response: makeResWithUrl(
+              JSON.stringify({ ok: true, sessions: [], rows: [] }),
+              200,
+              'https://myhost.tunnel.oysterun.com/sessions/collection',
+              {
+                'Content-Type': 'application/json',
+                'X-Oysterun-Relay-Host': 'h-other9999.tunnel.oysterun.com',
+              }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_redirect_cross') {
+          return {
+            response: makeResWithUrl(
+              JSON.stringify({ ok: true }),
+              200,
+              'https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection',
+              { 'Content-Type': 'application/json' }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_redirect_sites') {
+          return {
+            response: makeResWithUrl(
+              JSON.stringify({ ok: true }),
+              200,
+              'https://myhost.tunnel.oysterun.com/sites/demo/index.html',
+              { 'Content-Type': 'application/json' }
+            ),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (mode === 'custom_webrtc') {
+          return {
+            response: makeResWithUrl(JSON.stringify({ ok: true }), 200, 'https://myhost.tunnel.oysterun.com/sessions/collection', { 'Content-Type': 'application/json' }),
+            transportKind: 'webrtc',
+          };
+        }
+        if (mode === 'custom_direct') {
+          return {
+            response: makeResWithUrl(JSON.stringify({ ok: true }), 200, 'https://myhost.tunnel.oysterun.com/sessions/collection', { 'Content-Type': 'application/json' }),
+            transportKind: 'direct_host',
+          };
+        }
+        return {
+          response: makeResWithUrl(JSON.stringify({ ok: true }), 200, 'https://myhost.tunnel.oysterun.com/sessions/collection', { 'Content-Type': 'application/json' }),
+          transportKind: 'bootstrap',
+        };
+      };
+
+      // Ordinary unmarked 429 and site-scoped 429 on custom Host origin must NOT activate Oysterun quota.
+      const plain429Custom = makeResWithUrl(JSON.stringify({ error: 'rate limited' }), 429, 'https://myhost.tunnel.oysterun.com/sessions/collection', { 'Content-Type': 'application/json' });
+      const site429Custom = makeResWithUrl('<html>Site limit</html>', 429, 'https://myhost.tunnel.oysterun.com/sites/demo/index.html', { 'Content-Type': 'text/html', 'X-Oysterun-Relay-Limit': 'site', 'X-Oysterun-Relay-Host': 'h-c17e3host0001.tunnel.oysterun.com' });
+      assert.equal(tl.observeOysterunHostResponse(plain429Custom, '/sessions/collection'), false, 'T12a: ordinary 429 on custom Host must NOT activate quota');
+      assert.equal(tl.observeOysterunHostResponse(site429Custom, '/sites/demo/index.html'), false, 'T12a: site 429 on custom Host must NOT activate Oysterun Host quota');
+      assert.equal(tl.isOysterunTrafficLimitActive(), false);
+      assert.equal(limitEvents, 0);
+
+      // Start a pre-quota request before 429
+      const preQuotaCustom = hc.requestOysterunSessionSurface('/sessions/collection?prequota=1');
+      await flush(5);
+      assert.ok(resolvePreQuotaCustom);
+
+      // Hit HAProxy 429 on custom Host origin (with permanent X-Oysterun-Relay-Host header!)
+      mode = 'custom_429';
+      let customErr: unknown = null;
+      try {
+        await hc.requestOysterunSessionSurface('/sessions/collection');
+      } catch (err) {
+        customErr = err;
+      }
+      await flush(10);
+      assert.equal(tl.isOysterunTrafficLimitError(customErr), true, 'T12a: custom Host 429 must throw OysterunTrafficLimitError');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: custom Host quota must be active');
+      assert.equal(
+        tl.getOysterunTrafficLimitHostUrl(),
+        'https://h-c17e3host0001.tunnel.oysterun.com',
+        'T12a: permanent X-Oysterun-Relay-Host must be preserved for P787 increase link'
+      );
+      assert.equal(mxCustom.stopCount, 1, 'T12a: live Matrix client must pause on custom Host quota');
+
+      // Negative controls on custom Host origin — NONE may clear quota:
+      // 1. Pre-quota delayed 200
+      resolvePreQuotaCustom!({
+        response: makeResWithUrl(JSON.stringify({ ok: true }), 200, 'https://myhost.tunnel.oysterun.com/sessions/collection', { 'Content-Type': 'application/json' }),
+        transportKind: 'bootstrap',
+      });
+      await preQuotaCustom;
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: pre-quota 200 must NOT clear custom Host quota');
+
+      // 2. Cross-origin (permanent h- and unrelated) 200
+      const permCrossCtx = tl.beginOysterunTrafficLimitRequest('https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection', { transportKind: 'bootstrap' }).snapshot();
+      tl.observeOysterunHostResponse(makeResWithUrl('{}', 200, 'https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection'), 'https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection', permCrossCtx);
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: cross-origin permanent h- 200 must NOT clear custom Host quota');
+
+      // 3. Redirected to another origin or exempt /sites/ path
+      mode = 'custom_redirect_cross';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: cross-origin redirect must NOT clear custom Host quota');
+      mode = 'custom_redirect_sites';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: redirect to /sites/ must NOT clear custom Host quota');
+
+      // 4. WebRTC, direct_host, cached, staleScope, /sites/, --sites, /health, wrong X-Oysterun-Relay-Host
+      mode = 'custom_webrtc';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: WebRTC 200 must NOT clear custom Host quota');
+      mode = 'custom_direct';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: direct_host 200 must NOT clear custom Host quota');
+      mode = 'custom_200_wrong_header';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: mismatched X-Oysterun-Relay-Host 200 must NOT clear custom Host quota');
+
+      const cachedCustomCtx = tl.beginOysterunTrafficLimitRequest('/sessions/collection', { transportKind: 'bootstrap', cached: true }).snapshot();
+      tl.observeOysterunHostResponse(makeResWithUrl('{}', 200, 'https://myhost.tunnel.oysterun.com/sessions/collection'), '/sessions/collection', cachedCustomCtx);
+      const staleCustomCtx = tl.beginOysterunTrafficLimitRequest('/sessions/collection', { transportKind: 'bootstrap', staleScope: true }).snapshot();
+      tl.observeOysterunHostResponse(makeResWithUrl('{}', 200, 'https://myhost.tunnel.oysterun.com/sessions/collection'), '/sessions/collection', staleCustomCtx);
+      const sitesPathCtx = tl.beginOysterunTrafficLimitRequest('/sites/demo/index.html', { transportKind: 'bootstrap' }).snapshot();
+      tl.observeOysterunHostResponse(makeResWithUrl('<html>site</html>', 200, 'https://myhost.tunnel.oysterun.com/sites/demo/index.html'), '/sites/demo/index.html', sitesPathCtx);
+      const customDashSitesCtx = tl.beginOysterunTrafficLimitRequest('https://myhost--sites.tunnel.oysterun.com/index.html', { transportKind: 'bootstrap' }).snapshot();
+      tl.observeOysterunHostResponse(makeResWithUrl('<html>site</html>', 200, 'https://myhost--sites.tunnel.oysterun.com/index.html'), 'https://myhost--sites.tunnel.oysterun.com/index.html', customDashSitesCtx);
+      mode = 'custom_200';
+      await hc.requestOysterunSessionSurface('/health');
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12a: cached/stale/sites/--sites/health 200 must NOT clear custom Host quota');
+      assert.equal(clearedEvents, 0, 'T12a: 0 cleared events before real same-origin recovery');
+
+      // 5. Fresh same-origin gated bootstrap 200 on https://myhost.tunnel.oysterun.com -> CLEARS EXACTLY ONCE!
+      mode = 'custom_200';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      await flush(10);
+      assert.equal(tl.isOysterunTrafficLimitActive(), false, 'T12a: fresh same-origin gated bootstrap 200 on custom Host MUST clear quota');
+      assert.equal(clearedEvents, 1, 'T12a: must emit oysterun-traffic-limit-cleared exactly once');
+      assert.equal(mxCustom.startCount, 2, 'T12a: paused Matrix client must resume exactly once');
+
+      // Second fresh 200 must emit zero additional cleared events.
+      await hc.requestOysterunSessionSurface('/sessions/s1/status');
+      await flush(10);
+      assert.equal(clearedEvents, 1, 'T12a: second 200 must NOT emit duplicate cleared event');
+
+      // 6. Re-trigger custom Host 429 and verify fresh 200 WITH matching permanent X-Oysterun-Relay-Host header also clears.
+      mode = 'custom_429';
+      try {
+        await hc.requestOysterunSessionSurface('/sessions/collection');
+      } catch {
+        // expected
+      }
+      assert.equal(tl.isOysterunTrafficLimitActive(), true);
+      mode = 'custom_200_with_perm_header';
+      await hc.requestOysterunSessionSurface('/sessions/collection');
+      await flush(10);
+      assert.equal(tl.isOysterunTrafficLimitActive(), false, 'T12a: matching permanent X-Oysterun-Relay-Host on same-origin 200 must clear');
+      assert.equal(clearedEvents, 2);
+
+      // T12b: Retired Matrix client late marked 429 (observeOysterunHostResponse consumer)
+      // (1) No newer quota active -> must NOT activate quota, overwrite increase URL, fire event, or stop live mx2!
+      im.retireClient(mxCustom);
+      const mx1 = await im.initClient(
+        { baseUrl: 'https://myhost.tunnel.oysterun.com', accessToken: 't-1', userId: '@u:1', deviceId: 'D-1' },
+        { hostSessionId: 's-1', matrixRoomId: '!r-1:1' }
+      );
+      await im.startClient(mx1);
+
+      let resolveMx1Late429: ((v: { response: Response; transportKind: string }) => void) | null = null;
+      globals.__t12ManagedFetch = async (input: RequestInfo | URL) => {
+        t12Requests += 1;
+        assert.ok(t12Requests <= T12_MAX_REQUESTS);
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u.includes('mx1_late=1')) {
+          return await new Promise<{ response: Response; transportKind: string }>((r) => {
+            resolveMx1Late429 = r;
+          });
+        }
+        if (u.includes('mx2_newer_429=1')) {
+          return {
+            response: makeResWithUrl('<html>limit</html>', 429, 'https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync', {
+              'Content-Type': 'text/html',
+              'X-Oysterun-Relay-Limit': 'oysterun',
+              'X-Oysterun-Relay-Host': 'h-newer0002.tunnel.oysterun.com',
+            }),
+            transportKind: 'bootstrap',
+          };
+        }
+        return {
+          response: makeResWithUrl('{}', 200, 'https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync'),
+          transportKind: 'bootstrap',
+        };
+      };
+
+      const mx1LatePromise = mx1.fetchFn('https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync?mx1_late=1');
+      await flush(5);
+      assert.ok(resolveMx1Late429, 'T12b-1: mx1 /sync must be in flight');
+
+      im.retireClient(mx1);
+      const mx2 = await im.initClient(
+        { baseUrl: 'https://myhost.tunnel.oysterun.com', accessToken: 't-2', userId: '@u:2', deviceId: 'D-2' },
+        { hostSessionId: 's-2', matrixRoomId: '!r-2:2' }
+      );
+      await im.startClient(mx2);
+      assert.equal(mx2.startCount, 1);
+      assert.equal(mx2.stopCount, 0);
+
+      const eventsBeforeRetired429 = limitEvents;
+      const hostUrlBeforeRetired429 = tl.getOysterunTrafficLimitHostUrl();
+      resolveMx1Late429!({
+        response: makeResWithUrl('<html>limit</html>', 429, 'https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync', {
+          'Content-Type': 'text/html',
+          'X-Oysterun-Relay-Limit': 'oysterun',
+          'X-Oysterun-Relay-Host': 'h-retired0001.tunnel.oysterun.com',
+        }),
+        transportKind: 'bootstrap',
+      });
+      await mx1LatePromise;
+      await flush(10);
+
+      assert.equal(tl.isOysterunTrafficLimitActive(), false, 'T12b-1: retired mx1 late 429 must NOT activate quota');
+      assert.equal(tl.getOysterunTrafficLimitHostUrl(), hostUrlBeforeRetired429, 'T12b-1: retired mx1 late 429 must NOT overwrite increase URL');
+      assert.equal(limitEvents, eventsBeforeRetired429, 'T12b-1: retired mx1 late 429 must NOT emit traffic-limit event');
+      assert.equal(mx2.stopCount, 0, 'T12b-1: retired mx1 late 429 must NOT stop live mx2');
+
+      // (2) Newer quota ALREADY active on mx2 -> retired mx1 late 429 must NOT overwrite increase URL,
+      //     emit event, or corrupt newer recovery origin!
+      resolveMx1Late429 = null;
+      const mx1LateWhileNewer = mx1.fetchFn('https://oldhost.tunnel.oysterun.com/_matrix/client/v3/sync?mx1_late=1');
+      await flush(5);
+      assert.ok(resolveMx1Late429);
+
+      await mx2.fetchFn('https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync?mx2_newer_429=1');
+      await flush(10);
+      assert.equal(tl.isOysterunTrafficLimitActive(), true, 'T12b-2: newer quota on mx2 must be active');
+      assert.equal(tl.getOysterunTrafficLimitHostUrl(), 'https://h-newer0002.tunnel.oysterun.com');
+      assert.equal(mx2.stopCount, 1);
+      const eventsAfterNewerMx2 = limitEvents;
+
+      resolveMx1Late429!({
+        response: makeResWithUrl('<html>limit</html>', 429, 'https://oldhost.tunnel.oysterun.com/_matrix/client/v3/sync', {
+          'Content-Type': 'text/html',
+          'X-Oysterun-Relay-Limit': 'oysterun',
+          'X-Oysterun-Relay-Host': 'h-retired0009.tunnel.oysterun.com',
+        }),
+        transportKind: 'bootstrap',
+      });
+      await mx1LateWhileNewer;
+      await flush(10);
+
+      assert.equal(tl.isOysterunTrafficLimitActive(), true);
+      assert.equal(
+        tl.getOysterunTrafficLimitHostUrl(),
+        'https://h-newer0002.tunnel.oysterun.com',
+        'T12b-2: retired mx1 late 429 MUST NOT overwrite newer quota increase URL'
+      );
+      assert.equal(limitEvents, eventsAfterNewerMx2, 'T12b-2: retired mx1 late 429 MUST NOT emit extra traffic-limit event');
+
+      // Fresh recovery on myhost (mx2's origin) must still clear the newer quota (origin not corrupted to oldhost!).
+      await mx2.fetchFn('https://myhost.tunnel.oysterun.com/_matrix/client/v3/sync?recovered=1');
+      await flush(10);
+      assert.equal(tl.isOysterunTrafficLimitActive(), false, 'T12b-2: newer quota origin must remain intact and recover cleanly');
+      assert.equal(mx2.startCount, 2, 'T12b-2: mx2 must resume exactly once');
+
+      im.retireClient(mx2);
+    } finally {
+      globals.window = origWindow;
+      globals.localStorage = dom.window.localStorage;
+      globals.CustomEvent = origCustomEvent;
+    }
+  }
 } finally {
   await act(async () => {
     root.unmount();
@@ -1177,5 +1845,5 @@ try {
   dom.window.close();
 }
 
-console.log('test-p849-quota-feedback-storm: all 11 test groups passed');
+console.log('test-p849-quota-feedback-storm: all 12 test groups passed');
 process.exit(0);
