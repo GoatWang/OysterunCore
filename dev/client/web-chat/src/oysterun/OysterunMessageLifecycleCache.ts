@@ -568,18 +568,22 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
     };
 
     applyRawLifecycle(rawLifecycleRef.current.snapshot, transientFailureCount);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+      window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+    }
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
-    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     if (document.visibilityState === 'visible' && !isOysterunTrafficLimitActive()) {
       void refreshCanonicalLifecycle();
     }
     return () => {
       stopped = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+        window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
-      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     };
   }, [
     lifecyclePollingWakeVersion,
@@ -769,9 +773,11 @@ export function useOysterunHost2CancelControlPolling({
       }
     }
 
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+      window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+    }
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
-    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     if (document.visibilityState === 'visible' && !isOysterunTrafficLimitActive()) {
       void refreshCancelControls();
     }
@@ -780,9 +786,11 @@ export function useOysterunHost2CancelControlPolling({
       if (timerId !== undefined) {
         window.clearTimeout(timerId);
       }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+        window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
-      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     };
   }, [roomId, candidateEventIdsKey, relatedPollingAllowed, wakeKey]);
 }
