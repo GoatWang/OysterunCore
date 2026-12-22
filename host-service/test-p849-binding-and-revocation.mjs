@@ -2357,3 +2357,517 @@ test("P849/P850 c-16 T15: authoritative host-binding sync on stale remote_ready 
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test("P849/P850 c-16 review1 T16: malformed HTTP 200 (M1-M5) and missing/nonboolean remote_eligible (E1-E5) never wipe binding/epoch/sessions/runtime or authorize QR or direct bind_code", async () => {
+  // Load real resolveStep2bQrAction from OysterunSetupSurface.tsx via TypeScript transpilation.
+  const tsMod = await import("../dev/client/web-chat/node_modules/typescript/lib/typescript.js");
+  const ts = tsMod.default || tsMod;
+  const setupSrc = readFileSync(
+    resolve(__dirname, "../dev/client/web-chat/src/oysterun/surfaces/setup/OysterunSetupSurface.tsx"),
+    "utf8"
+  );
+  const ast = ts.createSourceFile("OysterunSetupSurface.tsx", setupSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const constNode = ast.statements.find(
+    (s) => ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => d.name.getText(ast) === "STEP2B_BIND_RESOLVABLE_INELIGIBLE_REASONS")
+  );
+  const fnNode = ast.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === "resolveStep2bQrAction");
+  assert.ok(constNode && fnNode, "OysterunSetupSurface.tsx must define STEP2B_BIND_RESOLVABLE_INELIGIBLE_REASONS and resolveStep2bQrAction");
+  const transpiled = ts.transpileModule(
+    `${constNode.getText(ast)}\n${fnNode.getText(ast).replace(/^export\s+/, "")}\nexport { resolveStep2bQrAction };`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+  ).outputText;
+  const { resolveStep2bQrAction } = await import(
+    `data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`
+  );
+
+  // Unit-level fail-closed validation on syncHostAccountBindingDetailed & refreshHostAccountBinding
+  // (verifies owner_epoch, bound summary, and remote_eligible=null on catch/malformed/missing).
+  {
+    const unitCfgDir = mkdtempSync(join(tmpdir(), "oysterun-p849-t16-unit-"));
+    const prevUnitCfgDir = process.env.OYSTERUN_CONFIG_DIR;
+    process.env.OYSTERUN_CONFIG_DIR = unitCfgDir;
+    try {
+      writeConfig({ account_owner_epoch: 7, managed_tunnel_enabled: true });
+      writeCloudIdentity({
+        backend_url: "http://127.0.0.1:19999",
+        host_id: "h-t16unit0000001",
+        device_id: "h-t16unit0000001",
+        device_token: "tok-t16-unit",
+        host_credential: "tok-t16-unit",
+        bound: true,
+        bound_provider: "apple",
+        bound_email_display: "alice@icloud.test",
+        bound_user_id: "usr-t16-alice",
+        claimed_at: "2026-12-22T00:00:00Z",
+      });
+
+      const malformedResponses = [
+        () => new Response("", { status: 200, headers: { "Content-Type": "application/json" } }),
+        () => new Response("<html><body>Bad Gateway</body></html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+        () => new Response("null", { status: 200, headers: { "Content-Type": "application/json" } }),
+        () => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }),
+        () => new Response(JSON.stringify({ bound: true, remote_eligible: true }), { status: 200 }),
+        () => new Response(JSON.stringify({ bound: true, bound_user_id: "usr-t16-alice", bound_provider: "apple", remote_eligible: "false" }), { status: 200 }),
+        () => new Response(JSON.stringify({ bound: true, bound_user_id: "usr-t16-alice", bound_provider: "apple", remote_eligible: null }), { status: 200 }),
+      ];
+
+      for (const [idx, makeResp] of malformedResponses.entries()) {
+        let unboundCalled = false;
+        let ownerChangedCalled = false;
+        let ineligibleCalled = false;
+        const res = await refreshHostAccountBinding({
+          fetchFn: async () => makeResp(),
+          onUnbound: () => { unboundCalled = true; },
+          onOwnerChanged: () => { ownerChangedCalled = true; },
+          onRemoteIneligible: () => { ineligibleCalled = true; },
+        });
+        assert.equal(unboundCalled, false, `unit malformed #${idx}: must NOT trigger onUnbound`);
+        assert.equal(ownerChangedCalled, false, `unit malformed #${idx}: must NOT trigger onOwnerChanged`);
+        assert.equal(ineligibleCalled, false, `unit malformed #${idx}: must NOT trigger onRemoteIneligible`);
+        assert.equal(res.sync_error?.code, "cloud_invalid_response", `unit malformed #${idx}: must report cloud_invalid_response`);
+        assert.equal(res.remote_eligible, null, `unit malformed #${idx}: remote_eligible must be null (never fabricated)`);
+        assert.equal(res.account.bound, true, `unit malformed #${idx}: must preserve bound=true`);
+        assert.equal(readAccountBindingSummary().bound_user_id, "usr-t16-alice", `unit malformed #${idx}: must preserve bound_user_id`);
+        assert.equal(readAccountOwnerEpoch(readConfig()), 7, `unit malformed #${idx}: must preserve account_owner_epoch`);
+      }
+
+      // Omitted remote_eligible under requireEligibility=true must reject BEFORE clearing binding/epoch.
+      let unboundCalledOnMissing = false;
+      const missingReq = await refreshHostAccountBinding({
+        requireEligibility: true,
+        fetchFn: async () => new Response(JSON.stringify({ bound: false, host_id: "h-t16unit0000001" }), { status: 200 }),
+        onUnbound: () => { unboundCalledOnMissing = true; },
+      });
+      assert.equal(unboundCalledOnMissing, false, "requireEligibility=true + missing remote_eligible must NOT wipe/unbind");
+      assert.equal(missingReq.sync_error?.code, "host_account_eligibility_unknown");
+      assert.equal(missingReq.remote_eligible, null);
+      assert.equal(readAccountBindingSummary().bound_user_id, "usr-t16-alice");
+      assert.equal(readAccountOwnerEpoch(readConfig()), 7);
+    } finally {
+      if (prevUnitCfgDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+      else process.env.OYSTERUN_CONFIG_DIR = prevUnitCfgDir;
+      rmSync(unitCfgDir, { recursive: true, force: true });
+    }
+  }
+
+  // Live isolated Host + fake Cloud across M1-M5, E1-E5, and C1-C4 controls.
+  const DASH_PASS = "p849-c16-t16-pass";
+  const tempHome = mkdtempSync(join(tmpdir(), "oysterun-p849-c16-t16-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "workspace");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+  const logPath = join(tempHome, "host.log");
+  const fakeFrpcPath = join(tempHome, "fake-frpc.sh");
+  writeFileSync(fakeFrpcPath, "#!/bin/sh\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n", { mode: 0o755 });
+
+  let injectedBindingHandler = (_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        bound: true,
+        host_id: "h-c16t16host0001",
+        bound_provider: "apple",
+        bound_email_display: "alice@icloud.test",
+        bound_user_id: "usr-probe-alice",
+        claimed_at: "2026-12-22T00:00:00Z",
+        owner_changed_on_rebind: false,
+        remote_eligible: true,
+        remote_ineligible_reason: null,
+        remote_revoked_at: null,
+      })
+    );
+  };
+  let bindCodeCalls = 0;
+
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "GET" && u.pathname === "/v1/account/host-binding") {
+      return injectedBindingHandler(req, res);
+    }
+    if (req.method === "POST" && u.pathname === "/v1/account/bind-code") {
+      bindCodeCalls += 1;
+      const code = `bind-t16-${bindCodeCalls}`;
+      const expiresAt = new Date(Date.now() + 600_000).toISOString();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bind_code: code,
+          host_id: "h-c16t16host0001",
+          host_display_name: "T16 Host",
+          expires_at: expiresAt,
+          expires_in_seconds: 600,
+          login_url: `https://oysterun.com/account/login?intent=bind&bind_code=${code}`,
+          qr_payload: {
+            type: "oysterun_account_bind",
+            version: 1,
+            bind_code: code,
+            host_id: "h-c16t16host0001",
+            host_display_name: "T16 Host",
+            expires_at: expiresAt,
+          },
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && u.pathname === "/api/connectivity/host/route") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          route_id: "rt-t16",
+          route_token: "t16routetoken001",
+          managed_hostname: "h-c16t16host0001.tunnel.oysterun.com",
+          site_hostname: "h-c16t16host0001--sites.tunnel.oysterun.com",
+          route_epoch: 1,
+          status: "allocated",
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && u.pathname === "/api/connectivity/host/connector-credential") {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "relay_temporarily_unavailable" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+  let child = null;
+
+  const seedHostState = ({ bound, managedEnabled, ownerEpoch = 3 }) => {
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        account_owner_epoch: ownerEpoch,
+        managed_tunnel_enabled: managedEnabled,
+        managed_tunnel_status: managedEnabled ? "ready" : "disabled",
+        managed_endpoint: managedEnabled ? "https://h-c16t16host0001.tunnel.oysterun.com" : null,
+        tunnel_provider: managedEnabled ? "frp" : "none",
+        backend_url: cloudUrl,
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-c16t16host0001",
+        device_id: "h-c16t16host0001",
+        device_token: "synthetic-c16-t16-token",
+        host_credential: "synthetic-c16-t16-token",
+        ...(bound
+          ? {
+              bound: true,
+              bound_provider: "apple",
+              bound_email_display: "alice@icloud.test",
+              bound_user_id: "usr-probe-alice",
+              claimed_at: "2026-12-22T00:00:00Z",
+            }
+          : {
+              bound: false,
+              bound_provider: null,
+              bound_email_display: null,
+              bound_user_id: null,
+              claimed_at: null,
+            }),
+      });
+    });
+  };
+
+  try {
+    seedHostState({ bound: true, managedEnabled: true, ownerEpoch: 3 });
+    child = spawnIsolatedHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+      extraEnv: { OYSTERUN_FRPC_PATH: fakeFrpcPath },
+    });
+    await waitForHostReady(dash, sites, child, logPath);
+    await new Promise((r) => setTimeout(r, 250));
+
+    const loginRes = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: dashToken } = await loginRes.json();
+    const authHeaders = { Authorization: `Bearer ${dashToken}` };
+
+    const checkIndeterminate = async ({
+      id,
+      bound,
+      managedEnabled,
+      handler,
+      expectedPlainSyncErrorCode,
+      expectedStrictSyncErrorCode,
+      testDirectPairStart,
+    }) => {
+      seedHostState({ bound, managedEnabled, ownerEpoch: 3 });
+      injectedBindingHandler = handler;
+      const callsBefore = bindCodeCalls;
+
+      // 1. Plain ?sync=1 (shared with Host Preferences / P699 D1)
+      const plainRes = await fetch(`${dash}/dev/preferences/account?sync=1`, { headers: authHeaders });
+      assert.equal(plainRes.status, 200, `${id}: plain ?sync=1 must return HTTP 200`);
+      const plainBody = await plainRes.json();
+      assert.equal(plainBody.remote_eligible, null, `${id}: plain ?sync=1 remote_eligible must be null (never fabricated)`);
+      if (expectedPlainSyncErrorCode) {
+        assert.equal(plainBody.sync_error?.code, expectedPlainSyncErrorCode, `${id}: plain ?sync=1 must report ${expectedPlainSyncErrorCode}`);
+      }
+      assert.equal(resolveStep2bQrAction(plainBody).action, "error", `${id}: Step 2B decision on plain ?sync=1 must fail closed (no QR)`);
+
+      // Verify state preservation after plain ?sync=1
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound), bound, `${id}: plain ?sync=1 must preserve bound=${bound}`);
+      if (bound) {
+        assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound_user_id), "usr-probe-alice", `${id}: must preserve bound_user_id`);
+      }
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig())), 3, `${id}: must preserve owner_epoch=3`);
+      assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), managedEnabled, `${id}: must preserve managed_tunnel_enabled=${managedEnabled}`);
+
+      // 2. Strict Step 2B ?sync=1&require_eligibility=1
+      const strictRes = await fetch(`${dash}/dev/preferences/account?sync=1&require_eligibility=1`, { headers: authHeaders });
+      assert.equal(strictRes.status, 200, `${id}: strict ?sync=1&require_eligibility=1 must return HTTP 200`);
+      const strictBody = await strictRes.json();
+      assert.equal(strictBody.remote_eligible, null, `${id}: strict sync remote_eligible must be null`);
+      assert.equal(strictBody.sync_error?.code, expectedStrictSyncErrorCode, `${id}: strict sync must report ${expectedStrictSyncErrorCode}`);
+      assert.equal(resolveStep2bQrAction(strictBody).action, "error", `${id}: Step 2B decision on strict sync must fail closed (no QR)`);
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound), bound, `${id}: strict sync must preserve bound=${bound}`);
+      assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), managedEnabled, `${id}: strict sync must preserve managed_tunnel_enabled=${managedEnabled}`);
+      assert.equal((await fetch(`${dash}/auth/status`, { headers: authHeaders })).status, 200, `${id}: active dashboard session must remain valid`);
+
+      // 3. Direct POST /setup/phone-pair/start on affected active-tunnel paths
+      if (testDirectPairStart) {
+        const pairRes = await fetch(`${dash}/setup/phone-pair/start`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        });
+        assert.equal(pairRes.status, 502, `${id}: direct /setup/phone-pair/start must fail closed with 502`);
+        const pairBody = await pairRes.json();
+        assert.equal(pairBody.error_code, expectedStrictSyncErrorCode, `${id}: direct pair-start must report ${expectedStrictSyncErrorCode}`);
+        assert.equal(bindCodeCalls, callsBefore, `${id}: direct pair-start must NOT issue any bind_code`);
+        assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound), bound, `${id}: direct pair-start must preserve bound=${bound}`);
+        assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), managedEnabled, `${id}: direct pair-start must preserve managed_tunnel_enabled=${managedEnabled}`);
+      }
+    };
+
+    // M1: Bound + HTTP 200 empty body ""
+    await checkIndeterminate({
+      id: "M1_bound_http200_empty",
+      bound: true,
+      managedEnabled: true,
+      handler: (_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(""); },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: true,
+    });
+
+    // M2: Bound + HTTP 200 HTML proxy page
+    await checkIndeterminate({
+      id: "M2_bound_http200_html",
+      bound: true,
+      managedEnabled: true,
+      handler: (_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<html><body>Proxy Error</body></html>"); },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: true,
+    });
+
+    // M3: Unbound local_only + HTTP 200 empty body ""
+    await checkIndeterminate({
+      id: "M3_unbound_local_http200_empty",
+      bound: false,
+      managedEnabled: false,
+      handler: (_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(""); },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: false,
+    });
+
+    // M4: Unbound stale + HTTP 200 HTML proxy page
+    await checkIndeterminate({
+      id: "M4_unbound_stale_http200_html",
+      bound: false,
+      managedEnabled: true,
+      handler: (_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<html><body>Maintenance</body></html>"); },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: true,
+    });
+
+    // M5: Bound + HTTP 200 { bound: true, remote_eligible: true } missing bound_user_id/bound_provider
+    await checkIndeterminate({
+      id: "M5_bound_incomplete_bound_true",
+      bound: true,
+      managedEnabled: true,
+      handler: (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bound: true, remote_eligible: true }));
+      },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: true,
+    });
+
+    // E1: Bound + HTTP 200 { bound: true, bound_user_id, bound_provider } omitting remote_eligible
+    await checkIndeterminate({
+      id: "E1_bound_missing_remote_eligible",
+      bound: true,
+      managedEnabled: true,
+      handler: (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: true,
+            host_id: "h-c16t16host0001",
+            bound_provider: "apple",
+            bound_email_display: "alice@icloud.test",
+            bound_user_id: "usr-probe-alice",
+            claimed_at: "2026-12-22T00:00:00Z",
+          })
+        );
+      },
+      expectedPlainSyncErrorCode: null,
+      expectedStrictSyncErrorCode: "host_account_eligibility_unknown",
+      testDirectPairStart: true,
+    });
+
+    // E2: Bound + HTTP 200 non-boolean remote_eligible="false"
+    await checkIndeterminate({
+      id: "E2_bound_string_false_remote_eligible",
+      bound: true,
+      managedEnabled: true,
+      handler: (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: true,
+            host_id: "h-c16t16host0001",
+            bound_provider: "apple",
+            bound_email_display: "alice@icloud.test",
+            bound_user_id: "usr-probe-alice",
+            claimed_at: "2026-12-22T00:00:00Z",
+            remote_eligible: "false",
+          })
+        );
+      },
+      expectedPlainSyncErrorCode: "cloud_invalid_response",
+      expectedStrictSyncErrorCode: "cloud_invalid_response",
+      testDirectPairStart: true,
+    });
+
+    // E3: Unbound stale + HTTP 200 { bound: false } omitting remote_eligible
+    await checkIndeterminate({
+      id: "E3_unbound_stale_missing_remote_eligible",
+      bound: false,
+      managedEnabled: true,
+      handler: (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bound: false, host_id: "h-c16t16host0001" }));
+      },
+      expectedPlainSyncErrorCode: null,
+      expectedStrictSyncErrorCode: "host_account_eligibility_unknown",
+      testDirectPairStart: true,
+    });
+
+    // E4: Unbound local_only + HTTP 200 { bound: false } omitting remote_eligible
+    await checkIndeterminate({
+      id: "E4_unbound_local_missing_remote_eligible",
+      bound: false,
+      managedEnabled: false,
+      handler: (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bound: false, host_id: "h-c16t16host0001" }));
+      },
+      expectedPlainSyncErrorCode: null,
+      expectedStrictSyncErrorCode: "host_account_eligibility_unknown",
+      testDirectPairStart: false,
+    });
+
+    // E5: Bound + HTTP 200 { bound: false } omitting remote_eligible under strict require_eligibility=1
+    //     must NOT wipe prior binding/epoch/runtime during Step 2B or direct pair-start.
+    {
+      seedHostState({ bound: true, managedEnabled: true, ownerEpoch: 3 });
+      injectedBindingHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bound: false, host_id: "h-c16t16host0001" }));
+      };
+      const callsBefore = bindCodeCalls;
+      const strictRes = await fetch(`${dash}/dev/preferences/account?sync=1&require_eligibility=1`, { headers: authHeaders });
+      const strictBody = await strictRes.json();
+      assert.equal(strictBody.sync_error?.code, "host_account_eligibility_unknown");
+      assert.equal(strictBody.remote_eligible, null);
+      assert.equal(resolveStep2bQrAction(strictBody).action, "error");
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound_user_id), "usr-probe-alice");
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountOwnerEpoch(readConfig())), 3);
+      assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), true);
+      const pairRes = await fetch(`${dash}/setup/phone-pair/start`, {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(pairRes.status, 502);
+      assert.equal(bindCodeCalls, callsBefore);
+    }
+
+    // Positive controls C2 (cutover teardown + bind_code) & C3 (host_abuse_suspended teardown + 403)
+    {
+      seedHostState({ bound: false, managedEnabled: true, ownerEpoch: 3 });
+      injectedBindingHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: false,
+            host_id: "h-c16t16host0001",
+            remote_eligible: false,
+            remote_ineligible_reason: "account_required_for_managed_tunnel",
+          })
+        );
+      };
+      const c2Sync = await (await fetch(`${dash}/dev/preferences/account?sync=1&require_eligibility=1`, { headers: authHeaders })).json();
+      assert.equal(c2Sync.remote_eligible, false);
+      assert.equal(c2Sync.sync_error, undefined);
+      assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), false);
+      assert.equal(resolveStep2bQrAction(c2Sync).action, "bind_qr");
+
+      seedHostState({ bound: true, managedEnabled: true, ownerEpoch: 3 });
+      injectedBindingHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: true,
+            host_id: "h-c16t16host0001",
+            bound_provider: "apple",
+            bound_email_display: "alice@icloud.test",
+            bound_user_id: "usr-probe-alice",
+            claimed_at: "2026-12-22T00:00:00Z",
+            remote_eligible: false,
+            remote_ineligible_reason: "host_abuse_suspended",
+          })
+        );
+      };
+      const c3Sync = await (await fetch(`${dash}/dev/preferences/account?sync=1&require_eligibility=1`, { headers: authHeaders })).json();
+      assert.equal(c3Sync.remote_eligible, false);
+      assert.equal(c3Sync.remote_ineligible_reason, "host_abuse_suspended");
+      assert.equal(withIsolatedConfigDir(configDir, () => readConfig().managed_tunnel_enabled), false);
+      assert.equal(withIsolatedConfigDir(configDir, () => readAccountBindingSummary().bound), true);
+      assert.equal(resolveStep2bQrAction(c3Sync).action, "error");
+    }
+  } finally {
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});

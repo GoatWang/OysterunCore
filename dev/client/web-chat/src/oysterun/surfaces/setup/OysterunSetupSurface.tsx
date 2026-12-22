@@ -363,7 +363,7 @@ export function OysterunSetupSurface({
     setStep2bRemoteUrl(null);
     resolveOysterunShellNotice('setup-phone-pair-expired');
     try {
-      const syncResponse = await fetch('/dev/preferences/account?sync=1', {
+      const syncResponse = await fetch('/dev/preferences/account?sync=1&require_eligibility=1', {
         method: 'GET',
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
@@ -378,7 +378,11 @@ export function OysterunSetupSurface({
           syncData?.error || `Could not verify Host eligibility (${syncResponse.status})`
         );
       }
-      if (!syncData.sync_error && typeof syncData.remote_ready === 'boolean') {
+      if (
+        !syncData.sync_error &&
+        typeof syncData.remote_eligible === 'boolean' &&
+        typeof syncData.remote_ready === 'boolean'
+      ) {
         setStatus((prev) =>
           prev
             ? {

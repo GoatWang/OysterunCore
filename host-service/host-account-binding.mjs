@@ -156,6 +156,17 @@ export function buildHostAccountReturnUrl({
   return `${origin}/app/settings?account_bind_return=1`;
 }
 
+function parseStrictCloudJsonObject(rawText) {
+  const trimmed = typeof rawText === "string" ? rawText.trim() : "";
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 async function parseCloudJson(response) {
   const text = await response.text();
   if (!text) return {};
@@ -492,6 +503,7 @@ export const HOST_ACCOUNT_SYNC_TIMEOUT_MS = 10_000;
 export async function syncHostAccountBindingDetailed({
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+  requireEligibility = false,
 } = {}) {
   const before = readAccountBindingSummary();
   const ctx = resolveHostAccountCloudContext();
@@ -522,10 +534,18 @@ export async function syncHostAccountBindingDetailed({
     );
   }
 
-  const payload = await parseCloudJson(response);
+  const rawText = await response.text();
   if (!response.ok) {
+    let errorPayload = {};
+    if (rawText) {
+      try {
+        errorPayload = JSON.parse(rawText);
+      } catch {
+        errorPayload = { detail: rawText };
+      }
+    }
     const parsed = extractCloudError(
-      payload,
+      errorPayload,
       `Cloud rejected host-binding sync (HTTP ${response.status}).`,
       response
     );
@@ -537,24 +557,86 @@ export async function syncHostAccountBindingDetailed({
     );
   }
 
+  // Validate authoritative HTTP 200 host-binding payload strictly BEFORE any local mutation
+  // (binding summary, owner epoch, sessions, or tunnel teardown).
+  const payload = parseStrictCloudJsonObject(rawText);
+  if (!payload) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud returned an invalid host-binding response.",
+      502
+    );
+  }
+  if (typeof payload.bound !== "boolean") {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud host-binding response is missing a valid bound status.",
+      502
+    );
+  }
+  const boundUserId = normalizeString(payload.bound_user_id);
+  const boundProvider = normalizeString(payload.bound_provider);
+  if (payload.bound === true && (!boundUserId || !boundProvider)) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud host-binding response is missing bound account identity fields.",
+      502
+    );
+  }
+  if (
+    payload.owner_changed_on_rebind !== undefined &&
+    typeof payload.owner_changed_on_rebind !== "boolean"
+  ) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud host-binding response has an invalid owner_changed_on_rebind field.",
+      502
+    );
+  }
+  if (payload.remote_eligible !== undefined && typeof payload.remote_eligible !== "boolean") {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud host-binding response has an invalid remote_eligible field.",
+      502
+    );
+  }
+  if (
+    payload.remote_ineligible_reason !== undefined &&
+    payload.remote_ineligible_reason !== null &&
+    typeof payload.remote_ineligible_reason !== "string"
+  ) {
+    throw createHostAccountError(
+      "cloud_invalid_response",
+      "Oysterun Cloud host-binding response has an invalid remote_ineligible_reason field.",
+      502
+    );
+  }
+  if (requireEligibility && typeof payload.remote_eligible !== "boolean") {
+    throw createHostAccountError(
+      "host_account_eligibility_unknown",
+      "Oysterun Cloud host-binding response did not include authoritative remote_eligible status.",
+      502
+    );
+  }
+
   let ownerChangedOnRebind = payload.owner_changed_on_rebind === true;
   let account;
-  if (payload.bound === true && payload.bound_user_id && payload.bound_provider) {
-    if (before.bound_user_id && before.bound_user_id !== payload.bound_user_id) {
+  if (payload.bound === true) {
+    if (before.bound_user_id && before.bound_user_id !== boundUserId) {
       ownerChangedOnRebind = true;
     }
     const epochSync = syncAccountOwnerEpochOnBind({
-      boundUserId: payload.bound_user_id,
+      boundUserId,
       claimedAt: payload.claimed_at || null,
       ownerChangedOnRebind,
       wasPreviouslyBound: before.bound === true,
     });
     ownerChangedOnRebind = epochSync.ownerChanged === true;
     account = writeAccountBindingSummary({
-      bound_provider: payload.bound_provider,
+      bound_provider: boundProvider,
       bound_email_display: payload.bound_email_display || null,
       claimed_at: payload.claimed_at || null,
-      bound_user_id: payload.bound_user_id,
+      bound_user_id: boundUserId,
     });
   } else {
     ownerChangedOnRebind = false;
@@ -565,7 +647,7 @@ export async function syncHostAccountBindingDetailed({
     account,
     owner_changed_on_rebind: ownerChangedOnRebind,
     remote_eligible:
-      typeof payload.remote_eligible === "boolean" ? payload.remote_eligible : account.bound === true,
+      typeof payload.remote_eligible === "boolean" ? payload.remote_eligible : null,
     remote_ineligible_reason: normalizeString(payload.remote_ineligible_reason),
     remote_revoked_at: normalizeString(payload.remote_revoked_at),
   };
@@ -742,13 +824,18 @@ export function assertAccountBoundForWebsiteAccess(access, identity = readCloudI
 export async function refreshHostAccountBinding({
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+  requireEligibility = false,
   onUnbound = () => {},
   onOwnerChanged = () => {},
   onRemoteIneligible = () => {},
 } = {}) {
   const before = readAccountBindingSummary();
   try {
-    const detailed = await syncHostAccountBindingDetailed({ fetchFn, timeoutMs });
+    const detailed = await syncHostAccountBindingDetailed({
+      fetchFn,
+      timeoutMs,
+      requireEligibility,
+    });
     const account = detailed.account;
     const unbound = before.bound === true && account.bound !== true;
     const ownerChanged = detailed.owner_changed_on_rebind === true;
@@ -776,7 +863,7 @@ export async function refreshHostAccountBinding({
       account: before,
       unbound: false,
       owner_changed_on_rebind: false,
-      remote_eligible: before.bound === true,
+      remote_eligible: null,
       remote_ineligible_reason: null,
       remote_revoked_at: null,
       sync_error: {

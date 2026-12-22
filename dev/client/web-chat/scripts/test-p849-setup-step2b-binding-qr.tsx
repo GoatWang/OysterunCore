@@ -189,6 +189,10 @@ async function clickById(id: string) {
   await flush(15);
 }
 
+const isStep2bAccountSyncRequest = (req: FetchRecord) =>
+  req.pathname === '/dev/preferences/account' &&
+  req.search === '?sync=1&require_eligibility=1';
+
 // ── T1: Primary c-16 bug — Fresh /app/setup?step=phone with stale remote_ready=true
 //        right after enforced P850 cutover (before next 60s heartbeat) MUST issue
 //        a 10-minute single-use Account Binding QR, NOT legacy /auth/bootstrap-token.
@@ -197,7 +201,7 @@ async function clickById(id: string) {
     if (req.pathname === '/setup/status') {
       return jsonResponse(defaultSetupStatus({ remote_ready: true, remote_state: 'remote_ready', local_only: false }));
     }
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse({
         account: { bound: false },
         remote_eligible: false,
@@ -222,7 +226,7 @@ async function clickById(id: string) {
   try {
     await clickById('setup-phone-next-btn');
 
-    const syncCalls = fetchLog.filter((r) => r.pathname === '/dev/preferences/account' && r.search === '?sync=1');
+    const syncCalls = fetchLog.filter(isStep2bAccountSyncRequest);
     const loginCalls = fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token');
     const bindCalls = fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start');
 
@@ -247,7 +251,7 @@ async function clickById(id: string) {
     if (req.pathname === '/setup/status') {
       return jsonResponse(defaultSetupStatus({ remote_ready: true, remote_state: 'remote_ready', local_only: false }));
     }
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse(
         cutoverActive
           ? {
@@ -313,7 +317,7 @@ async function clickById(id: string) {
     if (req.pathname === '/setup/status') {
       return jsonResponse(defaultSetupStatus({ remote_ready: true }));
     }
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       if (mode === 'cloud_down') {
         return jsonResponse({
           account: { bound: true },
@@ -384,10 +388,10 @@ async function clickById(id: string) {
     assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 1);
 
     // 3c. Clicking "Generate New QR Code" while still cutover_unbound re-checks sync and issues fresh Binding QR.
-    const syncBeforeRegen = fetchLog.filter((r) => r.pathname === '/dev/preferences/account' && r.search === '?sync=1').length;
+    const syncBeforeRegen = fetchLog.filter(isStep2bAccountSyncRequest).length;
     await clickById('setup-pair-refresh-btn');
     assert.equal(
-      fetchLog.filter((r) => r.pathname === '/dev/preferences/account' && r.search === '?sync=1').length,
+      fetchLog.filter(isStep2bAccountSyncRequest).length,
       syncBeforeRegen + 1,
       'T3c: Generate New QR Code must re-check authoritative eligibility'
     );
@@ -449,7 +453,7 @@ async function clickById(id: string) {
   // 4a: unbound + enforcement OFF + remote_ready=true -> Login QR
   const appReady = await mountSetup('/app/setup?step=phone', (req) => {
     if (req.pathname === '/setup/status') return jsonResponse(defaultSetupStatus({ remote_ready: true }));
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse({
         account: { bound: false },
         remote_eligible: true,
@@ -475,7 +479,7 @@ async function clickById(id: string) {
     if (req.pathname === '/setup/status') {
       return jsonResponse(defaultSetupStatus({ local_only: true, remote_state: 'local_only', remote_ready: false, remote_url: null }));
     }
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse({
         account: { bound: false },
         remote_eligible: true,
@@ -507,7 +511,7 @@ async function clickById(id: string) {
         defaultSetupStatus({ local_only: true, remote_state: 'local_only', remote_ready: false, remote_url: null })
       );
     }
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse({
         account: { bound: false },
         remote_eligible: false,
@@ -597,6 +601,31 @@ for (const tc of [
     },
   },
   {
+    name: 'cloud_invalid_response_sync_error',
+    status: 200,
+    payload: {
+      account: { bound: true },
+      remote_eligible: null,
+      remote_ineligible_reason: null,
+      remote_state: 'remote_ready',
+      remote_ready: true,
+      sync_error: {
+        code: 'cloud_invalid_response',
+        message: 'Oysterun Cloud returned an invalid host-binding response.',
+      },
+    },
+  },
+  {
+    name: 'non_boolean_remote_eligible_string_false',
+    status: 200,
+    payload: {
+      account: { bound: true },
+      remote_eligible: 'false',
+      remote_state: 'remote_ready',
+      remote_ready: true,
+    },
+  },
+  {
     name: 'missing_remote_eligible_boolean',
     status: 200,
     payload: {
@@ -625,7 +654,7 @@ for (const tc of [
 ]) {
   const app = await mountSetup('/app/setup?step=phone', (req) => {
     if (req.pathname === '/setup/status') return jsonResponse(defaultSetupStatus({ remote_ready: true }));
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       return jsonResponse(tc.payload, tc.status);
     }
     return jsonResponse({ error: `unexpected ${req.method} ${req.url}` }, 500);
@@ -660,7 +689,7 @@ for (const tc of [
 
   const app = await mountSetup('/app/setup?step=phone', (req) => {
     if (req.pathname === '/setup/status') return jsonResponse(defaultSetupStatus({ remote_ready: true }));
-    if (req.pathname === '/dev/preferences/account' && req.search === '?sync=1') {
+    if (isStep2bAccountSyncRequest(req)) {
       syncCallCount += 1;
       if (syncCallCount === 1) {
         return new Promise<Response>((resolve) => {

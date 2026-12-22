@@ -1575,9 +1575,10 @@ function describeRemoteIneligibleReason(reason) {
 // P699 D1 / P849: sync the Host's account binding with Cloud; unbind, account
 // deletion, suspension, or remote ineligibility immediately triggers Layer-3
 // teardown without interrupting local work; cross-account rebind pauses shared Websites.
-async function refreshHostAccountBindingAndApply() {
+async function refreshHostAccountBindingAndApply({ requireEligibility = false } = {}) {
   const pendingTeardowns = [];
   const synced = await refreshHostAccountBinding({
+    requireEligibility,
     onUnbound: () => {
       pendingTeardowns.push(
         teardownManagedTunnelRuntime({
@@ -20298,7 +20299,7 @@ const server = createServer(async (req, res) => {
           // (e.g. post-cutover before next heartbeat), sync authoritative Cloud eligibility
           // and await Layer-3 teardown before issuing a bind code & starting the background poller.
           if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
-            const synced = await refreshHostAccountBindingAndApply();
+            const synced = await refreshHostAccountBindingAndApply({ requireEligibility: true });
             if (synced.sync_error) {
               const syncStatus = synced.sync_error.code === "cloud_unreachable" ? 503 : 502;
               return respond(res, syncStatus, {
@@ -20306,6 +20307,12 @@ const server = createServer(async (req, res) => {
                   synced.sync_error.message ||
                   "Could not verify Host account eligibility with Oysterun Cloud.",
                 error_code: synced.sync_error.code || "host_account_sync_failed",
+              });
+            }
+            if (typeof synced.remote_eligible !== "boolean") {
+              return respond(res, 502, {
+                error: "Could not verify Host remote access eligibility.",
+                error_code: "host_account_eligibility_unknown",
               });
             }
             if (
@@ -22607,7 +22614,8 @@ const server = createServer(async (req, res) => {
       try {
         if (req.method === "GET" && path === "/dev/preferences/account") {
           if (url.searchParams.get("sync") === "1") {
-            const synced = await refreshHostAccountBindingAndApply();
+            const requireEligibility = url.searchParams.get("require_eligibility") === "1";
+            const synced = await refreshHostAccountBindingAndApply({ requireEligibility });
             const currentConfig = readConfig();
             const remoteState = readHostRemoteState(currentConfig);
             const remoteReady = remoteState === "remote_ready";
@@ -22616,7 +22624,11 @@ const server = createServer(async (req, res) => {
               : null;
             return respond(res, 200, {
               account: synced.account,
-              remote_eligible: synced.sync_error ? null : synced.remote_eligible,
+              remote_eligible: synced.sync_error
+                ? null
+                : typeof synced.remote_eligible === "boolean"
+                  ? synced.remote_eligible
+                  : null,
               remote_ineligible_reason: synced.sync_error
                 ? null
                 : synced.remote_ineligible_reason || null,
