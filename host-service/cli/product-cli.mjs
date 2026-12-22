@@ -720,7 +720,7 @@ function hasSchedulerRunRuntimeCapabilityEnv(env = process.env) {
   );
 }
 
-function shouldPreferCurrentSessionRuntimeCapability(options = {}, env = process.env) {
+function shouldPreferCurrentSessionRuntimeCapability(options = {}, env = process.env, target = null) {
   if (
     !(hasLiveSessionRuntimeCapabilityEnv(env) ||
       hasSchedulerRunRuntimeCapabilityEnv(env)) ||
@@ -728,7 +728,17 @@ function shouldPreferCurrentSessionRuntimeCapability(options = {}, env = process
   ) {
     return false;
   }
-  return loginScope(options, env).own;
+  if (target) return Boolean(target.own);
+  const scope = loginScope(options, env);
+  if (scope.own) return true;
+  if (scope.runtime && scope.injected?.config_dir && scope.explicit) {
+    try {
+      return hostContext(scope, env).own;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function resolveSessionId(options = {}, env = process.env) {
@@ -819,19 +829,23 @@ export async function apiRequest({
   fetchFn = fetch,
   auth = true,
   allowRuntimeCapability = true,
-  preferRuntimeCapability = shouldPreferCurrentSessionRuntimeCapability(options, env),
+  preferRuntimeCapability = undefined,
   requestHeaders = {},
 }) {
   const target = await commandTarget(options, env);
   if (auth && !target.profile && target.canUseStore && isManaged(target.origin) &&
       Object.keys(target.store.hosts).length) await routeFor(target, fetchFn);
+  const effectivePreferRuntimeCapability =
+    preferRuntimeCapability === undefined
+      ? shouldPreferCurrentSessionRuntimeCapability(options, env, target)
+      : Boolean(preferRuntimeCapability);
   const runtimeCapabilityTargetsHost = target.own;
   const runtimeCapabilityToken =
     auth && allowRuntimeCapability && runtimeCapabilityTargetsHost
       ? resolveRuntimeCapabilityToken({ env })
       : "";
   const usePreferredRuntimeCapability =
-    Boolean(preferRuntimeCapability) && Boolean(runtimeCapabilityToken);
+    effectivePreferRuntimeCapability && Boolean(runtimeCapabilityToken);
   const dashboardToken =
     auth && !usePreferredRuntimeCapability
       ? resolveAuthToken({ options, env, target })
@@ -1658,6 +1672,14 @@ async function runAuth({ action, options, env, fetchFn, stdout, lease = null }) 
       // A later login owns its new profile; an older logout cannot erase it.
       const key = target.profile?.host_id || target.profile?.origin;
       const saved = key && latest.store.hosts[key];
+      const localId = target.binding ? canonicalLocalHostId(target.binding.pin) : "";
+      const promotedLocalId =
+        target.binding &&
+        key === target.binding.host_id &&
+        (!target.route?.hostId || target.route.hostId === target.binding.host_id) &&
+        isVerifiedLocalPromotion(localId, target.binding)
+          ? localId
+          : "";
       if (saved && saved.token === target.profile.token && (!token || token === saved.token)) {
         if (options.forget === true) {
           delete latest.store.hosts[key];
@@ -1665,6 +1687,17 @@ async function runAuth({ action, options, env, fetchFn, stdout, lease = null }) 
         } else {
           delete saved.token;
           saved.updated_at = new Date().toISOString();
+        }
+        if (
+          promotedLocalId &&
+          promotedLocalId !== key &&
+          latest.store.hosts[promotedLocalId]?.host_id === promotedLocalId
+        ) {
+          delete latest.store.hosts[promotedLocalId];
+          if (latest.store.current_host === promotedLocalId) {
+            if (options.forget === true) delete latest.store.current_host;
+            else latest.store.current_host = key;
+          }
         }
         writeProfiles(profilePath, latest.store);
       }
@@ -1896,7 +1929,8 @@ async function runSessions({ action, rest, options, env, fetchFn }) {
 
 async function runSessionTelegram({ action, options, env, fetchFn }) {
   const sessionTarget = requireSessionTarget(options, env);
-  const preferRuntimeCapability = shouldPreferCurrentSessionRuntimeCapability(options, env);
+  const target = await commandTarget(options, env);
+  const preferRuntimeCapability = shouldPreferCurrentSessionRuntimeCapability(options, env, target);
   if (action === "get") {
     const status = (await apiRequest({
       method: "GET",
@@ -2609,7 +2643,8 @@ async function runWebsite({ action, rest, options, env, fetchFn }) {
 
 async function runTelegram({ action, options, env, fetchFn }) {
   if (action !== "status") fail(`unknown telegram action: ${action}`);
-  if (shouldPreferCurrentSessionRuntimeCapability(options, env)) {
+  const target = await commandTarget(options, env);
+  if (shouldPreferCurrentSessionRuntimeCapability(options, env, target)) {
     return runSessionTelegram({ action: "get", options, env, fetchFn });
   }
   return (await apiRequest({ method: "GET", path: "/telegram/status", options, env, fetchFn })).data;
@@ -2686,21 +2721,35 @@ export async function dispatchProductCommand({ module, action, rest, options = {
   // Local previews need no Host. For any command that does use one, finish
   // migration before choosing the Host, then reuse that target for all requests.
   const commandEnv = env;
+  let context;
+  function getContext() {
+    if (!context) context = hostContext(scope, commandEnv);
+    return context;
+  }
   let target;
   async function getTarget() {
     if (!target) {
-      const context = hostContext(scope, commandEnv);
-      const store = await migrateSelectedLogin(context, loginStoreFor(context, commandEnv), commandEnv, fetchFn, transport);
-      target = targetFromStore(context, store);
+      const ctx = getContext();
+      const store = await migrateSelectedLogin(ctx, loginStoreFor(ctx, commandEnv), commandEnv, fetchFn, transport);
+      target = targetFromStore(ctx, store);
       target.transport = transport;
     }
     return target;
   }
   options = { ...options, [COMMAND_TARGET]: getTarget };
   try {
-    const preview = options.dryRun === true || (DANGEROUS_OPERATIONS.has(module + " " + action) && !options.confirm);
+    const dangerousKey2 = `${module} ${action}`;
+    const dangerousKey3 = rest?.[0] ? `${module} ${action} ${rest[0]}` : "";
+    const isDangerous =
+      DANGEROUS_OPERATIONS.has(dangerousKey2) ||
+      Boolean(dangerousKey3 && DANGEROUS_OPERATIONS.has(dangerousKey3));
+    const preview = options.dryRun === true || (isDangerous && !options.confirm);
     if (!preview) await getTarget();
-    const effectiveOwn = target ? target.own : scope.own;
+    const effectiveOwn = target
+      ? target.own
+      : scope.runtime && scope.injected?.config_dir
+        ? getContext().own
+        : scope.own;
     if (scope.runtime && !effectiveOwn) {
       env = { ...env, OYSTERUN_SESSION_ID: "", OYSTERUN_AGENT_ID: "", OYSTERUN_CAPABILITY_TOKEN: "",
         OYSTERUN_SCHEDULE_ID: "", OYSTERUN_SCHEDULE_RUN_ID: "", OYSTERUN_MAIL_WRITE_TOKEN: "",

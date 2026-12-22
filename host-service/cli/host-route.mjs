@@ -173,6 +173,19 @@ export async function selectHostRoute(target, { fetchFn = fetch, list = ownedLis
     bindingProbeMs = BINDING_PROBE_MS, restartWaitMs = RESTART_WAIT_MS, restartRetryMs = RESTART_RETRY_MS,
     now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const { origin, binding, legacyRuntime } = target;
+  const canonicalLocal =
+    binding && typeof binding.pin === "string" && /^[0-9a-f]{64}$/.test(binding.pin)
+      ? `local-${binding.pin}`
+      : "";
+  const promotedLocal = Boolean(
+    binding &&
+    target.requireLocal &&
+    canonicalLocal &&
+    binding.host_id &&
+    binding.host_id !== canonicalLocal &&
+    (binding.local_host_id === undefined || binding.local_host_id === canonicalLocal) &&
+    target.profile?.host_id === canonicalLocal
+  );
   let id = target.profile?.host_id || binding?.host_id || null;
   let permanent = origin;
   const cloud = async path => {
@@ -188,8 +201,16 @@ export async function selectHostRoute(target, { fetchFn = fetch, list = ownedLis
     throw new Error("Resume the Session to verify its current Host listener");
   if (!legacyRuntime && managed && !isPermanent(origin)) {
     const owner = await cloud("/api/connectivity/listener-name/" + new URL(origin).hostname);
-    if (!isPermanent(owner.origin) || !owner.host_id || (id && owner.host_id !== id))
+    const expectedOwnerId = promotedLocal ? binding.host_id : id;
+    const bindingPermanent = promotedLocal ? binding.origins?.find(isPermanent) || "" : "";
+    if (
+      !isPermanent(owner.origin) ||
+      !owner.host_id ||
+      (expectedOwnerId && owner.host_id !== expectedOwnerId) ||
+      (bindingPermanent && owner.origin !== bindingPermanent)
+    ) {
       throw new HostIdentityError("The Host address has changed ownership. Sign in to the intended Host.");
+    }
     id = owner.host_id;
     permanent = owner.origin;
   }
@@ -236,7 +257,10 @@ export async function selectHostRoute(target, { fetchFn = fetch, list = ownedLis
           let identity;
           if (binding) {
             if (listenerPin(description.certificate) !== binding.pin) return null;
-            const localAlias = binding.local_host_id || ("local-" + binding.pin);
+            const localAlias = canonicalLocal || ("local-" + binding.pin);
+            if (binding.local_host_id !== undefined && binding.local_host_id !== localAlias) {
+              throw new HostIdentityError("Host binding conflicts with saved login");
+            }
             if (id && id !== binding.host_id && id !== localAlias) {
               throw new HostIdentityError("Host binding conflicts with saved login");
             }

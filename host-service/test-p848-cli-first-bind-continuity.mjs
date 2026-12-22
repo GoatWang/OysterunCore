@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import http from "node:http";
 import { generateKeyPairSync, sign, verify, X509Certificate } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attachHostListenerIdentity, listenerPin, localListenerBindingPath, LISTENER_AUDIENCE } from "./host-listener-identity.mjs";
@@ -114,6 +114,8 @@ async function startLifecycleHost(cloud, { name, homeRoot = tempRoot(`p848-c18-h
   let loginSeq = 0;
   const validLocalTokens = new Set();
   const validAccountTokens = new Set();
+  let failLogoutStatus = 0;
+  let onLogoutRequest = null;
   let identity;
 
   const server = http.createServer(async (req, res) => {
@@ -151,6 +153,8 @@ async function startLifecycleHost(cloud, { name, homeRoot = tempRoot(`p848-c18-h
     }
     const token = (entry.auth || "").replace(/^Bearer /, "");
     if (url.pathname === "/auth/logout") {
+      if (typeof onLogoutRequest === "function") await onLogoutRequest({ token, entry });
+      if (failLogoutStatus) return send(failLogoutStatus, { error: "forced logout failure" });
       if (!validLocalTokens.has(token) && !validAccountTokens.has(token)) {
         return send(401, { error: "Authentication required" });
       }
@@ -165,6 +169,9 @@ async function startLifecycleHost(cloud, { name, homeRoot = tempRoot(`p848-c18-h
       return send(401, { error: "Authentication required" });
     }
     const isRuntimeGrant = entry.runtime === "runtime" && token.startsWith(`grant-${name}`);
+    if (url.pathname === "/telegram/status" && isRuntimeGrant) {
+      return send(403, { error: "Runtime capability cannot access host-wide /telegram/status" });
+    }
     if (!validLocalTokens.has(token) && !validAccountTokens.has(token) && !isRuntimeGrant) {
       return send(401, { error: "Authentication required" });
     }
@@ -173,6 +180,7 @@ async function startLifecycleHost(cloud, { name, homeRoot = tempRoot(`p848-c18-h
       device_id: registrationState?.deviceId || null,
       sessions: [],
       session_id: url.searchParams.get("session_id") || entry.body?.session_id || null,
+      ...(url.pathname === "/session/status" ? { telegram: { enabled: true }, telegram_runtime: {} } : {}),
     });
   });
 
@@ -244,6 +252,8 @@ async function startLifecycleHost(cloud, { name, homeRoot = tempRoot(`p848-c18-h
     credentialed: () => requests.filter((r) => r.auth),
     bindToCloud,
     unbindFromCloud,
+    setFailLogoutStatus(code) { failLogoutStatus = code; },
+    setOnLogoutRequest(fn) { onLogoutRequest = fn; },
   };
 }
 
@@ -931,6 +941,444 @@ test("Negative identity controls fail closed with zero credential leakage", asyn
     } finally {
       await close(stranger.server);
     }
+    });
+  } finally {
+    await close(hostA.server).catch(() => {});
+    await close(hostB.server);
+    await close(cloud.server);
+  }
+});
+
+const A_CUSTOM = "https://mybox-c18.tunnel.oysterun.com";
+const B_CUSTOM = "https://otherbox-c18.tunnel.oysterun.com";
+
+test("B1 dual-store logout/--forget prevents stale local-<pin> resurrection while preserving races, unrelated Hosts, token mismatch, and failed logout", async () => {
+  const cloud = await startCloud();
+  const hostA = await startLifecycleHost(cloud, { name: "A" });
+  const hostB = await startLifecycleHost(cloud, { name: "B" });
+  const hosts = [hostA, hostB];
+  const fetchFn = makeNetwork(() => hosts, []);
+  try {
+    await withDefaultConfigDir(hostA.root, async () => {
+      const localA = hostA.identity.binding();
+      const localIdA = `local-${localA.pin}`;
+      await hostA.bindToCloud({ deviceId: "dev-host-1", origins: [A_MANAGED_1], accountOwner: "acct-A" });
+      await hostB.bindToCloud({ deviceId: "dev-host-2", origins: [B_MANAGED], accountOwner: "acct-B" });
+
+      // 1a. auth logout --forget on dual store retires BOTH dev-host-1 and stale local-<pin>, preserves unrelated dev-host-2
+      hostA.validLocalTokens.add("A-post-tok-1");
+      hostA.validLocalTokens.add("A-stale-pre-tok-1");
+      const forgetStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-stale-pre-tok-1" },
+          "dev-host-1": { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-post-tok-1" },
+          "dev-host-2": { host_id: "dev-host-2", origin: B_MANAGED, origins: [B_MANAGED], token: "B-unrelated-tok" },
+        },
+        "dev-host-1"
+      );
+      const envForget = { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: forgetStore };
+      const outForget = await runCli(["auth", "logout", "--host", hostA.origin, "--forget"], { env: envForget, fetchFn, cloudUrl: cloud.url });
+      assert.equal(outForget.code, 0, outForget.out);
+      const afterForget = JSON.parse(readFileSync(forgetStore, "utf8"));
+      assert.deepEqual(Object.keys(afterForget.hosts), ["dev-host-2"]);
+      assert.equal(afterForget.current_host, undefined);
+      hostA.requests.length = 0;
+      const nextAfterForget = await runCli(["sessions", "list", "--host", hostA.origin], { env: envForget, fetchFn, cloudUrl: cloud.url });
+      assert.notEqual(nextAfterForget.code, 0, "stale local-<pin> token must NEVER resurrect after auth logout --forget");
+      assert.equal(hostA.credentialed().length, 0);
+
+      // 1b. auth logout (without --forget) on dual store clears dev-host-1 token, retires stale local-<pin>, keeps current_host on dev-host-1
+      hostA.validLocalTokens.add("A-post-tok-2");
+      hostA.validLocalTokens.add("A-stale-pre-tok-2");
+      const softStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-stale-pre-tok-2" },
+          "dev-host-1": { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-post-tok-2" },
+          "dev-host-2": { host_id: "dev-host-2", origin: B_MANAGED, origins: [B_MANAGED], token: "B-unrelated-tok" },
+        },
+        localIdA
+      );
+      const envSoft = { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: softStore };
+      const outSoft = await runCli(["auth", "logout", "--host", hostA.origin], { env: envSoft, fetchFn, cloudUrl: cloud.url });
+      assert.equal(outSoft.code, 0, outSoft.out);
+      const afterSoft = JSON.parse(readFileSync(softStore, "utf8"));
+      assert.deepEqual(Object.keys(afterSoft.hosts).sort(), ["dev-host-1", "dev-host-2"]);
+      assert.equal(afterSoft.hosts["dev-host-1"].token, undefined);
+      assert.equal(afterSoft.current_host, "dev-host-1");
+
+      // 1c. Explicit --token mismatch preserves saved dev-host-1 and local-<pin>
+      hostA.validLocalTokens.add("A-explicit-other-tok");
+      hostA.validLocalTokens.add("A-post-tok-3");
+      const mismatchStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-stale-pre-tok-3" },
+          "dev-host-1": { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-post-tok-3" },
+        },
+        "dev-host-1"
+      );
+      const outMismatch = await runCli(
+        ["auth", "logout", "--host", hostA.origin, "--token", "A-explicit-other-tok", "--forget"],
+        { env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: mismatchStore }, fetchFn, cloudUrl: cloud.url }
+      );
+      assert.equal(outMismatch.code, 0, outMismatch.out);
+      const afterMismatch = JSON.parse(readFileSync(mismatchStore, "utf8"));
+      assert.equal(afterMismatch.hosts["dev-host-1"].token, "A-post-tok-3");
+      assert.equal(afterMismatch.hosts[localIdA].token, "A-stale-pre-tok-3");
+
+      // 1d. Failed logout (Host 500) preserves store untouched
+      hostA.setFailLogoutStatus(500);
+      const outFailed = await runCli(["auth", "logout", "--host", hostA.origin, "--forget"], {
+        env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: mismatchStore },
+        fetchFn,
+        cloudUrl: cloud.url,
+      });
+      hostA.setFailLogoutStatus(0);
+      assert.notEqual(outFailed.code, 0);
+      const afterFailed = JSON.parse(readFileSync(mismatchStore, "utf8"));
+      assert.equal(afterFailed.hosts["dev-host-1"].token, "A-post-tok-3");
+      assert.equal(afterFailed.hosts[localIdA].token, "A-stale-pre-tok-3");
+
+      // 1e. Concurrent newer login while logout is in flight is preserved (older logout never erases newer login!)
+      hostA.validLocalTokens.add("A-post-tok-race-old");
+      const raceStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-stale-race" },
+          "dev-host-1": { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-post-tok-race-old" },
+        },
+        "dev-host-1"
+      );
+      hostA.setOnLogoutRequest(() => {
+        const cur = JSON.parse(readFileSync(raceStore, "utf8"));
+        cur.hosts["dev-host-1"].token = "A-post-tok-race-NEW";
+        delete cur.hosts[localIdA];
+        writeFileSync(raceStore, JSON.stringify(cur, null, 2), { mode: 0o600 });
+      });
+      const outRace = await runCli(["auth", "logout", "--host", hostA.origin, "--forget"], {
+        env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: raceStore },
+        fetchFn,
+        cloudUrl: cloud.url,
+      });
+      hostA.setOnLogoutRequest(null);
+      assert.equal(outRace.code, 0, outRace.out);
+      const afterRace = JSON.parse(readFileSync(raceStore, "utf8"));
+      assert.equal(afterRace.hosts["dev-host-1"]?.token, "A-post-tok-race-NEW");
+
+      // 1f. Logout on unrelated Host B never touches Host A's local-<pin> or dev-host-1; and
+      // concurrent login promoting local-<pin> -> dev-host-1 during a local-<pin> logout preserves the new dev-host-1 login.
+      hostA.validLocalTokens.add("A-keep-local");
+      hostA.validLocalTokens.add("A-keep-bound");
+      hostB.validLocalTokens.add("B-logout-only-tok");
+      const crossHostStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-keep-local" },
+          "dev-host-1": { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-keep-bound" },
+          "dev-host-2": { host_id: "dev-host-2", origin: B_MANAGED, origins: [B_MANAGED], token: "B-logout-only-tok" },
+        },
+        "dev-host-1"
+      );
+      const outLogoutB = await runCli(["auth", "logout", "--host", B_MANAGED, "--forget"], {
+        env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: crossHostStore },
+        fetchFn,
+        cloudUrl: cloud.url,
+      });
+      assert.equal(outLogoutB.code, 0, outLogoutB.out);
+      const afterLogoutB = JSON.parse(readFileSync(crossHostStore, "utf8"));
+      assert.equal(afterLogoutB.hosts["dev-host-2"], undefined);
+      assert.equal(afterLogoutB.hosts["dev-host-1"]?.token, "A-keep-bound");
+      assert.equal(afterLogoutB.hosts[localIdA]?.token, "A-keep-local");
+      assert.equal(afterLogoutB.current_host, "dev-host-1");
+
+      hostA.validLocalTokens.add("A-pre-race-logout");
+      const promoteRaceStore = makeProfileStore(
+        { [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-pre-race-logout" } },
+        localIdA
+      );
+      hostA.setOnLogoutRequest(() => {
+        const cur = JSON.parse(readFileSync(promoteRaceStore, "utf8"));
+        delete cur.hosts[localIdA];
+        cur.hosts["dev-host-1"] = { host_id: "dev-host-1", origin: A_MANAGED_1, origins: [A_MANAGED_1, hostA.origin], token: "A-promoted-NEW" };
+        cur.current_host = "dev-host-1";
+        writeFileSync(promoteRaceStore, JSON.stringify(cur, null, 2), { mode: 0o600 });
+      });
+      const outPromoteRace = await runCli(["auth", "logout", "--host", hostA.origin, "--forget"], {
+        env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: promoteRaceStore },
+        fetchFn,
+        cloudUrl: cloud.url,
+      });
+      hostA.setOnLogoutRequest(null);
+      assert.equal(outPromoteRace.code, 0, outPromoteRace.out);
+      const afterPromoteRace = JSON.parse(readFileSync(promoteRaceStore, "utf8"));
+      assert.equal(afterPromoteRace.hosts["dev-host-1"]?.token, "A-promoted-NEW");
+      assert.equal(afterPromoteRace.current_host, "dev-host-1");
+    });
+  } finally {
+    await close(hostA.server);
+    await close(hostB.server);
+    await close(cloud.server);
+  }
+});
+
+test("B2 consistent verified own-host scope for Session Telegram status, Scheduler, --dry-run, and unconfirmed previews without network/profile mutation", async () => {
+  const cloud = await startCloud();
+  const hostA = await startLifecycleHost(cloud, { name: "A" });
+  const hostB = await startLifecycleHost(cloud, { name: "B" });
+  const hosts = [hostA, hostB];
+  const calls = [];
+  const fetchFn = makeNetwork(() => hosts, calls);
+  try {
+    await withDefaultConfigDir(hostA.root, async () => {
+      const preBindA = hostA.identity.binding();
+      await hostA.bindToCloud({ deviceId: "dev-host-1", origins: [A_MANAGED_1, A_CUSTOM], accountOwner: "acct-A" });
+      await hostB.bindToCloud({ deviceId: "dev-host-2", origins: [B_MANAGED], accountOwner: "acct-B" });
+      hostB.validLocalTokens.add("B-legacy-v1-tok");
+
+      const legacyStorePath = join(tempRoot("p848-b2-legacy-"), "cli-profiles.json");
+      const legacyRaw = JSON.stringify(
+        {
+          version: 1,
+          profiles: {
+            legacy_b: { origin: B_MANAGED, host_id: "dev-host-2", token: "B-legacy-v1-tok", updated_at: "2026-12-22T00:00:00.000Z" },
+          },
+          hosts: {},
+        },
+        null,
+        2
+      );
+      writeFileSync(legacyStorePath, legacyRaw, { mode: 0o600 });
+
+      const sessionEnv = {
+        HOME: hostA.homeRoot,
+        OYSTERUN_CLI_PROFILE_PATH: legacyStorePath,
+        OYSTERUN_HOST_ORIGIN: hostA.origin,
+        OYSTERUN_CLI_HOST_BINDING: JSON.stringify(preBindA),
+        OYSTERUN_CAPABILITY_TOKEN: "grant-A-session",
+        OYSTERUN_SESSION_ID: "sess-b2",
+        OYSTERUN_AGENT_ID: "agent-b2",
+      };
+      const schedEnv = {
+        HOME: hostA.homeRoot,
+        OYSTERUN_CLI_PROFILE_PATH: legacyStorePath,
+        OYSTERUN_HOST_ORIGIN: hostA.origin,
+        OYSTERUN_CLI_HOST_BINDING: JSON.stringify(preBindA),
+        OYSTERUN_CAPABILITY_TOKEN: "grant-A-scheduler",
+        OYSTERUN_SCHEDULE_ID: "sched-b2",
+        OYSTERUN_SCHEDULE_RUN_ID: "run-b2",
+        OYSTERUN_AGENT_ID: "agent-b2",
+      };
+
+      // 2a. Pre-bind Session `telegram status --host <own newly-bound A_MANAGED_1>` routes to /session/status (NOT /telegram/status!)
+      hostA.requests.length = 0;
+      const tgOwn = await runCli(["telegram", "status", "--host", A_MANAGED_1], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(tgOwn.code, 0, tgOwn.out);
+      assert.equal(hostA.credentialed().slice(-1)[0].path, "/session/status");
+      assert.equal(hostA.credentialed().slice(-1)[0].runtime, "runtime");
+      assert.equal(readFileSync(legacyStorePath, "utf8"), legacyRaw, "own-host runtime call must never mutate/migrate profile store");
+      assert.equal(hostB.requests.length, 0);
+
+      // 2b. Pre-bind Session `--dry-run` & unconfirmed dangerous previews on own newly-bound A_MANAGED_1 keep own scope with ZERO requests & ZERO profile mutation
+      const reqsBeforePreview = hostA.requests.length + hostB.requests.length;
+      const callsBeforePreview = calls.length;
+      const dryStopOwn = await runCli(["sessions", "stop", "--host", A_MANAGED_1, "--dry-run"], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(dryStopOwn.code, 0, dryStopOwn.out);
+      assert.equal(dryStopOwn.json.result.dry_run, true);
+      assert.equal(dryStopOwn.json.result.request.body.session_id, "sess-b2");
+      const unconfirmedStopOwn = await runCli(["sessions", "stop", "--host", A_MANAGED_1], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(unconfirmedStopOwn.code, 2, unconfirmedStopOwn.out);
+      assert.match(unconfirmedStopOwn.out, /sessions stop requires --confirm/);
+      const unconfirmedLoopDeleteOwn = await runCli(["chat", "loop", "delete", "--id", "loop-1", "--host", A_MANAGED_1], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(unconfirmedLoopDeleteOwn.code, 2, unconfirmedLoopDeleteOwn.out);
+      assert.match(unconfirmedLoopDeleteOwn.out, /chat loop delete requires --confirm/);
+      const dryWebsiteOwn = await runCli(["website", "password", "set", "--host", A_MANAGED_1, "--password", "pw123", "--dry-run"], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(dryWebsiteOwn.code, 0, dryWebsiteOwn.out);
+      const drySchedOwn = await runCli(
+        ["scheduler", "update", "--id", "sched-b2", "--inherit-current-run-setup", "--host", A_MANAGED_1, "--dry-run"],
+        { env: schedEnv, fetchFn, cloudUrl: cloud.url }
+      );
+      assert.equal(drySchedOwn.code, 0, drySchedOwn.out);
+      assert.equal(drySchedOwn.json.result.dry_run, true);
+      assert.equal(drySchedOwn.json.result.request.body.inherit_current_run_setup, true);
+      const unconfirmedSchedDisableOwn = await runCli(["scheduler", "disable", "--id", "sched-b2", "--host", A_MANAGED_1], { env: schedEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(unconfirmedSchedDisableOwn.code, 2, unconfirmedSchedDisableOwn.out);
+      assert.match(unconfirmedSchedDisableOwn.out, /scheduler disable requires --confirm/);
+      assert.equal(hostA.requests.length + hostB.requests.length, reqsBeforePreview, "previews must send zero Host requests");
+      assert.equal(calls.length, callsBeforePreview, "previews must make zero network calls");
+      assert.equal(readFileSync(legacyStorePath, "utf8"), legacyRaw, "previews must never mutate profile store");
+
+      // 2c. Pre-bind Scheduler ordinary command targeting own newly-bound A_MANAGED_1
+      const schedOwn = await runCli(["sessions", "list", "--host", A_MANAGED_1], { env: schedEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(schedOwn.code, 0, schedOwn.out);
+      assert.equal(hostA.credentialed().slice(-1)[0].auth, "Bearer grant-A-scheduler");
+      assert.equal(hostA.credentialed().slice(-1)[0].runtime, "runtime");
+
+      // 2d. Unrelated Host B preview MUST still wipe own Session/Scheduler env vars and fail closed with zero requests
+      const dryOther = await runCli(["sessions", "stop", "--host", B_MANAGED, "--dry-run"], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.notEqual(dryOther.code, 0);
+      assert.match(dryOther.out, /session id or session ref is required/);
+      const dryOtherSched = await runCli(
+        ["scheduler", "update", "--id", "sched-b2", "--inherit-current-run-setup", "--host", B_MANAGED, "--dry-run"],
+        { env: schedEnv, fetchFn, cloudUrl: cloud.url }
+      );
+      assert.notEqual(dryOtherSched.code, 0);
+      assert.match(dryOtherSched.out, /requires an authenticated Scheduler run/);
+      assert.equal(hostB.requests.length, 0);
+
+      // 2e. Tampered/changed pin during --dry-run fails closed with zero requests
+      const badPinEnv = { ...sessionEnv, OYSTERUN_CLI_HOST_BINDING: JSON.stringify({ ...preBindA, pin: "0".repeat(64) }) };
+      const dryBadPin = await runCli(["sessions", "stop", "--host", A_MANAGED_1, "--dry-run"], { env: badPinEnv, fetchFn, cloudUrl: cloud.url });
+      assert.notEqual(dryBadPin.code, 0);
+      assert.match(dryBadPin.out, /Host listener binding changed/);
+
+      // 2f. Unrelated Host B with explicit profile store never receives Host A's runtime grant (ordinary or telegram status)
+      const otherWithStore = await runCli(["sessions", "list", "--host", B_MANAGED], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(otherWithStore.code, 0, otherWithStore.out);
+      assert.equal(hostB.requests.some((r) => r.runtime === "runtime" || (r.auth || "").includes("grant-A")), false);
+      const tgOther = await runCli(["telegram", "status", "--host", B_MANAGED], { env: sessionEnv, fetchFn, cloudUrl: cloud.url });
+      assert.equal(tgOther.code, 0, tgOther.out);
+      assert.equal(hostB.credentialed().slice(-1)[0].path, "/telegram/status");
+      assert.equal(hostB.requests.some((r) => r.runtime === "runtime" || (r.auth || "").includes("grant-A")), false);
+    });
+  } finally {
+    await close(hostA.server);
+    await close(hostB.server);
+    await close(cloud.server);
+  }
+});
+
+test("B3 verified local first-bind login for own active custom address requires Cloud owner match AND same listener proof (fail-closed on reassigned/wrong-pin/stopped/unavailable)", async () => {
+  const cloud = await startCloud();
+  const hostA = await startLifecycleHost(cloud, { name: "A" });
+  const hostB = await startLifecycleHost(cloud, { name: "B" });
+  const hosts = [hostA, hostB];
+  const calls = [];
+  const fetchFn = makeNetwork(() => hosts, calls);
+  try {
+    await withDefaultConfigDir(hostA.root, async () => {
+      const localA = hostA.identity.binding();
+      const localIdA = `local-${localA.pin}`;
+      await hostA.bindToCloud({ deviceId: "dev-host-1", origins: [A_MANAGED_1, A_CUSTOM], accountOwner: "acct-A" });
+      await hostB.bindToCloud({ deviceId: "dev-host-2", origins: [B_MANAGED, B_CUSTOM], accountOwner: "acct-B" });
+      hostA.validLocalTokens.add("A-prebind-custom-tok");
+      const preStore = makeProfileStore(
+        {
+          [localIdA]: { host_id: localIdA, origin: hostA.origin, origins: [hostA.origin], token: "A-prebind-custom-tok" },
+        },
+        localIdA
+      );
+      const envPre = { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: preStore };
+
+      // 3a. Positive: pre-bind local-<pin> reaches own active custom address over pinned local TLS after Cloud owner match (0 Tunnel traffic)
+      const httpsBefore = calls.filter((c) => c.startsWith("https:")).length;
+      const okCustom = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn, cloudUrl: cloud.url });
+      assert.equal(okCustom.code, 0, okCustom.out);
+      assert.equal(hostA.credentialed().slice(-1)[0].auth, "Bearer A-prebind-custom-tok");
+      assert.equal(hostA.credentialed().slice(-1)[0].encrypted, true);
+      assert.equal(calls.filter((c) => c.startsWith("https:")).length, httpsBefore, "custom address promotion must never use remote Tunnel");
+
+      // 3b. Negative: Cloud lookup unavailable (503 / 404) fails closed with zero credentials sent (never bypasses Cloud!)
+      const reqsBeforeCloudDown = hostA.credentialed().length;
+      const fail503Fetch = async (url, init = {}) => {
+        if (String(url).includes("/api/connectivity/listener-name/")) return Response.json({ error: "unavailable" }, { status: 503 });
+        return fetchFn(url, init);
+      };
+      const res503 = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn: fail503Fetch, cloudUrl: cloud.url });
+      assert.notEqual(res503.code, 0);
+      assert.equal(hostA.credentialed().length, reqsBeforeCloudDown);
+
+      // 3c. Negative: Reassigned custom alias (Cloud now maps A_CUSTOM -> dev-host-2 while Host A binding still lists A_CUSTOM) fails closed!
+      cloud.names.set(new URL(A_CUSTOM).hostname, "dev-host-2");
+      const reqsBeforeReassign = hostA.credentialed().length + hostB.credentialed().length;
+      const resReassigned = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn, cloudUrl: cloud.url });
+      assert.notEqual(resReassigned.code, 0);
+      assert.match(resReassigned.out, /changed ownership/);
+      assert.equal(hostA.credentialed().length + hostB.credentialed().length, reqsBeforeReassign);
+      cloud.names.set(new URL(A_CUSTOM).hostname, "dev-host-1");
+
+      // 3d. Negative: Unrelated Host B custom alias fails closed with zero credentials sent
+      const resOtherCustom = await runCli(["sessions", "list", "--host", B_CUSTOM], { env: envPre, fetchFn, cloudUrl: cloud.url });
+      assert.notEqual(resOtherCustom.code, 0);
+      assert.equal(hostB.credentialed().length, 0);
+
+      // 3e. Negative: Wrong-pin local-<other-pin> profile targeting A_CUSTOM fails closed with zero credentials sent
+      const wrongPin = "e".repeat(64);
+      const wrongPinCustomStore = makeProfileStore(
+        { [`local-${wrongPin}`]: { host_id: `local-${wrongPin}`, origin: A_CUSTOM, origins: [A_CUSTOM], token: "wrong-pin-tok" } },
+        `local-${wrongPin}`
+      );
+      const reqsBeforeWrongPin = hostA.credentialed().length;
+      const resWrongPin = await runCli(["sessions", "list", "--host", A_CUSTOM], {
+        env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: wrongPinCustomStore },
+        fetchFn,
+        cloudUrl: cloud.url,
+      });
+      assert.notEqual(resWrongPin.code, 0);
+      assert.equal(hostA.credentialed().length, reqsBeforeWrongPin);
+
+      // 3f. P5 non-blocking check: world-readable or corrupt local binding.json leaks 0 pre-bind tokens and preserves unrelated Host B access
+      const bindingPath = localListenerBindingPath(hostA.root);
+      const savedBindingRaw = readFileSync(bindingPath, "utf8");
+      chmodSync(bindingPath, 0o644);
+      hostB.validLocalTokens.add("B-remote-p5-tok");
+      const storeB = makeProfileStore({ "dev-host-2": { host_id: "dev-host-2", origin: B_MANAGED, origins: [B_MANAGED], token: "B-remote-p5-tok" } }, "dev-host-2");
+      try {
+        const res0644Pre = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn, cloudUrl: cloud.url });
+        assert.notEqual(res0644Pre.code, 0);
+        const res0644RemoteB = await runCli(["sessions", "list", "--host", B_MANAGED], {
+          env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: storeB },
+          fetchFn,
+          cloudUrl: cloud.url,
+        });
+        assert.equal(res0644RemoteB.code, 0, res0644RemoteB.out);
+
+        chmodSync(bindingPath, 0o600);
+        writeFileSync(bindingPath, "{not-valid-json", { mode: 0o600 });
+        const resCorruptPre = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn, cloudUrl: cloud.url });
+        assert.notEqual(resCorruptPre.code, 0);
+        const resCorruptRemoteB = await runCli(["sessions", "list", "--host", B_MANAGED], {
+          env: { HOME: hostA.homeRoot, OYSTERUN_CLI_PROFILE_PATH: storeB },
+          fetchFn,
+          cloudUrl: cloud.url,
+        });
+        assert.equal(resCorruptRemoteB.code, 0, resCorruptRemoteB.out);
+      } finally {
+        writeFileSync(bindingPath, savedBindingRaw, { mode: 0o600 });
+        chmodSync(bindingPath, 0o600);
+      }
+
+      // 3g. Negative: Wrong-pin stranger listener on Host A's bound port targeting A_CUSTOM fails closed with 0 credentials sent (no Tunnel fallback!)
+      const savedPortBinding = JSON.parse(readFileSync(bindingPath, "utf8"));
+      let strangerLeakedToTunnel = false;
+      const spyStrangerFetch = async (url, init = {}) => {
+        if (new URL(url).protocol === "https:") {
+          if ((new Headers(init.headers).get("authorization") || "").includes("A-prebind-custom-tok")) strangerLeakedToTunnel = true;
+          return Response.json({ sessions: [] }, { status: 200 });
+        }
+        return fetchFn(url, init);
+      };
+      const hostBCredBeforeStranger = hostB.credentialed().length;
+      writeFileSync(bindingPath, JSON.stringify({ ...savedPortBinding, port: hostB.port }, null, 2), { mode: 0o600 });
+      try {
+        const resStrangerPort = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn: spyStrangerFetch, cloudUrl: cloud.url });
+        assert.notEqual(resStrangerPort.code, 0);
+        assert.match(resStrangerPort.out, /does not match its listener/);
+        assert.equal(hostB.credentialed().length, hostBCredBeforeStranger, "stranger listener must receive zero credentials");
+        assert.equal(strangerLeakedToTunnel, false, "wrong-pin listener failure must never fall back over remote Tunnel");
+      } finally {
+        writeFileSync(bindingPath, JSON.stringify(savedPortBinding, null, 2), { mode: 0o600 });
+      }
+
+      // 3h. Negative: Stopped local Host A with A_CUSTOM + pre-bind local-<pin> NEVER falls back over remote Tunnel!
+      await close(hostA.server);
+      let leakedToTunnel = false;
+      const spyTunnelFetch = async (url, init = {}) => {
+        if (new URL(url).protocol === "https:") {
+          if ((new Headers(init.headers).get("authorization") || "").includes("A-prebind-custom-tok")) leakedToTunnel = true;
+          return Response.json({ sessions: [] }, { status: 200 });
+        }
+        return fetchFn(url, init);
+      };
+      const resStopped = await runCli(["sessions", "list", "--host", A_CUSTOM], { env: envPre, fetchFn: spyTunnelFetch, cloudUrl: cloud.url });
+      assert.notEqual(resStopped.code, 0);
+      assert.equal(leakedToTunnel, false, "pre-bind local-<pin> token must never leak over remote Tunnel on custom address");
     });
   } finally {
     await close(hostA.server).catch(() => {});
