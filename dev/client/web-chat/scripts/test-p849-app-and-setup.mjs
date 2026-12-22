@@ -34,6 +34,7 @@ function mountBootstrap({
   bindPairImpl = null,
   savePairingsImpl = null,
   allowImpl = null,
+  tokenLoadImpl = null,
   tokenSaveImpl = null,
   tokenClearImpl = null,
   nowFn = null,
@@ -53,6 +54,8 @@ function mountBootstrap({
   const scheduledTimers = [];
   let appUrlOpenListener = null;
   let pushUnregisterCalls = 0;
+  let tokenSaveCalls = [];
+  let tokenClearCalls = [];
   let clearedTokenOrigins = [];
   let allowedOrigins = [];
   let savedPairingsRecords = savedTargets ? JSON.stringify(savedTargets) : null;
@@ -106,11 +109,25 @@ function mountBootstrap({
         },
       },
       OysterunDashboardAuth: {
-        load: async ({ origin }) =>
-          tokenStore[origin]
+        load: async ({ origin }) => {
+          if (tokenLoadImpl) {
+            return tokenLoadImpl({
+              origin,
+              getToken: (o) => tokenStore[o],
+              setToken: (o, tk) => {
+                tokenStore[o] = tk;
+              },
+              deleteToken: (o) => {
+                delete tokenStore[o];
+              },
+            });
+          }
+          return tokenStore[origin]
             ? { status: "success_with_token", token: tokenStore[origin] }
-            : { status: "item_not_found", token: "" },
+            : { status: "item_not_found", token: "" };
+        },
         save: async ({ origin, token }) => {
+          tokenSaveCalls.push({ origin, token });
           if (tokenSaveImpl) {
             await tokenSaveImpl({ origin, token, setToken: (o, tk) => { tokenStore[o] = tk; } });
           } else {
@@ -118,6 +135,7 @@ function mountBootstrap({
           }
         },
         clear: async ({ origin }) => {
+          tokenClearCalls.push({ origin });
           if (tokenClearImpl) {
             await tokenClearImpl({ origin, clearToken: (o) => { delete tokenStore[o]; clearedTokenOrigins.push(o); } });
           } else {
@@ -168,6 +186,8 @@ function mountBootstrap({
     navigationErrors,
     scheduledTimers,
     getPushUnregisterCalls: () => pushUnregisterCalls,
+    getTokenSaveCalls: () => [...tokenSaveCalls],
+    getTokenClearCalls: () => [...tokenClearCalls],
     getClearedTokenOrigins: () => clearedTokenOrigins,
     getSavedPairings: () => (savedPairingsRecords ? JSON.parse(savedPairingsRecords) : []),
     getDashboardTokens: () => ({ ...tokenStore }),
@@ -5083,4 +5103,378 @@ test("P849 Case1 c-16 T18: Post-bind queued/native write ownership prevents stal
     assert.equal(app.w.localStorage.getItem("oysterun.account.active_host.v1"), null);
     assert.equal(app.navigationErrors.length, 0);
   }
+});
+
+test("P849 Case1 c-16 T19: Owned dashboard token save/rollback distinguishes confirmed item_not_found from unknown/failed native reads and never overwrites, resurrects, or clears unowned credentials", async (t) => {
+  const session = {
+    session_token: "sess-t19",
+    user_id: "usr-t19",
+    provider: "apple",
+    email_display: "t19@example.com",
+  };
+  const hostId = "h-c16tok0000000001";
+  const hostUrl = "https://h-c16tok0000000001.tunnel.oysterun.com";
+  const futureExp = new Date(Date.now() + 600_000).toISOString();
+
+  function makeResponder(state, { loginTok = "new-post-bind-tok" } = {}) {
+    return (url) => {
+      if (url.pathname === "/v1/account/bind/preview") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            host_id: hostId,
+            host_display_name: "Token Guard Host",
+            expires_at: futureExp,
+            already_owned_by_you: false,
+            bound_hosts_count: 1,
+            max_hosts_per_account: 5,
+            quota_exceeded: false,
+          }),
+        };
+      }
+      if (url.pathname === "/v1/account/bind") {
+        state.bound = true;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ status: "bound", host_id: hostId, user_id: session.user_id }),
+        };
+      }
+      if (url.pathname === "/v1/account/hosts") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            hosts:
+              state.bound || state.listHost
+                ? [
+                    {
+                      host_id: hostId,
+                      display_name: "Token Guard Host",
+                      permanent_url: hostUrl,
+                      online: true,
+                      remote_eligible: true,
+                    },
+                  ]
+                : [],
+            max_hosts_per_account: 5,
+          }),
+        };
+      }
+      if (url.pathname === `/v1/account/hosts/${hostId}/access-token`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ access_token: "cloud-tok-t19", expires_in_seconds: 900 }),
+        };
+      }
+      if (url.origin === hostUrl && url.pathname === "/auth/cloud-token-login") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ token: loginTok }),
+        };
+      }
+      if (url.origin === hostUrl && url.pathname === "/auth/app-handoff") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ code: "handoff-t19", target_path: "/app/sessions" }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    };
+  }
+
+  async function startBindConfirm(app, bindCode) {
+    wireScanBindQr(app, {
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: bindCode,
+      host_id: hostId,
+      host_display_name: "Token Guard Host",
+      expires_at: futureExp,
+    });
+    const scanBtn = app.el("empty-scan-qr-btn");
+    scanBtn.click();
+    await flush(40);
+    app.el("account-bind-confirm-btn").click();
+    await flush(120);
+  }
+
+  await t.test("(a) unknown/failed prior native reads never overwrite or clear prior credential", async () => {
+  const unknownPriorCases = [
+    { label: "temporarily_unavailable + allow failure", mode: "allow_fail", load: () => ({ status: "temporarily_unavailable", token: "" }) },
+    { label: "temporarily_unavailable + cancel during allow", mode: "cancel_allow", load: () => ({ status: "temporarily_unavailable", token: "" }) },
+    { label: "bridge_unavailable + allow failure", mode: "allow_fail", load: () => ({ status: "bridge_unavailable", token: "" }) },
+    { label: "unexpected_error + allow failure", mode: "allow_fail", load: () => ({ status: "unexpected_error", token: "" }) },
+    { label: "unclassified empty object + cancel during allow", mode: "cancel_allow", load: () => ({}) },
+    { label: "unclassified status + allow failure", mode: "allow_fail", load: () => ({ status: "vendor_locked_retry", token: "" }) },
+    { label: "success_with_token empty token + allow failure", mode: "allow_fail", load: () => ({ status: "success_with_token", token: "" }) },
+    { label: "contradictory item_not_found with token + allow failure", mode: "allow_fail", load: () => ({ status: "item_not_found", token: "stale-tok" }) },
+    { label: "thrown load error + allow failure", mode: "allow_fail", load: () => { throw new Error("keychain read locked"); } },
+  ];
+
+  for (const [idx, tc] of unknownPriorCases.entries()) {
+    const state = { bound: false };
+    let resolveAllow = null;
+    const app = mountBootstrap({
+      session,
+      dashboardTokens: { [hostUrl]: "prior-real-token-must-survive" },
+      responder: makeResponder(state, { loginTok: `new-tok-unknown-${idx}` }),
+      tokenLoadImpl: async () => tc.load(),
+      allowImpl:
+        tc.mode === "allow_fail"
+          ? async () => {
+              throw new Error("OysterunAppHosts allow failed");
+            }
+          : async ({ origin, pushOrigin }) => {
+              await new Promise((resolve) => {
+                resolveAllow = () => {
+                  pushOrigin(origin);
+                  resolve();
+                };
+              });
+            },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    await startBindConfirm(app, `bind-t19-prior-${idx}`);
+
+    if (tc.mode === "cancel_allow") {
+      assert.equal(typeof resolveAllow, "function", `${tc.label}: expected deferred allow()`);
+      app.el("account-bind-cancel-btn").click();
+      await flush(30);
+      resolveAllow();
+      await flush(120);
+    }
+
+    assert.equal(
+      app.getTokenSaveCalls().length,
+      0,
+      `${tc.label}: must NEVER overwrite an unknown prior sign-in`
+    );
+    assert.equal(
+      app.getTokenClearCalls().length,
+      0,
+      `${tc.label}: must NEVER clear an unknown prior sign-in`
+    );
+    assert.equal(
+      app.getDashboardTokens()[hostUrl],
+      "prior-real-token-must-survive",
+      `${tc.label}: pre-existing credential must survive untouched`
+    );
+    assert.deepEqual(app.getSavedPairings(), [], `${tc.label}: newly created target must still roll back`);
+    assert.equal(app.w.localStorage.getItem("oysterun.account.active_host.v1"), null);
+    assert.equal(app.navigationErrors.length, 0);
+    assert.equal(
+      app.scheduledTimers.filter((tm) => !tm.cleared && (tm.delay === 1500 || tm.delay === 45000)).length,
+      0
+    );
+  }
+  });
+
+  await t.test("(b) failed/unclassified rollback load never restores or clears unverified credential", async () => {
+  const failedRollbackCases = [
+    { label: "rollback temporarily_unavailable (existing prior)", prior: "prior-tok-b", rollbackLoad: () => ({ status: "temporarily_unavailable", token: "" }) },
+    { label: "rollback bridge_unavailable (absent prior)", prior: null, rollbackLoad: () => ({ status: "bridge_unavailable", token: "" }) },
+    { label: "rollback unexpected_error (existing prior)", prior: "prior-tok-b2", rollbackLoad: () => ({ status: "unexpected_error", token: "" }) },
+    { label: "rollback unclassified {} (absent prior)", prior: null, rollbackLoad: () => ({}) },
+    { label: "rollback thrown error (existing prior)", prior: "prior-tok-b3", rollbackLoad: () => { throw new Error("keychain locked during rollback"); } },
+  ];
+
+  for (const [idx, tc] of failedRollbackCases.entries()) {
+    const state = { bound: false };
+    let loadCallCount = 0;
+    const newTok = `owned-tok-rb-fail-${idx}`;
+    const app = mountBootstrap({
+      session,
+      dashboardTokens: tc.prior ? { [hostUrl]: tc.prior } : {},
+      responder: makeResponder(state, { loginTok: newTok }),
+      tokenLoadImpl: async ({ origin, getToken }) => {
+        loadCallCount += 1;
+        if (loadCallCount === 1) {
+          const cur = getToken(origin);
+          return cur
+            ? { status: "success_with_token", token: cur }
+            : { status: "item_not_found", token: "" };
+        }
+        return tc.rollbackLoad();
+      },
+      allowImpl: async () => {
+        throw new Error("allow failed after save");
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    await startBindConfirm(app, `bind-t19-rbfail-${idx}`);
+
+    assert.equal(loadCallCount, 2, `${tc.label}: expected prior load + rollback load`);
+    assert.equal(
+      app.getTokenSaveCalls().length,
+      1,
+      `${tc.label}: failed rollback read must NOT write/restore`
+    );
+    assert.equal(
+      app.getTokenClearCalls().length,
+      0,
+      `${tc.label}: failed rollback read must NOT clear`
+    );
+    assert.equal(
+      app.getDashboardTokens()[hostUrl],
+      newTok,
+      `${tc.label}: store must remain unmutated by failed rollback`
+    );
+    assert.equal(app.navigationErrors.length, 0);
+  }
+  });
+
+  await t.test("(c) absent current credential during rollback never resurrects prior token or clears", async () => {
+  {
+    const state = { bound: false };
+    let resolveAllow = null;
+    let externalDelete = null;
+    const app = mountBootstrap({
+      session,
+      dashboardTokens: { [hostUrl]: "prior-tok-do-not-resurrect" },
+      responder: makeResponder(state, { loginTok: "owned-tok-removed-ext" }),
+      tokenLoadImpl: async ({ origin, getToken, deleteToken }) => {
+        externalDelete = () => deleteToken(origin);
+        const cur = getToken(origin);
+        return cur
+          ? { status: "success_with_token", token: cur }
+          : { status: "item_not_found", token: "" };
+      },
+      allowImpl: async ({ origin, pushOrigin }) => {
+        await new Promise((resolve) => {
+          resolveAllow = () => {
+            pushOrigin(origin);
+            resolve();
+          };
+        });
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    await startBindConfirm(app, "bind-t19-absent-rb");
+
+    assert.equal(typeof resolveAllow, "function");
+    assert.equal(app.getTokenSaveCalls().length, 1);
+    assert.equal(app.getDashboardTokens()[hostUrl], "owned-tok-removed-ext");
+
+    // External clearance removes the stored credential before cancellation rollback runs
+    externalDelete();
+    app.el("account-bind-cancel-btn").click();
+    await flush(30);
+    resolveAllow();
+    await flush(120);
+
+    assert.equal(
+      app.getTokenSaveCalls().length,
+      1,
+      "Absent current credential during rollback must NOT resurrect prior token"
+    );
+    assert.equal(
+      app.getTokenClearCalls().length,
+      0,
+      "Absent current credential during rollback must NOT invoke clear"
+    );
+    assert.equal(
+      app.getDashboardTokens()[hostUrl],
+      undefined,
+      "Externally cleared credential must remain absent"
+    );
+    assert.equal(app.navigationErrors.length, 0);
+  }
+  });
+
+  await t.test("(d) superseded current credential during rollback preserves newer credential", async () => {
+  {
+    const state = { bound: false };
+    let resolveAllow = null;
+    let externalReplace = null;
+    const app = mountBootstrap({
+      session,
+      dashboardTokens: { [hostUrl]: "prior-tok-old" },
+      responder: makeResponder(state, { loginTok: "owned-tok-superseded" }),
+      tokenLoadImpl: async ({ origin, getToken, setToken }) => {
+        externalReplace = (val) => setToken(origin, val);
+        const cur = getToken(origin);
+        return cur
+          ? { status: "success_with_token", token: cur }
+          : { status: "item_not_found", token: "" };
+      },
+      allowImpl: async ({ origin, pushOrigin }) => {
+        await new Promise((resolve) => {
+          resolveAllow = () => {
+            pushOrigin(origin);
+            resolve();
+          };
+        });
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    await startBindConfirm(app, "bind-t19-superseded-rb");
+
+    assert.equal(typeof resolveAllow, "function");
+    assert.equal(app.getTokenSaveCalls().length, 1);
+
+    // Another context updates the same-origin credential directly in native storage
+    externalReplace("newer-external-login-tok");
+    app.el("account-bind-cancel-btn").click();
+    await flush(30);
+    resolveAllow();
+    await flush(120);
+
+    assert.equal(
+      app.getTokenSaveCalls().length,
+      1,
+      "Superseded current credential must NOT be overwritten by rollback"
+    );
+    assert.equal(
+      app.getTokenClearCalls().length,
+      0,
+      "Superseded current credential must NOT be cleared by rollback"
+    );
+    assert.equal(
+      app.getDashboardTokens()[hostUrl],
+      "newer-external-login-tok",
+      "Newer same-origin credential must remain intact"
+    );
+    assert.equal(app.navigationErrors.length, 0);
+  }
+  });
+
+  await t.test("(e) positive controls: manual Open unchanged when native load is unavailable", async () => {
+  {
+    const state = { bound: false, listHost: true };
+    const app = mountBootstrap({
+      session,
+      responder: makeResponder(state, { loginTok: "manual-open-tok" }),
+      tokenLoadImpl: async () => ({ status: "temporarily_unavailable", token: "" }),
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+    const openBtn = app.w.document.querySelector('[data-host-action="open"]');
+    assert.ok(openBtn, "Expected Open button on My Hosts");
+    openBtn.click();
+    await flush(120);
+
+    assert.equal(
+      app.getDashboardTokens()[hostUrl],
+      "manual-open-tok",
+      "Manual My Hosts Open must preserve direct persistDashboardTokenForLogin behavior"
+    );
+    assert.equal(app.getAllowedOrigins().includes(hostUrl), true);
+    assert.ok(app.navigationErrors.length >= 1, "Manual Open should still navigate to the Host");
+  }
+  });
 });

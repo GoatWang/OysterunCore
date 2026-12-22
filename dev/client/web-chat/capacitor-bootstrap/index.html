@@ -3060,14 +3060,54 @@
           if (!normalizedToken) throw new Error('Dashboard token is required.');
           return enqueueDashboardTokenOp(normalizedOrigin, async () => {
             if (shouldCommit && !shouldCommit()) {
-              return { skipped: true, usedNativeStore: false, seq: 0, origin: normalizedOrigin, token: normalizedToken, priorToken: '' };
+              return {
+                skipped: true,
+                persisted: false,
+                usedNativeStore: false,
+                seq: 0,
+                origin: normalizedOrigin,
+                token: normalizedToken,
+                priorState: 'unknown',
+                priorStatus: '',
+                priorToken: '',
+              };
             }
             const priorLoaded = await loadDashboardToken(normalizedOrigin);
-            const priorToken = priorLoaded.status === 'success_with_token' ? priorLoaded.token : '';
             if (shouldCommit && !shouldCommit()) {
-              return { skipped: true, usedNativeStore: false, seq: 0, origin: normalizedOrigin, token: normalizedToken, priorToken };
+              return {
+                skipped: true,
+                persisted: false,
+                usedNativeStore: false,
+                seq: 0,
+                origin: normalizedOrigin,
+                token: normalizedToken,
+                priorState: 'unknown',
+                priorStatus: priorLoaded.status,
+                priorToken: '',
+              };
             }
+            const priorState =
+              priorLoaded.status === 'success_with_token' && priorLoaded.token
+                ? 'existing'
+                : priorLoaded.status === 'item_not_found'
+                  ? 'absent'
+                  : 'unknown';
+            const priorToken = priorState === 'existing' ? priorLoaded.token : '';
             const store = getDashboardAuthStore();
+            if (priorState === 'unknown' || (!store && isCapacitorNativeRuntime())) {
+              // Never overwrite an unknown prior credential when load cannot confirm presence or absence.
+              return {
+                skipped: false,
+                persisted: false,
+                usedNativeStore: Boolean(store),
+                seq: 0,
+                origin: normalizedOrigin,
+                token: normalizedToken,
+                priorState: 'unknown',
+                priorStatus: !store && isCapacitorNativeRuntime() ? 'bridge_unavailable' : priorLoaded.status,
+                priorToken: '',
+              };
+            }
             const previousOwner = dashboardTokenOwners.get(normalizedOrigin) || null;
             const seq = ++dashboardTokenWriteSeq;
             dashboardTokenOwners.set(normalizedOrigin, { seq, token: normalizedToken });
@@ -3077,10 +3117,30 @@
                   origin: normalizedOrigin,
                   token: normalizedToken,
                 });
-                return { skipped: false, usedNativeStore: true, seq, origin: normalizedOrigin, token: normalizedToken, priorToken };
+                return {
+                  skipped: false,
+                  persisted: true,
+                  usedNativeStore: true,
+                  seq,
+                  origin: normalizedOrigin,
+                  token: normalizedToken,
+                  priorState,
+                  priorStatus: priorLoaded.status,
+                  priorToken,
+                };
               }
               localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), normalizedToken);
-              return { skipped: false, usedNativeStore: false, seq, origin: normalizedOrigin, token: normalizedToken, priorToken };
+              return {
+                skipped: false,
+                persisted: true,
+                usedNativeStore: false,
+                seq,
+                origin: normalizedOrigin,
+                token: normalizedToken,
+                priorState,
+                priorStatus: priorLoaded.status,
+                priorToken,
+              };
             } catch (err) {
               if (dashboardTokenOwners.get(normalizedOrigin)?.seq === seq) {
                 if (previousOwner) dashboardTokenOwners.set(normalizedOrigin, previousOwner);
@@ -3092,7 +3152,13 @@
         }
 
         function rollbackOwnedDashboardToken(tokenReceipt) {
-          if (!tokenReceipt || tokenReceipt.skipped || !tokenReceipt.seq) {
+          if (
+            !tokenReceipt ||
+            tokenReceipt.skipped ||
+            !tokenReceipt.persisted ||
+            !tokenReceipt.seq ||
+            (tokenReceipt.priorState !== 'existing' && tokenReceipt.priorState !== 'absent')
+          ) {
             return Promise.resolve(false);
           }
           const normalizedOrigin = tokenReceipt.origin;
@@ -3102,34 +3168,56 @@
               return false;
             }
             const current = await loadDashboardToken(normalizedOrigin);
-            if (current.status === 'success_with_token' && current.token !== tokenReceipt.token) {
+            // Rollback may mutate ONLY when the current stored credential is proven to be our exact token.
+            if (current.status !== 'success_with_token' || current.token !== tokenReceipt.token) {
               return false;
             }
             const latestOwner = dashboardTokenOwners.get(normalizedOrigin);
-            if (!latestOwner || latestOwner.seq !== tokenReceipt.seq) {
+            if (!latestOwner || latestOwner.seq !== tokenReceipt.seq || latestOwner.token !== tokenReceipt.token) {
               return false;
             }
             const store = getDashboardAuthStore();
-            if (tokenReceipt.priorToken) {
+            if (!store && isCapacitorNativeRuntime()) {
+              return false;
+            }
+            if (tokenReceipt.priorState === 'existing' && tokenReceipt.priorToken) {
               const restoredSeq = ++dashboardTokenWriteSeq;
               dashboardTokenOwners.set(normalizedOrigin, { seq: restoredSeq, token: tokenReceipt.priorToken });
-              if (store) {
-                await store.save({
-                  origin: normalizedOrigin,
-                  token: tokenReceipt.priorToken,
-                });
-              } else {
-                localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), tokenReceipt.priorToken);
+              try {
+                if (store) {
+                  await store.save({
+                    origin: normalizedOrigin,
+                    token: tokenReceipt.priorToken,
+                  });
+                } else {
+                  localStorage.setItem(getDashboardTokenStorageKey(normalizedOrigin), tokenReceipt.priorToken);
+                }
+              } catch (err) {
+                if (dashboardTokenOwners.get(normalizedOrigin)?.seq === restoredSeq) {
+                  dashboardTokenOwners.set(normalizedOrigin, latestOwner);
+                }
+                throw err;
               }
-            } else {
+              return true;
+            }
+            if (tokenReceipt.priorState === 'absent') {
               dashboardTokenWriteSeq += 1;
               dashboardTokenOwners.delete(normalizedOrigin);
-              if (store) {
-                await store.clear({ origin: normalizedOrigin });
+              try {
+                if (store) {
+                  await store.clear({ origin: normalizedOrigin });
+                } else {
+                  localStorage.removeItem(getDashboardTokenStorageKey(normalizedOrigin));
+                }
+              } catch (err) {
+                if (!dashboardTokenOwners.has(normalizedOrigin)) {
+                  dashboardTokenOwners.set(normalizedOrigin, latestOwner);
+                }
+                throw err;
               }
-              localStorage.removeItem(getDashboardTokenStorageKey(normalizedOrigin));
+              return true;
             }
-            return true;
+            return false;
           });
         }
 
@@ -3143,7 +3231,8 @@
               // Older bridges can prove presence, but an empty unclassified result cannot prove absence.
               const status = result?.status || (token ? 'success_with_token' : 'unexpected_error');
               if (status === 'success_with_token' && token) return { status, token };
-              return { status: ['item_not_found', 'temporarily_unavailable', 'bridge_unavailable'].includes(status)
+              if (status === 'item_not_found' && !token) return { status: 'item_not_found', token: '' };
+              return { status: ['temporarily_unavailable', 'bridge_unavailable'].includes(status)
                 ? status : 'unexpected_error', token: '' };
             }
             if (isCapacitorNativeRuntime()) return { status: 'bridge_unavailable', token: '' };
@@ -3989,10 +4078,16 @@
                   dashToken,
                   () => !isCancelled()
                 );
-                if (!ownedTokenReceipt.skipped) {
+                if (ownedTokenReceipt.persisted) {
                   recordCapacitorBootstrapDiagnostic(savedOrigin, 'dashboard_token_saved', {
                     dashboard_token_saved: true,
                     native_auth_store_available: ownedTokenReceipt.usedNativeStore,
+                  });
+                } else if (!ownedTokenReceipt.skipped) {
+                  recordCapacitorBootstrapDiagnostic(savedOrigin, 'dashboard_token_save_skipped', {
+                    dashboard_token_saved: false,
+                    native_auth_store_available: ownedTokenReceipt.usedNativeStore,
+                    credential_status: ownedTokenReceipt.priorStatus || 'unexpected_error',
                   });
                 }
               } catch (saveErr) {
