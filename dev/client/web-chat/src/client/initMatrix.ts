@@ -2,6 +2,7 @@ import { createClient, Filter, MatrixClient, IndexedDBStore } from 'matrix-js-sd
 import { getOysterunAppStartPageUrl, isOysterunNativeApp } from '../oysterun/device/OysterunDevice';
 import {
   classifyManagedHostBrowserOrigin,
+  getManagedHostResponseTransportKind,
   managedHostFetch,
   recordManagedHostMatrixSyncDiagnostic,
 } from '../../../connectivity/managed-host-browser.mjs';
@@ -15,7 +16,10 @@ import {
   createMatrixSyncLoopProbe,
   type MatrixSyncLoopProbe,
 } from '../../../connectivity/matrix-sync-loop-probe.mjs';
-import { createMatrixPageStartupCache } from '../../../connectivity/matrix-page-startup-cache.mjs';
+import {
+  createMatrixPageStartupCache,
+  isMatrixPageStartupCachedResponse,
+} from '../../../connectivity/matrix-page-startup-cache.mjs';
 import { createSyncPositionReset } from './syncPositionReset.mjs';
 
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
@@ -25,6 +29,7 @@ import { recordMatrixClientInitProof } from '../oysterun/OysterunProofFields';
 import {
   OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
   OYSTERUN_TRAFFIC_LIMIT_EVENT,
+  beginOysterunTrafficLimitRequest,
   isOysterunTrafficLimitActive,
   observeOysterunHostResponse,
 } from '../oysterun/oysterunTrafficLimit';
@@ -62,16 +67,56 @@ const routeCBackgroundSyncGate = createBackgroundSyncGate({
 const routeCBackgroundSyncClients = new WeakMap<MatrixClient, BackgroundSyncGateClient>();
 // P784 F2: the running clients the page shows (not parked warm ones).
 const routeCShownClients = new Set<MatrixClient>();
-const routeCActiveClients = new Set<MatrixClient>();
+// Clients that were started via startClient() and have not been deliberately stopped/retired/logged out.
+const routeCRunningClients = new Set<MatrixClient>();
+// Running or deferred-start clients paused specifically by confirmed Oysterun relay quota.
 const routeCTrafficLimitPausedClients = new Set<MatrixClient>();
+// Clients deliberately stopped/retired/logged out/reset or failed during startup; never auto-resumed.
+const routeCDeliberatelyStoppedClients = new WeakSet<MatrixClient>();
+// Re-entrancy guard distinguishing internal traffic-limit pause from deliberate caller stopClient().
+const routeCInternalTrafficPause = new WeakSet<MatrixClient>();
+
+function markMatrixClientDeliberatelyStopped(mx: MatrixClient): void {
+  routeCDeliberatelyStoppedClients.add(mx);
+  routeCRunningClients.delete(mx);
+  routeCTrafficLimitPausedClients.delete(mx);
+  routeCShownClients.delete(mx);
+}
+
+function pauseMatrixClientForTrafficLimit(mx: MatrixClient): void {
+  if (routeCDeliberatelyStoppedClients.has(mx)) {
+    routeCRunningClients.delete(mx);
+    routeCTrafficLimitPausedClients.delete(mx);
+    return;
+  }
+  routeCRunningClients.delete(mx);
+  routeCTrafficLimitPausedClients.add(mx);
+  routeCInternalTrafficPause.add(mx);
+  try {
+    mx.stopClient();
+  } finally {
+    routeCInternalTrafficPause.delete(mx);
+  }
+}
 
 const wrapTrafficLimitMatrixFetch =
-  (baseFetch: typeof fetch): typeof fetch =>
+  (baseFetch: typeof fetch, isClientActive: () => boolean): typeof fetch =>
   async (input, init) => {
-    const response = await baseFetch(input, init);
     const urlStr =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    observeOysterunHostResponse(response, urlStr);
+    const requestTracker = beginOysterunTrafficLimitRequest(urlStr);
+    const response = await baseFetch(input, init);
+    const cached = isMatrixPageStartupCachedResponse(response);
+    const transportKind = getManagedHostResponseTransportKind(response);
+    observeOysterunHostResponse(
+      response,
+      urlStr,
+      requestTracker.snapshot({
+        cached,
+        transportKind,
+        staleScope: !isClientActive(),
+      })
+    );
     return response;
   };
 
@@ -94,16 +139,15 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     retryReconnectingClientsOnReturn(routeCShownClients);
   };
   window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, () => {
-    for (const mx of routeCActiveClients) {
-      routeCTrafficLimitPausedClients.add(mx);
-      mx.stopClient();
+    for (const mx of [...routeCRunningClients]) {
+      pauseMatrixClientForTrafficLimit(mx);
     }
   });
   window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, () => {
     const paused = [...routeCTrafficLimitPausedClients];
     routeCTrafficLimitPausedClients.clear();
     for (const mx of paused) {
-      if (!routeCActiveClients.has(mx)) continue;
+      if (routeCDeliberatelyStoppedClients.has(mx) || routeCRunningClients.has(mx)) continue;
       void startClient(mx).catch(() => undefined);
     }
   });
@@ -230,6 +274,7 @@ export const initClient = async (
     storageKey: `oysterun.sync-position-reset:${routeCIndexedDBStoreDBName}`,
     storage: window.sessionStorage,
     reset: async () => {
+      if (resetClient) markMatrixClientDeliberatelyStopped(resetClient);
       resetClient?.stopClient();
       await indexedDBStore.deleteAllData().catch(() => undefined);
       window.location.reload();
@@ -247,18 +292,32 @@ export const initClient = async (
         backgroundSync.wrapFetch(
           syncLoopProbe.wrapFetch(routeCPageStartupCache.startupFetch(managedHostFetch))
         )
-      )
+      ),
+      () => Boolean(resetClient && !routeCDeliberatelyStoppedClients.has(resetClient))
     ),
   });
   resetClient = mx;
+  const rawStopClient = mx.stopClient.bind(mx);
+  mx.stopClient = (...args: Parameters<MatrixClient['stopClient']>) => {
+    if (!routeCInternalTrafficPause.has(mx)) {
+      markMatrixClientDeliberatelyStopped(mx);
+    }
+    return rawStopClient(...args);
+  };
   syncLoopProbe.attach(mx);
   matrixSyncLoopProbes.set(mx, syncLoopProbe);
   routeCBackgroundSyncClients.set(mx, backgroundSync);
   routeCShownClients.add(mx);
-  routeCActiveClients.add(mx);
 
-  await indexedDBStore.startup();
-  routeCPageStartupCache.seedSyncFilter(mx, session.userId, Filter);
+  try {
+    await indexedDBStore.startup();
+    routeCPageStartupCache.seedSyncFilter(mx, session.userId, Filter);
+  } catch (err) {
+    markMatrixClientDeliberatelyStopped(mx);
+    matrixSyncLoopProbes.get(mx)?.dispose();
+    matrixSyncLoopProbes.delete(mx);
+    throw err;
+  }
 
   mx.setMaxListeners(50);
 
@@ -266,13 +325,31 @@ export const initClient = async (
 };
 
 export const startClient = async (mx: MatrixClient) => {
+  if (routeCDeliberatelyStoppedClients.has(mx) || routeCRunningClients.has(mx)) {
+    return;
+  }
   if (isOysterunTrafficLimitActive()) {
     routeCTrafficLimitPausedClients.add(mx);
     return;
   }
-  await mx.startClient({
-    lazyLoadMembers: true,
-  });
+  routeCTrafficLimitPausedClients.delete(mx);
+  routeCRunningClients.add(mx);
+  try {
+    await mx.startClient({
+      lazyLoadMembers: true,
+    });
+  } catch (err) {
+    routeCRunningClients.delete(mx);
+    throw err;
+  }
+  if (routeCDeliberatelyStoppedClients.has(mx)) {
+    routeCRunningClients.delete(mx);
+    routeCTrafficLimitPausedClients.delete(mx);
+    return;
+  }
+  if (isOysterunTrafficLimitActive()) {
+    pauseMatrixClientForTrafficLimit(mx);
+  }
 };
 
 /**
@@ -284,8 +361,7 @@ export const retireClient = (mx: MatrixClient): void => {
   void Promise.resolve(mx.store.save(true)).catch(() => undefined);
   mx.stopClient();
   routeCShownClients.delete(mx);
-  routeCActiveClients.delete(mx);
-  routeCTrafficLimitPausedClients.delete(mx);
+  markMatrixClientDeliberatelyStopped(mx);
   matrixSyncLoopProbes.get(mx)?.dispose();
   matrixSyncLoopProbes.delete(mx);
 };
@@ -296,6 +372,7 @@ export const saveClientCopy = (mx: MatrixClient): void => {
 };
 
 export const clearCacheAndReload = async (mx: MatrixClient) => {
+  markMatrixClientDeliberatelyStopped(mx);
   mx.stopClient();
   clearNavToActivePathStore(mx.getSafeUserId());
   await mx.store.deleteAllData();
@@ -303,6 +380,7 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
 };
 
 export const logoutClient = async (mx: MatrixClient) => {
+  markMatrixClientDeliberatelyStopped(mx);
   pushSessionToSW();
   mx.stopClient();
   try {
@@ -316,6 +394,9 @@ export const logoutClient = async (mx: MatrixClient) => {
 };
 
 export const clearLoginData = async () => {
+  for (const mx of [...routeCRunningClients, ...routeCTrafficLimitPausedClients]) {
+    markMatrixClientDeliberatelyStopped(mx);
+  }
   const dbs = await window.indexedDB.databases();
 
   dbs.forEach((idbInfo) => {

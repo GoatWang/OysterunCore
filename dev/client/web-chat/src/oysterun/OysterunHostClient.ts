@@ -20,6 +20,7 @@ import {
   getManagedHostCloudIdentity,
   getManagedHostConnectionStatus,
   getManagedHostPresenceConfiguration,
+  getManagedHostResponseTransportKind,
   invalidateManagedHostAvailabilityProbes,
   isTrustedManagedCloudApiOrigin,
   managedBlobDownload,
@@ -53,6 +54,7 @@ import { openOysterunAppPath } from './OysterunInAppNavigation';
 import {
   OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
   OYSTERUN_TRAFFIC_LIMIT_EVENT,
+  beginOysterunTrafficLimitRequest,
   clearOysterunTrafficLimitActive,
   isOysterunTrafficLimitActive,
   throwIfOysterunTrafficLimit,
@@ -2734,10 +2736,23 @@ export async function requestOysterunSessionSurfaceDownload(
     throw new Error('Oysterun Session surface requests require a Host-root path.');
   }
   const method = String(init.method || 'GET').toUpperCase();
+  const signInEpochAtStart = oysterunHostSignInEpoch;
+  const trafficLimitRequest =
+    typeof beginOysterunTrafficLimitRequest === 'function'
+      ? beginOysterunTrafficLimitRequest(path)
+      : undefined;
   const response = await managedHostFetch(path, {
     credentials: 'same-origin',
     ...init,
     headers: buildOysterunHostJsonHeaders(path, init.headers),
+  });
+  const responseTransportKind =
+    typeof getManagedHostResponseTransportKind === 'function'
+      ? getManagedHostResponseTransportKind(response)
+      : null;
+  trafficLimitRequest?.bindResponse(response, {
+    transportKind: responseTransportKind,
+    staleScope: oysterunHostSignedOut || oysterunHostSignInEpoch !== signInEpochAtStart,
   });
   throwIfOysterunTrafficLimit(response, path);
   if (!response.ok) {
@@ -3106,6 +3121,11 @@ async function hostJson<T>(
   transportOptions?: { onDispatch?: (pathKind: string) => void; bootstrapOnly?: boolean }
 ): Promise<T> {
   const method = String(init.method || 'GET').toUpperCase();
+  const signInEpochAtStart = oysterunHostSignInEpoch;
+  const trafficLimitRequest =
+    typeof beginOysterunTrafficLimitRequest === 'function'
+      ? beginOysterunTrafficLimitRequest(path)
+      : undefined;
   const response = await managedHostFetch(
     path,
     {
@@ -3115,7 +3135,15 @@ async function hostJson<T>(
     },
     transportOptions
   );
+  const responseTransportKind =
+    typeof getManagedHostResponseTransportKind === 'function'
+      ? getManagedHostResponseTransportKind(response)
+      : null;
   // P781: the Relay's marked Oysterun-limit 429 carries an HTML page; recognise it before parsing JSON.
+  trafficLimitRequest?.bindResponse(response, {
+    transportKind: responseTransportKind,
+    staleScope: oysterunHostSignedOut || oysterunHostSignInEpoch !== signInEpochAtStart,
+  });
   throwIfOysterunTrafficLimit(response, path);
   let payload: unknown;
   let nonJsonResponse = false;
@@ -3781,6 +3809,11 @@ export async function uploadOysterunBugReportFile(
   });
   const token = getOysterunDashboardTokenForHostRequest(path);
   if (token) headers.set('Authorization', `Bearer ${token}`);
+  const signInEpochAtStart = oysterunHostSignInEpoch;
+  const trafficLimitRequest =
+    typeof beginOysterunTrafficLimitRequest === 'function'
+      ? beginOysterunTrafficLimitRequest(path)
+      : undefined;
   const response = await managedBlobUpload(path, {
     method: 'POST',
     credentials: 'same-origin',
@@ -3788,6 +3821,14 @@ export async function uploadOysterunBugReportFile(
     body: form,
     onProgress: options.onProgress ?? null,
     signal: options.signal,
+  });
+  const responseTransportKind =
+    typeof getManagedHostResponseTransportKind === 'function'
+      ? getManagedHostResponseTransportKind(response)
+      : null;
+  trafficLimitRequest?.bindResponse(response, {
+    transportKind: responseTransportKind,
+    staleScope: oysterunHostSignedOut || oysterunHostSignInEpoch !== signInEpochAtStart,
   });
   throwIfOysterunTrafficLimit(response, path);
   let payload: Record<string, unknown> = {};
@@ -3838,10 +3879,23 @@ export async function fetchOysterunBugReportUploadBlob(uploadId: string): Promis
   });
   const token = getOysterunDashboardTokenForHostRequest(path);
   if (token) headers.set('Authorization', `Bearer ${token}`);
+  const signInEpochAtStart = oysterunHostSignInEpoch;
+  const trafficLimitRequest =
+    typeof beginOysterunTrafficLimitRequest === 'function'
+      ? beginOysterunTrafficLimitRequest(path)
+      : undefined;
   const response = await managedBlobDownload(path, {
     method: 'GET',
     credentials: 'same-origin',
     headers,
+  });
+  const responseTransportKind =
+    typeof getManagedHostResponseTransportKind === 'function'
+      ? getManagedHostResponseTransportKind(response)
+      : null;
+  trafficLimitRequest?.bindResponse(response, {
+    transportKind: responseTransportKind,
+    staleScope: oysterunHostSignedOut || oysterunHostSignInEpoch !== signInEpochAtStart,
   });
   throwIfOysterunTrafficLimit(response, path);
   if (!response.ok) {
@@ -4422,11 +4476,24 @@ async function hostMultipart<T>(path: string, form: FormData): Promise<T> {
   });
   const token = getOysterunDashboardTokenForHostRequest(path);
   if (token) headers.set('Authorization', `Bearer ${token}`);
+  const signInEpochAtStart = oysterunHostSignInEpoch;
+  const trafficLimitRequest =
+    typeof beginOysterunTrafficLimitRequest === 'function'
+      ? beginOysterunTrafficLimitRequest(path)
+      : undefined;
   const response = await managedBlobUpload(path, {
     method: 'POST',
     credentials: 'same-origin',
     headers,
     body: form,
+  });
+  const responseTransportKind =
+    typeof getManagedHostResponseTransportKind === 'function'
+      ? getManagedHostResponseTransportKind(response)
+      : null;
+  trafficLimitRequest?.bindResponse(response, {
+    transportKind: responseTransportKind,
+    staleScope: oysterunHostSignedOut || oysterunHostSignInEpoch !== signInEpochAtStart,
   });
   throwIfOysterunTrafficLimit(response, path);
   let payload: unknown;

@@ -31,6 +31,12 @@ function validStartupBody(path, body) {
   }
 }
 
+const matrixStartupCachedResponses = new WeakSet();
+
+export function isMatrixPageStartupCachedResponse(response) {
+  return Boolean(response && typeof response === "object" && matrixStartupCachedResponses.has(response));
+}
+
 export function createMatrixPageStartupCache() {
   const responses = new Map();
   let syncFilter;
@@ -55,6 +61,7 @@ export function createMatrixPageStartupCache() {
       }
       const key = `${url.origin}${url.pathname}`;
       let recorded = responses.get(key);
+      let servedFromCache = Boolean(recorded);
       if (!recorded) {
         const storageKey = `oysterun.matrix-startup.v1:${key}`;
         let previous;
@@ -88,13 +95,15 @@ export function createMatrixPageStartupCache() {
         refresh.catch(() => {
           if (!previous) responses.delete(key);
         });
+        servedFromCache = Boolean(previous);
         recorded = previous ? Promise.resolve(previous) : refresh;
         responses.set(key, recorded);
       }
-      return recorded.then(
-        ({ status, statusText, headers, body }) =>
-          new Response(body, { status, statusText, headers })
-      );
+      return recorded.then(({ status, statusText, headers, body }) => {
+        const response = new Response(body, { status, statusText, headers });
+        if (servedFromCache) matrixStartupCachedResponses.add(response);
+        return response;
+      });
     };
   }
 

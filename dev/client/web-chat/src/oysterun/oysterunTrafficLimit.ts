@@ -24,8 +24,105 @@ export type OysterunTrafficLimitError = Error & {
   hostUrl?: string;
 };
 
+export type OysterunTrafficLimitRequestContext = {
+  startedWhileActive: boolean;
+  epoch: number;
+  origin: string;
+  transportKind?: string | null;
+  cached?: boolean;
+  staleScope?: boolean;
+};
+
+export type OysterunTrafficLimitRequestTracker = {
+  setTransportKind: (kind: string | null | undefined) => void;
+  snapshot: (overrides?: {
+    transportKind?: string | null;
+    cached?: boolean;
+    staleScope?: boolean;
+  }) => OysterunTrafficLimitRequestContext;
+  bindResponse: (
+    response: Pick<Response, 'status' | 'headers'> & { url?: string },
+    overrides?: {
+      transportKind?: string | null;
+      cached?: boolean;
+      staleScope?: boolean;
+    }
+  ) => OysterunTrafficLimitRequestContext;
+};
+
+const boundResponseRequestContexts = new WeakMap<
+  Pick<Response, 'status' | 'headers'>,
+  OysterunTrafficLimitRequestContext
+>();
+
 let lastOysterunTrafficLimitHostUrl = '';
 let oysterunTrafficLimitActive = false;
+let oysterunTrafficLimitEpoch = 0;
+let oysterunTrafficLimitOrigin = '';
+let oysterunTrafficLimitTransport = '';
+
+function currentWindowOrigin(): string {
+  try {
+    const origin =
+      typeof window !== 'undefined' && typeof window.location?.origin === 'string'
+        ? window.location.origin
+        : '';
+    if (!origin || origin === 'null') return '';
+    return new URL(origin).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function resolveRequestOrigin(rawPath: string): string {
+  const trimmed = String(rawPath || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      return new URL(trimmed).origin.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  if (trimmed.startsWith('/')) {
+    return currentWindowOrigin();
+  }
+  return '';
+}
+
+function isWebsiteScopedOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const hostname = new URL(origin).hostname.toLowerCase();
+    return hostname.includes('--sites');
+  } catch {
+    return false;
+  }
+}
+
+function isManagedRelayOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:') return false;
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname.includes('--sites')) return false;
+    if (hostname.endsWith('.tunnel.oysterun.com')) return true;
+    const domainEl =
+      typeof document !== 'undefined'
+        ? document.getElementById?.('host-managed-domain-json')
+        : null;
+    if (domainEl?.textContent) {
+      const configured = JSON.parse(domainEl.textContent);
+      if (typeof configured === 'string' && configured.trim()) {
+        return hostname.endsWith(`.${configured.trim().toLowerCase()}`);
+      }
+    }
+  } catch {
+    // ignore malformed origin/domain
+  }
+  return false;
+}
 
 export function getOysterunTrafficLimitHostUrl(): string {
   return lastOysterunTrafficLimitHostUrl;
@@ -36,9 +133,59 @@ export function isOysterunTrafficLimitActive(): boolean {
 }
 
 /**
+ * Captures the quota epoch and target origin BEFORE a Host/Matrix network request starts so
+ * delayed pre-quota responses or non-Relay/cached/stale responses cannot falsely clear quota.
+ */
+export function beginOysterunTrafficLimitRequest(
+  rawPath: string,
+  options: {
+    transportKind?: string | null;
+    cached?: boolean;
+    staleScope?: boolean;
+  } = {}
+): OysterunTrafficLimitRequestTracker {
+  const startedWhileActive = oysterunTrafficLimitActive;
+  const epoch = oysterunTrafficLimitEpoch;
+  const origin = resolveRequestOrigin(rawPath);
+  let transportKind: string | null | undefined = options.transportKind;
+  return {
+    setTransportKind(kind) {
+      if (typeof kind === 'string' && kind) transportKind = kind;
+    },
+    snapshot(overrides = {}) {
+      return {
+        startedWhileActive,
+        epoch,
+        origin,
+        transportKind:
+          overrides.transportKind !== undefined ? overrides.transportKind : transportKind,
+        cached: overrides.cached ?? options.cached ?? false,
+        staleScope: overrides.staleScope ?? options.staleScope ?? false,
+      };
+    },
+    bindResponse(response, overrides = {}) {
+      const ctx: OysterunTrafficLimitRequestContext = {
+        startedWhileActive,
+        epoch,
+        origin,
+        transportKind:
+          overrides.transportKind !== undefined ? overrides.transportKind : transportKind,
+        cached: overrides.cached ?? options.cached ?? false,
+        staleScope: overrides.staleScope ?? options.staleScope ?? false,
+      };
+      if (response && typeof response === 'object') {
+        boundResponseRequestContexts.set(response, ctx);
+      }
+      return ctx;
+    },
+  };
+}
+
+/**
  * Recovery-exempt HAProxy routes (/health, /auth/*, /connectivity/*, /app*) still return
  * 200/202 while monthly Oysterun relay quota is enforced. A 2xx on these paths must NOT
- * clear confirmed traffic-limit parking; only a 2xx on a gated Host data path proves recovery.
+ * clear confirmed traffic-limit parking; only a fresh 2xx on a gated Host data path over the
+ * affected Relay proves recovery.
  */
 export function isRelayRecoveryExemptPath(rawPath: string): boolean {
   let pathname = String(rawPath || '').trim();
@@ -67,6 +214,9 @@ export function isRelayRecoveryExemptPath(rawPath: string): boolean {
 export function clearOysterunTrafficLimitActive(reason = 'recovered'): boolean {
   if (!oysterunTrafficLimitActive) return false;
   oysterunTrafficLimitActive = false;
+  oysterunTrafficLimitEpoch += 1;
+  oysterunTrafficLimitOrigin = '';
+  oysterunTrafficLimitTransport = '';
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, { detail: { reason } }));
   }
@@ -83,56 +233,110 @@ export function isOysterunTrafficLimitError(reason: unknown): reason is Oysterun
 }
 
 function recordOysterunTrafficLimitResponse(
-  response: Pick<Response, 'status' | 'headers'>,
-  path: string
+  response: Pick<Response, 'status' | 'headers'> & { url?: string },
+  path: string,
+  requestContext?: OysterunTrafficLimitRequestContext
 ): string {
   const rawHost = (response.headers.get(OYSTERUN_RELAY_HOST_HEADER) || '').trim().toLowerCase();
   const hostUrl = rawHost ? (rawHost.startsWith('http') ? rawHost : `https://${rawHost}`) : '';
   if (hostUrl) lastOysterunTrafficLimitHostUrl = hostUrl;
+  const affectedOrigin =
+    resolveRequestOrigin(hostUrl) ||
+    resolveRequestOrigin(typeof response.url === 'string' ? response.url : '') ||
+    (requestContext?.origin || '') ||
+    resolveRequestOrigin(path);
+  if (!oysterunTrafficLimitActive) {
+    oysterunTrafficLimitEpoch += 1;
+  }
   oysterunTrafficLimitActive = true;
+  if (affectedOrigin) {
+    oysterunTrafficLimitOrigin = affectedOrigin;
+  }
+  if (requestContext?.transportKind) {
+    oysterunTrafficLimitTransport = requestContext.transportKind;
+  } else if (isManagedRelayOrigin(oysterunTrafficLimitOrigin)) {
+    oysterunTrafficLimitTransport = 'bootstrap';
+  }
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(OYSTERUN_TRAFFIC_LIMIT_EVENT, { detail: { path, hostUrl } }));
   }
   return hostUrl;
 }
 
+function canClearOysterunTrafficLimit(
+  response: Pick<Response, 'status' | 'headers'> & { url?: string },
+  path: string,
+  requestContext?: OysterunTrafficLimitRequestContext
+): boolean {
+  if (!oysterunTrafficLimitActive) return false;
+  if (response.status < 200 || response.status >= 300) return false;
+  if (isRelayRecoveryExemptPath(path)) return false;
+  // Fail closed: require fresh post-quota request context from the current confirmed quota epoch.
+  if (!requestContext || requestContext.startedWhileActive !== true) return false;
+  if (requestContext.epoch !== oysterunTrafficLimitEpoch) return false;
+  if (requestContext.cached === true || requestContext.staleScope === true) return false;
+
+  const transportKind = (requestContext.transportKind || '').trim().toLowerCase();
+  // WebRTC DataChannel does not traverse Relay HTTP quota enforcement and cannot prove Relay recovery.
+  if (transportKind === 'webrtc') return false;
+  const requiresRelayBootstrap =
+    oysterunTrafficLimitTransport === 'bootstrap' || isManagedRelayOrigin(oysterunTrafficLimitOrigin);
+  if (requiresRelayBootstrap && transportKind !== 'bootstrap') return false;
+
+  const responseUrlOrigin = resolveRequestOrigin(typeof response.url === 'string' ? response.url : '');
+  const requestOrigin = requestContext.origin || resolveRequestOrigin(path);
+  const effectiveOrigin = responseUrlOrigin || requestOrigin;
+  if (!effectiveOrigin || isWebsiteScopedOrigin(effectiveOrigin)) return false;
+  if (responseUrlOrigin && requestOrigin && responseUrlOrigin !== requestOrigin) return false;
+  if (oysterunTrafficLimitOrigin && effectiveOrigin !== oysterunTrafficLimitOrigin) return false;
+
+  const headerRelayHost = (response.headers.get(OYSTERUN_RELAY_HOST_HEADER) || '').trim().toLowerCase();
+  if (headerRelayHost) {
+    const headerOrigin = resolveRequestOrigin(
+      headerRelayHost.startsWith('http') ? headerRelayHost : `https://${headerRelayHost}`
+    );
+    if (!headerOrigin || (oysterunTrafficLimitOrigin && headerOrigin !== oysterunTrafficLimitOrigin)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Observes a Host HTTP response (without throwing) to enter confirmed Oysterun traffic-limit
- * state on marked 429 responses or clear it once a gated Host data path returns 2xx again.
+ * state on marked 429 responses or clear it only when a fresh gated response proves recovery
+ * on the affected Relay.
  */
 export function observeOysterunHostResponse(
-  response: Pick<Response, 'status' | 'headers'>,
-  path: string
+  response: Pick<Response, 'status' | 'headers'> & { url?: string },
+  path: string,
+  requestContext?: OysterunTrafficLimitRequestContext
 ): boolean {
+  const effectiveContext = requestContext ?? boundResponseRequestContexts.get(response);
   if (isOysterunTrafficLimitResponse(response)) {
-    recordOysterunTrafficLimitResponse(response, path);
+    recordOysterunTrafficLimitResponse(response, path, effectiveContext);
     return true;
   }
-  if (
-    oysterunTrafficLimitActive &&
-    response.status >= 200 &&
-    response.status < 300 &&
-    !isRelayRecoveryExemptPath(path)
-  ) {
+  if (canClearOysterunTrafficLimit(response, path, effectiveContext)) {
     clearOysterunTrafficLimitActive('host_request_succeeded');
   }
   return false;
 }
 
 /** Throws the explanation (and tells the page shell once per request) when the Relay marked this answer. */
-export function throwIfOysterunTrafficLimit(response: Pick<Response, 'status' | 'headers'>, path: string): void {
+export function throwIfOysterunTrafficLimit(
+  response: Pick<Response, 'status' | 'headers'> & { url?: string },
+  path: string,
+  requestContext?: OysterunTrafficLimitRequestContext
+): void {
+  const effectiveContext = requestContext ?? boundResponseRequestContexts.get(response);
   if (!isOysterunTrafficLimitResponse(response)) {
-    if (
-      oysterunTrafficLimitActive &&
-      response.status >= 200 &&
-      response.status < 300 &&
-      !isRelayRecoveryExemptPath(path)
-    ) {
+    if (canClearOysterunTrafficLimit(response, path, effectiveContext)) {
       clearOysterunTrafficLimitActive('host_request_succeeded');
     }
     return;
   }
-  const hostUrl = recordOysterunTrafficLimitResponse(response, path);
+  const hostUrl = recordOysterunTrafficLimitResponse(response, path, effectiveContext);
   const error = Object.assign(new Error(OYSTERUN_TRAFFIC_LIMIT_MESSAGE), {
     status: 429 as const,
     code: OYSTERUN_TRAFFIC_LIMIT_CODE,

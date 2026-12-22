@@ -1181,11 +1181,26 @@ function responseFromBootstrapLogicalResult(result) {
   });
 }
 
+const managedHostResponseTransportKinds = new WeakMap();
+
+function recordManagedHostResponseTransportKind(response, pathKind) {
+  if (response && typeof response === "object" && typeof pathKind === "string" && pathKind) {
+    managedHostResponseTransportKinds.set(response, pathKind);
+  }
+  return response;
+}
+
+export function getManagedHostResponseTransportKind(response) {
+  if (!response || typeof response !== "object") return null;
+  return managedHostResponseTransportKinds.get(response) || null;
+}
+
 // P308: the response envelope belongs to the transport that carried the request.
 function responseFromDispatchedLogicalResult(result, dispatchedPathKind) {
-  return dispatchedPathKind === "webrtc"
+  const response = dispatchedPathKind === "webrtc"
     ? responseFromLogicalResult(result)
     : responseFromBootstrapLogicalResult(result);
+  return recordManagedHostResponseTransportKind(response, dispatchedPathKind);
 }
 
 function transportAccountingKind(pathKind) {
@@ -1587,6 +1602,7 @@ export class DirectHostBrowserConnection {
     options.onDispatch?.("direct_host");
     try {
       const response = await this.fetchImpl(input, init);
+      recordManagedHostResponseTransportKind(response, "direct_host");
       if (path) {
         recordNativeResponseBytes(this.accounting, "direct", path, response);
       }
@@ -3744,7 +3760,10 @@ export class ManagedHostBrowserConnection {
     if (recovery.bootstrapOnly === true) {
       recovery.onDispatch?.("bootstrap");
       recordTransportRequest(this.accounting, transportAccountingKind("bootstrap"), path);
-      return this.fetchImpl(input, init);
+      return recordManagedHostResponseTransportKind(
+        await this.fetchImpl(input, init),
+        "bootstrap"
+      );
     }
     const method = requestMethod(input, init);
     if (this.routeUnavailable) {

@@ -2,6 +2,7 @@
 import '../../../../host-service/production-isolation-test-guard.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -51,6 +52,11 @@ type FetchRec = {
 let fetchLog: FetchRec[] = [];
 let historyPostCount = 0;
 let quotaMode: 'ok' | 'oysterun_429' | 'plain_429' | 'site_429' = 'ok';
+let heldFetchResponses: Array<{
+  pathname: string;
+  resolve: (res: Response) => void;
+}> = [];
+let holdNextPathname: string | null = null;
 
 const makeRelayQuotaResponse = (bucket: 'oysterun' | 'site') =>
   new Response('<html><body>Traffic limit reached</body></html>', {
@@ -77,6 +83,13 @@ const mockFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<
     }
   }
   fetchLog.push({ method, pathname: parsed.pathname, search: parsed.search, body });
+
+  if (holdNextPathname && parsed.pathname === holdNextPathname) {
+    holdNextPathname = null;
+    return await new Promise<Response>((resolveHeld) => {
+      heldFetchResponses.push({ pathname: parsed.pathname, resolve: resolveHeld });
+    });
+  }
 
   // Recovery-exempt HAProxy routes still return 200/202 under E3 relay_quota.
   if (parsed.pathname === '/health') {
@@ -534,18 +547,626 @@ try {
     );
 
     // Recovery-exempt 200 does not clear; gated /_matrix/client/v3/sync 200 clears and resumes.
-    observe(new Response('{}', { status: 200 }), '/auth/status');
-    observe(new Response('{}', { status: 200 }), '/health');
+    const beginReq = (trafficLimit as {
+      beginOysterunTrafficLimitRequest?: (
+        path: string,
+        opts?: { transportKind?: string; cached?: boolean; staleScope?: boolean }
+      ) => {
+        setTransportKind: (kind: string | null | undefined) => void;
+        snapshot: (overrides?: {
+          transportKind?: string | null;
+          cached?: boolean;
+          staleScope?: boolean;
+        }) => Record<string, unknown>;
+      };
+    }).beginOysterunTrafficLimitRequest;
+
+    const exemptCtx1 = beginReq ? beginReq('/auth/status', { transportKind: 'bootstrap' }).snapshot() : undefined;
+    const exemptCtx2 = beginReq ? beginReq('/health', { transportKind: 'bootstrap' }).snapshot() : undefined;
+    (observe as (r: Pick<Response, 'status' | 'headers'>, p: string, c?: Record<string, unknown>) => boolean)(
+      new Response('{}', { status: 200 }),
+      '/auth/status',
+      exemptCtx1
+    );
+    (observe as (r: Pick<Response, 'status' | 'headers'>, p: string, c?: Record<string, unknown>) => boolean)(
+      new Response('{}', { status: 200 }),
+      '/health',
+      exemptCtx2
+    );
     assert.equal(isTrafficLimitActive(), true);
     assert.equal(matrixResumed, 0);
 
-    observe(new Response('{}', { status: 200 }), '/_matrix/client/v3/sync?since=s1');
+    const freshSyncCtx = beginReq
+      ? beginReq('/_matrix/client/v3/sync?since=s1', { transportKind: 'bootstrap' }).snapshot()
+      : undefined;
+    (observe as (r: Pick<Response, 'status' | 'headers'>, p: string, c?: Record<string, unknown>) => boolean)(
+      new Response('{}', { status: 200 }),
+      '/_matrix/client/v3/sync?since=s1',
+      freshSyncCtx
+    );
     await flush(10);
     assert.equal(isTrafficLimitActive(), false);
     assert.equal(matrixResumed, 1);
 
     window.removeEventListener(trafficLimit.OYSTERUN_TRAFFIC_LIMIT_EVENT, onStop);
     window.removeEventListener('oysterun-traffic-limit-cleared', onResume);
+  }
+
+  // ── T9 (Item 1): Delayed pre-quota HTTP 200 on real OysterunHostClient MUST NOT clear
+  //        confirmed quota that activated while the request was already in flight.
+  {
+    quotaMode = 'ok';
+    heldFetchResponses = [];
+    holdNextPathname = '/sessions/collection';
+    let clearedCount = 0;
+    const onCleared = () => { clearedCount += 1; };
+    window.addEventListener('oysterun-traffic-limit-cleared', onCleared);
+
+    // 1. Start request A while quota is INACTIVE.
+    const preQuotaPromise = hostClient.requestOysterunSessionSurface('/sessions/collection');
+    await flush(10);
+    assert.equal(heldFetchResponses.length, 1, 'T9: pre-quota request must be in flight');
+
+    // 2. While request A is in flight, confirmed Oysterun quota activates on the Relay.
+    quotaMode = 'oysterun_429';
+    await assert.rejects(
+      () => hostClient.requestOysterunSessionSurface('/sessions/s1/status'),
+      (err: unknown) => trafficLimit.isOysterunTrafficLimitError(err)
+    );
+    await flush(10);
+    assert.equal(isTrafficLimitActive(), true, 'T9: confirmed quota must be active');
+
+    // 3. Delayed pre-quota request A now returns HTTP 200.
+    heldFetchResponses.shift()!.resolve(
+      new Response(JSON.stringify({ ok: true, sessions: [], rows: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await preQuotaPromise;
+    await flush(10);
+
+    assert.equal(
+      isTrafficLimitActive(),
+      true,
+      'T9: delayed pre-quota 200 MUST NOT clear confirmed quota activated while it was in flight'
+    );
+    assert.equal(clearedCount, 0, 'T9: delayed pre-quota 200 MUST NOT emit quota-cleared event');
+
+    // 4. Fresh post-quota gated request returning 200 on the affected Relay DOES clear quota.
+    quotaMode = 'ok';
+    await hostClient.requestOysterunSessionSurface('/sessions/collection');
+    await flush(10);
+    assert.equal(isTrafficLimitActive(), false, 'T9: fresh post-quota gated Relay 200 must clear quota');
+    assert.equal(clearedCount, 1, 'T9: fresh post-quota recovery must emit quota-cleared once');
+
+    window.removeEventListener('oysterun-traffic-limit-cleared', onCleared);
+  }
+
+  // ── T10 (Item 1): Non-proving responses MUST NOT clear confirmed quota:
+  //        missing context (fail-closed), cached, WebRTC DataChannel, direct_host on Managed Relay,
+  //        unrelated origin, --sites website origin, stale sign-in/scope, recovery-exempt paths.
+  {
+    const observe = (trafficLimit as {
+      observeOysterunHostResponse: (
+        res: Pick<Response, 'status' | 'headers'> & { url?: string },
+        path: string,
+        ctx?: Record<string, unknown>
+      ) => boolean;
+      beginOysterunTrafficLimitRequest?: (
+        path: string,
+        opts?: { transportKind?: string; cached?: boolean; staleScope?: boolean }
+      ) => {
+        snapshot: (overrides?: {
+          transportKind?: string | null;
+          cached?: boolean;
+          staleScope?: boolean;
+        }) => Record<string, unknown>;
+      };
+    }).observeOysterunHostResponse;
+    const beginReq = (trafficLimit as {
+      beginOysterunTrafficLimitRequest?: (
+        path: string,
+        opts?: { transportKind?: string; cached?: boolean; staleScope?: boolean }
+      ) => {
+        snapshot: (overrides?: {
+          transportKind?: string | null;
+          cached?: boolean;
+          staleScope?: boolean;
+        }) => Record<string, unknown>;
+      };
+    }).beginOysterunTrafficLimitRequest;
+
+    // Activate confirmed quota on h-c17e3host0001.tunnel.oysterun.com via bootstrap Relay.
+    const activateCtx = beginReq
+      ? beginReq('/sessions/collection', { transportKind: 'bootstrap' }).snapshot()
+      : undefined;
+    observe(makeRelayQuotaResponse('oysterun'), '/sessions/collection', activateCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10: confirmed quota must be active');
+
+    const ok200 = () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+    // (a) Fail-closed: bare call with NO request context MUST NOT clear quota.
+    observe(ok200(), '/sessions/collection');
+    assert.equal(isTrafficLimitActive(), true, 'T10a: call without fresh post-quota context must NOT clear quota');
+
+    // (b) Cached response MUST NOT clear quota.
+    const cachedCtx = beginReq
+      ? beginReq('/_matrix/client/versions', { transportKind: 'bootstrap', cached: true }).snapshot()
+      : undefined;
+    observe(ok200(), '/_matrix/client/versions', cachedCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10b: cached response must NOT clear quota');
+
+    // (c) WebRTC DataChannel 200 MUST NOT clear Relay HTTP quota.
+    const webrtcCtx = beginReq
+      ? beginReq('/sessions/collection', { transportKind: 'webrtc' }).snapshot()
+      : undefined;
+    observe(ok200(), '/sessions/collection', webrtcCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10c: WebRTC DataChannel 200 must NOT clear Relay HTTP quota');
+
+    // (d) Direct LAN 200 MUST NOT clear Managed Relay quota.
+    const directCtx = beginReq
+      ? beginReq('/sessions/collection', { transportKind: 'direct_host' }).snapshot()
+      : undefined;
+    observe(ok200(), '/sessions/collection', directCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10d: direct_host 200 must NOT clear Managed Relay quota');
+
+    // (e) Unrelated origin 200 MUST NOT clear quota for h-c17e3host0001.tunnel.oysterun.com.
+    const otherOriginUrl = 'https://h-otherhost9999.tunnel.oysterun.com/sessions/collection';
+    const otherOriginCtx = beginReq
+      ? beginReq(otherOriginUrl, { transportKind: 'bootstrap' }).snapshot()
+      : undefined;
+    observe(ok200(), otherOriginUrl, otherOriginCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10e: unrelated Host origin 200 must NOT clear affected Relay quota');
+
+    // (f) Website (--sites) origin 200 MUST NOT clear Oysterun Host Relay quota.
+    const siteOriginUrl = 'https://h-c17e3host0001--sites.tunnel.oysterun.com/index.html';
+    const siteOriginCtx = beginReq
+      ? beginReq(siteOriginUrl, { transportKind: 'bootstrap' }).snapshot()
+      : undefined;
+    observe(ok200(), siteOriginUrl, siteOriginCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10f: --sites website origin 200 must NOT clear Host Relay quota');
+
+    // (g) Stale sign-in / scope response MUST NOT clear quota.
+    const staleScopeCtx = beginReq
+      ? beginReq('/sessions/collection', { transportKind: 'bootstrap', staleScope: true }).snapshot()
+      : undefined;
+    observe(ok200(), '/sessions/collection', staleScopeCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10g: stale-scope/signed-out 200 must NOT clear quota');
+
+    // (h) Redirected response whose response.url points to an unrelated origin MUST NOT clear quota.
+    const redirectedCtx = beginReq
+      ? beginReq('/sessions/collection', { transportKind: 'bootstrap' }).snapshot()
+      : undefined;
+    const redirectedResp = Object.assign(ok200(), {});
+    Object.defineProperty(redirectedResp, 'url', { value: 'https://cloud.oysterun.com/sessions/collection' });
+    observe(redirectedResp, '/sessions/collection', redirectedCtx);
+    assert.equal(isTrafficLimitActive(), true, 'T10h: response redirected to unrelated origin must NOT clear quota');
+
+    // (i) Stale sign-out race on real OysterunHostClient: start fresh request while quota active,
+    //     sign out while in flight, 200 returns after sign-out -> MUST NOT clear quota.
+    quotaMode = 'ok';
+    heldFetchResponses = [];
+    holdNextPathname = '/sessions/collection';
+    const signOutRacePromise = hostClient.requestOysterunSessionSurface('/sessions/collection');
+    await flush(10);
+    assert.equal(heldFetchResponses.length, 1, 'T10i: request must be in flight');
+    hostClient.setOysterunHostSignedIn(false);
+    heldFetchResponses.shift()!.resolve(
+      new Response(JSON.stringify({ ok: true, sessions: [], rows: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await signOutRacePromise;
+    await flush(10);
+    assert.equal(
+      isTrafficLimitActive(),
+      true,
+      'T10i: response returning after sign-out must NOT clear confirmed quota'
+    );
+
+    // Cleanly recover via fresh post-quota signed-in gated Relay 200.
+    // Re-sign-in clears quota (and re-activate to prove fresh post-quota observe clears cleanly).
+    hostClient.setOysterunHostSignedIn(true);
+    observe(makeRelayQuotaResponse('oysterun'), '/sessions/collection', activateCtx);
+    assert.equal(isTrafficLimitActive(), true);
+    const validCtx = beginReq
+      ? beginReq('https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection', {
+          transportKind: 'bootstrap',
+        }).snapshot()
+      : undefined;
+    observe(ok200(), 'https://h-c17e3host0001.tunnel.oysterun.com/sessions/collection', validCtx);
+    assert.equal(
+      isTrafficLimitActive(),
+      false,
+      'T10j: fresh post-quota gated Relay 200 on exact affected origin must clear quota'
+    );
+  }
+
+  // ── T11 (Item 2): Executable real initMatrix.ts client lifecycle & fetchFn controls
+  //        (beyond T7 regex): failed startup, never-started client, direct mx.stopClient(),
+  //        logoutClient / clearCacheAndReload / retireClient while paused, deferred startClient
+  //        retired before clear, valid exactly-once recovery, and real fetchFn cached/pre-quota/
+  //        WebRTC/direct/unrelated-origin/retired-client non-clearing.
+  {
+    const req = createRequire(join(webChatRoot, 'package.json'));
+    const esbuild = req('esbuild');
+    const srcRoot = join(webChatRoot, 'src');
+    const stubs: Record<string, string> = {
+      'matrix-js-sdk': `
+        export class IndexedDBStore {
+          constructor(opts) { this.opts = opts; this.deleted = 0; this.saved = 0; }
+          async startup() {
+            if (globalThis.__t11FailNextStartup) {
+              globalThis.__t11FailNextStartup = false;
+              throw new Error('indexeddb_startup_failed');
+            }
+          }
+          async save() { this.saved += 1; }
+          async setSyncData() {}
+          async deleteAllData() { this.deleted += 1; }
+          setFilterIdByName() {}
+          storeFilter() {}
+        }
+        export const Filter = { fromJson: (_u, id, def) => ({ id, def }) };
+        export function createClient(opts) {
+          const mx = {
+            opts,
+            store: opts.store,
+            fetchFn: opts.fetchFn,
+            startCount: 0,
+            stopCount: 0,
+            logoutCount: 0,
+            clearStoresCount: 0,
+            setMaxListeners() {},
+            on() {},
+            removeListener() {},
+            getSafeUserId: () => opts.userId,
+            async startClient() {
+              this.startCount += 1;
+              if (globalThis.__t11OnStartClient) await globalThis.__t11OnStartClient(this);
+            },
+            stopClient() { this.stopCount += 1; },
+            async logout() { this.logoutCount += 1; },
+            async clearStores() { this.clearStoresCount += 1; },
+          };
+          globalThis.__t11CreatedClients.push(mx);
+          return mx;
+        }
+      `,
+      'oysterun-device': `
+        export const isOysterunNativeApp = () => false;
+        export const getOysterunAppStartPageUrl = () => '/app/start';
+      `,
+      'sw-session': `export const pushSessionToSW = () => {};`,
+      'nav-store': `export const clearNavToActivePathStore = () => {};`,
+      'proof-fields': `export const recordMatrixClientInitProof = () => {};`,
+      'managed-browser': `
+        const transportKinds = new WeakMap();
+        export const classifyManagedHostBrowserOrigin = () => ({ kind: 'managed_endpoint', managed_transport_enabled: true });
+        export const recordManagedHostMatrixSyncDiagnostic = () => {};
+        export const getManagedHostResponseTransportKind = (res) => (res && transportKinds.get(res)) || null;
+        export async function managedHostFetch(input, init, options) {
+          const result = await globalThis.__t11ManagedFetch(input, init, options);
+          if (result && result.response) {
+            if (result.transportKind) {
+              transportKinds.set(result.response, result.transportKind);
+              options?.onDispatch?.(result.transportKind);
+            }
+            return result.response;
+          }
+          return result;
+        }
+      `,
+    };
+    const entry = `
+      import * as initMatrix from '${join(srcRoot, 'client/initMatrix.ts')}';
+      import * as trafficLimit from '${join(srcRoot, 'oysterun/oysterunTrafficLimit.ts')}';
+      export { initMatrix, trafficLimit };
+    `;
+    const built = await esbuild.build({
+      stdin: { contents: entry, resolveDir: webChatRoot, loader: 'js' },
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      write: false,
+      plugins: [
+        {
+          name: 't11-init-matrix-stubs',
+          setup(build: {
+            onResolve: (o: { filter: RegExp }, cb: (args: { path: string }) => unknown) => void;
+            onLoad: (o: { filter: RegExp; namespace: string }, cb: (args: { path: string }) => unknown) => void;
+          }) {
+            const map: Array<[RegExp, string]> = [
+              [/^matrix-js-sdk$/, 'matrix-js-sdk'],
+              [/\/oysterun\/device\/OysterunDevice$/, 'oysterun-device'],
+              [/\/sw-session$/, 'sw-session'],
+              [/\/app\/state\/navToActivePath$/, 'nav-store'],
+              [/\/oysterun\/OysterunProofFields$/, 'proof-fields'],
+              [/\/connectivity\/managed-host-browser\.mjs$/, 'managed-browser'],
+            ];
+            build.onResolve({ filter: /.*/ }, (args) => {
+              const hit = map.find(([re]) => re.test(args.path));
+              return hit ? { path: hit[1], namespace: 'stub' } : undefined;
+            });
+            build.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => ({
+              contents: stubs[args.path],
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+
+    // Provide a clean EventTarget window for T11 so logoutClient & clearCacheAndReload reload()
+    // can be observed without mutating JSDOM's non-configurable window.location.
+    let reloadCalls = 0;
+    const origWindow = globals.window;
+    const fakeReload = () => { reloadCalls += 1; };
+    const t11EventTarget = new EventTarget();
+    const t11Storage = new Map<string, string>();
+    const t11LocalStorage = {
+      getItem: (k: string) => t11Storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { t11Storage.set(k, String(v)); },
+      removeItem: (k: string) => { t11Storage.delete(k); },
+      clear: () => { t11Storage.clear(); },
+    };
+    const t11Window = {
+      addEventListener: t11EventTarget.addEventListener.bind(t11EventTarget),
+      removeEventListener: t11EventTarget.removeEventListener.bind(t11EventTarget),
+      dispatchEvent: t11EventTarget.dispatchEvent.bind(t11EventTarget),
+      location: {
+        href: 'https://h-c17e3host0001.tunnel.oysterun.com/app/sessions/s1/chat',
+        origin: 'https://h-c17e3host0001.tunnel.oysterun.com',
+        protocol: 'https:',
+        host: 'h-c17e3host0001.tunnel.oysterun.com',
+        hostname: 'h-c17e3host0001.tunnel.oysterun.com',
+        pathname: '/app/sessions/s1/chat',
+        search: '',
+        reload: fakeReload,
+        replace: fakeReload,
+      },
+      localStorage: t11LocalStorage,
+      sessionStorage: t11LocalStorage,
+      indexedDB: { databases: async () => [], deleteDatabase: () => {} },
+      setTimeout,
+      clearTimeout,
+    };
+    const origCustomEvent = globals.CustomEvent;
+    globals.CustomEvent = class<T = unknown> extends Event {
+      detail: T | undefined;
+      constructor(type: string, init?: { detail?: T }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    };
+    globals.window = t11Window;
+    globals.localStorage = t11LocalStorage;
+    globals.global = globalThis;
+    globals.indexedDB = t11Window.indexedDB;
+    globals.__t11CreatedClients = [];
+    globals.__t11FailNextStartup = false;
+    globals.__t11OnStartClient = null;
+    globals.__t11ManagedFetch = async () => ({
+      response: new Response('{}', { status: 200 }),
+      transportKind: 'bootstrap',
+    });
+
+    try {
+      const t11Mod = await import(
+        `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
+      );
+      const { initMatrix, trafficLimit: t11Limit } = t11Mod;
+
+      const makeSession = (id: string) => ({
+        baseUrl: 'https://h-c17e3host0001.tunnel.oysterun.com',
+        accessToken: `tok-${id}`,
+        userId: `@u-${id}:host`,
+        deviceId: `DEV-${id}`,
+      });
+      const makeScope = (id: string) => ({
+        hostSessionId: `sess-${id}`,
+        matrixRoomId: `!room-${id}:host`,
+      });
+      const triggerQuota = () => {
+        const ctx =
+          typeof t11Limit.beginOysterunTrafficLimitRequest === 'function'
+            ? t11Limit.beginOysterunTrafficLimitRequest('/_matrix/client/v3/sync', {
+                transportKind: 'bootstrap',
+              }).snapshot()
+            : undefined;
+        t11Limit.observeOysterunHostResponse(
+          makeRelayQuotaResponse('oysterun'),
+          '/_matrix/client/v3/sync',
+          ctx
+        );
+      };
+      const clearQuota = () => {
+        t11Limit.clearOysterunTrafficLimitActive('t11_recovered');
+      };
+
+      // T11a: Failed IndexedDBStore.startup() during initClient -> NEVER paused or started on quota clear.
+      globals.__t11FailNextStartup = true;
+      await assert.rejects(
+        () => initMatrix.initClient(makeSession('failed'), makeScope('failed')),
+        /indexeddb_startup_failed/
+      );
+      const failedMx = (globals.__t11CreatedClients as Array<{ startCount: number; stopCount: number }>).at(-1)!;
+      triggerQuota();
+      clearQuota();
+      await flush(10);
+      assert.equal(failedMx.startCount, 0, 'T11a: failed-startup client MUST NEVER be started on quota clear');
+      assert.equal(failedMx.stopCount, 0, 'T11a: failed-startup client MUST NOT be stopped by quota event');
+
+      // T11b: Never-started client (initClient succeeded, startClient never called) -> NEVER started on quota clear.
+      const neverStartedMx = await initMatrix.initClient(makeSession('never'), makeScope('never'));
+      triggerQuota();
+      clearQuota();
+      await flush(10);
+      assert.equal(neverStartedMx.startCount, 0, 'T11b: never-started client MUST NEVER be started on quota clear');
+
+      // T11c: Deliberately stopped client via direct mx.stopClient() (ToolDetailLiveAdapter pattern) -> NEVER resumed.
+      const directStopMx = await initMatrix.initClient(makeSession('directstop'), makeScope('directstop'));
+      await initMatrix.startClient(directStopMx);
+      assert.equal(directStopMx.startCount, 1);
+      directStopMx.stopClient();
+      assert.equal(directStopMx.stopCount, 1);
+      triggerQuota();
+      clearQuota();
+      await flush(10);
+      assert.equal(directStopMx.startCount, 1, 'T11c: deliberately stopped client MUST NEVER resume on quota clear');
+
+      // T11d: Paused client -> logoutClient / clearCacheAndReload / retireClient while paused -> NEVER resumed.
+      const logoutMx = await initMatrix.initClient(makeSession('logout'), makeScope('logout'));
+      const resetMx = await initMatrix.initClient(makeSession('reset'), makeScope('reset'));
+      const retireMx = await initMatrix.initClient(makeSession('retire'), makeScope('retire'));
+      await initMatrix.startClient(logoutMx);
+      await initMatrix.startClient(resetMx);
+      await initMatrix.startClient(retireMx);
+      triggerQuota();
+      assert.equal(logoutMx.stopCount, 1);
+      assert.equal(resetMx.stopCount, 1);
+      assert.equal(retireMx.stopCount, 1);
+      await initMatrix.logoutClient(logoutMx);
+      await initMatrix.clearCacheAndReload(resetMx);
+      initMatrix.retireClient(retireMx);
+      assert.ok(reloadCalls >= 2);
+      clearQuota();
+      await flush(10);
+      assert.equal(logoutMx.startCount, 1, 'T11d: logged-out client MUST NEVER resume on quota clear');
+      assert.equal(resetMx.startCount, 1, 'T11d: cache-reset client MUST NEVER resume on quota clear');
+      assert.equal(retireMx.startCount, 1, 'T11d: retired client MUST NEVER resume on quota clear');
+
+      // T11e: Deferred startClient during active quota, then retired before clear -> NEVER started.
+      triggerQuota();
+      const deferredMx = await initMatrix.initClient(makeSession('deferred'), makeScope('deferred'));
+      await initMatrix.startClient(deferredMx);
+      assert.equal(deferredMx.startCount, 0, 'T11e: startClient while quota active must defer start');
+      initMatrix.retireClient(deferredMx);
+      clearQuota();
+      await flush(10);
+      assert.equal(deferredMx.startCount, 0, 'T11e: deferred client retired before clear MUST NEVER start');
+
+      // T11f: Valid running client -> paused by quota -> duplicate cleared events -> recovers EXACTLY ONCE.
+      const validMx = await initMatrix.initClient(makeSession('valid'), makeScope('valid'));
+      await initMatrix.startClient(validMx);
+      assert.equal(validMx.startCount, 1);
+      triggerQuota();
+      assert.equal(validMx.stopCount, 1, 'T11f: running client must pause on confirmed quota');
+      clearQuota();
+      // Dispatch an extra duplicate cleared event to confirm idempotent exactly-once recovery.
+      t11Window.dispatchEvent(new CustomEvent(t11Limit.OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, { detail: { reason: 'dup' } }));
+      await flush(10);
+      assert.equal(validMx.startCount, 2, 'T11f: legitimately paused client must recover EXACTLY ONCE');
+
+      // T11g: Real initClient fetchFn end-to-end (cached startup hit, pre-quota delayed 200,
+      //       WebRTC 200, direct_host 200, unrelated/site origin 200, retired-client 200,
+      //       and fresh post-quota bootstrap Relay 200).
+      let versionsNetCalls = 0;
+      let resolvePreQuotaSync: ((v: { response: Response; transportKind: string }) => void) | null = null;
+      globals.__t11ManagedFetch = async (input: RequestInfo | URL) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u.includes('/_matrix/client/versions')) {
+          versionsNetCalls += 1;
+          return {
+            response: new Response(JSON.stringify({ versions: ['v1.1'] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+            transportKind: 'bootstrap',
+          };
+        }
+        if (u.includes('prequota=1')) {
+          return await new Promise<{ response: Response; transportKind: string }>((r) => {
+            resolvePreQuotaSync = r;
+          });
+        }
+        if (u.includes('trigger=429')) {
+          return { response: makeRelayQuotaResponse('oysterun'), transportKind: 'bootstrap' };
+        }
+        if (u.includes('via=webrtc')) {
+          return { response: new Response('{}', { status: 200 }), transportKind: 'webrtc' };
+        }
+        if (u.includes('via=direct')) {
+          return { response: new Response('{}', { status: 200 }), transportKind: 'direct_host' };
+        }
+        return { response: new Response('{}', { status: 200 }), transportKind: 'bootstrap' };
+      };
+
+      // Prime routeCPageStartupCache for /_matrix/client/versions before quota.
+      await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/versions');
+      assert.equal(versionsNetCalls, 1, 'T11g: first /versions populates startup cache');
+
+      // Start pre-quota /sync (in flight before quota activates).
+      const preSyncPromise = validMx.fetchFn(
+        'https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync?prequota=1'
+      );
+      await flush(5);
+      assert.ok(resolvePreQuotaSync, 'T11g: pre-quota /sync must be in flight');
+
+      // Trigger confirmed quota via real fetchFn -> pauses validMx (stopCount: 1 -> 2).
+      await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync?trigger=429');
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true);
+      assert.equal(validMx.stopCount, 2, 'T11g: live Matrix 429 must pause running client');
+
+      // 1. Delayed pre-quota /sync resolves 200 -> MUST NOT clear quota or resume validMx.
+      resolvePreQuotaSync!({ response: new Response('{}', { status: 200 }), transportKind: 'bootstrap' });
+      await preSyncPromise;
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-1: delayed pre-quota Matrix 200 must NOT clear quota');
+      assert.equal(validMx.startCount, 2, 'T11g-1: delayed pre-quota Matrix 200 must NOT resume client');
+
+      // 2. Cached /_matrix/client/versions hit from routeCPageStartupCache -> MUST NOT clear quota or resume validMx.
+      const cachedVersionsRes = await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/versions');
+      assert.equal(cachedVersionsRes.status, 200);
+      assert.equal(versionsNetCalls, 1, 'T11g-2: second /versions must be served from startup cache');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-2: cached /versions 200 must NOT clear quota');
+      assert.equal(validMx.startCount, 2, 'T11g-2: cached /versions 200 must NOT resume client');
+
+      // 3. WebRTC DataChannel 200 -> MUST NOT clear Relay quota or resume validMx.
+      await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync?via=webrtc');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-3: WebRTC Matrix 200 must NOT clear Relay quota');
+      assert.equal(validMx.startCount, 2);
+
+      // 4. Direct host 200 -> MUST NOT clear Managed Relay quota or resume validMx.
+      await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync?via=direct');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-4: direct_host Matrix 200 must NOT clear Managed Relay quota');
+      assert.equal(validMx.startCount, 2);
+
+      // 5. Unrelated origin & website (--sites) origin 200 -> MUST NOT clear quota.
+      await validMx.fetchFn('https://h-other9999.tunnel.oysterun.com/_matrix/client/v3/sync');
+      await validMx.fetchFn('https://h-c17e3host0001--sites.tunnel.oysterun.com/index.html');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-5: unrelated/site origin 200 must NOT clear quota');
+      assert.equal(validMx.startCount, 2);
+
+      // 6. Fresh post-quota 200 on a RETIRED client's fetchFn -> MUST NOT clear quota or resume validMx.
+      await retireMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), true, 'T11g-6: retired client 200 must NOT clear quota');
+      assert.equal(validMx.startCount, 2);
+
+      // 7. Fresh post-quota gated bootstrap Relay 200 on active validMx -> CLEARS quota and resumes EXACTLY ONCE!
+      await validMx.fetchFn('https://h-c17e3host0001.tunnel.oysterun.com/_matrix/client/v3/sync?recovered=1');
+      await flush(10);
+      assert.equal(t11Limit.isOysterunTrafficLimitActive(), false, 'T11g-7: fresh post-quota Relay 200 must clear quota');
+      assert.equal(validMx.startCount, 3, 'T11g-7: paused validMx must resume EXACTLY ONCE on valid recovery');
+      assert.equal(logoutMx.startCount, 1);
+      assert.equal(resetMx.startCount, 1);
+      assert.equal(retireMx.startCount, 1);
+      assert.equal(neverStartedMx.startCount, 0);
+      assert.equal(failedMx.startCount, 0);
+
+      initMatrix.retireClient(validMx);
+    } finally {
+      globals.window = origWindow;
+      globals.localStorage = dom.window.localStorage;
+      globals.CustomEvent = origCustomEvent;
+    }
   }
 } finally {
   await act(async () => {
@@ -556,5 +1177,5 @@ try {
   dom.window.close();
 }
 
-console.log('test-p849-quota-feedback-storm: all 8 test groups passed');
+console.log('test-p849-quota-feedback-storm: all 11 test groups passed');
 process.exit(0);
