@@ -6,6 +6,7 @@ import {
   subscribeOysterunSessionData,
 } from './OysterunHostClient';
 import { isOysterunCapacitorIOSRuntime } from './OysterunNotificationRuntime';
+import { isOysterunTrafficLimitActive } from './oysterunTrafficLimit';
 import {
   OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH,
   createOysterunUnreadFaviconController,
@@ -17,6 +18,7 @@ import {
 } from '../../../notifications/web-favicon-coordination.mjs';
 
 const refreshDecoration = () => {
+  if (typeof isOysterunTrafficLimitActive === 'function' && isOysterunTrafficLimitActive()) return;
   void refreshOysterunSessionDecoration().catch(() => undefined);
 };
 
