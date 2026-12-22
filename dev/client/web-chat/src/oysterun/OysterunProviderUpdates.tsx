@@ -3,7 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { requestOysterunSessionSurface } from './OysterunHostClient';
 import { resolveOysterunShellNotice, showOysterunShellNotice } from './OysterunShellNotice';
 import { oysterunTranslateUserError } from './oysterunUserError';
-import { OYSTERUN_TRAFFIC_LIMIT_MESSAGE } from './oysterunTrafficLimit';
+import {
+  OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
+  OYSTERUN_TRAFFIC_LIMIT_MESSAGE,
+  isOysterunTrafficLimitActive,
+} from './oysterunTrafficLimit';
 
 const PROVIDER_UPDATES_PATH = '/sessions/provider-updates';
 const SKILLS_STATUS_PATH = '/skills/status';
@@ -86,6 +90,7 @@ export function OysterunWeeklyUpdatePrompt() {
     let live = true;
     const read = async () => {
       if (document.visibilityState === 'hidden') return;
+      if (typeof isOysterunTrafficLimitActive === 'function' && isOysterunTrafficLimitActive()) return;
       const request = ++revision.current;
       const [providerResult, skillsResult] = await Promise.allSettled([
         requestOysterunSessionSurface<ProviderUpdateReply>(PROVIDER_UPDATES_PATH),
@@ -102,10 +107,13 @@ export function OysterunWeeklyUpdatePrompt() {
     void read();
     const timer = window.setInterval(read, 15000);
     document.addEventListener('visibilitychange', read);
+    const clearedEvent = OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT || 'oysterun-traffic-limit-cleared';
+    window.addEventListener(clearedEvent, read);
     return () => {
       live = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', read);
+      window.removeEventListener(clearedEvent, read);
     };
   }, []);
 

@@ -27,6 +27,7 @@ export type OysterunShellNoticeHistoryEvent = {
   dedupeKey: string;
   action?: { label: string; ariaLabel?: string; onClick?: () => void; href?: string };
   createdAt: string;
+  skipRemoteHistory?: boolean;
 };
 type HistoryRecorder = (event: OysterunShellNoticeHistoryEvent) => void;
 const listeners = new Set<Listener>();
@@ -66,6 +67,8 @@ export const showOysterunShellNotice = (
     onDismiss?: () => void;
     /** Kept in page memory until closed, and shown again by a notice area that mounts later. */
     keepUntilDismissed?: boolean;
+    /** Retain only in local notification history (do not POST /notifications/history). */
+    skipRemoteHistory?: boolean;
   } = {}
 ): void => {
   const error = options.error ?? false;
@@ -89,18 +92,23 @@ export const showOysterunShellNotice = (
   const { action } = options;
   const compact = options.compact === true;
   if (dedupeKey && dismissedDedupeKeys.has(dedupeKey)) return;
-  const historyEvent: OysterunShellNoticeHistoryEvent = {
-    message,
-    error,
-    dedupeKey,
-    action,
-    createdAt: new Date().toISOString(),
-  };
-  if (historyRecorder) {
-    historyRecorder(historyEvent);
-  } else {
-    pendingHistoryEvents.push(historyEvent);
-    if (pendingHistoryEvents.length > 20) pendingHistoryEvents.shift();
+  const alreadyKept = Boolean(dedupeKey && keptNotices.has(dedupeKey));
+  if (!alreadyKept) {
+    const historyEvent: OysterunShellNoticeHistoryEvent = {
+      message,
+      error,
+      dedupeKey,
+      action,
+      createdAt: new Date().toISOString(),
+      skipRemoteHistory:
+        options.skipRemoteHistory === true || dedupeKey === OYSTERUN_TRAFFIC_LIMIT_NOTICE_KEY,
+    };
+    if (historyRecorder) {
+      historyRecorder(historyEvent);
+    } else {
+      pendingHistoryEvents.push(historyEvent);
+      if (pendingHistoryEvents.length > 20) pendingHistoryEvents.shift();
+    }
   }
   nextNoticeId += 1;
   const notice = {
@@ -146,8 +154,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         dedupeKey: OYSTERUN_TRAFFIC_LIMIT_NOTICE_KEY,
         suppressAfterDismiss: true,
         keepUntilDismissed: true,
+        skipRemoteHistory: true,
       }
     );
+  });
+  window.addEventListener('oysterun-traffic-limit-cleared', () => {
+    resolveOysterunShellNotice(OYSTERUN_TRAFFIC_LIMIT_NOTICE_KEY);
   });
 }
 

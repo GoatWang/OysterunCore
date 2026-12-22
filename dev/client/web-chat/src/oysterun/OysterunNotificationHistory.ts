@@ -4,9 +4,11 @@ import {
   requestOysterunSessionSurface,
 } from './OysterunHostClient';
 import {
+  OYSTERUN_TRAFFIC_LIMIT_NOTICE_KEY,
   registerOysterunShellNoticeRecorder,
   type OysterunShellNoticeHistoryEvent,
 } from './OysterunShellNotice';
+import { isOysterunTrafficLimitActive } from './oysterunTrafficLimit';
 
 export const MAX_NOTIFICATION_HISTORY = 20;
 const LOCAL_STORAGE_PREFIX = 'oysterun:notification-history:v1:';
@@ -218,6 +220,14 @@ export function recordOysterunNotificationHistory(
   writeLocalCache(upsertLocalItem(readLocalCache(), localEntry));
   notifyHistorySubscribers();
 
+  if (
+    event.skipRemoteHistory === true ||
+    dedupeKey === OYSTERUN_TRAFFIC_LIMIT_NOTICE_KEY ||
+    (typeof isOysterunTrafficLimitActive === 'function' && isOysterunTrafficLimitActive())
+  ) {
+    return;
+  }
+
   void requestOysterunSessionSurface<NotificationHistoryResponse>('/notifications/history', {
     method: 'POST',
     body: JSON.stringify({
@@ -251,6 +261,9 @@ export async function readOysterunNotificationHistory(): Promise<
   OysterunNotificationHistoryItem[]
 > {
   const local = readLocalCache();
+  if (typeof isOysterunTrafficLimitActive === 'function' && isOysterunTrafficLimitActive()) {
+    return sortNewestFirst(local).slice(0, MAX_NOTIFICATION_HISTORY);
+  }
   try {
     const response = await requestOysterunSessionSurface<NotificationHistoryResponse>(
       '/notifications/history',

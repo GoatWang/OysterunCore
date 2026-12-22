@@ -5,6 +5,12 @@ import { RoomEvent } from 'matrix-js-sdk/lib/models/room';
 import { useMatrixClient } from '../app/hooks/useMatrixClient';
 import { MessageEvent } from '../types/matrix/room';
 import {
+  OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
+  OYSTERUN_TRAFFIC_LIMIT_EVENT,
+  isOysterunTrafficLimitActive,
+  isOysterunTrafficLimitError,
+} from './oysterunTrafficLimit';
+import {
   getOysterunCommittedMatrixBootstrap,
   getOysterunHost2IntakeProof,
   getOysterunHostSessionRouteSearch,
@@ -495,7 +501,7 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
       setRawLifecycle(next);
     };
     const refreshCanonicalLifecycle = async () => {
-      if (inFlight) return;
+      if (inFlight || stopped || isOysterunTrafficLimitActive()) return;
       inFlight = true;
       const requestGeneration = generation + 1;
       generation = requestGeneration;
@@ -521,6 +527,13 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
       } catch (err) {
         inFlight = false;
         if (stopped || requestGeneration !== generation) return;
+        if (isOysterunTrafficLimitError(err) || isOysterunTrafficLimitActive()) {
+          if (timerId !== undefined) {
+            window.clearTimeout(timerId);
+            timerId = undefined;
+          }
+          return;
+        }
         transientFailureCount += 1;
         const snapshot =
           transientFailureCount >= OYSTERUN_ROUTE_C_SNAPSHOT_TRANSIENT_FAILURE_LIMIT
@@ -528,6 +541,17 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
             : rawLifecycleRef.current.snapshot;
         applyRawLifecycle(snapshot, transientFailureCount);
         scheduleNextRefresh();
+      }
+    };
+    const handleTrafficLimit = () => {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        timerId = undefined;
+      }
+    };
+    const handleTrafficLimitCleared = () => {
+      if (!stopped && document.visibilityState === 'visible') {
+        void refreshCanonicalLifecycle();
       }
     };
     const handleVisibilityChange = () => {
@@ -538,18 +562,24 @@ export function useOysterunRouteCRespondingState(room: Room): OysterunRouteCResp
         }
         return;
       }
-      void refreshCanonicalLifecycle();
+      if (!isOysterunTrafficLimitActive()) {
+        void refreshCanonicalLifecycle();
+      }
     };
 
     applyRawLifecycle(rawLifecycleRef.current.snapshot, transientFailureCount);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    if (document.visibilityState === 'visible') {
+    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+    if (document.visibilityState === 'visible' && !isOysterunTrafficLimitActive()) {
       void refreshCanonicalLifecycle();
     }
     return () => {
       stopped = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     };
   }, [
     lifecyclePollingWakeVersion,
@@ -652,14 +682,14 @@ export function useOysterunHost2CancelControlPolling({
     const hiddenPollCountsByEventId = new Map<string, number>();
 
     function scheduleNextRefresh() {
-      if (stopped || document.visibilityState !== 'visible') return;
+      if (stopped || document.visibilityState !== 'visible' || isOysterunTrafficLimitActive()) return;
       const hasActiveCandidate = eventIds.some((eventId) => !settledEventIds.has(eventId));
       if (!hasActiveCandidate) return;
       timerId = window.setTimeout(refreshCancelControls, retryDelayMs);
     }
 
     async function refreshCancelControls() {
-      if (stopped || inFlight) return;
+      if (stopped || inFlight || isOysterunTrafficLimitActive()) return;
       const activeCandidateEventIds = eventIds.filter((eventId) => !settledEventIds.has(eventId));
       if (!activeCandidateEventIds.length) return;
       inFlight = true;
@@ -667,7 +697,7 @@ export function useOysterunHost2CancelControlPolling({
         activeCandidateEventIds.map((eventId) => readOysterunHost2CancelProof(roomId, eventId))
       );
       inFlight = false;
-      if (stopped) return;
+      if (stopped || isOysterunTrafficLimitActive()) return;
       let visibleCandidateCount = 0;
       reads.forEach((read) => {
         // No answer: ask again next round; only a proof settles a message.
@@ -713,6 +743,19 @@ export function useOysterunHost2CancelControlPolling({
       scheduleNextRefresh();
     }
 
+    function handleTrafficLimit() {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        timerId = undefined;
+      }
+    }
+
+    function handleTrafficLimitCleared() {
+      if (!stopped && document.visibilityState === 'visible') {
+        void refreshCancelControls();
+      }
+    }
+
     function handleVisibilityChange() {
       if (document.visibilityState !== 'visible') {
         if (timerId !== undefined) {
@@ -721,11 +764,15 @@ export function useOysterunHost2CancelControlPolling({
         }
         return;
       }
-      void refreshCancelControls();
+      if (!isOysterunTrafficLimitActive()) {
+        void refreshCancelControls();
+      }
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    if (document.visibilityState === 'visible') {
+    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+    window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
+    if (document.visibilityState === 'visible' && !isOysterunTrafficLimitActive()) {
       void refreshCancelControls();
     }
     return () => {
@@ -734,6 +781,8 @@ export function useOysterunHost2CancelControlPolling({
         window.clearTimeout(timerId);
       }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, handleTrafficLimit);
+      window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, handleTrafficLimitCleared);
     };
   }, [roomId, candidateEventIdsKey, relatedPollingAllowed, wakeKey]);
 }

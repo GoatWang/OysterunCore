@@ -22,6 +22,12 @@ import { clearNavToActivePathStore } from '../app/state/navToActivePath';
 import type { Session } from '../app/state/sessions';
 import { pushSessionToSW } from '../sw-session';
 import { recordMatrixClientInitProof } from '../oysterun/OysterunProofFields';
+import {
+  OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
+  OYSTERUN_TRAFFIC_LIMIT_EVENT,
+  isOysterunTrafficLimitActive,
+  observeOysterunHostResponse,
+} from '../oysterun/oysterunTrafficLimit';
 
 export type RouteCMatrixCacheScope = {
   hostSessionId: string;
@@ -56,6 +62,18 @@ const routeCBackgroundSyncGate = createBackgroundSyncGate({
 const routeCBackgroundSyncClients = new WeakMap<MatrixClient, BackgroundSyncGateClient>();
 // P784 F2: the running clients the page shows (not parked warm ones).
 const routeCShownClients = new Set<MatrixClient>();
+const routeCActiveClients = new Set<MatrixClient>();
+const routeCTrafficLimitPausedClients = new Set<MatrixClient>();
+
+const wrapTrafficLimitMatrixFetch =
+  (baseFetch: typeof fetch): typeof fetch =>
+  async (input, init) => {
+    const response = await baseFetch(input, init);
+    const urlStr =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    observeOysterunHostResponse(response, urlStr);
+    return response;
+  };
 
 // P655: on a Direct Host address a silent network loss leaves the shown Session's /sync long-poll on a dead
 // connection until its own deadline (desktop relay: the reply waited 22-24 s after return). Coming back to the page,
@@ -70,10 +88,25 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const back = () => {
     if (document.visibilityState !== 'visible' || leftAt === null) return;
     leftAt = null;
+    if (isOysterunTrafficLimitActive()) return;
     // P784 (HP): a long-poll sent while the page was hidden, before iOS suspended it, is just as stale.
     routeCBackgroundSyncGate.endForegroundLongPollsStartedBefore(Date.now());
     retryReconnectingClientsOnReturn(routeCShownClients);
   };
+  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, () => {
+    for (const mx of routeCActiveClients) {
+      routeCTrafficLimitPausedClients.add(mx);
+      mx.stopClient();
+    }
+  });
+  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, () => {
+    const paused = [...routeCTrafficLimitPausedClients];
+    routeCTrafficLimitPausedClients.clear();
+    for (const mx of paused) {
+      if (!routeCActiveClients.has(mx)) continue;
+      void startClient(mx).catch(() => undefined);
+    }
+  });
   document.addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? left() : back()));
   window.addEventListener('pagehide', left);
   window.addEventListener('pageshow', back);
@@ -209,9 +242,11 @@ export const initClient = async (
     store: syncLoopProbe.wrapStore(indexedDBStore),
     deviceId: session.deviceId,
     timelineSupport: true,
-    fetchFn: syncPositionReset.wrapFetch(
-      backgroundSync.wrapFetch(
-        syncLoopProbe.wrapFetch(routeCPageStartupCache.startupFetch(managedHostFetch))
+    fetchFn: wrapTrafficLimitMatrixFetch(
+      syncPositionReset.wrapFetch(
+        backgroundSync.wrapFetch(
+          syncLoopProbe.wrapFetch(routeCPageStartupCache.startupFetch(managedHostFetch))
+        )
       )
     ),
   });
@@ -220,6 +255,7 @@ export const initClient = async (
   matrixSyncLoopProbes.set(mx, syncLoopProbe);
   routeCBackgroundSyncClients.set(mx, backgroundSync);
   routeCShownClients.add(mx);
+  routeCActiveClients.add(mx);
 
   await indexedDBStore.startup();
   routeCPageStartupCache.seedSyncFilter(mx, session.userId, Filter);
@@ -230,6 +266,10 @@ export const initClient = async (
 };
 
 export const startClient = async (mx: MatrixClient) => {
+  if (isOysterunTrafficLimitActive()) {
+    routeCTrafficLimitPausedClients.add(mx);
+    return;
+  }
   await mx.startClient({
     lazyLoadMembers: true,
   });
@@ -244,6 +284,8 @@ export const retireClient = (mx: MatrixClient): void => {
   void Promise.resolve(mx.store.save(true)).catch(() => undefined);
   mx.stopClient();
   routeCShownClients.delete(mx);
+  routeCActiveClients.delete(mx);
+  routeCTrafficLimitPausedClients.delete(mx);
   matrixSyncLoopProbes.get(mx)?.dispose();
   matrixSyncLoopProbes.delete(mx);
 };

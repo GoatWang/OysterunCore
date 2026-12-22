@@ -10,6 +10,11 @@ import {
   subscribeOysterunHostSignInState,
 } from './OysterunHostClient';
 import {
+  OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT,
+  OYSTERUN_TRAFFIC_LIMIT_EVENT,
+  isOysterunTrafficLimitActive,
+} from './oysterunTrafficLimit';
+import {
   createWebNotificationCoordinator,
   decideWebNotificationPresentation,
   type WebNotificationCoordinator,
@@ -105,24 +110,32 @@ function ensureOysterunHostNotificationFeeds(): void {
       },
     })
   );
-  const unsubscribe = subscribeManagedHostConnectionStatus((status: Record<string, unknown>) =>
-    feeds.forEach((feed) => feed.handleManagedHostStatus(status))
-  );
+  const unsubscribe = subscribeManagedHostConnectionStatus((status: Record<string, unknown>) => {
+    if (isOysterunTrafficLimitActive() && status?.managed_host_unavailable !== true) return;
+    feeds.forEach((feed) => feed.handleManagedHostStatus(status));
+  });
   const unsubscribeSignIn = subscribeOysterunHostSignInState((signedIn) => {
-    if (signedIn) feeds.forEach((feed) => feed.connect());
+    if (signedIn && !isOysterunTrafficLimitActive()) feeds.forEach((feed) => feed.connect());
     else feeds.forEach((feed) => feed.disconnect());
   });
   const stopForRevocation = () => {
     feeds.forEach((feed) => feed.disconnect());
   };
+  const resumeAfterTrafficLimit = () => {
+    if (!isOysterunHostSignedOut()) feeds.forEach((feed) => feed.connect());
+  };
   window.addEventListener('oysterun-host-remote-revoked', stopForRevocation);
   window.addEventListener('oysterun-managed-remote-revoked', stopForRevocation);
-  if (!isOysterunHostSignedOut()) {
+  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, stopForRevocation);
+  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, resumeAfterTrafficLimit);
+  if (!isOysterunHostSignedOut() && !isOysterunTrafficLimitActive()) {
     feeds.forEach((feed) => feed.connect());
   }
   closeHostNotificationFeeds = () => {
     window.removeEventListener('oysterun-host-remote-revoked', stopForRevocation);
     window.removeEventListener('oysterun-managed-remote-revoked', stopForRevocation);
+    window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, stopForRevocation);
+    window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, resumeAfterTrafficLimit);
     unsubscribeSignIn();
     unsubscribe();
     feeds.forEach((feed) => feed.close());
