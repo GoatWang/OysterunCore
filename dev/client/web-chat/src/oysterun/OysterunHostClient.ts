@@ -3946,17 +3946,26 @@ export async function submitOysterunBugReport(payload: {
 // P336: like the Chat Mail feed and the Dashboard feeds, reopen on Managed
 // Host recovery (unless confirmed Oysterun monthly quota is currently active).
 subscribeManagedHostConnectionStatus((status: Record<string, unknown>) => {
-  if (isOysterunTrafficLimitActive() && status?.managed_host_unavailable !== true) return;
+  if (
+    typeof isOysterunTrafficLimitActive === 'function' &&
+    isOysterunTrafficLimitActive() &&
+    status?.managed_host_unavailable !== true
+  ) {
+    return;
+  }
   oysterunSessionCollectionFeed.handleManagedHostStatus(status);
 });
 oysterunSessionCollectionFeed.connect();
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, () => {
+  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT || 'oysterun-traffic-limit', () => {
     oysterunSessionCollectionFeed.disconnect();
   });
-  window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, () => {
-    if (!oysterunHostSignedOut) oysterunSessionCollectionFeed.connect();
-  });
+  window.addEventListener(
+    OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT || 'oysterun-traffic-limit-cleared',
+    () => {
+      if (!oysterunHostSignedOut) oysterunSessionCollectionFeed.connect();
+    }
+  );
 }
 
 // P793: set by the sign-in boundary. Signed out, the Session list feed is closed and the Session list and unread reads
@@ -3982,7 +3991,9 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
     invalidateManagedHostAvailabilityProbes();
   }
   if (signedIn) {
-    clearOysterunTrafficLimitActive('signed_in');
+    if (typeof clearOysterunTrafficLimitActive === 'function') {
+      clearOysterunTrafficLimitActive('signed_in');
+    }
     if (typeof ensureManagedHostBrowserConnectionActive === 'function') {
       ensureManagedHostBrowserConnectionActive();
     }
@@ -3998,7 +4009,12 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
 // P654: coming back to the page checks the Session list feed at once (a silent socket after a background
 // network loss is replaced instead of waiting for its liveness timer and reconnect backoff).
 const resumeOysterunSessionCollectionFeed = () => {
-  if (oysterunHostSignedOut || isOysterunTrafficLimitActive()) return;
+  if (
+    oysterunHostSignedOut ||
+    (typeof isOysterunTrafficLimitActive === 'function' && isOysterunTrafficLimitActive())
+  ) {
+    return;
+  }
   if (document.visibilityState === 'visible') oysterunSessionCollectionFeed.resume();
 };
 document.addEventListener('visibilitychange', resumeOysterunSessionCollectionFeed);
@@ -4018,7 +4034,9 @@ function ensureOysterunSessionDataScope(): void {
   if (nextScope === oysterunSessionDataScopeKey) return;
   oysterunSessionDataScopeKey = nextScope;
   oysterunHostSignInEpoch += 1;
-  clearOysterunTrafficLimitActive('scope_changed');
+  if (typeof clearOysterunTrafficLimitActive === 'function') {
+    clearOysterunTrafficLimitActive('scope_changed');
+  }
   invalidateManagedHostAvailabilityProbes();
   metadataReadAt = -Infinity;
   decorationReadAt = -Infinity;
@@ -4070,7 +4088,13 @@ export async function refreshOysterunSessionMetadata(force = false): Promise<Oys
   ensureOysterunSessionDataScope();
   const current = oysterunSessionDataController.getSnapshot();
   if (oysterunHostSignedOut) return oysterunSessionDataView(current);
-  if (!force && isOysterunTrafficLimitActive()) return oysterunSessionDataView(current);
+  if (
+    !force &&
+    typeof isOysterunTrafficLimitActive === 'function' &&
+    isOysterunTrafficLimitActive()
+  ) {
+    return oysterunSessionDataView(current);
+  }
   if (!force && current.core_status === 'ready' && reuseSessionRead(metadataReadAt)) {
     return oysterunSessionDataView(current);
   }
@@ -4085,7 +4109,11 @@ export async function refreshOysterunSessionDecoration(
   } = {}
 ): Promise<OysterunSessionDataView> {
   ensureOysterunSessionDataScope();
-  if (!options.changed && isOysterunTrafficLimitActive()) {
+  if (
+    !options.changed &&
+    typeof isOysterunTrafficLimitActive === 'function' &&
+    isOysterunTrafficLimitActive()
+  ) {
     return oysterunSessionDataView(oysterunSessionDataController.getSnapshot());
   }
   await refreshOysterunSessionMetadata();
