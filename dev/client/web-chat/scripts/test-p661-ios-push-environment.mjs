@@ -56,6 +56,7 @@ const nativeStubPlugin = {
             'export const getManagedHostCloudIdentity = () => null;',
             'export const getManagedHostConnectionStatus = () => ({ state: "connected" });',
             'export const getManagedHostPresenceConfiguration = () => null;',
+            'export const getManagedHostResponseTransportKind = () => null;',
             'export const invalidateManagedHostAvailabilityProbes = () => {};',
             'export const isTrustedManagedCloudApiOrigin = () => false;',
             'export const managedBlobDownload = async () => { throw new Error("not used"); };',
