@@ -1550,34 +1550,64 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
   }
 }
 
+const PHONE_PAIR_BIND_RESOLVABLE_INELIGIBLE_REASONS = new Set([
+  "host_not_registered",
+  "account_required_for_managed_tunnel",
+  "verified_account_binding_required",
+  "account_not_active",
+]);
+
+function describeRemoteIneligibleReason(reason) {
+  switch (reason) {
+    case "host_abuse_suspended":
+      return "Remote access for this Host is suspended.";
+    case "account_suspended":
+      return "This Oysterun account is suspended.";
+    case "host_deprovisioned":
+      return "This Host has been deprovisioned.";
+    default:
+      return reason
+        ? `Remote access is unavailable (${reason}).`
+        : "Remote access is currently unavailable.";
+  }
+}
+
 // P699 D1 / P849: sync the Host's account binding with Cloud; unbind, account
 // deletion, suspension, or remote ineligibility immediately triggers Layer-3
 // teardown without interrupting local work; cross-account rebind pauses shared Websites.
 async function refreshHostAccountBindingAndApply() {
+  const pendingTeardowns = [];
   const synced = await refreshHostAccountBinding({
     onUnbound: () => {
-      void teardownManagedTunnelRuntime({
-        reason: "cloud_sync_unbound",
-        downgradeConfig: true,
-        revokeAccountSessions: true,
-        clearBindingSummary: true,
-      });
+      pendingTeardowns.push(
+        teardownManagedTunnelRuntime({
+          reason: "cloud_sync_unbound",
+          downgradeConfig: true,
+          revokeAccountSessions: true,
+          clearBindingSummary: true,
+        })
+      );
     },
     onOwnerChanged: () => {
       pauseSharedWebsitesOnOwnerChange();
       dashboardSessions.revokeBySource("account");
     },
     onRemoteIneligible: ({ reason }) => {
-      if (MANAGED_TUNNEL_ENABLED || tunnelAgent) {
-        void teardownManagedTunnelRuntime({
-          reason: reason || "remote_ineligible",
-          downgradeConfig: true,
-          revokeAccountSessions: true,
-          clearBindingSummary: false,
-        });
+      if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
+        pendingTeardowns.push(
+          teardownManagedTunnelRuntime({
+            reason: reason || "remote_ineligible",
+            downgradeConfig: true,
+            revokeAccountSessions: true,
+            clearBindingSummary: false,
+          })
+        );
       }
     },
   });
+  if (pendingTeardowns.length > 0) {
+    await Promise.all(pendingTeardowns);
+  }
   if (synced.unbound || synced.owner_changed_on_rebind) {
     notifyHostSettingsChanged("host_preferences");
   }
@@ -20264,6 +20294,34 @@ const server = createServer(async (req, res) => {
           }
           const requestedClientKind = normalizeString(body?.client_kind)?.toLowerCase() || null;
           const isCliBind = requestedClientKind === "cli";
+          // P849 §2.1 / P850 R-02: if a stale remote runtime is still enabled locally
+          // (e.g. post-cutover before next heartbeat), sync authoritative Cloud eligibility
+          // and await Layer-3 teardown before issuing a bind code & starting the background poller.
+          if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
+            const synced = await refreshHostAccountBindingAndApply();
+            if (synced.sync_error) {
+              const syncStatus = synced.sync_error.code === "cloud_unreachable" ? 503 : 502;
+              return respond(res, syncStatus, {
+                error:
+                  synced.sync_error.message ||
+                  "Could not verify Host account eligibility with Oysterun Cloud.",
+                error_code: synced.sync_error.code || "host_account_sync_failed",
+              });
+            }
+            if (
+              synced.remote_eligible === false &&
+              ((synced.remote_ineligible_reason &&
+                !PHONE_PAIR_BIND_RESOLVABLE_INELIGIBLE_REASONS.has(
+                  synced.remote_ineligible_reason
+                )) ||
+                (!synced.remote_ineligible_reason && synced.account?.bound === true))
+            ) {
+              return respond(res, 403, {
+                error: describeRemoteIneligibleReason(synced.remote_ineligible_reason),
+                error_code: synced.remote_ineligible_reason || "host_remote_ineligible",
+              });
+            }
+          }
           // On-demand minimal Cloud device identity ONLY (connection_mode: "local", zero FRP startup).
           await ensureHostCloudRegistration({ connectionMode: "local" });
           const started = await startHostAccountBinding({
@@ -22550,9 +22608,23 @@ const server = createServer(async (req, res) => {
         if (req.method === "GET" && path === "/dev/preferences/account") {
           if (url.searchParams.get("sync") === "1") {
             const synced = await refreshHostAccountBindingAndApply();
-            return respond(res, 200, synced.sync_error
-              ? { account: synced.account, sync_error: synced.sync_error }
-              : { account: synced.account });
+            const currentConfig = readConfig();
+            const remoteState = readHostRemoteState(currentConfig);
+            const remoteReady = remoteState === "remote_ready";
+            const remoteUrl = remoteReady
+              ? readHostAddresses().host_address || normalizeString(tunnelAgent?.publicUrl)
+              : null;
+            return respond(res, 200, {
+              account: synced.account,
+              remote_eligible: synced.sync_error ? null : synced.remote_eligible,
+              remote_ineligible_reason: synced.sync_error
+                ? null
+                : synced.remote_ineligible_reason || null,
+              remote_state: remoteState,
+              remote_ready: remoteReady,
+              remote_url: remoteUrl,
+              ...(synced.sync_error ? { sync_error: synced.sync_error } : {}),
+            });
           }
           return respond(res, 200, { account: readAccountBindingSummary() });
         }

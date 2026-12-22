@@ -79,6 +79,91 @@ export function isStep2bBindExpiredLocally(
   return typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs) && nowMs >= expiresAtMs;
 }
 
+export type Step2bAccountSyncPayload = {
+  account?: { bound?: boolean; bound_email_display?: string | null } | null;
+  remote_eligible?: boolean | null;
+  remote_ineligible_reason?: string | null;
+  remote_state?: string | null;
+  remote_ready?: boolean;
+  remote_url?: string | null;
+  sync_error?: { code?: string; message?: string } | null;
+};
+
+export type Step2bQrDecision =
+  | { action: 'login_qr' }
+  | { action: 'bind_qr' }
+  | { action: 'error'; code: string; message: string };
+
+const STEP2B_BIND_RESOLVABLE_INELIGIBLE_REASONS = new Set([
+  'host_not_registered',
+  'account_required_for_managed_tunnel',
+  'verified_account_binding_required',
+  'account_not_active',
+]);
+
+export function resolveStep2bQrAction(
+  syncPayload: Step2bAccountSyncPayload | null | undefined
+): Step2bQrDecision {
+  if (!syncPayload || typeof syncPayload !== 'object') {
+    return {
+      action: 'error',
+      code: 'host_account_sync_invalid',
+      message: 'Could not verify Host account eligibility with Oysterun Cloud.',
+    };
+  }
+  if (syncPayload.sync_error) {
+    return {
+      action: 'error',
+      code:
+        typeof syncPayload.sync_error.code === 'string' && syncPayload.sync_error.code.trim()
+          ? syncPayload.sync_error.code.trim()
+          : 'host_account_sync_failed',
+      message:
+        typeof syncPayload.sync_error.message === 'string' && syncPayload.sync_error.message.trim()
+          ? syncPayload.sync_error.message.trim()
+          : 'Could not reach Oysterun Cloud to verify Host account eligibility.',
+    };
+  }
+  if (typeof syncPayload.remote_eligible !== 'boolean') {
+    return {
+      action: 'error',
+      code: 'host_account_eligibility_unknown',
+      message: 'Could not verify Host remote access eligibility.',
+    };
+  }
+  if (syncPayload.remote_eligible === false) {
+    const reason =
+      typeof syncPayload.remote_ineligible_reason === 'string' &&
+      syncPayload.remote_ineligible_reason.trim()
+        ? syncPayload.remote_ineligible_reason.trim()
+        : null;
+    if (reason && !STEP2B_BIND_RESOLVABLE_INELIGIBLE_REASONS.has(reason)) {
+      const messageByReason: Record<string, string> = {
+        host_abuse_suspended: 'Remote access for this Host is suspended.',
+        account_suspended: 'This Oysterun account is suspended.',
+        host_deprovisioned: 'This Host has been deprovisioned.',
+      };
+      return {
+        action: 'error',
+        code: reason,
+        message: messageByReason[reason] || `Remote access is unavailable (${reason}).`,
+      };
+    }
+    if (!reason && syncPayload.account?.bound === true) {
+      return {
+        action: 'error',
+        code: 'host_remote_ineligible',
+        message: 'Remote access is currently unavailable for this Host.',
+      };
+    }
+    return { action: 'bind_qr' };
+  }
+  if (syncPayload.remote_ready === true) {
+    return { action: 'login_qr' };
+  }
+  return { action: 'bind_qr' };
+}
+
 export function OysterunSetupSurface({
   onSetupCompleted,
 }: {
@@ -265,7 +350,10 @@ export function OysterunSetupSurface({
     }
   };
 
-  const startStep2bBindQr = useCallback(async () => {
+  // Step 2B ONLY: resolve authoritative live binding/eligibility at actual QR
+  // generation or regeneration time (never trusting stale cached status.remote_ready).
+  // NEVER invoked on Step 2 localhost path or Step 2A (Back / Skip).
+  const startStep2bQr = useCallback(async () => {
     stopStep2bPolling();
     const gen = step2bGenRef.current;
     setStep2bState('loading');
@@ -275,6 +363,63 @@ export function OysterunSetupSurface({
     setStep2bRemoteUrl(null);
     resolveOysterunShellNotice('setup-phone-pair-expired');
     try {
+      const syncResponse = await fetch('/dev/preferences/account?sync=1', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      const syncData = (await syncResponse.json().catch(() => ({}))) as Step2bAccountSyncPayload & {
+        error?: string;
+      };
+      if (gen !== step2bGenRef.current) return;
+      if (!syncResponse.ok) {
+        throw new Error(
+          syncData?.error || `Could not verify Host eligibility (${syncResponse.status})`
+        );
+      }
+      if (!syncData.sync_error && typeof syncData.remote_ready === 'boolean') {
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                local_only: syncData.remote_state
+                  ? syncData.remote_state === 'local_only'
+                  : !syncData.remote_ready,
+                remote_ready: syncData.remote_ready === true,
+                remote_state: syncData.remote_state || prev.remote_state,
+                remote_url: syncData.remote_ready ? syncData.remote_url || prev.remote_url || null : null,
+              }
+            : prev
+        );
+      }
+      const decision = resolveStep2bQrAction(syncData);
+      if (decision.action === 'error') {
+        setStep2bError(decision.message);
+        setStep2bState('error');
+        return;
+      }
+      if (decision.action === 'login_qr') {
+        const loginResponse = await fetch('/auth/bootstrap-token', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: '{}',
+        });
+        const loginData = await loginResponse.json().catch(() => ({}));
+        if (gen !== step2bGenRef.current) return;
+        if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
+          throw new Error(loginData?.error || 'Could not generate Login QR code.');
+        }
+        setStep2bQr({
+          mode: 'login',
+          qr_svg_data_uri: loginData.qr_svg_data_uri,
+          expires_at: loginData.expires_at,
+        });
+        setStep2bState('waiting_scan');
+        return;
+      }
+
       const response = await fetch('/setup/phone-pair/start', {
         method: 'POST',
         credentials: 'same-origin',
@@ -418,41 +563,9 @@ export function OysterunSetupSurface({
     }
   }, [stopStep2bPolling]);
 
-  // Step 2B ONLY: request a 10-minute single-use Account Binding QR (Local only) or
-  // existing Login QR (when already Remote Ready).
-  // NEVER invoked on Step 2 localhost path or Step 2A (Back / Skip).
   const enterStep2B = async () => {
     setStep('step2b');
-    if (status?.remote_ready) {
-      stopStep2bPolling();
-      setStep2bState('loading');
-      setStep2bError('');
-      try {
-        const response = await fetch('/auth/bootstrap-token', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: '{}',
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setStep2bQr({
-            mode: 'login',
-            qr_svg_data_uri: data.qr_svg_data_uri,
-            expires_at: data.expires_at,
-          });
-          setStep2bState('waiting_scan');
-        } else {
-          setStep2bState('error');
-          setStep2bError('Could not generate Login QR code.');
-        }
-      } catch {
-        setStep2bState('error');
-        setStep2bError('Could not generate Login QR code.');
-      }
-      return;
-    }
-    await startStep2bBindQr();
+    await startStep2bQr();
   };
 
   const openSessionsLocal = () => {
@@ -824,7 +937,7 @@ export function OysterunSetupSurface({
                   id="setup-pair-regenerate-btn"
                   type="button"
                   className="oysterun-setup-btn-primary"
-                  onClick={() => void startStep2bBindQr()}
+                  onClick={() => void startStep2bQr()}
                 >
                   Generate New QR Code
                 </button>
@@ -848,7 +961,7 @@ export function OysterunSetupSurface({
                       id="setup-pair-refresh-btn"
                       type="button"
                       className="oysterun-setup-btn-secondary"
-                      onClick={() => void startStep2bBindQr()}
+                      onClick={() => void startStep2bQr()}
                     >
                       Generate New QR Code
                     </button>
@@ -878,7 +991,7 @@ export function OysterunSetupSurface({
                     id="setup-pair-retry-btn"
                     type="button"
                     className="oysterun-setup-btn-primary"
-                    onClick={() => void startStep2bBindQr()}
+                    onClick={() => void startStep2bQr()}
                   >
                     Try Again
                   </button>

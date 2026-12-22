@@ -1945,3 +1945,415 @@ test("T14 (Case 1 c-13/c-17): live Host teardown with open /sessions/collection/
     },
   });
 });
+
+test("P849/P850 c-16 T15: authoritative host-binding sync on stale remote_ready awaits teardown, preserves local-only privacy, CLI bind, Cloud unreachable & suspension fail-closed", async () => {
+  // (A) Stale managed_tunnel_enabled=true unbound Host after enforced cutover (before heartbeat):
+  //     1. GET /dev/preferences/account?sync=1 returns authoritative remote_eligible=false,
+  //        remote_ineligible_reason="account_required_for_managed_tunnel", remote_ready=false,
+  //        remote_state="local_only" AND awaits teardown before returning (no restart, same PID,
+  //        password session intact).
+  //     2. POST /setup/phone-pair/start issues 10-min single-use Account Binding QR (no URL/password).
+  //     3. Binding completion dynamically re-activates Managed Tunnel on the same Host PID.
+  //     4. Direct CLI POST /setup/phone-pair/start on a stale cut-off Host also awaits teardown
+  //        first, returns bind_code/login_url/qr_payload without localhost return_url, and keeps
+  //        the background poller alive.
+  //     5. Suspended Host (host_abuse_suspended) fails closed with 403 on /setup/phone-pair/start
+  //        after awaiting teardown, and reports remote_eligible=false on ?sync=1.
+  //     6. Cloud unreachable on ?sync=1 returns remote_eligible=null + sync_error while preserving
+  //        local binding summary.
+  //     7. Never-registered Local only Host makes ZERO Cloud calls on ?sync=1 and reports
+  //        remote_eligible=false, remote_ineligible_reason="host_not_registered".
+  //     8. Unauthenticated GET /dev/preferences/account?sync=1 returns 401 with zero Cloud calls.
+
+  const DASH_PASS = "p849-c16-t15-pass";
+  const tempHome = mkdtempSync(join(tmpdir(), "oysterun-p849-c16-t15-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "workspace");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+  const logPath = join(tempHome, "host.log");
+  const fakeFrpcPath = join(tempHome, "fake-frpc.sh");
+  writeFileSync(fakeFrpcPath, "#!/bin/sh\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n", { mode: 0o755 });
+
+  let cloudMode = "cutover_unbound"; // cutover_unbound | bound_eligible | host_suspended | cloud_503
+  let bindStatus = "pending";
+  let hostBindingRequests = 0;
+  let bindCodeSeq = 0;
+  const lastBindCodeBodies = [];
+
+  const fakeCloud = createHttpServer(async (req, res) => {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    if (req.method === "GET" && reqUrl.pathname === "/v1/account/host-binding") {
+      hostBindingRequests += 1;
+      if (cloudMode === "cloud_503") {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "cloud_temporarily_unavailable" }));
+        return;
+      }
+      if (cloudMode === "bound_eligible") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: true,
+            host_id: "h-c16t15host0001",
+            bound_provider: "apple",
+            bound_email_display: "c16@icloud.test",
+            bound_user_id: "usr-c16-owner",
+            claimed_at: "2026-12-22T00:00:00Z",
+            owner_changed_on_rebind: false,
+            remote_eligible: true,
+            remote_ineligible_reason: null,
+            remote_revoked_at: null,
+          })
+        );
+        return;
+      }
+      if (cloudMode === "host_suspended") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bound: true,
+            host_id: "h-c16t15host0001",
+            bound_provider: "apple",
+            bound_email_display: "c16@icloud.test",
+            bound_user_id: "usr-c16-owner",
+            claimed_at: "2026-12-22T00:00:00Z",
+            owner_changed_on_rebind: false,
+            remote_eligible: false,
+            remote_ineligible_reason: "host_abuse_suspended",
+            remote_revoked_at: "2026-12-22T01:00:00Z",
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bound: false,
+          host_id: "h-c16t15host0001",
+          bound_provider: null,
+          bound_email_display: null,
+          bound_user_id: null,
+          claimed_at: null,
+          owner_changed_on_rebind: false,
+          remote_eligible: false,
+          remote_ineligible_reason: "account_required_for_managed_tunnel",
+          remote_revoked_at: null,
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/v1/account/bind-code") {
+      bindCodeSeq += 1;
+      const body = raw ? JSON.parse(raw) : {};
+      lastBindCodeBodies.push(body);
+      const code = `bind-c16-t15-${bindCodeSeq}`;
+      const expiresAt = new Date(Date.now() + 600_000).toISOString();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bind_code: code,
+          host_id: "h-c16t15host0001",
+          host_display_name: "C16 Test Host",
+          expires_at: expiresAt,
+          expires_in_seconds: 600,
+          login_url: `https://oysterun.com/account/login?intent=bind&bind_code=${code}`,
+          qr_payload: {
+            type: "oysterun_account_bind",
+            version: 1,
+            bind_code: code,
+            host_id: "h-c16t15host0001",
+            host_display_name: "C16 Test Host",
+            expires_at: expiresAt,
+          },
+        })
+      );
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/v1/account/bind-code/status") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (bindStatus === "bound") {
+        res.end(
+          JSON.stringify({
+            status: "bound",
+            host_id: "h-c16t15host0001",
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            bound: true,
+            bound_provider: "apple",
+            bound_email_display: "c16@icloud.test",
+            bound_user_id: "usr-c16-owner",
+            claimed_at: "2026-12-22T02:00:00Z",
+            owner_changed_on_rebind: false,
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          status: "pending",
+          host_id: "h-c16t15host0001",
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          bound: false,
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/api/connectivity/host/route") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          route_id: "rt-c16-t15",
+          route_token: "c16t15routetoken",
+          managed_hostname: "h-c16t15host0001.tunnel.oysterun.com",
+          site_hostname: "h-c16t15host0001--sites.tunnel.oysterun.com",
+          route_epoch: 1,
+          status: "allocated",
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/api/connectivity/host/connector-credential") {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "relay_temporarily_unavailable" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const sites = `http://127.0.0.1:${sitePort}`;
+  let child = null;
+
+  try {
+    // Configure stale unbound Host with managed_tunnel_enabled=true (simulating pre-heartbeat post-cutover state).
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        port,
+        site_port: sitePort,
+        dashboard_user: "admin",
+        dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+        default_browse_path: browseRoot,
+        managed_tunnel_enabled: true,
+        managed_tunnel_status: "ready",
+        managed_endpoint: "https://h-c16t15host0001.tunnel.oysterun.com",
+        tunnel_provider: "frp",
+        backend_url: cloudUrl,
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: "h-c16t15host0001",
+        device_id: "h-c16t15host0001",
+        device_token: "synthetic-c16-t15-token",
+        host_credential: "synthetic-c16-t15-token",
+        bound: false,
+      });
+    });
+
+    child = spawnIsolatedHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+      extraEnv: {
+        OYSTERUN_FRPC_PATH: fakeFrpcPath,
+        OYSTERUN_PHONE_PAIR_POLL_INTERVAL_MS: "200",
+      },
+    });
+    await waitForHostReady(dash, sites, child, logPath);
+    const initialPid = child.pid;
+    assert.ok(Number.isInteger(initialPid) && initialPid > 0, "spawned Host must have a positive PID");
+
+    // Wait for startup sync if any, then reset stale managed_tunnel_enabled=true to simulate
+    // cutover happening AFTER Host booted and BEFORE the next 60s heartbeat.
+    await new Promise((r) => setTimeout(r, 250));
+    const loginRes = await fetch(`${dash}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: DASH_PASS }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: dashToken } = await loginRes.json();
+
+    // (8) Unauthenticated GET /dev/preferences/account?sync=1 fails closed with 401 and zero Cloud calls.
+    const countBeforeUnauth = hostBindingRequests;
+    const unauthSync = await fetch(`${dash}/dev/preferences/account?sync=1`);
+    assert.equal(unauthSync.status, 401, "unauthenticated ?sync=1 must return 401");
+    assert.equal(hostBindingRequests, countBeforeUnauth, "unauthenticated ?sync=1 must make zero Cloud calls");
+
+    // Re-seed stale managed_tunnel_enabled=true on disk (simulating cutover before next heartbeat).
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        managed_tunnel_enabled: true,
+        managed_tunnel_status: "ready",
+        managed_endpoint: "https://h-c16t15host0001.tunnel.oysterun.com",
+      });
+    });
+    cloudMode = "cutover_unbound";
+
+    // (1) GET /dev/preferences/account?sync=1 must return authoritative remote_eligible=false & remote_ready=false
+    //     and MUST have awaited teardown BEFORE returning (immediate config downgrade, zero restart).
+    const syncRes = await fetch(`${dash}/dev/preferences/account?sync=1`, {
+      headers: { Authorization: `Bearer ${dashToken}` },
+    });
+    assert.equal(syncRes.status, 200);
+    const syncBody = await syncRes.json();
+    assert.equal(syncBody.account.bound, false);
+    assert.equal(syncBody.remote_eligible, false, "sync=1 must report authoritative remote_eligible=false");
+    assert.equal(
+      syncBody.remote_ineligible_reason,
+      "account_required_for_managed_tunnel",
+      "sync=1 must report authoritative remote_ineligible_reason"
+    );
+    assert.equal(syncBody.remote_state, "local_only", "sync=1 must reflect awaited teardown to local_only");
+    assert.equal(syncBody.remote_ready, false, "sync=1 must report remote_ready=false after awaited teardown");
+    assert.equal(
+      withIsolatedConfigDir(configDir, () => readConfig()).managed_tunnel_enabled,
+      false,
+      "teardown must already be persisted before sync=1 response returns"
+    );
+    assert.equal(child.exitCode, null, "Host process must stay alive (zero restart)");
+
+    // (2) POST /setup/phone-pair/start immediately issues single-use 10-min Account Binding QR (no URL/password).
+    const pairStartRes = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(pairStartRes.status, 200);
+    const pairStart = await pairStartRes.json();
+    assert.equal(pairStart.qr_payload?.type, "oysterun_account_bind");
+    assert.equal(pairStart.qr_payload?.version, 1);
+    assert.equal(pairStart.expires_in_seconds, 600);
+    assert.ok(pairStart.qr_svg_data_uri?.startsWith("data:image/svg+xml"), "must include Binding QR SVG");
+    const qrSerialized = JSON.stringify(pairStart.qr_payload);
+    assert.doesNotMatch(qrSerialized, /tunnel\.oysterun\.com|odh1|password/i, "Binding QR must not contain Tunnel URL, password, or odh1 login payload");
+
+    // (3) Completing bind activates Managed Tunnel dynamically on the exact same PID (zero restart).
+    cloudMode = "bound_eligible";
+    bindStatus = "bound";
+    const statusRes = await fetch(
+      `${dash}/setup/phone-pair/status?bind_code=${encodeURIComponent(pairStart.bind_code)}`,
+      { headers: { Authorization: `Bearer ${dashToken}` } }
+    );
+    assert.equal(statusRes.status, 200);
+    const statusBody = await statusRes.json();
+    assert.equal(statusBody.status, "bound");
+    assert.equal(statusBody.bound, true);
+    assert.equal(statusBody.pid, initialPid, "dynamic remote activation must keep exact same Host PID");
+    assert.equal(
+      withIsolatedConfigDir(configDir, () => readConfig()).managed_tunnel_enabled,
+      true,
+      "dynamic activation after bind must re-enable managed_tunnel_enabled"
+    );
+
+    // (4) Direct CLI POST /setup/phone-pair/start on a stale cut-off Host (no prior ?sync=1):
+    //     must await teardown before issuing bind_code, omit localhost return_url, and keep background poller alive.
+    cloudMode = "cutover_unbound";
+    bindStatus = "pending";
+    const serviceToken = readLocalServiceControlToken({ configDir }).token;
+    const cliStartRes = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [LOCAL_SERVICE_CONTROL_HEADER]: serviceToken,
+      },
+      body: JSON.stringify({ client_kind: "cli" }),
+    });
+    assert.equal(cliStartRes.status, 200);
+    const cliStart = await cliStartRes.json();
+    assert.ok(cliStart.bind_code, "CLI bind must return bind_code");
+    assert.equal(lastBindCodeBodies.at(-1)?.return_url ?? null, null, "CLI bind must never emit localhost return_url");
+    assert.equal(
+      withIsolatedConfigDir(configDir, () => readConfig()).managed_tunnel_enabled,
+      false,
+      "direct /setup/phone-pair/start on stale cut-off Host must tear down stale remote config first"
+    );
+
+    // Confirm background poller was NOT killed by teardown: flipping Cloud bindStatus -> bound must auto-activate!
+    cloudMode = "bound_eligible";
+    bindStatus = "bound";
+    const cliDeadline = Date.now() + 6_000;
+    let cliActivated = false;
+    while (Date.now() < cliDeadline) {
+      if (withIsolatedConfigDir(configDir, () => readConfig()).managed_tunnel_enabled === true) {
+        cliActivated = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(cliActivated, true, "background poller started after awaited teardown must stay alive and activate tunnel");
+
+    // (5) Suspended Host (host_abuse_suspended) with active tunnel fails closed with 403 on /setup/phone-pair/start
+    //     and tears down stale remote config cleanly.
+    cloudMode = "host_suspended";
+    const suspPairRes = await fetch(`${dash}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dashToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(suspPairRes.status, 403, "suspended Host must fail closed with 403 on /setup/phone-pair/start");
+    const suspPairBody = await suspPairRes.json();
+    assert.equal(suspPairBody.error_code, "host_abuse_suspended");
+    assert.equal(
+      withIsolatedConfigDir(configDir, () => readConfig()).managed_tunnel_enabled,
+      false,
+      "suspended Host sync must tear down stale remote config"
+    );
+
+    // (6) Cloud unreachable on ?sync=1 returns remote_eligible=null + sync_error and preserves local binding summary.
+    cloudMode = "bound_eligible";
+    await fetch(`${dash}/dev/preferences/account?sync=1`, { headers: { Authorization: `Bearer ${dashToken}` } });
+    cloudMode = "cloud_503";
+    const downSyncRes = await fetch(`${dash}/dev/preferences/account?sync=1`, {
+      headers: { Authorization: `Bearer ${dashToken}` },
+    });
+    assert.equal(downSyncRes.status, 200);
+    const downSync = await downSyncRes.json();
+    assert.equal(downSync.remote_eligible, null, "Cloud error must return remote_eligible=null (unknown)");
+    assert.ok(downSync.sync_error?.code, "Cloud error must populate sync_error");
+    assert.equal(downSync.account.bound, true, "Cloud error must preserve local binding summary");
+
+    // (7) Never-registered Local only Host makes ZERO Cloud calls on ?sync=1.
+    withIsolatedConfigDir(configDir, () => {
+      writeConfig({
+        managed_tunnel_enabled: false,
+        managed_tunnel_status: "disabled",
+        managed_endpoint: null,
+        tunnel_provider: "none",
+      });
+      writeCloudIdentity({
+        backend_url: cloudUrl,
+        host_id: null,
+        device_id: null,
+        device_token: null,
+        host_credential: null,
+        bound: false,
+      });
+    });
+    const reqsBeforeUnreg = hostBindingRequests;
+    const unregSyncRes = await fetch(`${dash}/dev/preferences/account?sync=1`, {
+      headers: { Authorization: `Bearer ${dashToken}` },
+    });
+    assert.equal(unregSyncRes.status, 200);
+    const unregSync = await unregSyncRes.json();
+    assert.equal(hostBindingRequests, reqsBeforeUnreg, "never-registered Local only Host must make ZERO Cloud calls on ?sync=1");
+    assert.equal(unregSync.remote_eligible, false);
+    assert.equal(unregSync.remote_ineligible_reason, "host_not_registered");
+    assert.equal(unregSync.remote_ready, false);
+    assert.equal(unregSync.remote_state, "local_only");
+  } finally {
+    await stopIsolatedHost(child);
+    await new Promise((done) => fakeCloud.close(done));
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
