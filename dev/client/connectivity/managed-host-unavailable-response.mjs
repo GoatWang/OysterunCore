@@ -3,6 +3,8 @@ const HOST_UNAVAILABLE_MARKER =
   '<meta name="oysterun-route-state" content="host-unavailable">';
 const HOST_SUSPENDED_TITLE_MARKER = '<title>Address suspended | Oysterun</title>';
 const HOST_SUSPENDED_HEADING_MARKER = '<h1>This address is suspended</h1>';
+const HOST_REMOTE_DISABLED_TITLE_MARKER = '<title>Remote access is disabled | Oysterun</title>';
+const HOST_REMOTE_DISABLED_HEADING_MARKER = '<h1>Remote access is disabled.</h1>';
 
 export async function isManagedHostUnavailableResponse(response) {
   if (!(response instanceof Response) || response.status !== 404) return false;
@@ -19,6 +21,17 @@ export async function isManagedHostUnavailableResponse(response) {
   );
 }
 
+export function isManagedHostRemoteDisabledHtmlBody(body) {
+  if (typeof body !== 'string' || !body) return false;
+  if (new TextEncoder().encode(body).byteLength > HOST_UNAVAILABLE_BODY_MAX_BYTES) {
+    return false;
+  }
+  return (
+    body.includes(HOST_REMOTE_DISABLED_TITLE_MARKER) ||
+    body.includes(HOST_REMOTE_DISABLED_HEADING_MARKER)
+  );
+}
+
 export function isManagedHostSuspendedHtmlBody(body) {
   if (typeof body !== 'string' || !body) return false;
   if (new TextEncoder().encode(body).byteLength > HOST_UNAVAILABLE_BODY_MAX_BYTES) {
@@ -26,7 +39,8 @@ export function isManagedHostSuspendedHtmlBody(body) {
   }
   return (
     body.includes(HOST_SUSPENDED_TITLE_MARKER) ||
-    body.includes(HOST_SUSPENDED_HEADING_MARKER)
+    body.includes(HOST_SUSPENDED_HEADING_MARKER) ||
+    isManagedHostRemoteDisabledHtmlBody(body)
   );
 }
 

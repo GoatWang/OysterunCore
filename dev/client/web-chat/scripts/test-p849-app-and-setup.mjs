@@ -2910,3 +2910,426 @@ test("P849 Case1 T11: Shared strict Cloud origin/stage validation (denies tenant
     }
   }
 });
+
+test("P849 Case1 T12: neutral 403 remote-disabled HTML exit with & without X-Oysterun-Error-Code across App, Managed Web, /health, and WebRTC signaling (preserving unrelated 403, suspension, quota, and site-only)", async () => {
+  const {
+    isManagedHostRemoteDisabledHtmlBody,
+    isManagedHostSuspendedHtmlResponse,
+  } = await import("../../connectivity/managed-host-unavailable-response.mjs");
+  const {
+    ManagedHostBrowserConnection,
+    OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT,
+    isTrustedManagedCloudApiOrigin,
+    normalizeTrustedManagedCloudStage,
+  } = await import("../../connectivity/managed-host-browser.mjs");
+  const { createHostNotificationFeedController } = await import(
+    "../../web/src/host-notification-feed.mjs"
+  );
+  const tsMod = await import(join(chatDir, "node_modules/typescript/lib/typescript.js"));
+  const ts = tsMod.default || tsMod;
+
+  const extractDecls = (filePath, names) => {
+    const src = readFileSync(filePath, "utf8");
+    const sf = ts.createSourceFile(
+      filePath,
+      src,
+      ts.ScriptTarget.ES2022,
+      true,
+      filePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+    const out = [];
+    for (const name of names) {
+      let found = null;
+      for (const stmt of sf.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+          found = stmt.getText(sf).replace(/^export\s+/, "");
+        } else if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            if (ts.isIdentifier(decl.name) && decl.name.text === name) {
+              found = stmt.getText(sf).replace(/^export\s+/, "");
+            }
+          }
+        }
+      }
+      assert.ok(found, `Missing declaration ${name} in ${filePath}`);
+      out.push(found);
+    }
+    return out.join("\n");
+  };
+
+  const clientTsPath = join(chatDir, "src/oysterun/OysterunHostClient.ts");
+  const boundaryTsxPath = join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx");
+
+  globalThis.__t12Suspended = isManagedHostSuspendedHtmlResponse;
+  globalThis.__t12TrustedOrigin = isTrustedManagedCloudApiOrigin;
+  globalThis.__t12TrustedStage = normalizeTrustedManagedCloudStage;
+  const clientJs = ts.transpileModule(
+    `
+      const isManagedHostSuspendedHtmlResponse = globalThis.__t12Suspended;
+      const isTrustedManagedCloudApiOrigin = globalThis.__t12TrustedOrigin;
+      const normalizeTrustedManagedCloudStage = globalThis.__t12TrustedStage;
+      ${extractDecls(clientTsPath, [
+        "HOST_CLIENT_REVOCATION_CODES",
+        "extractClientRevocationCode",
+        "evaluateManagedFeedReconnectRevocation",
+      ])}
+      export { extractClientRevocationCode, evaluateManagedFeedReconnectRevocation };
+    `,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+  ).outputText;
+  const clientMod = await import(
+    `data:text/javascript;base64,${Buffer.from(clientJs).toString("base64")}`
+  );
+  delete globalThis.__t12Suspended;
+  delete globalThis.__t12TrustedOrigin;
+  delete globalThis.__t12TrustedStage;
+
+  const boundaryJs = ts.transpileModule(
+    `
+      ${extractDecls(boundaryTsxPath, [
+        "HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY",
+        "HOST_SESSION_SUSPENDED_NOTICE_COPY",
+        "HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY",
+        "HOST_SESSION_ACCOUNT_DELETED_NOTICE_COPY",
+        "OYSTERUN_REMOTE_REVOCATION_ERROR_CODES",
+        "formatHostSessionRemoteRevokedNotice",
+        "extractRemoteRevocationCode",
+        "decideOysterunDashboardAuthentication",
+      ])}
+      export {
+        HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY,
+        HOST_SESSION_SUSPENDED_NOTICE_COPY,
+        HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY,
+        HOST_SESSION_ACCOUNT_DELETED_NOTICE_COPY,
+        formatHostSessionRemoteRevokedNotice,
+        extractRemoteRevocationCode,
+        decideOysterunDashboardAuthentication,
+      };
+    `,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
+  ).outputText;
+  const boundaryMod = await import(
+    `data:text/javascript;base64,${Buffer.from(boundaryJs).toString("base64")}`
+  );
+
+  const neutralDisabledHtml = [
+    "<!doctype html>",
+    '<html lang="en">',
+    '<meta charset="utf-8">',
+    "<title>Remote access is disabled | Oysterun</title>",
+    "<main>",
+    "  <h1>Remote access is disabled.</h1>",
+    "</main>",
+    "</html>",
+  ].join("\n");
+  const generic403Html = "<!doctype html><html><title>403 Forbidden</title><main><h1>Access Denied</h1></main></html>";
+  const quota429Html = "<!doctype html><html><title>Monthly relay limit reached</title><main><h1>Limit reached</h1></main></html>";
+
+  assert.equal(isManagedHostRemoteDisabledHtmlBody(neutralDisabledHtml), true);
+  assert.equal(isManagedHostRemoteDisabledHtmlBody(generic403Html), false);
+  assert.equal(isManagedHostRemoteDisabledHtmlBody(neutralDisabledHtml + "x".repeat(17 * 1024)), false);
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(neutralDisabledHtml, {
+        status: 403,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      })
+    ),
+    true
+  );
+  assert.equal(
+    await isManagedHostSuspendedHtmlResponse(
+      new Response(neutralDisabledHtml, {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
+    ),
+    false,
+    "Non-HTML 403 content-type must not match HTML marker"
+  );
+
+  const makeNeutral403 = (withHeader) =>
+    new Response(neutralDisabledHtml, {
+      status: 403,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        ...(withHeader ? { "X-Oysterun-Error-Code": "connectivity_credential_revoked" } : {}),
+      },
+    });
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevDispatchEvent = globalThis.dispatchEvent;
+  const prevRTC = globalThis.RTCPeerConnection;
+  const dispatched = [];
+  const ls = {
+    getItem: (k) => (k === "oysterun_token" ? "tok-t12" : null),
+    setItem() {},
+    removeItem() {},
+  };
+
+  try {
+    globalThis.localStorage = ls;
+    globalThis.window = {
+      location: {
+        origin: "https://h-t12test000000001.tunnel.oysterun.com",
+        hostname: "h-t12test000000001.tunnel.oysterun.com",
+        protocol: "https:",
+        host: "h-t12test000000001.tunnel.oysterun.com",
+      },
+      localStorage: ls,
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.document = {
+      visibilityState: "visible",
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.dispatchEvent = (ev) => {
+      dispatched.push({ type: ev.type, detail: ev.detail });
+      return true;
+    };
+    globalThis.RTCPeerConnection = function FakeRTC() {};
+
+    // 1. Both WITH X-Oysterun-Error-Code header AND headerless control must exit immediately
+    //    across all 4 supported client paths with neutral notice and 0 retries.
+    for (const withHeader of [true, false]) {
+      const label = withHeader ? "with-header" : "headerless-control";
+
+      // Path A: Feed reconnect guard (OysterunHostClient.ts + host-notification-feed.mjs)
+      let wsOpens = 0;
+      let reconnectScheduled = 0;
+      const sockets = [];
+      class FakeWS {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSED = 3;
+        constructor() {
+          wsOpens += 1;
+          this.readyState = FakeWS.CONNECTING;
+          sockets.push(this);
+        }
+        close() {
+          this.readyState = FakeWS.CLOSED;
+        }
+      }
+      const feedDecisions = [];
+      const feed = createHostNotificationFeedController({
+        pathname: "/sessions/collection/stream",
+        payloadType: "sessions.collection",
+        onPayload() {},
+        getLocation: () => globalThis.window.location,
+        WebSocketCtor: FakeWS,
+        setTimeoutImpl: () => {
+          reconnectScheduled += 1;
+          return 1;
+        },
+        clearTimeoutImpl() {},
+        onBeforeReconnect: async () =>
+          clientMod.evaluateManagedFeedReconnectRevocation({
+            fetchImpl: async () => makeNeutral403(withHeader),
+            token: "tok-t12",
+            managedTransportEnabled: true,
+            presenceConfig: null,
+            installationIdentity: null,
+          }),
+        onBeforeReconnectDecision: (d) => feedDecisions.push(d),
+      });
+      feed.connect();
+      assert.equal(wsOpens, 1);
+      sockets[0].onclose();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(feedDecisions.length, 1, `${label}: expected single feed decision`);
+      assert.equal(feedDecisions[0].action, "revoked", `${label}: feed must revoke immediately`);
+      assert.equal(
+        feedDecisions[0].code,
+        "connectivity_credential_revoked",
+        `${label}: feed must use neutral code (never false abuse)`
+      );
+      assert.equal(wsOpens, 1, `${label}: zero WebSocket reconnect attempts after revocation`);
+      assert.equal(reconnectScheduled, 0, `${label}: zero retry timers scheduled`);
+      feed.close();
+
+      // Path B: AuthBoundary direct /auth/status check
+      const authResp = makeNeutral403(withHeader);
+      const authRaw = await authResp.text();
+      const authCode = boundaryMod.extractRemoteRevocationCode(authResp, {}, authRaw);
+      assert.equal(authCode, "connectivity_credential_revoked", `${label}: AuthBoundary code`);
+      const authDecision = boundaryMod.decideOysterunDashboardAuthentication({
+        sentToken: "tok-t12",
+        currentToken: "tok-t12",
+        sentEpoch: 1,
+        currentEpoch: 1,
+        responseStatus: 403,
+        responseOk: false,
+        payload: {},
+        revocationCode: authCode,
+      });
+      assert.deepEqual(authDecision, {
+        status: "really_expired",
+        reason: "remote_revoked",
+        code: "connectivity_credential_revoked",
+      });
+      assert.equal(
+        boundaryMod.formatHostSessionRemoteRevokedNotice(authCode),
+        boundaryMod.HOST_SESSION_REMOTE_REVOKED_NOTICE_COPY,
+        `${label}: notice must be neutral, not suspension`
+      );
+
+      // Path C: ManagedHostBrowserConnection /health probe
+      dispatched.length = 0;
+      const connHealth = new ManagedHostBrowserConnection({
+        origin: "https://h-t12test000000001.tunnel.oysterun.com",
+        fetchImpl: async () => makeNeutral403(withHeader),
+      });
+      const healthOutcome = await connHealth.inspectRevocationFromHealthResponse(
+        makeNeutral403(withHeader),
+        () => true
+      );
+      assert.equal(healthOutcome.revoked, true, `${label}: /health must revoke immediately`);
+      assert.equal(healthOutcome.code, "connectivity_credential_revoked");
+      assert.equal(
+        dispatched.filter((e) => e.type === OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT).length,
+        1,
+        `${label}: /health must dispatch remote revoked event once`
+      );
+      await connHealth.close();
+
+      // Path D: ManagedHostBrowserConnection WebRTC signaling (nativeJson + start())
+      dispatched.length = 0;
+      const connRtc = new ManagedHostBrowserConnection({
+        origin: "https://h-t12test000000001.tunnel.oysterun.com",
+        fetchImpl: async () => makeNeutral403(withHeader),
+      });
+      await connRtc.start();
+      const rtcRevoked = dispatched.filter(
+        (e) => e.type === OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT
+      );
+      assert.equal(
+        rtcRevoked.length,
+        1,
+        `${label}: WebRTC signaling 403 must dispatch remote revoked event`
+      );
+      assert.equal(rtcRevoked[0].detail.code, "connectivity_credential_revoked");
+      await connRtc.close();
+    }
+
+    // 2. Preservation controls: unrelated 403 HTML & JSON must NOT trigger revocation exit
+    for (const unrelated of [
+      () => new Response(generic403Html, { status: 403, headers: { "content-type": "text/html" } }),
+      () =>
+        new Response(JSON.stringify({ error: "forbidden", code: "custom_forbidden" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        }),
+    ]) {
+      const feedRes = await clientMod.evaluateManagedFeedReconnectRevocation({
+        fetchImpl: async () => unrelated(),
+        token: "tok-t12",
+        managedTransportEnabled: true,
+        presenceConfig: null,
+        installationIdentity: null,
+      });
+      assert.equal(feedRes.action, "reconnect", "Unrelated 403 must not trigger false exit");
+      const r = unrelated();
+      const raw = await r.text();
+      let payload = {};
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        payload = {};
+      }
+      assert.equal(boundaryMod.extractRemoteRevocationCode(r, payload, raw), null);
+      dispatched.length = 0;
+      const conn = new ManagedHostBrowserConnection({
+        origin: "https://h-t12test000000001.tunnel.oysterun.com",
+        fetchImpl: async () => unrelated(),
+      });
+      const hRes = await conn.inspectRevocationFromHealthResponse(unrelated(), () => true);
+      assert.equal(hRes.revoked, false);
+      await conn.start();
+      assert.equal(
+        dispatched.filter((e) => e.type === OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT).length,
+        0,
+        "Unrelated 403 on WebRTC signaling must not revoke"
+      );
+      await conn.close();
+    }
+
+    // 3. Preservation control: explicit suspension/account codes NEVER downgraded to neutral
+    for (const [code, expectedNotice] of [
+      ["host_abuse_suspended", boundaryMod.HOST_SESSION_SUSPENDED_NOTICE_COPY],
+      ["connectivity_route_suspended", boundaryMod.HOST_SESSION_SUSPENDED_NOTICE_COPY],
+      ["account_suspended", boundaryMod.HOST_SESSION_ACCOUNT_SUSPENDED_NOTICE_COPY],
+      ["account_deleted", boundaryMod.HOST_SESSION_ACCOUNT_DELETED_NOTICE_COPY],
+    ]) {
+      const makeSuspended = () =>
+        new Response(neutralDisabledHtml, {
+          status: 403,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "X-Oysterun-Error-Code": code,
+          },
+        });
+      const authResp = makeSuspended();
+      const authRaw = await authResp.text();
+      const extracted = boundaryMod.extractRemoteRevocationCode(authResp, {}, authRaw);
+      assert.equal(extracted, code, `Explicit header ${code} must take precedence over neutral HTML`);
+      assert.equal(boundaryMod.formatHostSessionRemoteRevokedNotice(extracted), expectedNotice);
+      dispatched.length = 0;
+      const conn = new ManagedHostBrowserConnection({
+        origin: "https://h-t12test000000001.tunnel.oysterun.com",
+        fetchImpl: async () => makeSuspended(),
+      });
+      await conn.start();
+      const evs = dispatched.filter((e) => e.type === OYSTERUN_MANAGED_REMOTE_REVOKED_EVENT);
+      assert.equal(evs.length, 1);
+      assert.equal(evs[0].detail.code, code);
+      await conn.close();
+    }
+
+    // 4. Preservation control: 429 quota HTML must NOT trigger revocation exit
+    const makeQuota429 = () =>
+      new Response(quota429Html, {
+        status: 429,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "X-Oysterun-Relay-Limit": "oysterun",
+        },
+      });
+    const qResp = makeQuota429();
+    assert.equal(boundaryMod.extractRemoteRevocationCode(qResp, {}, await qResp.text()), null);
+    const qFeed = await clientMod.evaluateManagedFeedReconnectRevocation({
+      fetchImpl: async () => makeQuota429(),
+      token: "tok-t12",
+      managedTransportEnabled: true,
+      presenceConfig: null,
+      installationIdentity: null,
+    });
+    assert.equal(qFeed.action, "reconnect");
+
+    // 5. Preservation control: site-only suspension returns 200 on Dashboard origin -> stays connected
+    const siteOnlyDashboardFeed = await clientMod.evaluateManagedFeedReconnectRevocation({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ authenticated: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      token: "tok-t12",
+      managedTransportEnabled: true,
+      presenceConfig: null,
+      installationIdentity: null,
+    });
+    assert.equal(siteOnlyDashboardFeed.action, "reconnect");
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.dispatchEvent = prevDispatchEvent;
+    globalThis.RTCPeerConnection = prevRTC;
+  }
+});

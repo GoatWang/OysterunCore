@@ -2049,13 +2049,35 @@ export class ManagedHostBrowserConnection {
       credentials: "same-origin",
       ...(signal ? { signal } : {}),
     });
-    const data = await response.json().catch(() => ({}));
+    let rawText = "";
+    let data = {};
+    if (typeof response.text === "function") {
+      rawText = await response.text().catch(() => "");
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === "object") data = parsed;
+        } catch {
+          data = {};
+        }
+      }
+    } else if (typeof response.json === "function") {
+      data = (await response.json().catch(() => ({}))) || {};
+    }
     if (!response.ok) {
+      let revocationCode = null;
+      if (response.status === 403) {
+        revocationCode = extractManagedRevocationCodeFromResponse(response, rawText);
+        if (!revocationCode && (await isManagedHostSuspendedHtmlResponse(response, rawText))) {
+          revocationCode = "connectivity_credential_revoked";
+        }
+      }
       const error = new Error(
         data.error || `Managed WebRTC signaling failed (${response.status})`
       );
       error.status = response.status;
-      error.code = data.code || "managed_webrtc_signaling_failed";
+      error.code = revocationCode || data.code || "managed_webrtc_signaling_failed";
+      error.data = data;
       throw error;
     }
     return data;

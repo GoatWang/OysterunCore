@@ -548,11 +548,13 @@ function extractRemoteRevocationCode(
     if (
       (!contentType || contentType.toLowerCase().includes('text/html')) &&
       (rawText.includes('<title>Address suspended | Oysterun</title>') ||
-        rawText.includes('<h1>This address is suspended</h1>'))
+        rawText.includes('<h1>This address is suspended</h1>') ||
+        rawText.includes('<title>Remote access is disabled | Oysterun</title>') ||
+        rawText.includes('<h1>Remote access is disabled.</h1>'))
     ) {
-      // HAProxy serves this same 403 HTML for unbind, delete, mandatory cutover, and suspension:
-      // exit immediately with neutral revocation unless an authoritative header/body code above
-      // explicitly confirmed suspension.
+      // Neutral or generic managed edge 403 HTML without an explicit suspension code:
+      // exit immediately with neutral revocation unless an authoritative header/body code
+      // above explicitly confirmed suspension.
       return 'connectivity_credential_revoked';
     }
   }
