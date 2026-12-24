@@ -164,8 +164,8 @@ export function readExpectedCloudOrigin(env = process.env) {
   if (!normalized) {
     throw new CloudIsolationGuardError(
       "expected_cloud_url_invalid",
-      `${EXPECTED_CLOUD_URL_ENV} must be a valid http(s) origin without path, query, or hash.`,
-      { raw: String(raw).trim() }
+      `${EXPECTED_CLOUD_URL_ENV} must be a valid http(s) origin without credentials, path, query, or hash.`,
+      { source: EXPECTED_CLOUD_URL_ENV, field: EXPECTED_CLOUD_URL_ENV }
     );
   }
   return normalized;
@@ -240,19 +240,15 @@ export function assertExpectedCloudOrigin({
   if (!effectiveOrigin) {
     throw new CloudIsolationGuardError(
       "cloud_origin_missing",
-      `Blocked ${source}: effective Cloud URL is missing while ${EXPECTED_CLOUD_URL_ENV}=${resolvedExpected}.`,
-      { source, expected_origin: resolvedExpected, effective_origin: null }
+      `Blocked ${source}: effective Cloud URL is missing or invalid while ${EXPECTED_CLOUD_URL_ENV} is active.`,
+      { source, field: "effective_backend_url" }
     );
   }
   if (effectiveOrigin !== resolvedExpected) {
     throw new CloudIsolationGuardError(
       "cloud_origin_mismatch",
-      `Blocked ${source}: effective Cloud URL (${effectiveOrigin}) does not match ${EXPECTED_CLOUD_URL_ENV} (${resolvedExpected}).`,
-      {
-        source,
-        expected_origin: resolvedExpected,
-        effective_origin: effectiveOrigin,
-      }
+      `Blocked ${source}: effective Cloud URL does not match ${EXPECTED_CLOUD_URL_ENV}.`,
+      { source, field: "effective_backend_url" }
     );
   }
   if (
@@ -261,12 +257,8 @@ export function assertExpectedCloudOrigin({
   ) {
     throw new CloudIsolationGuardError(
       "production_cloud_forbidden",
-      `Blocked ${source}: production Cloud origin/IP (${effectiveOrigin}) is forbidden in isolated mode.`,
-      {
-        source,
-        expected_origin: resolvedExpected,
-        effective_origin: effectiveOrigin,
-      }
+      `Blocked ${source}: production Cloud origin/IP is forbidden in isolated mode.`,
+      { source, field: "effective_backend_url" }
     );
   }
   return {
@@ -320,12 +312,8 @@ export async function assertCloudDestinationSafe({
     if (targetOrigin !== resolvedExpected) {
       throw new CloudIsolationGuardError(
         "cloud_origin_mismatch",
-        `Blocked ${source}: request origin (${targetOrigin}) does not match ${EXPECTED_CLOUD_URL_ENV} (${resolvedExpected}).`,
-        {
-          source,
-          expected_origin: resolvedExpected,
-          target_origin: targetOrigin,
-        }
+        `Blocked ${source}: request origin does not match ${EXPECTED_CLOUD_URL_ENV}.`,
+        { source, field: "request_origin" }
       );
     }
   }

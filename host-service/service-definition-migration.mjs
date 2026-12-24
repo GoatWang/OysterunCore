@@ -190,7 +190,7 @@ export function normalizeAndValidateServiceIsolation(isolation, { production = f
   const expectedCloudUrl = normalizeNonProductionOrigin(rawExpected, "OYSTERUN_EXPECTED_CLOUD_URL", env);
   const backendUrl = normalizeNonProductionOrigin(rawBackend, "OYSTERUN_BACKEND_URL", env);
   if (backendUrl !== expectedCloudUrl) {
-    throw new Error(`non-production service isolation mismatch: OYSTERUN_BACKEND_URL (${backendUrl}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedCloudUrl})`);
+    throw new Error("non-production service isolation mismatch: OYSTERUN_BACKEND_URL does not match OYSTERUN_EXPECTED_CLOUD_URL");
   }
   if (Boolean(rawBootstrap) !== Boolean(rawDomain)) {
     throw new Error("non-production Managed Tunnel overrides require both OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST and OYSTERUN_MANAGED_TUNNEL_DOMAIN");

@@ -1141,6 +1141,153 @@ test("P864 X1 live server.mjs process: rejects persisted cloud_identity mismatch
     }
   );
   assert.notEqual(run.status, 0, "server.mjs must fail closed on persisted cloud_identity mismatch");
-  assert.match(run.stderr, /persisted cloud_identity\.json backend_url.*does not match OYSTERUN_EXPECTED_CLOUD_URL/);
+  assert.match(run.stderr, /persisted credentials\/cloud_identity\.json field backend_url does not match OYSTERUN_EXPECTED_CLOUD_URL/);
   assert.equal(spyHits, 0, "Zero external Cloud HTTP I/O permitted on persisted mismatch");
+});
+
+test("P864 X3: persisted/env Cloud URL mismatch & malformed URL rejection never leak untrusted URLs, userinfo, queries, or fragments in errors or details across canonical and legacy files", async (t) => {
+  const sentinel = "fixtureOnlyX3Token";
+  const pin = "http://127.0.0.1:19612";
+  const targetFiles = [
+    "credentials/cloud_identity.json",
+    "cloud_identity.json",
+    "config/host.json",
+    "config.json",
+    "host.json",
+  ];
+  const badCases = [
+    { name: "clean_mismatch", value: "https://other.invalid", expectedCode: "cloud_origin_mismatch", forbidSubstr: "other.invalid" },
+    { name: "userinfo", value: `https://${sentinel}:pw${sentinel}@other.invalid`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "query", value: `https://other.invalid/?token=${sentinel}`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "fragment", value: `https://other.invalid/#${sentinel}`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "path", value: `https://other.invalid/secret/${sentinel}`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "malformed", value: `not-a-url-${sentinel}`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "non_http_scheme", value: `ftp://${sentinel}@other.invalid`, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+    { name: "non_string", value: { token: sentinel }, expectedCode: "cloud_origin_invalid", forbidSubstr: sentinel },
+  ];
+
+  for (const relFile of targetFiles) {
+    // 1. Clean matching origin is accepted.
+    const okDir = makeTempDir(t, "p864-x3-ok-");
+    mkdirSync(join(okDir, "credentials"), { recursive: true });
+    mkdirSync(join(okDir, "config"), { recursive: true });
+    writeFileSync(join(okDir, relFile), JSON.stringify({ backend_url: pin }), "utf8");
+    withEnv(t, {
+      OYSTERUN_CONFIG_DIR: okDir,
+      OYSTERUN_BACKEND_URL: pin,
+      [EXPECTED_CLOUD_URL_ENV]: pin,
+    });
+    assert.equal(resolveCloudBackendUrl(), pin, `clean matching ${relFile} must pass`);
+
+    // 2. Every mismatch / malformed / credential-bearing case fails closed with fixed actionable diagnostic and ZERO leak.
+    for (const c of badCases) {
+      const badDir = makeTempDir(t, `p864-x3-${c.name}-`);
+      mkdirSync(join(badDir, "credentials"), { recursive: true });
+      mkdirSync(join(badDir, "config"), { recursive: true });
+      writeFileSync(join(badDir, relFile), JSON.stringify({ backend_url: c.value }), "utf8");
+      process.env.OYSTERUN_CONFIG_DIR = badDir;
+      process.env.OYSTERUN_BACKEND_URL = pin;
+      process.env[EXPECTED_CLOUD_URL_ENV] = pin;
+
+      let caught = null;
+      try {
+        resolveCloudBackendUrl();
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught instanceof CloudIsolationGuardError, `${relFile} (${c.name}) must throw CloudIsolationGuardError`);
+      assert.equal(caught.code, c.expectedCode, `${relFile} (${c.name}) code mismatch`);
+      assert.ok(caught.message.includes(relFile), `diagnostic must name source ${relFile}: ${caught.message}`);
+      assert.ok(caught.message.includes("backend_url"), `diagnostic must name field backend_url: ${caught.message}`);
+      assert.equal(caught.details?.source, relFile);
+      assert.equal(caught.details?.field, "backend_url");
+      const serialized = JSON.stringify(caught);
+      assert.ok(!caught.message.includes(c.forbidSubstr), `${relFile} (${c.name}) leaked into message`);
+      assert.ok(!serialized.includes(c.forbidSubstr), `${relFile} (${c.name}) leaked into serialized error`);
+      assert.ok(!caught.message.includes(sentinel), `${relFile} (${c.name}) leaked sentinel into message`);
+      assert.ok(!serialized.includes(sentinel), `${relFile} (${c.name}) leaked sentinel into serialized error`);
+    }
+  }
+
+  // 3. Nested cloud.backend_url in legacy config.json with credential query also fails closed with zero leak.
+  const nestedDir = makeTempDir(t, "p864-x3-nested-");
+  writeFileSync(
+    join(nestedDir, "config.json"),
+    JSON.stringify({ cloud: { backend_url: `https://other.invalid/?token=${sentinel}` } }),
+    "utf8"
+  );
+  process.env.OYSTERUN_CONFIG_DIR = nestedDir;
+  process.env.OYSTERUN_BACKEND_URL = pin;
+  process.env[EXPECTED_CLOUD_URL_ENV] = pin;
+  assert.throws(
+    () => resolveCloudBackendUrl(),
+    (err) =>
+      err instanceof CloudIsolationGuardError &&
+      err.code === "cloud_origin_invalid" &&
+      err.details?.source === "config.json" &&
+      err.details?.field === "cloud.backend_url" &&
+      !err.message.includes(sentinel) &&
+      !JSON.stringify(err).includes(sentinel)
+  );
+
+  // 4. Malformed / credential-bearing OYSTERUN_EXPECTED_CLOUD_URL or OYSTERUN_BACKEND_URL never leaks raw value.
+  const envDir = makeTempDir(t, "p864-x3-env-");
+  process.env.OYSTERUN_CONFIG_DIR = envDir;
+  process.env[EXPECTED_CLOUD_URL_ENV] = `https://${sentinel}@other.invalid/?t=${sentinel}`;
+  assert.throws(
+    () => resolveCloudBackendUrl(),
+    (err) =>
+      err instanceof CloudIsolationGuardError &&
+      err.code === "expected_cloud_url_invalid" &&
+      !err.message.includes(sentinel) &&
+      !JSON.stringify(err).includes(sentinel)
+  );
+  process.env[EXPECTED_CLOUD_URL_ENV] = pin;
+  process.env.OYSTERUN_BACKEND_URL = `https://${sentinel}@other.invalid/?t=${sentinel}`;
+  assert.throws(
+    () => resolveCloudBackendUrl(),
+    (err) =>
+      err instanceof CloudIsolationGuardError &&
+      err.code === "cloud_origin_invalid" &&
+      err.details?.field === "OYSTERUN_BACKEND_URL" &&
+      !err.message.includes(sentinel) &&
+      !JSON.stringify(err).includes(sentinel)
+  );
+
+  // 5. Live server.mjs startup with credential-bearing persisted identity fails closed with ZERO leak in stderr/stdout and ZERO HTTP hits.
+  const srvDir = makeTempDir(t, "p864-x3-srv-");
+  mkdirSync(join(srvDir, "credentials"), { recursive: true });
+  let spyHits = 0;
+  const spyServer = createServer((_req, res) => {
+    spyHits += 1;
+    res.writeHead(200);
+    res.end("{}");
+  });
+  await new Promise((r) => spyServer.listen(0, "127.0.0.1", r));
+  t.after(() => spyServer.close());
+  const spyOrigin = `http://127.0.0.1:${spyServer.address().port}`;
+  writeFileSync(
+    join(srvDir, "credentials", "cloud_identity.json"),
+    JSON.stringify({ backend_url: `https://${sentinel}:pw@${"other.invalid"}/?token=${sentinel}` }),
+    "utf8"
+  );
+  const srvRun = spawnSync(process.execPath, [join(repoRoot, "host-service/server.mjs")], {
+    cwd: join(repoRoot, "host-service"),
+    encoding: "utf8",
+    timeout: 10000,
+    env: {
+      HOME: srvDir,
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+      OYSTERUN_CONFIG_DIR: srvDir,
+      OYSTERUN_PORT: "0",
+      OYSTERUN_BACKEND_URL: spyOrigin,
+      OYSTERUN_EXPECTED_CLOUD_URL: spyOrigin,
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(srvDir, "matrix.sqlite"),
+      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(srvDir, "media"),
+    },
+  });
+  assert.notEqual(srvRun.status, 0);
+  assert.equal(spyHits, 0);
+  assert.ok(!srvRun.stderr.includes(sentinel) && !srvRun.stdout.includes(sentinel), "server.mjs output must never leak sentinel");
+  assert.match(srvRun.stderr, /credentials\/cloud_identity\.json field backend_url/);
 });

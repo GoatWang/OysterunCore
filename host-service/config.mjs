@@ -3,6 +3,7 @@ import { PRODUCT_CLOUD_BACKEND_URL, normalizeCloudBackendUrl, normalizeCloudIden
 import {
   CloudIsolationGuardError,
   assertExpectedCloudOrigin,
+  normalizeOriginUrl,
   readExpectedCloudOrigin,
 } from "./connectivity/cloud-isolation-guard.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
@@ -1806,19 +1807,37 @@ export function ensureHostTelemetryId() {
   });
 }
 
-function extractPersistedCloudUrlFromObject(rawObj) {
-  if (!isPlainObject(rawObj)) return null;
-  for (const key of ["backend_url", "cloud_url", "cloud_backend_url"]) {
-    const normalized = normalizeCloudBackendUrl(rawObj[key]);
-    if (normalized) return normalized;
+function collectPersistedCloudUrlEntries(rawObj, fields) {
+  if (!isPlainObject(rawObj)) return [];
+  const entries = [];
+  for (const key of fields) {
+    if (!Object.hasOwn(rawObj, key)) continue;
+    const raw = rawObj[key];
+    if (raw === null || raw === undefined) continue;
+    if (typeof raw === "string" && !raw.trim()) continue;
+    entries.push({ field: key, raw });
   }
   if (isPlainObject(rawObj.cloud)) {
     for (const key of ["backend_url", "cloud_url", "url"]) {
-      const normalized = normalizeCloudBackendUrl(rawObj.cloud[key]);
-      if (normalized) return normalized;
+      if (!Object.hasOwn(rawObj.cloud, key)) continue;
+      const raw = rawObj.cloud[key];
+      if (raw === null || raw === undefined) continue;
+      if (typeof raw === "string" && !raw.trim()) continue;
+      entries.push({ field: `cloud.${key}`, raw });
     }
   }
-  return null;
+  return entries;
+}
+
+function describeConfigSourceLabel(configDir, filePath) {
+  const resolvedRoot = resolve(configDir);
+  const resolvedFile = resolve(filePath);
+  if (resolvedFile === join(resolvedRoot, "credentials", "cloud_identity.json")) return "credentials/cloud_identity.json";
+  if (resolvedFile === join(resolvedRoot, "cloud_identity.json")) return "cloud_identity.json";
+  if (resolvedFile === join(resolvedRoot, "config", "host.json")) return "config/host.json";
+  if (resolvedFile === join(resolvedRoot, "config.json")) return "config.json";
+  if (resolvedFile === join(resolvedRoot, "host.json")) return "host.json";
+  return "persisted_config";
 }
 
 function assertPersistedCloudTargetsMatchExpected(expectedOrigin) {
@@ -1831,18 +1850,25 @@ function assertPersistedCloudTargetsMatchExpected(expectedOrigin) {
   ])];
   for (const identityPath of identityCandidates) {
     if (!existsSync(identityPath)) continue;
+    const sourceLabel = describeConfigSourceLabel(configDir, identityPath);
     const parsed = readOptionalObjectFile(identityPath, "Host Cloud identity");
-    const persisted = normalizeCloudBackendUrl(parsed?.backend_url);
-    if (persisted && persisted !== expectedOrigin) {
-      throw new CloudIsolationGuardError(
-        "cloud_origin_mismatch",
-        `Blocked resolveCloudBackendUrl: persisted cloud_identity.json backend_url (${persisted}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedOrigin}).`,
-        {
-          source: "persisted_cloud_identity",
-          expected_origin: expectedOrigin,
-          persisted_origin: persisted,
-        }
-      );
+    const entries = collectPersistedCloudUrlEntries(parsed, ["backend_url", "cloud_url", "cloud_backend_url"]);
+    for (const { field, raw } of entries) {
+      const cleanOrigin = typeof raw === "string" ? normalizeOriginUrl(raw) : null;
+      if (!cleanOrigin) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_invalid",
+          `Blocked resolveCloudBackendUrl: persisted ${sourceLabel} field ${field} is malformed or contains disallowed URL components while OYSTERUN_EXPECTED_CLOUD_URL is active.`,
+          { source: sourceLabel, field }
+        );
+      }
+      if (cleanOrigin !== expectedOrigin) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_mismatch",
+          `Blocked resolveCloudBackendUrl: persisted ${sourceLabel} field ${field} does not match OYSTERUN_EXPECTED_CLOUD_URL.`,
+          { source: sourceLabel, field }
+        );
+      }
     }
   }
   const configCandidates = [...new Set([
@@ -1853,18 +1879,25 @@ function assertPersistedCloudTargetsMatchExpected(expectedOrigin) {
   ])];
   for (const cfgPath of configCandidates) {
     if (!existsSync(cfgPath)) continue;
+    const sourceLabel = describeConfigSourceLabel(configDir, cfgPath);
     const parsed = readOptionalObjectFile(cfgPath, "host config");
-    const persisted = extractPersistedCloudUrlFromObject(parsed);
-    if (persisted && persisted !== expectedOrigin) {
-      throw new CloudIsolationGuardError(
-        "cloud_origin_mismatch",
-        `Blocked resolveCloudBackendUrl: persisted Host config Cloud URL (${persisted}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedOrigin}).`,
-        {
-          source: "persisted_host_config",
-          expected_origin: expectedOrigin,
-          persisted_origin: persisted,
-        }
-      );
+    const entries = collectPersistedCloudUrlEntries(parsed, ["backend_url", "cloud_url", "cloud_backend_url"]);
+    for (const { field, raw } of entries) {
+      const cleanOrigin = typeof raw === "string" ? normalizeOriginUrl(raw) : null;
+      if (!cleanOrigin) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_invalid",
+          `Blocked resolveCloudBackendUrl: persisted ${sourceLabel} field ${field} is malformed or contains disallowed URL components while OYSTERUN_EXPECTED_CLOUD_URL is active.`,
+          { source: sourceLabel, field }
+        );
+      }
+      if (cleanOrigin !== expectedOrigin) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_mismatch",
+          `Blocked resolveCloudBackendUrl: persisted ${sourceLabel} field ${field} does not match OYSTERUN_EXPECTED_CLOUD_URL.`,
+          { source: sourceLabel, field }
+        );
+      }
     }
   }
 }
@@ -1872,6 +1905,25 @@ function assertPersistedCloudTargetsMatchExpected(expectedOrigin) {
 export function resolveCloudBackendUrl(config = null, { explicitBackendUrl = null } = {}) {
   const expectedOrigin = readExpectedCloudOrigin();
   assertPersistedCloudTargetsMatchExpected(expectedOrigin);
+  if (expectedOrigin) {
+    if (explicitBackendUrl !== null && explicitBackendUrl !== undefined && String(explicitBackendUrl).trim() !== "") {
+      if (typeof explicitBackendUrl !== "string" || !normalizeOriginUrl(explicitBackendUrl)) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_invalid",
+          "Blocked resolveCloudBackendUrl: explicit backend_url override is malformed or contains disallowed URL components while OYSTERUN_EXPECTED_CLOUD_URL is active.",
+          { source: "resolveCloudBackendUrl", field: "backend_url" }
+        );
+      }
+    } else if (process.env.OYSTERUN_BACKEND_URL !== undefined && String(process.env.OYSTERUN_BACKEND_URL).trim() !== "") {
+      if (!normalizeOriginUrl(process.env.OYSTERUN_BACKEND_URL)) {
+        throw new CloudIsolationGuardError(
+          "cloud_origin_invalid",
+          "Blocked resolveCloudBackendUrl: OYSTERUN_BACKEND_URL is malformed or contains disallowed URL components while OYSTERUN_EXPECTED_CLOUD_URL is active.",
+          { source: "resolveCloudBackendUrl", field: "OYSTERUN_BACKEND_URL" }
+        );
+      }
+    }
+  }
   let resolved = PRODUCT_CLOUD_BACKEND_URL;
   const overrideUrl = normalizeCloudBackendUrl(explicitBackendUrl);
   const envBackendUrl = normalizeCloudBackendUrl(process.env.OYSTERUN_BACKEND_URL);
