@@ -496,6 +496,7 @@ import {
   assertExpectedCloudOrigin,
   isProductionCloudOrigin,
   isProductionRelayHostname,
+  readExpectedCloudOrigin,
   resolveManagedTunnelEndpointConfig,
 } from "./connectivity/cloud-isolation-guard.mjs";
 import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
@@ -1374,24 +1375,41 @@ function startPhonePairBackgroundPoller({
   scheduleNext();
 }
 
+let remoteAccessTransitionEpoch = 0;
+let remoteAccessTransitionQueue = Promise.resolve();
+function enqueueRemoteAccessTransition(task) {
+  const run = remoteAccessTransitionQueue.then(task, task);
+  remoteAccessTransitionQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
 async function teardownManagedTunnelRuntime({
   reason = "remote_revoked",
   downgradeConfig = true,
   revokeAccountSessions = true,
   clearBindingSummary = false,
 } = {}) {
+  remoteAccessTransitionEpoch += 1;
   if (reason === "owner_disabled_remote_access" || reason === "host_unbind") {
     lastRemoteRevocationReason = null;
   }
   stopPhonePairBackgroundPoller();
   MANAGED_TUNNEL_ENABLED = false;
+  let configPersisted = !downgradeConfig;
+  let configError = null;
   if (downgradeConfig) {
     try {
       writeConfig({
         managed_tunnel_enabled: false,
         managed_tunnel_status: "disabled",
       });
+      configPersisted = true;
     } catch (err) {
+      configPersisted = false;
+      configError = err;
       console.warn(`[oysterun-host] Could not persist Local only downgrade (${reason}): ${err?.message || err}`);
     }
   }
@@ -1457,6 +1475,7 @@ async function teardownManagedTunnelRuntime({
   console.log(
     `[oysterun-host] P849 Layer-3 immediate remote teardown complete (reason=${reason}, local work intact, pid=${process.pid}).`
   );
+  return { configPersisted, configError };
 }
 
 async function handleRemoteRevocation({ code = "remote_revoked", status = 403, message = "" } = {}) {
@@ -1489,13 +1508,59 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
   if (activateManagedTunnelInFlight) {
     return await activateManagedTunnelInFlight;
   }
+  if (remoteRevocationInFlight) {
+    return {
+      activated: false,
+      reason: "remote_revocation_in_flight",
+      error: "Remote Access cannot be enabled while revocation is in progress.",
+    };
+  }
+  const myEpoch = ++remoteAccessTransitionEpoch;
+  const isSuperseded = () =>
+    myEpoch !== remoteAccessTransitionEpoch || remoteRevocationInFlight;
   const run = (async () => {
   await ensureHostCloudRegistration({ connectionMode: "local" });
+  if (isSuperseded()) {
+    return {
+      activated: false,
+      reason: "superseded_by_concurrent_transition",
+      error: "Remote Access state changed while enabling.",
+    };
+  }
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
     return { activated: false, reason: "cloud_identity_missing" };
   }
-  lastRemoteRevocationReason = null;
-  MANAGED_TUNNEL_ENABLED = true;
+  const needsNewAgent = !tunnelAgent;
+  const tunnelOpts = needsNewAgent ? buildTunnelAgentOpts("frp") : null;
+  if (needsNewAgent && !tunnelOpts) {
+    return {
+      activated: false,
+      reason: "tunnel_configuration_unavailable",
+      error: "Managed Tunnel is not configured for this Host.",
+    };
+  }
+
+  const previousManagedTunnelEnabled = MANAGED_TUNNEL_ENABLED;
+  const previousConfig = (() => {
+    try {
+      return readConfig();
+    } catch {
+      return {};
+    }
+  })();
+  const previousConfigEnabled = previousConfig.managed_tunnel_enabled === true;
+  const previousConfigStatus = previousConfig.managed_tunnel_status || "disabled";
+  const previousRevocationReason = lastRemoteRevocationReason;
+  const hadWebRtcService = Boolean(managedWebRtcSignalingService);
+
+  if (isSuperseded()) {
+    return {
+      activated: false,
+      reason: "superseded_by_concurrent_transition",
+      error: "Remote Access state changed while enabling.",
+    };
+  }
+
   try {
     writeConfig({
       tunnel_provider: "frp",
@@ -1504,10 +1569,51 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
     });
   } catch (err) {
     console.warn(`[oysterun-host] Could not persist managed_tunnel_enabled=true: ${err?.message || err}`);
+    return {
+      activated: false,
+      reason: "remote_access_persistence_failed",
+      error:
+        "Could not save Remote Access preference to Host configuration. Check file permissions and try again.",
+      configPersisted: false,
+    };
   }
 
+  const rollbackFailedActivation = async ({ openedIngress = null, createdWebRtc = false } = {}) => {
+    if (openedIngress) {
+      if (managedTunnelIngress === openedIngress) {
+        managedTunnelIngress = null;
+      }
+      await openedIngress.close().catch(() => {});
+    }
+    if (isSuperseded()) {
+      return;
+    }
+    MANAGED_TUNNEL_ENABLED = previousManagedTunnelEnabled;
+    lastRemoteRevocationReason = previousRevocationReason;
+    if (createdWebRtc && managedWebRtcSignalingService) {
+      await managedWebRtcSignalingService.stop("activation_rollback").catch(() => {});
+      managedWebRtcSignalingService = null;
+    }
+    try {
+      writeConfig({
+        managed_tunnel_enabled: previousConfigEnabled,
+        managed_tunnel_status: previousConfigStatus,
+      });
+    } catch (rollbackErr) {
+      console.warn(
+        `[oysterun-host] Could not roll back managed_tunnel_enabled after failed activation: ${rollbackErr?.message || rollbackErr}`
+      );
+    }
+    notifyHostSettingsChanged("host_preferences");
+  };
+
+  lastRemoteRevocationReason = null;
+  MANAGED_TUNNEL_ENABLED = true;
+
+  let createdWebRtc = false;
   if (!managedWebRtcSignalingService) {
     managedWebRtcSignalingService = createManagedWebRtcSignalingService();
+    createdWebRtc = Boolean(managedWebRtcSignalingService) && !hadWebRtcService;
     managedWebRtcSignalingService?.startStoredUsageRetries();
   } else {
     managedWebRtcSignalingService.updateCredentials({
@@ -1519,41 +1625,66 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
     managedWebRtcSignalingService.startStoredUsageRetries();
   }
 
-  if (!tunnelAgent) {
-    const tunnelOpts = buildTunnelAgentOpts("frp");
-    if (tunnelOpts) {
-      if (!managedTunnelIngress) {
-        try {
-          managedTunnelIngress = await openManagedTunnelIngress(
-            server,
-            SITE_PORT === null ? null : siteServer,
-            () => tunnelAgent?.routeNames,
-            getConfigPath()
-          );
-          managedIngressError = null;
-        } catch (error) {
-          managedIngressError = managedIngressFailure(error);
-          console.error(`[oysterun-host] Managed tunnel ingress unavailable: ${error.message}`);
-          notifyHostSettingsChanged("host_preferences");
-          return { activated: false, reason: "ingress_unavailable", error: error.message };
+  if (needsNewAgent) {
+    let openedIngress = null;
+    if (!managedTunnelIngress) {
+      try {
+        openedIngress = await openManagedTunnelIngress(
+          server,
+          SITE_PORT === null ? null : siteServer,
+          () => tunnelAgent?.routeNames,
+          getConfigPath()
+        );
+        if (isSuperseded()) {
+          await rollbackFailedActivation({ openedIngress, createdWebRtc });
+          return {
+            activated: false,
+            reason: "superseded_by_concurrent_transition",
+            error: "Remote Access state changed while enabling.",
+          };
         }
+        managedTunnelIngress = openedIngress;
+        managedIngressError = null;
+      } catch (error) {
+        managedIngressError = managedIngressFailure(error);
+        console.error(`[oysterun-host] Managed tunnel ingress unavailable: ${error.message}`);
+        await rollbackFailedActivation({ openedIngress, createdWebRtc });
+        return { activated: false, reason: "ingress_unavailable", error: error.message };
       }
+    }
+    if (isSuperseded()) {
+      await rollbackFailedActivation({ openedIngress, createdWebRtc });
+      return {
+        activated: false,
+        reason: "superseded_by_concurrent_transition",
+        error: "Remote Access state changed while enabling.",
+      };
+    }
+    try {
       tunnelOpts.tunnelSockets = managedTunnelIngress.paths;
       tunnelAgent = createTunnelAgent("frp", tunnelOpts);
-      tunnelAgent.on("ready", (url) => {
-        console.log(`[oysterun-host] Tunnel ready (frp, dynamic ${reason}): ${url}`);
-        notifyHostSettingsChanged("host_preferences");
-      });
-      tunnelAgent.on("exit", (code) => {
-        console.error(`[oysterun-host] Tunnel exited (frp, code=${code}). Tunnel is down.`);
-      });
-      tunnelAgent.on("start_error", (err) => {
-        console.error(`[oysterun-host] Managed Tunnel start error: ${err.message}`);
-      });
-      Promise.resolve(tunnelAgent.start()).catch((err) => {
-        console.error(`[oysterun-host] Dynamic tunnel start failed: ${err.message}`);
-      });
+    } catch (error) {
+      console.error(`[oysterun-host] Managed tunnel agent creation failed: ${error.message}`);
+      await rollbackFailedActivation({ openedIngress, createdWebRtc });
+      return {
+        activated: false,
+        reason: "tunnel_agent_creation_failed",
+        error: error.message,
+      };
     }
+    tunnelAgent.on("ready", (url) => {
+      console.log(`[oysterun-host] Tunnel ready (frp, dynamic ${reason}): ${url}`);
+      notifyHostSettingsChanged("host_preferences");
+    });
+    tunnelAgent.on("exit", (code) => {
+      console.error(`[oysterun-host] Tunnel exited (frp, code=${code}). Tunnel is down.`);
+    });
+    tunnelAgent.on("start_error", (err) => {
+      console.error(`[oysterun-host] Managed Tunnel start error: ${err.message}`);
+    });
+    Promise.resolve(tunnelAgent.start()).catch((err) => {
+      console.error(`[oysterun-host] Dynamic tunnel start failed: ${err.message}`);
+    });
   }
   notifyHostSettingsChanged("host_preferences");
   console.log(
@@ -2490,6 +2621,7 @@ function serveWebChatAppDocument(req, res) {
       // page recognizes both of its Managed names before any request.
       `<script id="host-managed-domain-json" type="application/json">${JSON.stringify(MANAGED_TUNNEL_DOMAIN).replace(/</g, "\\u003c")}</script>` +
       `<script id="host-cloud-api-url-json" type="application/json">${JSON.stringify(BACKEND_URL || "").replace(/</g, "\\u003c")}</script>` +
+      `<script id="host-expected-cloud-url-json" type="application/json">${JSON.stringify(readExpectedCloudOrigin() || null).replace(/</g, "\\u003c")}</script>` +
       `<script id="host-cloud-identity-json" type="application/json">${JSON.stringify({
         host_id: normalizeString(readConfig().host_id || readConfig().device_id || DEVICE_ID) || null,
         cloud_api_url: BACKEND_URL || null,
@@ -10827,7 +10959,7 @@ function isHostRemoteEnabled(config = readConfig()) {
 }
 
 function readHostRemoteState(config = readConfig()) {
-  const remoteEnabled = MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true;
+  const remoteEnabled = MANAGED_TUNNEL_ENABLED;
   if (!remoteEnabled) return "local_only";
   if (tunnelAgent?.alive && normalizeString(tunnelAgent?.publicEndpoint || tunnelAgent?.publicUrl || config?.managed_endpoint)) {
     return "remote_ready";
@@ -13657,7 +13789,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     tunnelAgent?.publicUrl || config.managed_endpoint
   );
   const managedTunnelRuntime = deriveManagedTunnelRuntimeStatus({
-    enabled: config.managed_tunnel_enabled === true,
+    enabled: MANAGED_TUNNEL_ENABLED,
     persistedStatus: config.managed_tunnel_status,
     persistedEndpoint: managedEndpoint,
     tunnelStatus: tunnelAgent?.status || managedIngressError,
@@ -13698,6 +13830,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     allowed_path: buildAllowedPathDebugPayload(config),
     provider_permission: buildProviderPermissionDebugPayload(config),
     managed_tunnel_enabled: config.managed_tunnel_enabled === true,
+    remote_runtime_enabled: MANAGED_TUNNEL_ENABLED,
     remote_state: readHostRemoteState(config),
     managed_tunnel_status: managedTunnelRuntime.status,
     managed_tunnel_status_reason: managedTunnelRuntime.reason,
@@ -22743,82 +22876,114 @@ const server = createServer(async (req, res) => {
             error_code: "invalid_remote_access_request",
           });
         }
-        if (body.enabled === false) {
-          await teardownManagedTunnelRuntime({
-            reason: "owner_disabled_remote_access",
-            downgradeConfig: true,
-            revokeAccountSessions: true,
-            clearBindingSummary: false,
+        return await enqueueRemoteAccessTransition(async () => {
+          const readPersistedRemoteEnabled = () => {
+            try {
+              return readConfig().managed_tunnel_enabled === true;
+            } catch {
+              return MANAGED_TUNNEL_ENABLED;
+            }
+          };
+          if (body.enabled === false) {
+            const teardown = await teardownManagedTunnelRuntime({
+              reason: "owner_disabled_remote_access",
+              downgradeConfig: true,
+              revokeAccountSessions: true,
+              clearBindingSummary: false,
+            });
+            if (!teardown?.configPersisted) {
+              return respond(res, 500, {
+                error:
+                  "Remote Access was stopped for this session, but the change could not be saved to Host configuration and may turn back on after restart. Check file permissions and try again.",
+                error_code: "remote_access_persistence_failed",
+                remote_enabled: MANAGED_TUNNEL_ENABLED,
+                persisted_remote_enabled: readPersistedRemoteEnabled(),
+                remote_state: readHostRemoteState(),
+              });
+            }
+            return respond(res, 200, {
+              status: "disabled",
+              remote_enabled: false,
+              persisted_remote_enabled: false,
+              remote_state: readHostRemoteState(),
+              preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
+            });
+          }
+          const currentBinding = readAccountBindingSummary();
+          if (currentBinding.bound !== true) {
+            return respond(res, 403, {
+              error: "Bind an Apple or Google account in Account & Remote before enabling Remote Access.",
+              error_code: "account_required_for_managed_tunnel",
+              account: currentBinding,
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
+          const synced = await refreshHostAccountBindingAndApply({
+            requireEligibility: true,
           });
+          if (synced.sync_error) {
+            return respond(res, 503, {
+              error:
+                "Couldn't verify Remote Access eligibility with Oysterun Cloud. Check your connection and try again.",
+              error_code: synced.sync_error.code || "cloud_sync_unavailable",
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
+          if (!synced.account?.bound) {
+            return respond(res, 403, {
+              error:
+                "This Host is no longer bound to an Oysterun account. Bind an account in Account & Remote first.",
+              error_code: "account_required_for_managed_tunnel",
+              account: synced.account,
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
+          if (synced.remote_eligible === false) {
+            const reasonCode = synced.remote_ineligible_reason || "remote_ineligible";
+            lastRemoteRevocationReason = reasonCode;
+            return respond(res, 403, {
+              error: describeRemoteIneligibleReason(reasonCode),
+              error_code: reasonCode,
+              remote_ineligible_reason: reasonCode,
+              account: synced.account,
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
+          const activation = await activateManagedTunnelRuntime({
+            reason: "owner_enabled_remote_access",
+          });
+          if (!activation?.activated) {
+            const statusCode =
+              activation?.reason === "remote_access_persistence_failed"
+                ? 500
+                : activation?.reason === "superseded_by_concurrent_transition"
+                  ? 409
+                  : 503;
+            return respond(res, statusCode, {
+              error:
+                activation?.error ||
+                "Couldn't enable Remote Access right now. Try again in a moment.",
+              error_code: activation?.reason || "remote_access_activation_failed",
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
           return respond(res, 200, {
-            status: "disabled",
-            remote_enabled: false,
+            status: "enabled",
+            remote_enabled: MANAGED_TUNNEL_ENABLED,
+            persisted_remote_enabled: readPersistedRemoteEnabled(),
             remote_state: readHostRemoteState(),
             preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
           });
-        }
-        const currentBinding = readAccountBindingSummary();
-        if (currentBinding.bound !== true) {
-          return respond(res, 403, {
-            error: "Bind an Apple or Google account in Account & Remote before enabling Remote Access.",
-            error_code: "account_required_for_managed_tunnel",
-            account: currentBinding,
-            remote_enabled: false,
-            remote_state: readHostRemoteState(),
-          });
-        }
-        const synced = await refreshHostAccountBindingAndApply({
-          requireEligibility: true,
-        });
-        if (synced.sync_error) {
-          return respond(res, 503, {
-            error:
-              "Couldn't verify Remote Access eligibility with Oysterun Cloud. Check your connection and try again.",
-            error_code: synced.sync_error.code || "cloud_sync_unavailable",
-            remote_enabled: false,
-            remote_state: readHostRemoteState(),
-          });
-        }
-        if (!synced.account?.bound) {
-          return respond(res, 403, {
-            error:
-              "This Host is no longer bound to an Oysterun account. Bind an account in Account & Remote first.",
-            error_code: "account_required_for_managed_tunnel",
-            account: synced.account,
-            remote_enabled: false,
-            remote_state: readHostRemoteState(),
-          });
-        }
-        if (synced.remote_eligible === false) {
-          const reasonCode = synced.remote_ineligible_reason || "remote_ineligible";
-          lastRemoteRevocationReason = reasonCode;
-          return respond(res, 403, {
-            error: describeRemoteIneligibleReason(reasonCode),
-            error_code: reasonCode,
-            remote_ineligible_reason: reasonCode,
-            account: synced.account,
-            remote_enabled: false,
-            remote_state: readHostRemoteState(),
-          });
-        }
-        const activation = await activateManagedTunnelRuntime({
-          reason: "owner_enabled_remote_access",
-        });
-        if (!activation?.activated) {
-          return respond(res, 503, {
-            error:
-              activation?.error ||
-              "Couldn't enable Remote Access right now. Try again in a moment.",
-            error_code: activation?.reason || "remote_access_activation_failed",
-            remote_enabled: false,
-            remote_state: readHostRemoteState(),
-          });
-        }
-        return respond(res, 200, {
-          status: "enabled",
-          remote_enabled: true,
-          remote_state: readHostRemoteState(),
-          preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
         });
       } catch (err) {
         return respond(res, 500, {

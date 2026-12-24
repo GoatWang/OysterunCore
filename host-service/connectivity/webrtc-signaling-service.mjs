@@ -19,7 +19,7 @@ import { OysterunWebRtcLogicalTransport } from "./webrtc-logical-transport.mjs";
 import { extractCloudErrorCode, isRemoteRevocationErrorCode } from "../host-account-binding.mjs";
 import {
   assertCloudDestinationSafe,
-  assertIceServerUrlsAllowed,
+  assertIceServerUrlsSafe,
   assertManagedRelayHostAllowed,
   isStrictNonProductionIsolationActive,
 } from "./cloud-isolation-guard.mjs";
@@ -1459,10 +1459,11 @@ export class ManagedWebRtcSignalingService {
     ) {
       throw new Error("Connectivity Cloud returned an invalid TURN credential");
     }
-    assertIceServerUrlsAllowed({
+    await assertIceServerUrlsSafe({
       urls: turn.urls,
       backendUrl: this.backendUrl,
       backendStage: this.backendStage,
+      ...(this.dnsLookupFn ? { lookupFn: this.dnsLookupFn } : {}),
       source: "host_turn_credential",
     });
     this.turnCache = turn;
@@ -1556,16 +1557,22 @@ export class ManagedWebRtcSignalingService {
             this.stunHostname ? `stun:${this.stunHostname}:${this.stunPort}` : null
           )
         : [];
-    assertIceServerUrlsAllowed({
+    await assertIceServerUrlsSafe({
       servers: resolvedBrowserIceServers,
       backendUrl: this.backendUrl,
       backendStage: this.backendStage,
+      ...(this.dnsLookupFn ? { lookupFn: this.dnsLookupFn } : {}),
       source: "browser_webrtc_configuration",
+    });
+    const nonProductionIsolation = isStrictNonProductionIsolationActive({
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
     });
     return {
       status: transportNegotiation.status,
       host_id: this.deviceId,
       ice_servers: resolvedBrowserIceServers,
+      non_production_isolation: nonProductionIsolation,
       turn_credential_expires_at: turn?.expires_at || null,
       quota: { ...quota },
       transport_policy: transportNegotiation.policy,
@@ -1672,10 +1679,11 @@ export class ManagedWebRtcSignalingService {
     const resolvedNodeIceServers =
       this.nodeIceServersOverride ??
       nodeIceServers(turn, this.stunHostname, this.stunPort);
-    assertIceServerUrlsAllowed({
+    await assertIceServerUrlsSafe({
       servers: resolvedNodeIceServers,
       backendUrl: this.backendUrl,
       backendStage: this.backendStage,
+      ...(this.dnsLookupFn ? { lookupFn: this.dnsLookupFn } : {}),
       source: "node_webrtc_peer",
     });
     const peer = createNodeWebRtcPeer({

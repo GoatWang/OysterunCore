@@ -20,7 +20,10 @@ import {
   readProviderModelParams,
   writeProviderModelParams,
 } from "./provider-model-params.mjs";
-import { formatProviderDiscoveryUserError } from "./provider-discovery-presentation.mjs";
+import {
+  formatProviderDiscoveryUserError,
+  redactSensitiveProviderErrorText,
+} from "./provider-discovery-presentation.mjs";
 import {
   createProviderUnavailableError,
   getConfiguredProviderCommand,
@@ -52,9 +55,9 @@ function formatUserFacingRefreshError(providerId, err) {
 }
 
 function sanitizeOperationLogError(err) {
-  return truncateError(err)
-    .replace(/\b(token|password|credential|secret|api[_-]?key)(\s*[=:]\s*)[^\s,;]+/gi, "$1$2<redacted>")
-    .replace(/(?:\/[^\s'",;:]+)+/g, "<path_redacted>");
+  return truncateError({
+    message: redactSensitiveProviderErrorText(err?.message || String(err)),
+  });
 }
 
 function operationLogTimestamp(nowMs) {

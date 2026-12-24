@@ -2,6 +2,7 @@
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -16,6 +17,7 @@ import {
   assertCloudDestinationSafe,
   assertExpectedCloudOrigin,
   assertIceServerUrlsAllowed,
+  assertIceServerUrlsSafe,
   assertManualTurnTargetAllowed,
   isStrictNonProductionIsolationActive,
   resolveManagedTunnelEndpointConfig,
@@ -27,6 +29,7 @@ import { ManagedWebRtcSignalingService } from "./connectivity/webrtc-signaling-s
 import { startHostAccountBinding } from "./host-account-binding.mjs";
 import {
   BROWSER_BLOCKED_PRODUCTION_IP_DIGESTS,
+  ManagedHostBrowserConnection,
   assertBrowserIceServersAllowed,
   validateManagedWebRtcConfiguration,
 } from "../dev/client/connectivity/managed-host-browser.mjs";
@@ -297,15 +300,33 @@ test("P864 #9 & #13: authorized production https://api.oysterun.com and offline 
     [EXPECTED_CLOUD_URL_ENV]: undefined,
   });
 
-  // #9: Ordinary production user has zero behavior change and no new setting required.
+  // #9: Ordinary production user (including approved stage variants prod/beta/dev on https://api.oysterun.com)
+  // has zero behavior change and no new setting required.
   assert.equal(resolveCloudBackendUrl(), PRODUCTION_CLOUD_ORIGIN);
-  assert.equal(isStrictNonProductionIsolationActive({ backendUrl: PRODUCTION_CLOUD_ORIGIN }), false);
-  const prodEndpoints = resolveManagedTunnelEndpointConfig({
-    backendUrl: PRODUCTION_CLOUD_ORIGIN,
-    backendStage: "prod",
-  });
-  assert.equal(prodEndpoints.bootstrapHost, "bootstrap.tunnel.oysterun.com");
-  assert.equal(prodEndpoints.managedDomain, "tunnel.oysterun.com");
+  for (const stage of ["prod", "beta", "dev"]) {
+    assert.equal(
+      isStrictNonProductionIsolationActive({
+        backendUrl: PRODUCTION_CLOUD_ORIGIN,
+        backendStage: stage,
+      }),
+      false,
+      `Approved prod Cloud origin with stage=${stage} must remain allowed`
+    );
+    const prodStageEndpoints = resolveManagedTunnelEndpointConfig({
+      backendUrl: PRODUCTION_CLOUD_ORIGIN,
+      backendStage: stage,
+    });
+    assert.equal(prodStageEndpoints.bootstrapHost, "bootstrap.tunnel.oysterun.com");
+    assert.equal(prodStageEndpoints.managedDomain, "tunnel.oysterun.com");
+  }
+  // Origin-driven: non-prod Cloud origin with backendStage="prod" MUST still activate strict isolation!
+  assert.equal(
+    isStrictNonProductionIsolationActive({
+      backendUrl: "https://rehearsal-cloud.example",
+      backendStage: "prod",
+    }),
+    true
+  );
 
   // Browser on authorized prod Host allows prod STUN/TURN.
   assert.doesNotThrow(() =>
@@ -419,4 +440,299 @@ test("P864 #17 live Host process startup: server.mjs fails closed before first I
   assert.notEqual(result.code, 0, "Host server.mjs must exit non-zero before listening on Cloud origin mismatch");
   assert.match(result.stderr, /cloud_origin_mismatch|OYSTERUN_EXPECTED_CLOUD_URL/i);
   assert.doesNotMatch(result.stdout, /Listening on http:\/\/localhost:/i);
+});
+
+test("P864 #10/#17/#18 upstream DNS & unverifiable ICE target enforcement before turnCache, browser handoff, and Node peer", async (t) => {
+  withEnv(t, {
+    [EXPECTED_CLOUD_URL_ENV]: "https://rehearsal-cloud.example",
+    [BLOCKED_PROD_IPS_ENV]: `${SYNTHETIC_BLOCKED_CLOUD_IP},${SYNTHETIC_BLOCKED_RELAY_IP}`,
+  });
+
+  // 1. Unparseable / empty ICE entries fail closed (never skipped) in strict non-prod context.
+  assert.throws(
+    () =>
+      assertIceServerUrlsAllowed({
+        urls: ["not-a-valid-ice-entry"],
+        backendUrl: "https://rehearsal-cloud.example",
+      }),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "unverifiable_ice_destination"
+  );
+  assert.throws(
+    () =>
+      assertIceServerUrlsAllowed({
+        servers: [{ urls: [] }],
+        backendUrl: "https://rehearsal-cloud.example",
+      }),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "unverifiable_ice_destination"
+  );
+
+  // 2. Host getIceConfiguration() resolves ICE hostnames via DNS and blocks prod-IP aliases BEFORE turnCache.
+  const aliasToProdTurnService = new ManagedWebRtcSignalingService({
+    backendUrl: "https://rehearsal-cloud.example",
+    backendStage: "prod",
+    deviceId: "h-nonprod000002",
+    deviceToken: "tok",
+    loopbackOrigin: "http://127.0.0.1:8802",
+    buildCloudApiUrl: (base, path) => `${base}${path}`,
+    dnsLookupFn: async (hostname) => {
+      if (hostname === "rehearsal-cloud.example") return [{ address: "198.51.100.42", family: 4 }];
+      if (hostname === "sneaky-alias.rehearsal.example") return [{ address: SYNTHETIC_BLOCKED_RELAY_IP, family: 4 }];
+      throw new Error(`ENOTFOUND ${hostname}`);
+    },
+    fetchImpl: async () =>
+      Response.json({
+        urls: ["turn:sneaky-alias.rehearsal.example:3478?transport=udp"],
+        username: "u",
+        credential: "p",
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      }),
+  });
+  await assert.rejects(
+    aliasToProdTurnService.getIceConfiguration(),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "production_ice_destination_forbidden"
+  );
+  assert.equal(aliasToProdTurnService.turnCache, null, "DNS-resolved prod IP alias must NOT enter turnCache");
+
+  // 3. Unresolvable DNS for ICE host fails closed in strict mode BEFORE turnCache.
+  const unresolvableTurnService = new ManagedWebRtcSignalingService({
+    backendUrl: "https://rehearsal-cloud.example",
+    backendStage: "prod",
+    deviceId: "h-nonprod000003",
+    deviceToken: "tok",
+    loopbackOrigin: "http://127.0.0.1:8802",
+    buildCloudApiUrl: (base, path) => `${base}${path}`,
+    dnsLookupFn: async (hostname) => {
+      if (hostname === "rehearsal-cloud.example") return [{ address: "198.51.100.42", family: 4 }];
+      return [];
+    },
+    fetchImpl: async () =>
+      Response.json({
+        urls: ["turn:unverifiable.rehearsal.example:3478?transport=udp"],
+        username: "u",
+        credential: "p",
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      }),
+  });
+  await assert.rejects(
+    unresolvableTurnService.getIceConfiguration(),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "unverifiable_ice_destination"
+  );
+  assert.equal(unresolvableTurnService.turnCache, null);
+
+  // 4. browserConfiguration() blocks DNS-resolved prod IP override BEFORE browser/WKWebView handoff.
+  const browserHandoffService = new ManagedWebRtcSignalingService({
+    backendUrl: "https://rehearsal-cloud.example",
+    backendStage: "prod",
+    deviceId: "h-nonprod000004",
+    deviceToken: "tok",
+    loopbackOrigin: "http://127.0.0.1:8802",
+    buildCloudApiUrl: (base, path) => `${base}${path}`,
+    browserIceServersOverride: [{ urls: ["turn:sneaky-browser.rehearsal.example:3478?transport=udp"] }],
+    dnsLookupFn: async (hostname) => {
+      if (hostname === "rehearsal-cloud.example") return [{ address: "198.51.100.42", family: 4 }];
+      if (hostname === "sneaky-browser.rehearsal.example") return [{ address: SYNTHETIC_BLOCKED_RELAY_IP, family: 4 }];
+      return [{ address: "198.51.100.55", family: 4 }];
+    },
+    fetchImpl: async (url) => {
+      if (String(url).includes("/quota")) {
+        return Response.json({
+          host_id: "h-nonprod000004",
+          managed_hostname: "h-nonprod000004.rehearsal.example",
+          period_start: "2026-12-01T00:00:00Z",
+          state: "normal",
+          relay_egress_bytes: 0,
+          monthly_limit_bytes: 1_000_000,
+          warning_threshold_bytes: 800_000,
+          percent_used: 0,
+          residual_turn_credential_max_seconds: 3600,
+          bootstrap_relay_allowed: true,
+          turn_credential_allowed: false,
+          stun_direct_allowed: true,
+          explicit_direct_allowed: true,
+          transport_policy: {
+            schema_version: "oysterun.connectivity.transport_policy.v1",
+            rollout_mode: "public",
+            rollout_cohort: "public",
+            bootstrap_enabled: true,
+            webrtc_enabled: true,
+            turn_enabled: false,
+            protocol_min_version: 1,
+            protocol_max_version: 1,
+          },
+        });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    },
+  });
+  await assert.rejects(
+    browserHandoffService.browserConfiguration(),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "production_ice_destination_forbidden"
+  );
+
+  // 5. Node peer ICE check blocks DNS-resolved prod IP alias & unparseable entry BEFORE peer creation.
+  await assert.rejects(
+    assertIceServerUrlsSafe({
+      servers: [{ hostname: "node-sneaky.rehearsal.example", port: 3478 }],
+      backendUrl: "https://rehearsal-cloud.example",
+      lookupFn: async () => [{ address: SYNTHETIC_BLOCKED_RELAY_IP, family: 4 }],
+      source: "node_webrtc_peer",
+    }),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "production_ice_destination_forbidden"
+  );
+  await assert.rejects(
+    assertIceServerUrlsSafe({
+      servers: [{ urls: [""] }],
+      backendUrl: "https://rehearsal-cloud.example",
+      lookupFn: async () => [{ address: "198.51.100.42", family: 4 }],
+      source: "node_webrtc_peer",
+    }),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "unverifiable_ice_destination"
+  );
+});
+
+test("P864 #18 real ManagedHostBrowserConnection consumer under production-format origin + local proxy blocks prod & unverifiable ICE before RTCPeerConnection without test-only args", async (t) => {
+  let proxyIceServers = [{ urls: ["stun:stun.tunnel.oysterun.com:3478"] }];
+  let proxyNonProdFlag = false;
+  let proxyHits = 0;
+
+  const localProxy = createServer((req, res) => {
+    proxyHits += 1;
+    if (req.url === "/connectivity/webrtc/configuration") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          status: "managed_webrtc_available",
+          host_id: "h-rehearsalproxy1",
+          transport_contract: "oysterun.managed_webrtc.v1",
+          transport_protocol_version: 1,
+          supported_transport_protocol_versions: [1],
+          ice_transport_policy: "all",
+          non_production_isolation: proxyNonProdFlag,
+          ice_servers: proxyIceServers,
+        })
+      );
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+  await new Promise((resolveListen) => localProxy.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => new Promise((resolveClose) => localProxy.close(resolveClose)));
+  const proxyOrigin = `http://127.0.0.1:${localProxy.address().port}`;
+
+  // Install minimal realistic browser DOM + localStorage + RTCPeerConnection spy matching server.mjs <script> tags.
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevRtc = globalThis.RTCPeerConnection;
+  const prevLocalStorage = globalThis.localStorage;
+  let domTags = {};
+  let rtcConstructorCalls = 0;
+
+  globalThis.localStorage = {
+    getItem: (key) => (key === "oysterun_token" ? "synth-dash-token-p864" : null),
+    setItem() {},
+    removeItem() {},
+  };
+  globalThis.document = {
+    visibilityState: "visible",
+    getElementById: (id) =>
+      Object.prototype.hasOwnProperty.call(domTags, id)
+        ? { textContent: JSON.stringify(domTags[id]) }
+        : null,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.window = {
+    location: { origin: "https://h-rehearsalproxy1.tunnel.oysterun.com", hostname: "h-rehearsalproxy1.tunnel.oysterun.com" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.RTCPeerConnection = class SpyRTCPeerConnection {
+    constructor(cfg) {
+      rtcConstructorCalls += 1;
+      this.cfg = cfg;
+      throw new Error("spy_rtc_reached");
+    }
+  };
+  t.after(() => {
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevRtc === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = prevRtc;
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+  });
+
+  // Proxied fetch routes production-format origin to our local loopback proxy — zero outbound to production!
+  const proxiedFetch = async (input, init) => {
+    const rawUrl = typeof input === "string" ? input : input.url;
+    const parsed = new URL(rawUrl);
+    assert.equal(parsed.origin, "https://h-rehearsalproxy1.tunnel.oysterun.com");
+    return await fetch(`${proxyOrigin}${parsed.pathname}${parsed.search}`, init);
+  };
+
+  // Case A: Production-format origin with Host-injected non-prod cloud_api_url (NO test-only argument!).
+  domTags = {
+    "host-managed-domain-json": "tunnel.oysterun.com",
+    "host-cloud-api-url-json": "https://rehearsal-cloud.example",
+    "host-expected-cloud-url-json": "https://rehearsal-cloud.example",
+  };
+  proxyIceServers = [{ urls: ["stun:stun.tunnel.oysterun.com:3478"] }];
+  proxyNonProdFlag = false;
+  rtcConstructorCalls = 0;
+
+  const connProdIce = new ManagedHostBrowserConnection({
+    origin: "https://h-rehearsalproxy1.tunnel.oysterun.com",
+    fetchImpl: proxiedFetch,
+  });
+  await assert.rejects(
+    connProdIce.connectWebRtc({ lifecycleReason: "test_rehearsal" }),
+    (err) =>
+      (err?.code === "production_ice_destination_forbidden" ||
+        err?.code === "managed_webrtc_configuration_invalid") &&
+      /Blocked production STUN\/TURN destination/i.test(String(err?.message || ""))
+  );
+  assert.equal(rtcConstructorCalls, 0, "RTCPeerConnection must NEVER be constructed for prod ICE on proxied non-prod Host");
+  assert.ok(proxyHits >= 1, "Must have exercised real configuration fetch through local proxy");
+  connProdIce.close();
+
+  // Case B: Unparseable ICE URL in strict non-prod context also rejected before RTCPeerConnection.
+  proxyIceServers = [{ urls: ["not-a-valid-ice"] }];
+  rtcConstructorCalls = 0;
+  const connBadIce = new ManagedHostBrowserConnection({
+    origin: "https://h-rehearsalproxy1.tunnel.oysterun.com",
+    fetchImpl: proxiedFetch,
+  });
+  await assert.rejects(
+    connBadIce.connectWebRtc({ lifecycleReason: "test_bad_ice" }),
+    (err) =>
+      (err?.code === "unverifiable_ice_destination" ||
+        err?.code === "managed_webrtc_configuration_invalid") &&
+      /Blocked unverifiable or malformed STUN\/TURN URL/i.test(String(err?.message || ""))
+  );
+  assert.equal(rtcConstructorCalls, 0, "RTCPeerConnection must NEVER be constructed for unverifiable ICE URL");
+  connBadIce.close();
+
+  // Case C: Ordinary production Host (host-cloud-api-url-json=https://api.oysterun.com, expected=null, non_production_isolation=false)
+  // reaches RTCPeerConnection cleanly (P864 #9 preserved!).
+  domTags = {
+    "host-managed-domain-json": "tunnel.oysterun.com",
+    "host-cloud-api-url-json": "https://api.oysterun.com",
+    "host-expected-cloud-url-json": null,
+  };
+  proxyIceServers = [{ urls: ["stun:stun.tunnel.oysterun.com:3478"] }];
+  proxyNonProdFlag = false;
+  rtcConstructorCalls = 0;
+  const connProdAllowed = new ManagedHostBrowserConnection({
+    origin: "https://h-rehearsalproxy1.tunnel.oysterun.com",
+    fetchImpl: proxiedFetch,
+  });
+  await assert.rejects(
+    connProdAllowed.connectWebRtc({ lifecycleReason: "test_prod_ok" }),
+    /spy_rtc_reached/
+  );
+  assert.equal(rtcConstructorCalls, 1, "Ordinary production Host must reach RTCPeerConnection cleanly");
+  connProdAllowed.close();
 });

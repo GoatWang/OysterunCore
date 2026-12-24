@@ -1,6 +1,9 @@
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
 import { appendHostRuntimeDiagnostic } from "./host-runtime-diagnostics.mjs";
-import { formatProviderDiscoveryUserError } from "./provider-discovery-presentation.mjs";
+import {
+  formatProviderDiscoveryUserError,
+  redactSensitiveProviderErrorText,
+} from "./provider-discovery-presentation.mjs";
 
 // P423: agy is not listed. Its model list needs a signed-in agy (session/new),
 // so a not-yet-signed-in agy must not fail Setup; the Host builds the agy list
@@ -44,7 +47,7 @@ export async function initializeFirstSetupProviderModels({
         appendHostRuntimeDiagnostic({
           level: "warn",
           kind: "first_setup_provider_model_refresh",
-          context: { message: String(message || "") },
+          context: { message: redactSensitiveProviderErrorText(String(message || "")) },
         });
       } catch {
         // Ignore diagnostic write errors during first setup.

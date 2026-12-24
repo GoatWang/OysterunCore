@@ -267,9 +267,9 @@ const MANAGED_WEBRTC_SELECTED_PATHS = new Set([
 const DEFAULT_MANAGED_DOMAIN = "tunnel.oysterun.com";
 const RELAY_SERVICE_LABELS = new Set(["bootstrap", "turn"]);
 const ROUTE_TOKEN = /^[a-z2-7]{16,32}$/;
-function hostManagedDomain() {
+function hostManagedDomain(documentObj = globalThis.document) {
   try {
-    const element = globalThis.document?.getElementById?.("host-managed-domain-json");
+    const element = documentObj?.getElementById?.("host-managed-domain-json");
     const domain = element ? JSON.parse(element.textContent || "null") : null;
     if (typeof domain === "string" && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain.toLowerCase())) {
       return domain.toLowerCase();
@@ -278,6 +278,49 @@ function hostManagedDomain() {
     // A page without the Host's value keeps the production domain.
   }
   return DEFAULT_MANAGED_DOMAIN;
+}
+function normalizeBrowserCloudOrigin(rawUrl) {
+  const text = String(rawUrl || "").trim();
+  if (!text) return "";
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.origin.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+function hostCloudApiUrl(documentObj = globalThis.document) {
+  try {
+    const element = documentObj?.getElementById?.("host-cloud-api-url-json");
+    if (element) {
+      const normalized = normalizeBrowserCloudOrigin(
+        JSON.parse(element.textContent || "null")
+      );
+      if (normalized) return normalized;
+    }
+  } catch {}
+  try {
+    const identityEl = documentObj?.getElementById?.("host-cloud-identity-json");
+    if (identityEl) {
+      const parsed = JSON.parse(identityEl.textContent || "null");
+      const normalized = normalizeBrowserCloudOrigin(parsed?.cloud_api_url);
+      if (normalized) return normalized;
+    }
+  } catch {}
+  return "";
+}
+function hostExpectedCloudOrigin(documentObj = globalThis.document) {
+  try {
+    const element = documentObj?.getElementById?.("host-expected-cloud-url-json");
+    if (element) {
+      const normalized = normalizeBrowserCloudOrigin(
+        JSON.parse(element.textContent || "null")
+      );
+      if (normalized) return normalized;
+    }
+  } catch {}
+  return "";
 }
 function isManagedHostHostname(hostname, domain = hostManagedDomain()) {
   const name = String(hostname || "").toLowerCase();
@@ -392,10 +435,18 @@ function extractBrowserIceHostname(rawUrl) {
 
 export function assertBrowserIceServersAllowed(
   iceServers,
-  { origin = null, managedDomain = null, expectedCloudOrigin = null, extraBlockedIps = null } = {}
+  {
+    origin = null,
+    managedDomain = null,
+    cloudApiUrl = null,
+    expectedCloudOrigin = null,
+    nonProductionIsolation = false,
+    documentObj = globalThis.document,
+    extraBlockedIps = null,
+  } = {}
 ) {
   if (!Array.isArray(iceServers) || iceServers.length === 0) return;
-  const domain = String(managedDomain || hostManagedDomain() || "").trim().toLowerCase();
+  const domain = String(managedDomain || hostManagedDomain(documentObj) || "").trim().toLowerCase();
   const originHost = (() => {
     try {
       return origin ? new URL(origin).hostname.trim().toLowerCase() : "";
@@ -403,15 +454,17 @@ export function assertBrowserIceServersAllowed(
       return "";
     }
   })();
-  const expectedOrigin = String(
-    expectedCloudOrigin ?? globalThis.__OYSTERUN_EXPECTED_CLOUD_URL__ ?? ""
-  )
-    .trim()
-    .toLowerCase()
-    .replace(/\/+$/, "");
+  const cloudOrigin =
+    normalizeBrowserCloudOrigin(cloudApiUrl) || hostCloudApiUrl(documentObj);
+  const expectedOrigin =
+    normalizeBrowserCloudOrigin(expectedCloudOrigin) ||
+    hostExpectedCloudOrigin(documentObj) ||
+    normalizeBrowserCloudOrigin(globalThis.__OYSTERUN_EXPECTED_CLOUD_URL__);
   const isNonProductionContext =
-    (Boolean(domain) && domain !== DEFAULT_MANAGED_DOMAIN) ||
+    nonProductionIsolation === true ||
     (Boolean(expectedOrigin) && expectedOrigin !== "https://api.oysterun.com") ||
+    (Boolean(cloudOrigin) && cloudOrigin !== "https://api.oysterun.com") ||
+    (Boolean(domain) && domain !== DEFAULT_MANAGED_DOMAIN) ||
     (Boolean(originHost) &&
       originHost !== DEFAULT_MANAGED_DOMAIN &&
       !originHost.endsWith(`.${DEFAULT_MANAGED_DOMAIN}`));
@@ -425,6 +478,12 @@ export function assertBrowserIceServersAllowed(
         : null;
 
   for (const entry of iceServers) {
+    if (!entry) {
+      throw managedConfigurationError(
+        "Blocked unverifiable empty ICE server entry in non-production WebRTC configuration",
+        "unverifiable_ice_destination"
+      );
+    }
     const rawUrls = Array.isArray(entry?.urls)
       ? entry.urls
       : typeof entry?.urls === "string"
@@ -432,9 +491,21 @@ export function assertBrowserIceServersAllowed(
         : typeof entry === "string"
           ? [entry]
           : [];
+    if (rawUrls.length === 0) {
+      throw managedConfigurationError(
+        "Blocked unverifiable ICE server entry without URLs in non-production WebRTC configuration",
+        "unverifiable_ice_destination"
+      );
+    }
     for (const rawUrl of rawUrls) {
       const host = extractBrowserIceHostname(rawUrl);
-      if (host && isProductionIceOrRelayHostname(host, extraSet)) {
+      if (!host) {
+        throw managedConfigurationError(
+          "Blocked unverifiable or malformed STUN/TURN URL in non-production WebRTC configuration",
+          "unverifiable_ice_destination"
+        );
+      }
+      if (isProductionIceOrRelayHostname(host, extraSet)) {
         throw managedConfigurationError(
           `Blocked production STUN/TURN destination (${host}) in non-production WebRTC configuration`,
           "production_ice_destination_forbidden"
@@ -1607,7 +1678,13 @@ function managedConfigurationError(message, code) {
 
 export function validateManagedWebRtcConfiguration(
   configuration,
-  { origin = null, managedDomain = null, expectedCloudOrigin = null } = {}
+  {
+    origin = null,
+    managedDomain = null,
+    cloudApiUrl = null,
+    expectedCloudOrigin = null,
+    documentObj = globalThis.document,
+  } = {}
 ) {
   if (!configuration || typeof configuration !== "object") {
     throw managedConfigurationError(
@@ -1643,7 +1720,10 @@ export function validateManagedWebRtcConfiguration(
   assertBrowserIceServersAllowed(configuration.ice_servers, {
     origin,
     managedDomain,
+    cloudApiUrl,
     expectedCloudOrigin,
+    nonProductionIsolation: configuration.non_production_isolation === true,
+    documentObj,
   });
   return configuration;
 }

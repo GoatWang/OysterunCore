@@ -13,7 +13,10 @@ import {
   getConfigDir,
   getProviderModelCatalogSeed,
 } from "./config.mjs";
-import { sanitizeProviderUserReason } from "./provider-discovery-presentation.mjs";
+import {
+  redactSensitiveProviderErrorText,
+  sanitizeProviderUserReason,
+} from "./provider-discovery-presentation.mjs";
 
 export const PROVIDER_MODEL_PARAMS_VERSION = 1;
 export const PROVIDER_MODEL_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -477,6 +480,16 @@ export function loadProviderModelCatalogState(providerId, options = {}) {
       ? providerBlock.models
       : [];
     const paramsMissing = result.exists !== true;
+    const sanitizedLastError = normalizeString(providerRuntime?.last_error)
+      ? sanitizeProviderUserReason(
+          normalizeString(providerRuntime.last_error),
+          providerId
+        ) || redactSensitiveProviderErrorText(normalizeString(providerRuntime.last_error))
+      : null;
+    const safeRuntime = cloneValue(providerRuntime);
+    if (safeRuntime && typeof safeRuntime === "object" && safeRuntime.last_error) {
+      safeRuntime.last_error = sanitizedLastError;
+    }
     return {
       models,
       params: result.params,
@@ -491,9 +504,7 @@ export function loadProviderModelCatalogState(providerId, options = {}) {
         stale:
           result.params.provider_runtime?.[providerId]?.probe_status ===
           "error",
-        error:
-          normalizeString(providerRuntime?.last_error) ||
-          null,
+        error: sanitizedLastError,
         refreshed_at: statusTimestamp(result.params, providerId),
         last_success_at: statusTimestamp(result.params, providerId),
         last_attempt_at: normalizeString(providerRuntime.last_attempt_at),
@@ -516,7 +527,7 @@ export function loadProviderModelCatalogState(providerId, options = {}) {
           normalizeString(result.params.refresh?.next_refresh_at),
         refresh_scheduling_authority: result.params.refresh?.scheduling_authority || null,
         refresh_time_zone: result.params.refresh?.time_zone || null,
-        runtime: cloneValue(providerRuntime),
+        runtime: safeRuntime,
       },
     };
   } catch (err) {

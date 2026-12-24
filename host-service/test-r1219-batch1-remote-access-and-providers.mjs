@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
-import { readConfig, writeAccountBindingSummary, writeCloudIdentity, writeConfig } from "./config.mjs";
+import { getConfigPath, readConfig, writeAccountBindingSummary, writeCloudIdentity, writeConfig } from "./config.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
 import { loadProviderModelCatalogState } from "./provider-model-params.mjs";
@@ -337,7 +337,16 @@ async function reserveFreePort() {
   });
 }
 
-function spawnLoopbackHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl, logPath }) {
+function spawnLoopbackHost({
+  tempHome,
+  configDir,
+  browseRoot,
+  port,
+  sitePort,
+  backendUrl,
+  logPath,
+  omitTunnelEndpoints = false,
+}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.startsWith("OYSTERUN_")) env[k] = v;
@@ -352,8 +361,12 @@ function spawnLoopbackHost({ tempHome, configDir, browseRoot, port, sitePort, ba
     OYSTERUN_DEFAULT_BROWSE_PATH: browseRoot,
     OYSTERUN_BACKEND_URL: backendUrl,
     OYSTERUN_EXPECTED_CLOUD_URL: backendUrl,
-    OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
-    OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+    ...(omitTunnelEndpoints
+      ? {}
+      : {
+          OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+          OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+        }),
     OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix", "homeserver.db"),
     OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(configDir, "matrix", "media"),
   });
@@ -565,5 +578,252 @@ test("Item 1 live loopback: POST /dev/preferences/remote-access enforces unbound
   assert.equal(afterRestartRes.status, 200);
   const afterRestartPrefs = await afterRestartRes.json();
   assert.equal(afterRestartPrefs.managed_tunnel_enabled, false, "Remote Access Off must persist across Host restart/reboot");
+  assert.equal(afterRestartPrefs.remote_runtime_enabled, false, "Remote Access runtime must stay Off after restart/reboot");
   assert.equal(afterRestartPrefs.account.bound, true, "Account binding must persist across Host restart/reboot");
+
+  // 3. Persistence failure on On (isolated config file + parent dir read-only): must return 500, NEVER claim enabled or start tunnel.
+  const hostConfigFile = (() => {
+    const prev = process.env.OYSTERUN_CONFIG_DIR;
+    process.env.OYSTERUN_CONFIG_DIR = configDir;
+    try {
+      return getConfigPath();
+    } finally {
+      if (prev === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+      else process.env.OYSTERUN_CONFIG_DIR = prev;
+    }
+  })();
+  const hostConfigParentDir = dirname(hostConfigFile);
+  chmodSync(hostConfigFile, 0o400);
+  chmodSync(hostConfigParentDir, 0o500);
+  try {
+    const failedOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(failedOn.status, 500, "Failed config write on enable must return HTTP 500");
+    const failedOnBody = await failedOn.json();
+    assert.equal(failedOnBody.error_code, "remote_access_persistence_failed");
+    assert.equal(failedOnBody.remote_enabled, false, "Runtime must NOT become enabled when config persistence fails");
+    assert.equal(failedOnBody.persisted_remote_enabled, false, "Saved preference must remain false");
+    assert.equal(failedOnBody.remote_state, "local_only", "Remote state must remain local_only on failed On save");
+  } finally {
+    chmodSync(hostConfigParentDir, 0o700);
+    chmodSync(hostConfigFile, 0o600);
+  }
+
+  // Verify On succeeds once configDir is writable, then prove persistence failure on Off reports HTTP 500 while safely stopping runtime!
+  const reEnabled = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(reEnabled.status, 200);
+  assert.equal((await reEnabled.json()).persisted_remote_enabled, true);
+
+  chmodSync(hostConfigFile, 0o400);
+  chmodSync(hostConfigParentDir, 0o500);
+  try {
+    const failedOff = await fetch(`${dash}/dev/preferences/remote-access`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(failedOff.status, 500, "Failed config write on disable must return HTTP 500 instead of 200");
+    const failedOffBody = await failedOff.json();
+    assert.equal(failedOffBody.error_code, "remote_access_persistence_failed");
+    assert.equal(failedOffBody.remote_enabled, false, "Runtime shutdown must still complete safely when Off save fails");
+    assert.equal(failedOffBody.persisted_remote_enabled, true, "Response must honestly reflect that disk still has enabled=true");
+    assert.equal(failedOffBody.remote_state, "local_only");
+    assert.match(failedOffBody.error, /could not be saved|restart/i);
+  } finally {
+    chmodSync(hostConfigParentDir, 0o700);
+    chmodSync(hostConfigFile, 0o600);
+  }
+
+  // 4. Overlapping transitions (concurrent On + Off): serialized safely so final runtime, saved config, and post-restart state agree!
+  const [overlapOnRes, overlapOffRes] = await Promise.all([
+    fetch(`${dash}/dev/preferences/remote-access`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    }),
+    fetch(`${dash}/dev/preferences/remote-access`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    }),
+  ]);
+  assert.equal(overlapOnRes.status, 200);
+  assert.equal(overlapOffRes.status, 200);
+  const overlapOffBody = await overlapOffRes.json();
+  assert.equal(overlapOffBody.remote_enabled, false);
+  assert.equal(overlapOffBody.persisted_remote_enabled, false);
+  assert.equal(overlapOffBody.remote_state, "local_only");
+
+  const finalPrefsRes = await fetch(`${dash}/dev/preferences`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const finalPrefs = await finalPrefsRes.json();
+  assert.equal(finalPrefs.managed_tunnel_enabled, false);
+  assert.equal(finalPrefs.remote_runtime_enabled, false);
+  assert.equal(finalPrefs.remote_state, "local_only");
+  assert.equal(finalPrefs.account.bound, true);
+
+  // Restart after overlapping On->Off -> must stay Off!
+  await stopLoopbackHost(child);
+  child = spawnLoopbackHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+  await waitForHealth(dash, child, logPath);
+  token = await login();
+  const postOverlapRestartPrefs = await (
+    await fetch(`${dash}/dev/preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  assert.equal(postOverlapRestartPrefs.managed_tunnel_enabled, false);
+  assert.equal(postOverlapRestartPrefs.remote_runtime_enabled, false);
+  assert.equal(postOverlapRestartPrefs.account.bound, true);
+
+  // 5. Failed activation (non-prod Cloud without explicit tunnel endpoints): returns 503,
+  //    leaves both runtime AND saved config.json disabled (never leaks enabled=true on failed activation).
+  await stopLoopbackHost(child);
+  child = spawnLoopbackHost({
+    tempHome,
+    configDir,
+    browseRoot,
+    port,
+    sitePort,
+    backendUrl: cloudUrl,
+    logPath,
+    omitTunnelEndpoints: true,
+  });
+  await waitForHealth(dash, child, logPath);
+  token = await login();
+  const failedActivateRes = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(failedActivateRes.status, 503);
+  const failedActivateBody = await failedActivateRes.json();
+  assert.equal(failedActivateBody.error_code, "tunnel_configuration_unavailable");
+  assert.equal(failedActivateBody.remote_enabled, false);
+  assert.equal(failedActivateBody.persisted_remote_enabled, false);
+  assert.equal(failedActivateBody.remote_state, "local_only");
+
+  const afterFailedActivatePrefs = await (
+    await fetch(`${dash}/dev/preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  assert.equal(afterFailedActivatePrefs.managed_tunnel_enabled, false);
+  assert.equal(afterFailedActivatePrefs.remote_runtime_enabled, false);
+  assert.equal(afterFailedActivatePrefs.remote_state, "local_only");
+});
+
+test("owner_todo #2 redaction: secrets and filesystem paths are redacted across all 5 providers in stored last_error, operation logs, setup, and UI status", async (t) => {
+  const dir = makeTempDir(t, "oysterun-b1-redact-");
+
+  const syntheticToken = "synth_tok_abc123456";
+  const syntheticApiKey = "sk-synthkey987654321";
+  const syntheticBearer = "synthBearerVal12345678";
+  const syntheticPath = "/opt/synth-owner/private/provider-bin";
+  const opLogRows = [];
+  const allProviders = ["claude", "codex", "xai", "agy", "opencode"];
+  const setupCmdKeyByProvider = {
+    claude: "claude_command",
+    codex: "codex_command",
+    xai: "grok_command",
+  };
+
+  const makeFailure = (provider) =>
+    new Error(
+      `Synthetic ${provider} upstream rejection token=${syntheticToken} api_key=${syntheticApiKey} Authorization: Bearer ${syntheticBearer} binary=${syntheticPath}`
+    );
+
+  const runner = new ProviderModelRefreshRunner({
+    configDir: dir,
+    backgroundRefreshEnabled: false,
+    readConfigFn: () => ({}),
+    getConfiguredProviderCommandFn: (id) => id,
+    isProviderCommandAvailableFn: () => true,
+    appendOperationLogFn: (row) => {
+      opLogRows.push(row);
+    },
+    logger: { log() {}, warn() {}, error() {} },
+    discoverClaudeAcpProviderModelsFn: async () => {
+      throw makeFailure("claude");
+    },
+    discoverCodexProviderModelsFn: async () => {
+      throw makeFailure("codex");
+    },
+    discoverGrokProviderModelsFn: async () => {
+      throw makeFailure("xai");
+    },
+    discoverAgyProviderModelsFn: async () => {
+      throw makeFailure("agy");
+    },
+    discoverOpencodeProviderModelsFn: async () => {
+      throw makeFailure("opencode");
+    },
+  });
+
+  for (const provider of allProviders) {
+    const res = await runner.refreshProvider(provider, { source: "manual" });
+    assert.equal(res.status, "error");
+
+    const catalog = loadProviderModelCatalogState(provider, { configDir: dir });
+    const persistedLastError = res.params.provider_runtime[provider].last_error;
+    const statusError = catalog.status.error;
+    const statusReason = catalog.status.last_attempt_reason;
+    const runtimeError = catalog.status.runtime.last_error;
+
+    for (const fieldValue of [persistedLastError, statusError, statusReason, runtimeError]) {
+      assert.ok(fieldValue, `${provider}: error field should be present`);
+      assert.doesNotMatch(fieldValue, new RegExp(syntheticToken), `${provider}: token leaked`);
+      assert.doesNotMatch(fieldValue, new RegExp(syntheticApiKey), `${provider}: api_key leaked`);
+      assert.doesNotMatch(fieldValue, new RegExp(syntheticBearer), `${provider}: bearer leaked`);
+      assert.doesNotMatch(fieldValue, new RegExp(syntheticPath), `${provider}: path leaked`);
+      assert.match(fieldValue, /<redacted>/, `${provider}: expected <redacted> marker`);
+      assert.match(fieldValue, /<path_redacted>/, `${provider}: expected <path_redacted> marker`);
+    }
+
+    // Setup surface error must also redact secrets/paths cleanly for setup-refreshed providers.
+    const setupCmdKey = setupCmdKeyByProvider[provider];
+    if (setupCmdKey) {
+      await assert.rejects(
+        initializeFirstSetupProviderModels({
+          configDir: dir,
+          config: { [setupCmdKey]: provider },
+          refreshProvider: async () => res,
+        }),
+        (err) => {
+          const msg = String(err?.message || "");
+          assert.doesNotMatch(msg, new RegExp(syntheticToken));
+          assert.doesNotMatch(msg, new RegExp(syntheticApiKey));
+          assert.doesNotMatch(msg, new RegExp(syntheticBearer));
+          assert.doesNotMatch(msg, new RegExp(syntheticPath));
+          return true;
+        }
+      );
+    }
+  }
+
+  // Operation logs must also redact all synthetic secrets/paths.
+  assert.equal(opLogRows.length, allProviders.length);
+  for (const row of opLogRows) {
+    const serialized = JSON.stringify(row);
+    assert.doesNotMatch(serialized, new RegExp(syntheticToken));
+    assert.doesNotMatch(serialized, new RegExp(syntheticApiKey));
+    assert.doesNotMatch(serialized, new RegExp(syntheticBearer));
+    assert.doesNotMatch(serialized, new RegExp(syntheticPath));
+  }
+
+  // Raw stack-only garbage falls back to plain actionable message instead of leaking noise.
+  const stackFallback = formatProviderDiscoveryUserError(
+    "codex",
+    "Error: token=synth_only at run (file:///opt/synth-owner/app/index.mjs:12:4)"
+  );
+  assert.doesNotMatch(stackFallback, /synth_only|synth-owner|file:\/\//);
+  assert.match(stackFallback, /Codex|codex login/i);
 });
