@@ -56,6 +56,7 @@ import {
   resolveDirectoryPath,
 } from "./config.mjs";
 import {
+  classifyManagedIdentity,
   requireCoherentManagedIdentity,
   requireForgettableTerminalIdentity,
   reusableRegistration,
@@ -105,11 +106,30 @@ function managedIdentitySource(config) {
   return { ...config, ...readCloudIdentity() };
 }
 
-function taskEnvironmentRegistrationBinding() {
+function hasReusableRegisteredCloudIdentity(config = null, identity = readCloudIdentity()) {
+  const merged = {
+    ...(config && typeof config === "object" ? config : {}),
+    ...(identity && typeof identity === "object" ? identity : {}),
+  };
+  return classifyManagedIdentity(merged).state === "registered_complete";
+}
+
+function taskEnvironmentRegistrationBinding(options = null) {
+  const rawConfig = readRawConfigSource();
+  const currentConfig =
+    options && options.readOnly === true
+      ? options.config || rawConfig
+      : readConfig();
+  const hasRegisteredIdentity = hasReusableRegisteredCloudIdentity(
+    currentConfig,
+    readCloudIdentity()
+  );
   return resolveTaskEnvironmentRegistrationBinding({
-    config: readConfig(),
-    rawConfig: readRawConfigSource(),
+    config: currentConfig,
+    rawConfig,
     env: process.env,
+    hasRegisteredIdentity,
+    allowLegacyRegisteredWithoutBinding: hasRegisteredIdentity,
   });
 }
 
@@ -1194,6 +1214,8 @@ async function configureCloudMode(
   const localHostUrl = managedSetupLocalHostUrl(port);
 
   printSetupStep(4, "Managed connectivity");
+  const managedIdentity = managedIdentitySource(config);
+  requireCoherentManagedIdentity(managedIdentity);
   const taskBinding = taskEnvironmentRegistrationBinding();
   const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
   if (taskLifecycleUpdate.environment_lifecycle === "disposable_task") {
@@ -1201,8 +1223,6 @@ async function configureCloudMode(
     // reuse, or failure so deferred registration and telemetry keep the exact task binding.
     config = writeConfig(taskLifecycleUpdate);
   }
-  const managedIdentity = managedIdentitySource(config);
-  requireCoherentManagedIdentity(managedIdentity);
   let data = reusableRegistration(managedIdentity);
   if (data) {
     console.log(`  Reusing existing Host identity: ${data.device_id}`);
@@ -1449,12 +1469,12 @@ async function configureLocalFirstMode(opts, config, providerState) {
   const dashboardUser = config.dashboard_user || "admin";
   const localHostUrl = managedSetupLocalHostUrl(port);
 
+  const taskBinding = taskEnvironmentRegistrationBinding();
+  const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
+
   const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config, opts, {
     stepNumber: 4,
   });
-
-  const taskBinding = taskEnvironmentRegistrationBinding();
-  const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
 
   const preserveRemote =
     opts.localOnly !== true &&
@@ -1607,6 +1627,9 @@ async function main() {
   }
 
   const preconfirmationConfig = { ...readRawConfigSource(), ...readDashboardCredentials() };
+  // Fail closed on conflicting/missing disposable_task enrollment BEFORE any
+  // storage initialization, provider-model writes, port writes, or Cloud calls.
+  taskEnvironmentRegistrationBinding({ readOnly: true, config: preconfirmationConfig });
   opts.retainedSetupConfig = preconfirmationConfig;
   const providerState = resolveSetupProviderState(preconfirmationConfig);
   const { detectedCommands } = providerState;

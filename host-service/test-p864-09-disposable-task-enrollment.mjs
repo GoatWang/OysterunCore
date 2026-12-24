@@ -637,3 +637,227 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   assert.notEqual(conflictSetup.status, 0, "conflicting task_ref on re-setup must fail closed");
   assert.match(conflictSetup.stderr + conflictSetup.stdout, /disagree with persisted config task_enrollment/);
 });
+
+test("P864 #9 B1/B2/B3: existing-identity reclassification guards (E1a/E1b/E2) and legacy registered disposable re-setup (E3) with controls", async (t) => {
+  const cloud = await startFakeCloud();
+  t.after(() => cloud.close());
+
+  async function seedExistingHost(name, { lifecycle = null, registered = true } = {}) {
+    const dir = await makeCleanTempDir(t, `p864-09-${name}-`);
+    const cfg = join(dir, "host");
+    await mkdir(join(dir, "home"), { recursive: true, mode: 0o700 });
+    await mkdir(cfg, { recursive: true, mode: 0o700 });
+    const input = await writeSetupInput(dir, `Host ${name}`);
+    const port = await getFreePort();
+    const env = isolatedEnv(dir, cfg, cloud.origin);
+    const init = await runProc(
+      process.execPath,
+      [
+        join(CORE_ROOT, "host-service", "setup.mjs"),
+        "--release-setup", "--non-interactive", "--defer-service-activation",
+        "--port", String(port), "--service-stack", `r1219-${name}`, "--setup-input-file", input,
+      ],
+      { encoding: "utf8", env }
+    );
+    assert.equal(init.status, 0, init.stderr);
+    const hostPath = join(cfg, "config", "host.json");
+    if (lifecycle !== null) {
+      const hj = JSON.parse(await readFile(hostPath, "utf8"));
+      hj.environment_lifecycle = lifecycle;
+      await writeFile(hostPath, `${JSON.stringify(hj, null, 2)}\n`, { mode: 0o600 });
+    }
+    const idPath = join(cfg, "credentials", "cloud_identity.json");
+    if (registered) {
+      await mkdir(join(cfg, "credentials"), { recursive: true, mode: 0o700 });
+      await writeFile(
+        idPath,
+        `${JSON.stringify({
+          version: 1,
+          device_id: `dev-${name}`,
+          host_id: `dev-${name}`,
+          device_token: `tok_${"e".repeat(40)}`,
+          host_credential: `tok_${"e".repeat(40)}`,
+          cloud_registration_state: "registered",
+          backend_url: cloud.origin,
+        }, null, 2)}\n`,
+        { mode: 0o600 }
+      );
+    }
+    return { dir, cfg, input, port, hostPath, idPath, env };
+  }
+
+  // E1a (B1): Local-first re-setup on already-registered ordinary Host (null AND explicit "standard") with ambient task env MUST fail closed with zero writes & zero Cloud calls.
+  for (const lifecycle of [null, "standard"]) {
+    const h = await seedExistingHost(`e1a-${lifecycle ?? "null"}`, { lifecycle, registered: true });
+    const beforeHostBytes = await readFile(h.hostPath, "utf8");
+    const beforeIdBytes = await readFile(h.idPath, "utf8");
+    const beforeReqs = cloud.requests.length;
+    const altPort = await getFreePort();
+
+    const res = await runProc(
+      process.execPath,
+      [
+        join(CORE_ROOT, "host-service", "setup.mjs"),
+        "--release-setup", "--non-interactive", "--defer-service-activation",
+        "--port", String(altPort), "--service-stack", `r1219-e1a-${lifecycle ?? "null"}`, "--setup-input-file", h.input,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...h.env,
+          OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-rogue-e1a",
+          OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+        },
+      }
+    );
+    assert.notEqual(res.status, 0, `E1a (${lifecycle}) must refuse reclassification`);
+    assert.match(res.stderr + res.stdout, /already-registered non-disposable Host identity/);
+    assert.equal(await readFile(h.hostPath, "utf8"), beforeHostBytes, "E1a must not mutate host.json");
+    assert.equal(await readFile(h.idPath, "utf8"), beforeIdBytes, "E1a must not mutate cloud_identity.json");
+    assert.equal(cloud.requests.length, beforeReqs, "E1a must make zero Cloud calls");
+  }
+
+  // E1b (B1): Explicit --enable-cloud re-setup on already-registered ordinary Host with ambient task env MUST fail closed BEFORE any writeConfig, registration, or route call.
+  for (const lifecycle of [null, "standard"]) {
+    const h = await seedExistingHost(`e1b-${lifecycle ?? "null"}`, { lifecycle, registered: true });
+    const beforeHostBytes = await readFile(h.hostPath, "utf8");
+    const beforeIdBytes = await readFile(h.idPath, "utf8");
+    const beforeReqs = cloud.requests.length;
+    const altPort = await getFreePort();
+
+    const res = await runProc(
+      process.execPath,
+      [
+        join(CORE_ROOT, "host-service", "setup.mjs"),
+        "--release-setup", "--non-interactive", "--defer-service-activation", "--enable-cloud",
+        "--port", String(altPort), "--service-stack", `r1219-e1b-${lifecycle ?? "null"}`, "--setup-input-file", h.input,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...h.env,
+          OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-rogue-e1b",
+          OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+        },
+      }
+    );
+    assert.notEqual(res.status, 0, `E1b (${lifecycle}) must refuse reclassification`);
+    assert.match(res.stderr + res.stdout, /already-registered non-disposable Host identity/);
+    assert.equal(await readFile(h.hostPath, "utf8"), beforeHostBytes, "E1b must not mutate host.json");
+    assert.equal(await readFile(h.idPath, "utf8"), beforeIdBytes, "E1b must not mutate cloud_identity.json");
+    assert.equal(cloud.requests.length, beforeReqs, "E1b must make zero Cloud register/route calls");
+  }
+
+  // E2 (B2): writeConfig({ task_enrollment }) and writeConfig({ environment_lifecycle: "disposable_task" }) on explicit "standard" Host MUST fail closed leaving disk untouched.
+  const e2 = await seedExistingHost("e2-std", { lifecycle: "standard", registered: false });
+  const beforeE2Bytes = await readFile(e2.hostPath, "utf8");
+  const configUrl = pathToFileURL(join(CORE_ROOT, "host-service", "config.mjs")).href;
+  for (const payload of [
+    { task_enrollment: { environment_lifecycle: "disposable_task", task_ref: "ROGUE-E2", resource_kind: "local_mac", provider_vm_id: null } },
+    { environment_lifecycle: "disposable_task" },
+  ]) {
+    const r2 = await runProc(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { writeConfig } from ${JSON.stringify(configUrl)};
+try {
+  writeConfig(${JSON.stringify(payload)});
+  process.stdout.write(JSON.stringify({ threw: false }));
+} catch (err) {
+  process.stdout.write(JSON.stringify({ threw: true, code: err.code || null, message: err.message }));
+}`,
+      ],
+      { encoding: "utf8", env: e2.env }
+    );
+    assert.equal(r2.status, 0, r2.stderr);
+    const out2 = JSON.parse(r2.stdout);
+    assert.equal(out2.threw, true, "E2 writeConfig must throw on standard -> disposable_task");
+    assert.equal(out2.code, "disposable_task_registration_binding_conflict");
+    assert.equal(await readFile(e2.hostPath, "utf8"), beforeE2Bytes, "E2 must leave host.json untouched on disk");
+  }
+
+  // E3 (B3): Local-first re-setup on already-registered legacy disposable_task Host (no task_enrollment, no ambient env) SUCCEEDS, preserves lifecycle, fabricates NO task_enrollment, and makes ZERO Cloud calls.
+  const e3 = await seedExistingHost("e3-legacy", { lifecycle: "disposable_task", registered: true });
+  const beforeE3IdBytes = await readFile(e3.idPath, "utf8");
+  const beforeE3Reqs = cloud.requests.length;
+  const updatedInput = await writeSetupInput(e3.dir, "Legacy Disposable Reconfigured");
+  const r3 = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--display-name", "Legacy Disposable Reconfigured",
+      "--port", String(e3.port), "--service-stack", "r1219-e3-legacy", "--setup-input-file", updatedInput,
+    ],
+    { encoding: "utf8", env: e3.env }
+  );
+  assert.equal(r3.status, 0, `E3 legacy registered disposable re-setup must succeed: ${r3.stderr}`);
+  const afterE3Host = JSON.parse(await readFile(e3.hostPath, "utf8"));
+  assert.equal(afterE3Host.display_name, "Legacy Disposable Reconfigured");
+  assert.equal(afterE3Host.environment_lifecycle, "disposable_task");
+  assert.equal(Object.prototype.hasOwnProperty.call(afterE3Host, "task_enrollment"), false, "E3 must not fabricate task_enrollment");
+  assert.equal(await readFile(e3.idPath, "utf8"), beforeE3IdBytes, "E3 must preserve existing cloud_identity.json");
+  assert.equal(cloud.requests.length, beforeE3Reqs, "E3 must make zero Cloud registration calls");
+
+  // E3 negative control 1: already-registered legacy disposable_task Host WITH ambient task env refuses retroactive binding fabrication.
+  const beforeE3AmbHost = await readFile(e3.hostPath, "utf8");
+  const r3Amb = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", String(e3.port), "--service-stack", "r1219-e3-legacy", "--setup-input-file", updatedInput,
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...e3.env,
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-retroactive",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+      },
+    }
+  );
+  assert.notEqual(r3Amb.status, 0, "Retroactive ambient task env on legacy registered disposable Host must refuse");
+  assert.match(r3Amb.stderr + r3Amb.stdout, /already-registered legacy disposable_task/);
+  assert.equal(await readFile(e3.hostPath, "utf8"), beforeE3AmbHost);
+
+  // E3 negative control 2: UNREGISTERED legacy disposable_task Host (registration still needed!) STILL fails closed on setup and deferred registration.
+  const e3Unreg = await seedExistingHost("e3-unreg", { lifecycle: "disposable_task", registered: false });
+  const beforeUnregHost = await readFile(e3Unreg.hostPath, "utf8");
+  const beforeUnregReqs = cloud.requests.length;
+  const r3UnregSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", String(e3Unreg.port), "--service-stack", "r1219-e3-unreg", "--setup-input-file", e3Unreg.input,
+    ],
+    { encoding: "utf8", env: e3Unreg.env }
+  );
+  assert.notEqual(r3UnregSetup.status, 0, "Unregistered disposable_task Host missing task_enrollment must still refuse setup");
+  assert.equal(await readFile(e3Unreg.hostPath, "utf8"), beforeUnregHost);
+  const r3UnregDeferred = await runDeferredRegistrationHelper(e3Unreg.env);
+  assert.equal(JSON.parse(r3UnregDeferred.stdout).ok, false);
+  assert.equal(JSON.parse(r3UnregDeferred.stdout).code, "disposable_task_registration_binding_missing");
+  assert.equal(cloud.requests.length, beforeUnregReqs, "Unregistered missing-binding refusal must make zero Cloud calls");
+
+  // E3 negative control 3: DEPROVISIONED terminal legacy disposable_task Host is NOT reusable and STILL fails closed.
+  const e3Deprov = await seedExistingHost("e3-deprov", { lifecycle: "disposable_task", registered: true });
+  const deprovId = JSON.parse(await readFile(e3Deprov.idPath, "utf8"));
+  deprovId.cloud_registration_state = "deprovisioned";
+  await writeFile(e3Deprov.idPath, `${JSON.stringify(deprovId, null, 2)}\n`, { mode: 0o600 });
+  const beforeDeprovHost = await readFile(e3Deprov.hostPath, "utf8");
+  const r3Deprov = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", String(e3Deprov.port), "--service-stack", "r1219-e3-deprov", "--setup-input-file", e3Deprov.input,
+    ],
+    { encoding: "utf8", env: e3Deprov.env }
+  );
+  assert.notEqual(r3Deprov.status, 0, "Deprovisioned disposable_task Host without task_enrollment must still fail closed");
+  assert.equal(await readFile(e3Deprov.hostPath, "utf8"), beforeDeprovHost);
+});

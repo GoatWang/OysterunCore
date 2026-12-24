@@ -6,7 +6,11 @@ import {
   normalizeOriginUrl,
   readExpectedCloudOrigin,
 } from "./connectivity/cloud-isolation-guard.mjs";
-import { normalizeTaskEnrollmentRecord } from "./task-enrollment.mjs";
+import {
+  TaskEnrollmentError,
+  normalizeTaskEnrollmentRecord,
+  taskEnrollmentBindingsEqual,
+} from "./task-enrollment.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import { withStorageLock, hostStorageLockPath } from "./storage-lock.mjs";
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
@@ -2268,6 +2272,37 @@ function normalizeConfigForStorage(config, existingRawConfig = {}) {
   for (const key of CLOUD_IDENTITY_KEYS) {
     delete storedConfig[key];
   }
+  const existingLifecycle = isPlainObject(existingRawConfig)
+    ? normalizeEnvironmentLifecycle(existingRawConfig.environment_lifecycle)
+    : null;
+  const requestedLifecycle = normalizeEnvironmentLifecycle(storedConfig.environment_lifecycle);
+  const existingTaskEnrollment =
+    isPlainObject(existingRawConfig) &&
+    Object.prototype.hasOwnProperty.call(existingRawConfig, "task_enrollment") &&
+    existingRawConfig.task_enrollment !== null &&
+    existingRawConfig.task_enrollment !== undefined
+      ? existingRawConfig.task_enrollment
+      : null;
+  const hasNewTaskEnrollment =
+    storedConfig.task_enrollment !== undefined && storedConfig.task_enrollment !== null;
+
+  // B2: Never silently convert an explicitly "standard" Host config to "disposable_task".
+  if (
+    existingLifecycle === "standard" &&
+    (requestedLifecycle === "disposable_task" || hasNewTaskEnrollment)
+  ) {
+    throw new TaskEnrollmentError(
+      "disposable_task_registration_binding_conflict",
+      'Cannot reclassify existing "standard" Host config to "disposable_task".'
+    );
+  }
+  if (requestedLifecycle === "standard" && hasNewTaskEnrollment) {
+    throw new TaskEnrollmentError(
+      "disposable_task_registration_binding_conflict",
+      'Cannot persist disposable_task task_enrollment on a "standard" Host config.'
+    );
+  }
+
   if (isPlainObject(existingRawConfig)) {
     if (isPlainObject(existingRawConfig.session_defaults)) {
       storedConfig.session_defaults = preserveLegacyCapabilitySettingFields(
@@ -2283,16 +2318,14 @@ function normalizeConfigForStorage(config, existingRawConfig = {}) {
     // P296: retired connection mode / Direct URL values are ignored, but an
     // existing stored value is kept unchanged so a rolled-back older package
     // still reads its own setting.
-    if (normalizeEnvironmentLifecycle(existingRawConfig.environment_lifecycle) === "disposable_task") {
+    if (existingLifecycle === "disposable_task") {
       storedConfig.environment_lifecycle = "disposable_task";
     }
     if (
-      Object.prototype.hasOwnProperty.call(existingRawConfig, "task_enrollment") &&
-      existingRawConfig.task_enrollment !== null &&
-      existingRawConfig.task_enrollment !== undefined &&
+      existingTaskEnrollment !== null &&
       (storedConfig.task_enrollment === undefined || storedConfig.task_enrollment === null)
     ) {
-      storedConfig.task_enrollment = cloneValue(existingRawConfig.task_enrollment);
+      storedConfig.task_enrollment = cloneValue(existingTaskEnrollment);
     }
     for (const key of RETIRED_HOST_ADDRESS_CONFIG_KEYS) {
       if (Object.prototype.hasOwnProperty.call(existingRawConfig, key)) {
@@ -2304,6 +2337,23 @@ function normalizeConfigForStorage(config, existingRawConfig = {}) {
     delete storedConfig.task_enrollment;
   } else {
     const normalizedTaskEnrollment = normalizeTaskEnrollmentRecord(storedConfig.task_enrollment);
+    const existingNormalizedEnrollment = normalizeTaskEnrollmentRecord(existingTaskEnrollment);
+    if (
+      existingNormalizedEnrollment &&
+      normalizedTaskEnrollment &&
+      !taskEnrollmentBindingsEqual(existingNormalizedEnrollment, normalizedTaskEnrollment)
+    ) {
+      throw new TaskEnrollmentError(
+        "disposable_task_registration_binding_conflict",
+        "Cannot overwrite persisted task_enrollment with a conflicting binding."
+      );
+    }
+    if (!normalizedTaskEnrollment && (existingTaskEnrollment === null || existingNormalizedEnrollment !== null)) {
+      throw new TaskEnrollmentError(
+        "disposable_task_registration_binding_invalid",
+        "Persisted task_enrollment must be a valid disposable_task binding."
+      );
+    }
     if (normalizedTaskEnrollment) {
       storedConfig.task_enrollment = normalizedTaskEnrollment;
       storedConfig.environment_lifecycle = "disposable_task";

@@ -171,6 +171,8 @@ export function resolveTaskEnvironmentRegistrationBinding({
   config = null,
   rawConfig = null,
   env = process.env,
+  hasRegisteredIdentity = false,
+  allowLegacyRegisteredWithoutBinding = false,
 } = {}) {
   const envBinding = readTaskEnrollmentFromEnv(env);
 
@@ -214,6 +216,17 @@ export function resolveTaskEnvironmentRegistrationBinding({
         })
       : null;
 
+  // B1: Never reclassify an already-registered non-disposable (ordinary/null or standard) Host identity.
+  if (hasRegisteredIdentity === true && persistedLifecycle !== DISPOSABLE_TASK_LIFECYCLE) {
+    if (persistedBinding || envBinding) {
+      throw new TaskEnrollmentError(
+        "disposable_task_registration_binding_conflict",
+        "Cannot apply disposable_task enrollment to an already-registered non-disposable Host identity."
+      );
+    }
+    return {};
+  }
+
   // Detect conflicting non-disposable lifecycle when disposable metadata or env is present.
   if (hasPersistedLifecycle && persistedLifecycle !== DISPOSABLE_TASK_LIFECYCLE) {
     if (persistedBinding || envBinding) {
@@ -242,6 +255,19 @@ export function resolveTaskEnvironmentRegistrationBinding({
       );
     }
     return persistedBinding;
+  }
+
+  // B3: Already-registered legacy disposable_task Host without persisted task_enrollment.
+  if (hasRegisteredIdentity === true && persistedLifecycle === DISPOSABLE_TASK_LIFECYCLE && !persistedBinding) {
+    if (envBinding) {
+      throw new TaskEnrollmentError(
+        "disposable_task_registration_binding_conflict",
+        "Cannot attach new task_enrollment to an already-registered legacy disposable_task Host identity."
+      );
+    }
+    if (allowLegacyRegisteredWithoutBinding === true) {
+      return {};
+    }
   }
 
   // Explicit disposable_task Host missing complete persisted binding and no valid env binding -> FAIL CLOSED.
