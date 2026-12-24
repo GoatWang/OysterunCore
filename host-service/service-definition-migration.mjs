@@ -7,6 +7,7 @@
 // and test-p299-update-handoff-closure.mjs enforce it.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import {
   fchmodSync,
   fchownSync,
@@ -46,7 +47,33 @@ const PROTECTED_ENVIRONMENT_KEYS = new Set([
   "OYSTERUN_UPDATE_REGISTRY_STATE_PATH",
   "OYSTERUN_UPDATE_REGISTRY_URL",
   "OYSTERUN_STACKS_DIR",
+  "OYSTERUN_EXPECTED_CLOUD_URL",
+  "OYSTERUN_BACKEND_URL",
+  "OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST",
+  "OYSTERUN_MANAGED_TUNNEL_DOMAIN",
   "PATH",
+]);
+const ISOLATION_ENV_FIELDS = Object.freeze([
+  ["expected_cloud_url", "OYSTERUN_EXPECTED_CLOUD_URL"],
+  ["backend_url", "OYSTERUN_BACKEND_URL"],
+  ["managed_tunnel_bootstrap_host", "OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST"],
+  ["managed_tunnel_domain", "OYSTERUN_MANAGED_TUNNEL_DOMAIN"],
+]);
+const PRODUCTION_IP_DIGEST_DOMAIN = "oysteruncore-boundary:v1:ip:";
+const BLOCKED_PRODUCTION_IP_DIGEST_SET = new Set([
+  "7e5f48956e651856dc952f7ec5f387210393d2539e50a0acf1aeb19d644dbaee",
+  "7187aad80a5788a03154b292b2d3f8cc2249df2b24c25cc05f58faf9b3d6a45a",
+  "99548cc0a914cd03d777c9ae9a0c7a2841d79455c121ba8b270e2bdd3f886cc0",
+  "4e4d8d02b00147b6ceefaed40021c2e723b8b506c2d8bcf299595f623b120ce3",
+]);
+const PRODUCTION_CLOUD_AND_RELAY_HOSTS = new Set([
+  "api.oysterun.com",
+  "oysterun.com",
+  "www.oysterun.com",
+  "tunnel.oysterun.com",
+  "bootstrap.tunnel.oysterun.com",
+  "stun.tunnel.oysterun.com",
+  "turn.tunnel.oysterun.com",
 ]);
 const PROTECTED_TOP_LEVEL_KEYS = new Set([
   "Label",
@@ -63,6 +90,148 @@ const FORBIDDEN_DEFINITION_KEY = /(token|password|authorization|cookie|secret|cr
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function normalizeTrimmedString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function normalizeIsolationHostname(rawHost) {
+  const value = normalizeTrimmedString(rawHost);
+  if (!value) return null;
+  if (/[\s/:@?#\\]/.test(value) || value.includes("://")) return null;
+  const cleaned = value.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!cleaned) return null;
+  if (isIP(cleaned)) return cleaned;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function isLoopbackIsolationHost(host) {
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+function isBlockedProductionIsolationHost(host, env = process.env) {
+  if (!host) return false;
+  const candidate = host.startsWith("::ffff:") ? host.slice("::ffff:".length) : host;
+  if (
+    PRODUCTION_CLOUD_AND_RELAY_HOSTS.has(candidate) ||
+    candidate.endsWith(".tunnel.oysterun.com")
+  ) {
+    return true;
+  }
+  const digest = createHash("sha256")
+    .update(`${PRODUCTION_IP_DIGEST_DOMAIN}${candidate}`)
+    .digest("hex");
+  if (BLOCKED_PRODUCTION_IP_DIGEST_SET.has(digest)) return true;
+  const rawExtra = normalizeTrimmedString(env?.OYSTERUN_BLOCKED_PROD_IPS);
+  if (rawExtra) {
+    for (const part of rawExtra.split(",")) {
+      const normalized = normalizeTrimmedString(part)?.toLowerCase().replace(/^\[|\]$/g, "");
+      if (normalized && normalized === candidate) return true;
+    }
+  }
+  return false;
+}
+
+function normalizeNonProductionOrigin(rawUrl, label, env = process.env) {
+  const value = normalizeTrimmedString(rawUrl);
+  if (!value) return null;
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${label} must be a valid http(s) origin URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${label} must use https (or loopback http)`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.pathname && parsed.pathname !== "/")) {
+    throw new Error(`${label} must be an origin URL without credentials, path, query, or fragment`);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host || isBlockedProductionIsolationHost(host, env)) {
+    throw new Error(`${label} must never target production Oysterun Cloud or Relay`);
+  }
+  if (parsed.protocol === "http:" && !isLoopbackIsolationHost(host)) {
+    throw new Error(`${label} over http is restricted to loopback hosts`);
+  }
+  return parsed.origin.toLowerCase();
+}
+
+export function normalizeAndValidateServiceIsolation(isolation, { production = false, stackKind = "custom", env = process.env } = {}) {
+  if (isolation === undefined || isolation === null) return null;
+  if (!isPlainObject(isolation)) {
+    throw new Error("service isolation configuration must be an object");
+  }
+  const rawExpected = normalizeTrimmedString(isolation.expected_cloud_url);
+  const rawBackend = normalizeTrimmedString(isolation.backend_url);
+  const rawBootstrap = normalizeTrimmedString(isolation.managed_tunnel_bootstrap_host);
+  const rawDomain = normalizeTrimmedString(isolation.managed_tunnel_domain);
+  if (!rawExpected && !rawBackend && !rawBootstrap && !rawDomain) {
+    return null;
+  }
+  if (production === true || stackKind !== "custom") {
+    throw new Error("production or non-custom service definition forbids non-production Cloud/Managed isolation overrides");
+  }
+  if (!rawExpected) {
+    throw new Error("non-production service isolation requires OYSTERUN_EXPECTED_CLOUD_URL alongside backend/Managed overrides");
+  }
+  if (!rawBackend) {
+    throw new Error("non-production service isolation requires OYSTERUN_BACKEND_URL matching OYSTERUN_EXPECTED_CLOUD_URL");
+  }
+  const expectedCloudUrl = normalizeNonProductionOrigin(rawExpected, "OYSTERUN_EXPECTED_CLOUD_URL", env);
+  const backendUrl = normalizeNonProductionOrigin(rawBackend, "OYSTERUN_BACKEND_URL", env);
+  if (backendUrl !== expectedCloudUrl) {
+    throw new Error(`non-production service isolation mismatch: OYSTERUN_BACKEND_URL (${backendUrl}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedCloudUrl})`);
+  }
+  if (Boolean(rawBootstrap) !== Boolean(rawDomain)) {
+    throw new Error("non-production Managed Tunnel overrides require both OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST and OYSTERUN_MANAGED_TUNNEL_DOMAIN");
+  }
+  let bootstrapHost = null;
+  let managedDomain = null;
+  if (rawBootstrap && rawDomain) {
+    bootstrapHost = normalizeIsolationHostname(rawBootstrap);
+    if (!bootstrapHost || isBlockedProductionIsolationHost(bootstrapHost, env)) {
+      throw new Error("OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST must be a valid non-production hostname");
+    }
+    managedDomain = normalizeIsolationHostname(rawDomain);
+    if (!managedDomain || isBlockedProductionIsolationHost(managedDomain, env)) {
+      throw new Error("OYSTERUN_MANAGED_TUNNEL_DOMAIN must be a valid non-production hostname");
+    }
+  }
+  return {
+    expected_cloud_url: expectedCloudUrl,
+    backend_url: backendUrl,
+    managed_tunnel_bootstrap_host: bootstrapHost,
+    managed_tunnel_domain: managedDomain,
+  };
+}
+
+export function extractNonProductionServiceIsolation(environment = process.env, { production = false, stackKind = "custom" } = {}) {
+  if (production === true || stackKind !== "custom") {
+    return null;
+  }
+  const raw = {};
+  let anyPresent = false;
+  for (const [field, envKey] of ISOLATION_ENV_FIELDS) {
+    const value = normalizeTrimmedString(environment?.[envKey]);
+    if (value) {
+      raw[field] = value;
+      anyPresent = true;
+    } else {
+      raw[field] = null;
+    }
+  }
+  if (!anyPresent) return null;
+  return normalizeAndValidateServiceIsolation(raw, { production, stackKind, env: environment });
 }
 
 function sha256(value) {
@@ -167,6 +336,10 @@ function validateBundle(bundle) {
       throw new Error(`service definition attempts to replace protected invariant: ${key}`);
     }
   }
+  normalizeAndValidateServiceIsolation(bundle.isolation, {
+    production: bundle.host.production,
+    stackKind: bundle.host.stack_kind,
+  });
 }
 
 // P659: the definition PATH holds only Oysterun-owned folders: the persisted
@@ -234,6 +407,18 @@ function mergeEnvironment(bundle) {
   }
   if (bundle.host.production !== true) {
     environment.OYSTERUN_STACKS_DIR = dirname(bundle.host.stack_root);
+    const isolation = normalizeAndValidateServiceIsolation(bundle.isolation, {
+      production: bundle.host.production,
+      stackKind: bundle.host.stack_kind,
+    });
+    if (isolation) {
+      environment.OYSTERUN_EXPECTED_CLOUD_URL = isolation.expected_cloud_url;
+      environment.OYSTERUN_BACKEND_URL = isolation.backend_url;
+      if (isolation.managed_tunnel_bootstrap_host && isolation.managed_tunnel_domain) {
+        environment.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST = isolation.managed_tunnel_bootstrap_host;
+        environment.OYSTERUN_MANAGED_TUNNEL_DOMAIN = isolation.managed_tunnel_domain;
+      }
+    }
   }
   for (const key of Object.keys(environment)) {
     if (environment[key] === null || environment[key] === undefined) delete environment[key];
@@ -315,6 +500,19 @@ export function assertServiceMigrationInvariants(source, target) {
   }
   for (const field of ["registry_authority", "registry_url", "state_path"]) {
     if (source.update[field] !== target.update[field]) throw new Error(`service migration invariant changed: ${field}`);
+  }
+  const sourceIso = normalizeAndValidateServiceIsolation(source.isolation, {
+    production: source.host.production,
+    stackKind: source.host.stack_kind,
+  });
+  const targetIso = normalizeAndValidateServiceIsolation(target.isolation, {
+    production: target.host.production,
+    stackKind: target.host.stack_kind,
+  });
+  for (const [field] of ISOLATION_ENV_FIELDS) {
+    if ((sourceIso?.[field] ?? null) !== (targetIso?.[field] ?? null)) {
+      throw new Error(`service migration invariant changed: isolation.${field}`);
+    }
   }
   return true;
 }

@@ -1,6 +1,10 @@
 import { CLOUD_IDENTITY_KEYS, DEBUG_CONFIG_KEYS } from "./config-storage-shape.mjs";
 import { PRODUCT_CLOUD_BACKEND_URL, normalizeCloudBackendUrl, normalizeCloudIdentity, hasCloudIdentityValue } from "./cloud-identity-envelope.mjs";
-import { assertExpectedCloudOrigin } from "./connectivity/cloud-isolation-guard.mjs";
+import {
+  CloudIsolationGuardError,
+  assertExpectedCloudOrigin,
+  readExpectedCloudOrigin,
+} from "./connectivity/cloud-isolation-guard.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import { withStorageLock, hostStorageLockPath } from "./storage-lock.mjs";
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
@@ -1802,10 +1806,78 @@ export function ensureHostTelemetryId() {
   });
 }
 
-export function resolveCloudBackendUrl(config = null) {
+function extractPersistedCloudUrlFromObject(rawObj) {
+  if (!isPlainObject(rawObj)) return null;
+  for (const key of ["backend_url", "cloud_url", "cloud_backend_url"]) {
+    const normalized = normalizeCloudBackendUrl(rawObj[key]);
+    if (normalized) return normalized;
+  }
+  if (isPlainObject(rawObj.cloud)) {
+    for (const key of ["backend_url", "cloud_url", "url"]) {
+      const normalized = normalizeCloudBackendUrl(rawObj.cloud[key]);
+      if (normalized) return normalized;
+    }
+  }
+  return null;
+}
+
+function assertPersistedCloudTargetsMatchExpected(expectedOrigin) {
+  if (!expectedOrigin) return;
+  const configDir = getConfigDir();
+  const identityCandidates = [...new Set([
+    getResolvedCloudIdentityPath(),
+    join(configDir, "credentials", "cloud_identity.json"),
+    join(configDir, "cloud_identity.json"),
+  ])];
+  for (const identityPath of identityCandidates) {
+    if (!existsSync(identityPath)) continue;
+    const parsed = readOptionalObjectFile(identityPath, "Host Cloud identity");
+    const persisted = normalizeCloudBackendUrl(parsed?.backend_url);
+    if (persisted && persisted !== expectedOrigin) {
+      throw new CloudIsolationGuardError(
+        "cloud_origin_mismatch",
+        `Blocked resolveCloudBackendUrl: persisted cloud_identity.json backend_url (${persisted}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedOrigin}).`,
+        {
+          source: "persisted_cloud_identity",
+          expected_origin: expectedOrigin,
+          persisted_origin: persisted,
+        }
+      );
+    }
+  }
+  const configCandidates = [...new Set([
+    getResolvedConfigPath(),
+    join(configDir, "config", "host.json"),
+    join(configDir, "config.json"),
+    join(configDir, "host.json"),
+  ])];
+  for (const cfgPath of configCandidates) {
+    if (!existsSync(cfgPath)) continue;
+    const parsed = readOptionalObjectFile(cfgPath, "host config");
+    const persisted = extractPersistedCloudUrlFromObject(parsed);
+    if (persisted && persisted !== expectedOrigin) {
+      throw new CloudIsolationGuardError(
+        "cloud_origin_mismatch",
+        `Blocked resolveCloudBackendUrl: persisted Host config Cloud URL (${persisted}) does not match OYSTERUN_EXPECTED_CLOUD_URL (${expectedOrigin}).`,
+        {
+          source: "persisted_host_config",
+          expected_origin: expectedOrigin,
+          persisted_origin: persisted,
+        }
+      );
+    }
+  }
+}
+
+export function resolveCloudBackendUrl(config = null, { explicitBackendUrl = null } = {}) {
+  const expectedOrigin = readExpectedCloudOrigin();
+  assertPersistedCloudTargetsMatchExpected(expectedOrigin);
   let resolved = PRODUCT_CLOUD_BACKEND_URL;
+  const overrideUrl = normalizeCloudBackendUrl(explicitBackendUrl);
   const envBackendUrl = normalizeCloudBackendUrl(process.env.OYSTERUN_BACKEND_URL);
-  if (envBackendUrl) {
+  if (overrideUrl) {
+    resolved = overrideUrl;
+  } else if (envBackendUrl) {
     resolved = envBackendUrl;
   } else {
     const identityBackendUrl = normalizeCloudBackendUrl(
@@ -1822,6 +1894,7 @@ export function resolveCloudBackendUrl(config = null) {
   }
   assertExpectedCloudOrigin({
     effectiveBackendUrl: resolved,
+    expectedCloudOrigin: expectedOrigin,
     source: "resolveCloudBackendUrl",
   });
   return resolved;
@@ -2804,8 +2877,8 @@ function writeConfigUnlocked(updates) {
  * Env var takes precedence over stored config.
  */
 export function getConfigValue(key, envVar) {
-  if (envVar && process.env[envVar]) return process.env[envVar];
   if (key === "backend_url") return resolveCloudBackendUrl();
+  if (envVar && process.env[envVar]) return process.env[envVar];
   const config = readConfig();
   return config[key] ?? null;
 }

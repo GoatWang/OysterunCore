@@ -96,6 +96,9 @@ if [[ -n "${PERSISTENT_PLIST}" ]]; then
   HOST_PID="$(wait_for_host_identity_files "Host service" "${HOST_DIR}")"
 else
   prepare_host_storage_layout "${NODE_BIN}"
+  if [[ "${STACK_NAME}" == "production" ]]; then
+    unset OYSTERUN_EXPECTED_CLOUD_URL OYSTERUN_BACKEND_URL OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST OYSTERUN_MANAGED_TUNNEL_DOMAIN
+  fi
   collect_routec_host_env_args
   echo "[oysterun-service] Starting ${STACK_NAME} pid-file Host service on ${HOST_URL}..."
   start_pid_file_host_process \

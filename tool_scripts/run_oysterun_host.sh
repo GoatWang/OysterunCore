@@ -56,6 +56,9 @@ export PATH="${LAUNCH_PATH}"
 
 cd "${HOST_DIR}"
 
+if [[ "${STACK_NAME}" == "production" ]]; then
+  unset OYSTERUN_EXPECTED_CLOUD_URL OYSTERUN_BACKEND_URL OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST OYSTERUN_MANAGED_TUNNEL_DOMAIN
+fi
 collect_routec_host_env_args
 
 /usr/bin/env \

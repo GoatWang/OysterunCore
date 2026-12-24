@@ -1,9 +1,9 @@
 // P452: the production-isolation guard runs before any Host module is imported.
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -22,7 +22,13 @@ import {
   isStrictNonProductionIsolationActive,
   resolveManagedTunnelEndpointConfig,
 } from "./connectivity/cloud-isolation-guard.mjs";
-import { resolveCloudBackendUrl } from "./config.mjs";
+import { resolveCloudBackendUrl, getConfigValue } from "./config.mjs";
+import { buildServiceRenderBundle } from "./lifecycle-service-render-bundle.mjs";
+import {
+  assertServiceMigrationInvariants,
+  extractNonProductionServiceIsolation,
+  renderServiceDefinition,
+} from "./service-definition-migration.mjs";
 import { loadProviderCompatList } from "./provider-compat-list.mjs";
 import { FrpAgent } from "./frp-agent.mjs";
 import { ManagedWebRtcSignalingService } from "./connectivity/webrtc-signaling-service.mjs";
@@ -735,4 +741,406 @@ test("P864 #18 real ManagedHostBrowserConnection consumer under production-forma
   );
   assert.equal(rtcConstructorCalls, 1, "Ordinary production Host must reach RTCPeerConnection cleanly");
   connProdAllowed.close();
+});
+
+test("P864 X1: resolveCloudBackendUrl and getConfigValue reject persisted cloud_identity/config mismatch even when OYSTERUN_BACKEND_URL matches OYSTERUN_EXPECTED_CLOUD_URL", (t) => {
+  const dir = makeTempDir(t, "p864-x1-persisted-");
+  mkdirSync(join(dir, "config"), { recursive: true });
+  mkdirSync(join(dir, "credentials"), { recursive: true });
+
+  withEnv(t, {
+    OYSTERUN_CONFIG_DIR: dir,
+    OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+    [EXPECTED_CLOUD_URL_ENV]: "http://127.0.0.1:19612",
+  });
+
+  // 1. Clean fresh dir (no persisted mismatch): succeeds!
+  assert.equal(resolveCloudBackendUrl(), "http://127.0.0.1:19612");
+  assert.equal(getConfigValue("backend_url", "OYSTERUN_BACKEND_URL"), "http://127.0.0.1:19612");
+
+  // 2. Persisted credentials/cloud_identity.json pointing to production Cloud MUST be rejected before I/O.
+  writeFileSync(
+    join(dir, "credentials", "cloud_identity.json"),
+    JSON.stringify({ backend_url: "https://api.oysterun.com", host_id: "h-test-1" }),
+    "utf8"
+  );
+  assert.throws(
+    () => resolveCloudBackendUrl(),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "cloud_origin_mismatch"
+  );
+  assert.throws(
+    () => getConfigValue("backend_url", "OYSTERUN_BACKEND_URL"),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "cloud_origin_mismatch"
+  );
+
+  // 3. Matching persisted credentials/cloud_identity.json succeeds.
+  writeFileSync(
+    join(dir, "credentials", "cloud_identity.json"),
+    JSON.stringify({ backend_url: "http://127.0.0.1:19612", host_id: "h-test-1" }),
+    "utf8"
+  );
+  assert.equal(resolveCloudBackendUrl(), "http://127.0.0.1:19612");
+
+  // 4. Persisted config/host.json with mismatched Cloud URL MUST be rejected even with matching env & identity.
+  writeFileSync(
+    join(dir, "config", "host.json"),
+    JSON.stringify({ backend_url: "http://127.0.0.1:19999" }),
+    "utf8"
+  );
+  assert.throws(
+    () => resolveCloudBackendUrl(),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "cloud_origin_mismatch"
+  );
+
+  // 5. Explicit setup --backend-url override mismatching OYSTERUN_EXPECTED_CLOUD_URL MUST be rejected.
+  rmSync(join(dir, "config", "host.json"), { force: true });
+  assert.throws(
+    () => resolveCloudBackendUrl(null, { explicitBackendUrl: "http://127.0.0.1:19888" }),
+    (err) => err instanceof CloudIsolationGuardError && err.code === "cloud_origin_mismatch"
+  );
+
+  // 6. Ordinary unpinned mode (OYSTERUN_EXPECTED_CLOUD_URL unset) preserves default behavior.
+  delete process.env[EXPECTED_CLOUD_URL_ENV];
+  delete process.env.OYSTERUN_BACKEND_URL;
+  rmSync(join(dir, "credentials", "cloud_identity.json"), { force: true });
+  assert.equal(resolveCloudBackendUrl(), PRODUCTION_CLOUD_ORIGIN);
+});
+
+test("P864 X2: non-production custom stack service render, launchd preflight, and child env allowlist propagate validated isolation and forbid production/mixed/drift targets", (t) => {
+  const dir = makeTempDir(t, "p864-x2-service-");
+  const stackRoot = join(dir, "stacks", "r1219-iso");
+  const configDir = join(stackRoot, "host");
+  const homeDir = join(dir, "home");
+  mkdirSync(join(configDir, "state", "installation"), { recursive: true });
+  mkdirSync(join(homeDir, "Library", "LaunchAgents"), { recursive: true });
+
+  const toolchain = {
+    node_path: process.execPath,
+    node_realpath: process.execPath,
+    node_version: process.version,
+    node_abi: process.versions.modules,
+    npm_cli_path: join(dirname(process.execPath), "npm"),
+    npm_cli_realpath: join(dirname(process.execPath), "npm"),
+    npm_version: "10.9.9",
+    platform: process.platform,
+    architecture: process.arch,
+    toolchain_identity_digest: "a".repeat(64),
+  };
+  const registry = { source: "installed_package", override_active: false, url: null };
+
+  // 1. Production service definition NEVER authorizes isolation overrides; ambient env produces bit-for-bit identical plist.
+  const prodPlain = renderServiceDefinition(
+    buildServiceRenderBundle({
+      toolchain,
+      stackName: "production",
+      registry,
+      packageRoot: repoRoot,
+      packageVersion: "1.6.0-beta.65",
+      configDir,
+      configPath: join(configDir, "config.json"),
+      port: 8802,
+      environment: { USER: "tester" },
+      homeDir,
+    }),
+    { compatibility: false }
+  );
+  const prodWithAmbient = renderServiceDefinition(
+    buildServiceRenderBundle({
+      toolchain,
+      stackName: "production",
+      registry,
+      packageRoot: repoRoot,
+      packageVersion: "1.6.0-beta.65",
+      configDir,
+      configPath: join(configDir, "config.json"),
+      port: 8802,
+      environment: {
+        USER: "tester",
+        OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+        OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+        OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+        OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+      },
+      homeDir,
+    }),
+    { compatibility: false }
+  );
+  assert.equal(prodWithAmbient.sha256, prodPlain.sha256, "Production plist must be bit-for-bit unchanged by ambient isolation vars");
+  assert.equal(prodWithAmbient.definition.EnvironmentVariables.OYSTERUN_EXPECTED_CLOUD_URL, undefined);
+  assert.equal(prodWithAmbient.definition.EnvironmentVariables.OYSTERUN_BACKEND_URL, undefined);
+  assert.equal(prodWithAmbient.definition.EnvironmentVariables.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST, undefined);
+  assert.equal(prodWithAmbient.definition.EnvironmentVariables.OYSTERUN_MANAGED_TUNNEL_DOMAIN, undefined);
+
+  // Explicitly injecting bundle.isolation on a production bundle MUST throw fail-closed.
+  const forcedProdBundle = buildServiceRenderBundle({
+    toolchain,
+    stackName: "production",
+    registry,
+    packageRoot: repoRoot,
+    packageVersion: "1.6.0-beta.65",
+    configDir,
+    configPath: join(configDir, "config.json"),
+    port: 8802,
+    environment: { USER: "tester" },
+    homeDir,
+  });
+  assert.throws(
+    () =>
+      renderServiceDefinition(
+        {
+          ...forcedProdBundle,
+          isolation: {
+            expected_cloud_url: "http://127.0.0.1:19612",
+            backend_url: "http://127.0.0.1:19612",
+            managed_tunnel_bootstrap_host: null,
+            managed_tunnel_domain: null,
+          },
+        },
+        { compatibility: false }
+      ),
+    /production or non-custom service definition forbids/
+  );
+
+  // 2. Unpinned custom stack (#9 HP) keeps zero isolation vars.
+  const unpinnedCustom = renderServiceDefinition(
+    buildServiceRenderBundle({
+      toolchain,
+      stackName: "r1219-hp",
+      registry,
+      packageRoot: repoRoot,
+      packageVersion: "1.6.0-beta.65",
+      configDir,
+      configPath: join(configDir, "config.json"),
+      port: 19610,
+      environment: { USER: "tester" },
+      homeDir,
+    }),
+    { compatibility: false }
+  );
+  assert.equal(unpinnedCustom.definition.EnvironmentVariables.OYSTERUN_EXPECTED_CLOUD_URL, undefined);
+  assert.equal(unpinnedCustom.definition.EnvironmentVariables.OYSTERUN_BACKEND_URL, undefined);
+
+  // 3. Pinned custom stack with Cloud + validated non-prod Managed pair renders all 4 vars into plist.
+  const pinnedEnv = {
+    USER: "tester",
+    OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612/",
+    OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+    OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+    OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+  };
+  const pinnedBundle = buildServiceRenderBundle({
+    toolchain,
+    stackName: "r1219-iso",
+    registry,
+    packageRoot: repoRoot,
+    packageVersion: "1.6.0-beta.65",
+    configDir,
+    configPath: join(configDir, "config.json"),
+    port: 19610,
+    environment: pinnedEnv,
+    homeDir,
+  });
+  const pinnedRendered = renderServiceDefinition(pinnedBundle, { compatibility: false });
+  assert.equal(pinnedRendered.definition.EnvironmentVariables.OYSTERUN_EXPECTED_CLOUD_URL, "http://127.0.0.1:19612");
+  assert.equal(pinnedRendered.definition.EnvironmentVariables.OYSTERUN_BACKEND_URL, "http://127.0.0.1:19612");
+  assert.equal(pinnedRendered.definition.EnvironmentVariables.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST, "bootstrap.rehearsal.invalid");
+  assert.equal(pinnedRendered.definition.EnvironmentVariables.OYSTERUN_MANAGED_TUNNEL_DOMAIN, "rehearsal.invalid");
+
+  // Migration invariants reject drift in isolation fields.
+  const driftedBundle = buildServiceRenderBundle({
+    toolchain,
+    stackName: "r1219-iso",
+    registry,
+    packageRoot: repoRoot,
+    packageVersion: "1.6.0-beta.65",
+    configDir,
+    configPath: join(configDir, "config.json"),
+    port: 19610,
+    environment: { ...pinnedEnv, OYSTERUN_MANAGED_TUNNEL_DOMAIN: "other.invalid" },
+    homeDir,
+  });
+  assert.throws(
+    () => assertServiceMigrationInvariants(pinnedBundle, driftedBundle),
+    /isolation\.managed_tunnel_domain/
+  );
+
+  // 4. Reject mixed, incomplete, production, and spoofed version_owned isolation targets.
+  const invalidCases = [
+    { OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612" }, // missing expected
+    { OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612" }, // missing backend
+    { OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612", OYSTERUN_BACKEND_URL: "http://127.0.0.1:19613" }, // mismatched
+    { OYSTERUN_EXPECTED_CLOUD_URL: "https://api.oysterun.com", OYSTERUN_BACKEND_URL: "https://api.oysterun.com" }, // prod cloud
+    {
+      OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+      OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+    }, // half Managed pair
+    {
+      OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+      OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.tunnel.oysterun.com",
+      OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+    }, // prod Managed bootstrap
+    {
+      OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+      OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+      OYSTERUN_MANAGED_TUNNEL_DOMAIN: "tunnel.oysterun.com",
+    }, // prod Managed domain
+    {
+      OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+      OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: SYNTHETIC_BLOCKED_RELAY_IP,
+      OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+      [BLOCKED_PROD_IPS_ENV]: `${SYNTHETIC_BLOCKED_CLOUD_IP},${SYNTHETIC_BLOCKED_RELAY_IP}`,
+    }, // blocked prod IP
+  ];
+  for (const badEnv of invalidCases) {
+    assert.throws(
+      () => extractNonProductionServiceIsolation(badEnv, { production: false, stackKind: "custom" }),
+      `must reject invalid isolation env ${JSON.stringify(badEnv)}`
+    );
+  }
+  assert.throws(
+    () =>
+      renderServiceDefinition(
+        {
+          ...unpinnedCustom,
+          schema_version: 1,
+          ...pinnedBundle,
+          version_owned: {
+            ...pinnedBundle.version_owned,
+            environment: { OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612" },
+          },
+        },
+        { compatibility: false }
+      ),
+    /protected invariant: OYSTERUN_EXPECTED_CLOUD_URL/
+  );
+
+  // 5. Real oysterun_service_common.sh render + preflight + collect_routec_host_env_args end-to-end proof (zero launchctl mutation).
+  writeFileSync(
+    join(configDir, "node-npm-runtime-identity.json"),
+    JSON.stringify(toolchain, null, 2),
+    "utf8"
+  );
+  const plistPath = join(homeDir, "Library", "LaunchAgents", "com.oysterun.host.r1219-iso.plist");
+  const shTest = spawnSync(
+    "/bin/bash",
+    [
+      "-eu",
+      "-o",
+      "pipefail",
+      "-c",
+      `
+        source "${join(repoRoot, "tool_scripts/oysterun_service_common.sh")}"
+        # Custom pinned stack: render plist + verify preflight exact match + verify child env allowlist
+        STACK_NAME="r1219-iso"
+        HOST_PORT_OVERRIDE="19610"
+        export OYSTERUN_STACKS_DIR="${join(dir, "stacks")}"
+        configure_stack_runtime
+        NODE_NPM_BUNDLE_NODE_PATH="${process.execPath}"
+        NODE_NPM_BUNDLE_NPM_CLI_PATH="${toolchain.npm_cli_path}"
+        render_macos_launch_agent_definition "${plistPath}" install "${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin" >/dev/null
+        collect_routec_host_env_args
+        printf 'CUSTOM_ENV=%s\\n' "\${ROUTEC_HOST_ENV_ARGS[*]}"
+        # Stub launchctl_label_exists so we test pure file-level preflight with zero real launchd calls
+        launchctl_label_exists() { return 1; }
+        preflight_macos_launch_agent_definition "${process.execPath}" "${toolchain.npm_cli_path}" "${join(configDir, "node-npm-runtime-identity.json")}" "${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        # Drift test: unset OYSTERUN_EXPECTED_CLOUD_URL and confirm preflight FAILS CLOSED (owned_field_changed)
+        if env -u OYSTERUN_EXPECTED_CLOUD_URL -u OYSTERUN_BACKEND_URL -u OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST -u OYSTERUN_MANAGED_TUNNEL_DOMAIN \
+          /bin/bash -eu -o pipefail -c '
+            source "${join(repoRoot, "tool_scripts/oysterun_service_common.sh")}"
+            STACK_NAME="r1219-iso"
+            HOST_PORT_OVERRIDE="19610"
+            export OYSTERUN_STACKS_DIR="${join(dir, "stacks")}"
+            configure_stack_runtime
+            NODE_NPM_BUNDLE_NODE_PATH="${process.execPath}"
+            NODE_NPM_BUNDLE_NPM_CLI_PATH="${toolchain.npm_cli_path}"
+            launchctl_label_exists() { return 1; }
+            preflight_macos_launch_agent_definition "${process.execPath}" "${toolchain.npm_cli_path}" "${join(configDir, "node-npm-runtime-identity.json")}" "${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin"
+          ' 2>"${join(dir, "drift.err")}"; then
+          echo "DRIFT_UNEXPECTEDLY_PASSED" >&2
+          exit 1
+        fi
+        # Production stack: collect_routec_host_env_args MUST NOT forward isolation vars
+        STACK_NAME="production"
+        HOST_PORT_OVERRIDE=""
+        configure_stack_runtime
+        collect_routec_host_env_args
+        printf 'PROD_ENV=%s\\n' "\${ROUTEC_HOST_ENV_ARGS[*]}"
+      `,
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        HOME: homeDir,
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        USER: "tester",
+        OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:19612",
+        OYSTERUN_BACKEND_URL: "http://127.0.0.1:19612",
+        OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+        OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+      },
+    }
+  );
+  assert.equal(shTest.status, 0, shTest.stdout + "\n" + shTest.stderr);
+  const plistXml = readFileSync(plistPath, "utf8");
+  assert.match(plistXml, /<key>OYSTERUN_EXPECTED_CLOUD_URL<\/key>\s*<string>http:\/\/127\.0\.0\.1:19612<\/string>/);
+  assert.match(plistXml, /<key>OYSTERUN_BACKEND_URL<\/key>\s*<string>http:\/\/127\.0\.0\.1:19612<\/string>/);
+  assert.match(plistXml, /<key>OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST<\/key>\s*<string>bootstrap\.rehearsal\.invalid<\/string>/);
+  assert.match(plistXml, /<key>OYSTERUN_MANAGED_TUNNEL_DOMAIN<\/key>\s*<string>rehearsal\.invalid<\/string>/);
+  assert.match(shTest.stdout, /CUSTOM_ENV=.*OYSTERUN_EXPECTED_CLOUD_URL=http:\/\/127\.0\.0\.1:19612/);
+  assert.match(shTest.stdout, /CUSTOM_ENV=.*OYSTERUN_BACKEND_URL=http:\/\/127\.0\.0\.1:19612/);
+  assert.match(shTest.stdout, /CUSTOM_ENV=.*OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST=bootstrap\.rehearsal\.invalid/);
+  assert.match(shTest.stdout, /CUSTOM_ENV=.*OYSTERUN_MANAGED_TUNNEL_DOMAIN=rehearsal\.invalid/);
+  assert.match(shTest.stdout, /check=service_definition_fields result=passed code=exact_match/);
+  const driftErr = readFileSync(join(dir, "drift.err"), "utf8");
+  assert.match(driftErr, /code=owned_field_changed/);
+  assert.match(driftErr, /OYSTERUN_EXPECTED_CLOUD_URL/);
+  const prodEnvLine = shTest.stdout.split("\n").find((l) => l.startsWith("PROD_ENV=")) || "";
+  assert.doesNotMatch(prodEnvLine, /OYSTERUN_EXPECTED_CLOUD_URL|OYSTERUN_BACKEND_URL|OYSTERUN_MANAGED_TUNNEL_/);
+});
+
+test("P864 X1 live server.mjs process: rejects persisted cloud_identity mismatch before any Cloud HTTP I/O even when OYSTERUN_BACKEND_URL matches OYSTERUN_EXPECTED_CLOUD_URL", async (t) => {
+  const dir = makeTempDir(t, "p864-x1-server-");
+  mkdirSync(join(dir, "credentials"), { recursive: true });
+  let spyHits = 0;
+  const spyServer = createServer((req, res) => {
+    spyHits += 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise((resolveListen) => spyServer.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => spyServer.close());
+  const spyOrigin = `http://127.0.0.1:${spyServer.address().port}`;
+
+  writeFileSync(
+    join(dir, "credentials", "cloud_identity.json"),
+    JSON.stringify({ backend_url: "https://api.oysterun.com", host_id: "h-persisted-mismatch" }),
+    "utf8"
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [join(repoRoot, "host-service/server.mjs")],
+    {
+      cwd: join(repoRoot, "host-service"),
+      encoding: "utf8",
+      timeout: 10000,
+      env: {
+        HOME: dir,
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        OYSTERUN_CONFIG_DIR: dir,
+        OYSTERUN_PORT: "0",
+        OYSTERUN_BACKEND_URL: spyOrigin,
+        OYSTERUN_EXPECTED_CLOUD_URL: spyOrigin,
+        OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(dir, "matrix.sqlite"),
+        OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(dir, "media"),
+      },
+    }
+  );
+  assert.notEqual(run.status, 0, "server.mjs must fail closed on persisted cloud_identity mismatch");
+  assert.match(run.stderr, /persisted cloud_identity\.json backend_url.*does not match OYSTERUN_EXPECTED_CLOUD_URL/);
+  assert.equal(spyHits, 0, "Zero external Cloud HTTP I/O permitted on persisted mismatch");
 });

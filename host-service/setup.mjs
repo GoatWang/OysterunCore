@@ -1638,8 +1638,9 @@ async function main() {
   }
 
   const defaultConfig = getDefaultConfig();
-  const backendUrl = opts.backendUrl
-    || resolveCloudBackendUrl(defaultConfig);
+  const backendUrl = resolveCloudBackendUrl(defaultConfig, {
+    explicitBackendUrl: opts.backendUrl || null,
+  });
   const backendStage = resolveCloudBackendStage(defaultConfig);
   // First-setup discovery itself persists params and diagnostics. Select the
   // complete fresh namespace before those writers run; a known legacy family

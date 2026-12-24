@@ -4,7 +4,10 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { getNodeNpmRuntimeIdentityPath } from "./node-npm-runtime-identity.mjs";
-import { serviceDefinitionLaunchPathEntries } from "./service-definition-migration.mjs";
+import {
+  extractNonProductionServiceIsolation,
+  serviceDefinitionLaunchPathEntries,
+} from "./service-definition-migration.mjs";
 
 export function getServiceDefinitionIdentity({ stackName, configDir: inputConfigDir, homeDir = homedir() }) {
   const production = stackName === "production";
@@ -38,6 +41,10 @@ export function buildServiceRenderBundle({
   const manifestRaw = readFileSync(join(packageRoot, "package.json"), "utf8");
   const manifest = JSON.parse(manifestRaw);
   const versionOwned = manifest.oysterun_service_definition || {};
+  const isolation = extractNonProductionServiceIsolation(environment, {
+    production: identity.production,
+    stackKind: identity.stackKind,
+  });
   return {
     schema_version: 1,
     artifact: {
@@ -77,6 +84,7 @@ export function buildServiceRenderBundle({
       registry_url: registry.override_active ? registry.url : null,
       state_path: environment.OYSTERUN_UPDATE_REGISTRY_STATE_PATH || null,
     },
+    ...(isolation ? { isolation } : {}),
     provider_resolution: {
       // P659: provider folders are resolved at launch, never frozen here.
       path_entries: serviceDefinitionLaunchPathEntries(toolchain.node_path),

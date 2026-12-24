@@ -59,6 +59,13 @@ ROUTEC_HOST_ENV_ALLOWLIST=(
   OYSTERUN_DEBUG_ROUTEC_STRUCTURAL_REPLAY_MANIFEST_PATH
   OYSTERUN_DEBUG_ROUTEC_STRUCTURAL_REPLAY_BATCH_DELAY_MS
 )
+# P864 X2: non-production custom task stacks only; never forwarded for production.
+ROUTEC_NONPROD_ISOLATION_ENV_ALLOWLIST=(
+  OYSTERUN_EXPECTED_CLOUD_URL
+  OYSTERUN_BACKEND_URL
+  OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST
+  OYSTERUN_MANAGED_TUNNEL_DOMAIN
+)
 
 PRODUCTION_HOST_PORT="8802"
 LEGACY_RUN_DIR="${HOME_CONFIG_DIR}/run"
@@ -431,6 +438,13 @@ collect_routec_host_env_args() {
       ROUTEC_HOST_ENV_ARGS+=("${key}=${!key}")
     fi
   done
+  if [[ "${STACK_NAME}" != "production" && "${STACK_KIND}" == "custom" ]]; then
+    for key in "${ROUTEC_NONPROD_ISOLATION_ENV_ALLOWLIST[@]}"; do
+      if [[ -n "${!key:-}" ]]; then
+        ROUTEC_HOST_ENV_ARGS+=("${key}=${!key}")
+      fi
+    done
+  fi
 }
 
 read_port_from_config_file() {
@@ -1450,6 +1464,11 @@ render_macos_launch_agent_definition() {
     }
     const owned = manifest.oysterun_service_definition || {};
     const module = await import(pathToFileURL(`${e.OYSTERUN_SERVICE_RENDER_ROOT}/host-service/service-definition-migration.mjs`));
+    const production = e.OYSTERUN_SERVICE_RENDER_STACK === "production";
+    const isolation = module.extractNonProductionServiceIsolation(e, {
+      production,
+      stackKind: e.OYSTERUN_SERVICE_RENDER_STACK_KIND,
+    });
     const bundle = {
       schema_version: 1,
       artifact: {
@@ -1469,7 +1488,7 @@ render_macos_launch_agent_definition() {
         host_log: e.OYSTERUN_SERVICE_RENDER_HOST_LOG,
         service_label: e.OYSTERUN_SERVICE_RENDER_LABEL,
         stack_kind: e.OYSTERUN_SERVICE_RENDER_STACK_KIND,
-        production: e.OYSTERUN_SERVICE_RENDER_STACK === "production",
+        production,
       },
       runtime: {
         identity_path: e.OYSTERUN_SERVICE_RENDER_IDENTITY,
@@ -1485,6 +1504,7 @@ render_macos_launch_agent_definition() {
         registry_url: e.OYSTERUN_UPDATE_REGISTRY_URL || null,
         state_path: e.OYSTERUN_UPDATE_REGISTRY_STATE_PATH || null,
       },
+      ...(isolation ? { isolation } : {}),
       provider_resolution: { path_entries: e.OYSTERUN_SERVICE_RENDER_PATH.split(":"), environment: {} },
       version_owned: {
         environment: owned.environment || {}, top_level: owned.top_level || {},
