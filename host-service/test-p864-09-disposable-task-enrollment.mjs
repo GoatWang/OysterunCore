@@ -118,8 +118,28 @@ async function startFakeCloud() {
 async function makeCleanTempDir(t, prefix) {
   const base = process.platform === "darwin" ? "/private/tmp" : tmpdir();
   const dir = await mkdtemp(join(base, prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = new Promise((resolveClose) => child.once("close", resolveClose));
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+  await Promise.race([
+    closed,
+    new Promise((resolveTimer) =>
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        resolveTimer();
+      }, 2000)
+    ),
+  ]);
+  await closed;
 }
 
 async function writeSetupInput(taskRoot, displayName = "P864 Enrollment Host") {
@@ -526,8 +546,8 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   });
   srvOk.stdout.on("data", (d) => { srvOkLogs += d.toString("utf8"); });
   srvOk.stderr.on("data", (d) => { srvOkLogs += d.toString("utf8"); });
-  t.after(() => {
-    try { srvOk.kill("SIGTERM"); } catch {}
+  t.after(async () => {
+    await stopChild(srvOk);
   });
   const deadline = Date.now() + 8000;
   let observedReg = null;
@@ -538,7 +558,7 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
     if (observedReg) break;
     await new Promise((r) => setTimeout(r, 100));
   }
-  srvOk.kill("SIGTERM");
+  await stopChild(srvOk);
   assert.ok(observedReg, `server.mjs ensureHostCloudRegistration must send persisted disposable_task grant. logs:\n${srvOkLogs}`);
   assert.equal(observedReg.body.environment_lifecycle, "disposable_task");
   assert.equal(observedReg.body.resource_kind, "local_mac");
@@ -582,15 +602,15 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   });
   srvBad.stdout.on("data", (d) => { srvBadLogs += d.toString("utf8"); });
   srvBad.stderr.on("data", (d) => { srvBadLogs += d.toString("utf8"); });
-  t.after(() => {
-    try { srvBad.kill("SIGTERM"); } catch {}
+  t.after(async () => {
+    await stopChild(srvBad);
   });
   const badDeadline = Date.now() + 8000;
   while (Date.now() < badDeadline) {
     if (srvBadLogs.includes("disposable_task_registration_binding_missing")) break;
     await new Promise((r) => setTimeout(r, 100));
   }
-  srvBad.kill("SIGTERM");
+  await stopChild(srvBad);
   assert.match(srvBadLogs, /disposable_task_registration_binding_missing/);
   assert.equal(
     cloud.requests.filter((r) => r.pathname === "/api/device/register").length,
