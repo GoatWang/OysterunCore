@@ -3,6 +3,15 @@ import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import http from "node:http";
+import net from "node:net";
+
+async function getFreePort() {
+  const srv = net.createServer();
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const port = srv.address().port;
+  await new Promise((r) => srv.close(r));
+  return port;
+}
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +22,11 @@ import {
   buildTaskEnrollmentConfigUpdates,
   resolveTaskEnvironmentRegistrationBinding,
 } from "./task-enrollment.mjs";
+import {
+  getNodeNpmRuntimeIdentityPath,
+  resolveNodeNpmRuntimeIdentity,
+  writeNodeNpmRuntimeIdentity,
+} from "./node-npm-runtime-identity.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CORE_ROOT = resolve(__dirname, "..");
@@ -472,12 +486,13 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   await mkdir(join(okDir, "home"), { recursive: true, mode: 0o700 });
   await mkdir(okCfg, { recursive: true, mode: 0o700 });
   const okInput = await writeSetupInput(okDir, "Server Deferred Host");
+  const okPort = await getFreePort();
   const okSetup = await runProc(
     process.execPath,
     [
       join(CORE_ROOT, "host-service", "setup.mjs"),
       "--release-setup", "--non-interactive", "--defer-service-activation",
-      "--port", "19745", "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
+      "--port", String(okPort), "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
     ],
     {
       encoding: "utf8",
@@ -488,17 +503,29 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
     }
   );
   assert.equal(okSetup.status, 0, okSetup.stderr);
+  const runtimeIdentity = resolveNodeNpmRuntimeIdentity({ nodeBin: process.execPath });
+  writeNodeNpmRuntimeIdentity(okCfg, runtimeIdentity);
+  const runtimeEnvFor = (cfgDir) => ({
+    OYSTERUN_NODE_BIN: runtimeIdentity.node_path,
+    OYSTERUN_NPM_CLI: runtimeIdentity.npm_cli_path,
+    OYSTERUN_NODE_NPM_IDENTITY_PATH: getNodeNpmRuntimeIdentityPath(cfgDir),
+    OYSTERUN_NODE_NPM_IDENTITY_DIGEST: runtimeIdentity.toolchain_identity_digest,
+  });
 
+  let srvOkLogs = "";
   const srvOk = spawn(process.execPath, [join(CORE_ROOT, "host-service", "server.mjs")], {
     cwd: join(CORE_ROOT, "host-service"),
     stdio: ["ignore", "pipe", "pipe"],
     env: isolatedEnv(okDir, okCfg, cloud.origin, {
-      OYSTERUN_PORT: "0",
+      ...runtimeEnvFor(okCfg),
+      OYSTERUN_PORT: String(okPort),
       OYSTERUN_MANAGED_TUNNEL_ENABLED: "true",
       OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
       OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
     }),
   });
+  srvOk.stdout.on("data", (d) => { srvOkLogs += d.toString("utf8"); });
+  srvOk.stderr.on("data", (d) => { srvOkLogs += d.toString("utf8"); });
   t.after(() => {
     try { srvOk.kill("SIGTERM"); } catch {}
   });
@@ -512,7 +539,7 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
     await new Promise((r) => setTimeout(r, 100));
   }
   srvOk.kill("SIGTERM");
-  assert.ok(observedReg, "server.mjs ensureHostCloudRegistration must send persisted disposable_task grant");
+  assert.ok(observedReg, `server.mjs ensureHostCloudRegistration must send persisted disposable_task grant. logs:\n${srvOkLogs}`);
   assert.equal(observedReg.body.environment_lifecycle, "disposable_task");
   assert.equal(observedReg.body.resource_kind, "local_mac");
   assert.equal(observedReg.body.provider_vm_id, null);
@@ -523,12 +550,13 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   await mkdir(join(badDir, "home"), { recursive: true, mode: 0o700 });
   await mkdir(badCfg, { recursive: true, mode: 0o700 });
   const badInput = await writeSetupInput(badDir, "Server Missing Binding");
+  const badPort = await getFreePort();
   const badSetup = await runProc(
     process.execPath,
     [
       join(CORE_ROOT, "host-service", "setup.mjs"),
       "--release-setup", "--non-interactive", "--defer-service-activation",
-      "--port", "19746", "--service-stack", "r1219-srv-bad", "--setup-input-file", badInput,
+      "--port", String(badPort), "--service-stack", "r1219-srv-bad", "--setup-input-file", badInput,
     ],
     { encoding: "utf8", env: isolatedEnv(badDir, badCfg, cloud.origin) }
   );
@@ -537,6 +565,7 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
   const badHostJson = JSON.parse(await readFile(badHostPath, "utf8"));
   badHostJson.environment_lifecycle = "disposable_task";
   await writeFile(badHostPath, `${JSON.stringify(badHostJson, null, 2)}\n`, { mode: 0o600 });
+  writeNodeNpmRuntimeIdentity(badCfg, runtimeIdentity);
 
   const regCountBefore = cloud.requests.filter((r) => r.pathname === "/api/device/register").length;
   let srvBadLogs = "";
@@ -544,7 +573,8 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
     cwd: join(CORE_ROOT, "host-service"),
     stdio: ["ignore", "pipe", "pipe"],
     env: isolatedEnv(badDir, badCfg, cloud.origin, {
-      OYSTERUN_PORT: "0",
+      ...runtimeEnvFor(badCfg),
+      OYSTERUN_PORT: String(badPort),
       OYSTERUN_MANAGED_TUNNEL_ENABLED: "true",
       OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
       OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
@@ -574,7 +604,7 @@ test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persist
     [
       join(CORE_ROOT, "host-service", "setup.mjs"),
       "--release-setup", "--non-interactive", "--defer-service-activation",
-      "--port", "19745", "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
+      "--port", String(okPort), "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
     ],
     {
       encoding: "utf8",

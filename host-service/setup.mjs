@@ -105,9 +105,9 @@ function managedIdentitySource(config) {
   return { ...config, ...readCloudIdentity() };
 }
 
-function taskEnvironmentRegistrationBinding(config = null) {
+function taskEnvironmentRegistrationBinding() {
   return resolveTaskEnvironmentRegistrationBinding({
-    config,
+    config: readConfig(),
     rawConfig: readRawConfigSource(),
     env: process.env,
   });
@@ -1194,7 +1194,7 @@ async function configureCloudMode(
   const localHostUrl = managedSetupLocalHostUrl(port);
 
   printSetupStep(4, "Managed connectivity");
-  const taskBinding = taskEnvironmentRegistrationBinding(config);
+  const taskBinding = taskEnvironmentRegistrationBinding();
   const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
   if (taskLifecycleUpdate.environment_lifecycle === "disposable_task") {
     // Persist disposable_task and task_enrollment locally before any registration attempt,
@@ -1453,7 +1453,7 @@ async function configureLocalFirstMode(opts, config, providerState) {
     stepNumber: 4,
   });
 
-  const taskBinding = taskEnvironmentRegistrationBinding(config);
+  const taskBinding = taskEnvironmentRegistrationBinding();
   const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
 
   const preserveRemote =

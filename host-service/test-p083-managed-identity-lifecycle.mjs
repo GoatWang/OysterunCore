@@ -88,14 +88,16 @@ assert.throws(
 );
 
 const setupSource = readFileSync(new URL("./setup.mjs", import.meta.url), "utf8");
+const taskEnrollmentSource = readFileSync(new URL("./task-enrollment.mjs", import.meta.url), "utf8");
 assert.match(setupSource, /reusableRegistration\(managedIdentity\)/);
 assert.match(setupSource, /managedIdentitySource\(config\)/);
 assert.match(setupSource, /taskEnvironmentRegistrationBinding\(\)/);
-assert.match(setupSource, /OYSTERUN_TEST_ENVIRONMENT_TASK_REF/);
-assert.match(setupSource, /OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND/);
-assert.match(setupSource, /OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID/);
-assert.match(setupSource, /resourceKind === "local_mac"/);
-assert.match(setupSource, /resourceKind === "provider_vm"/);
+assert.match(setupSource, /from "\.\/task-enrollment\.mjs"/);
+assert.match(taskEnrollmentSource, /OYSTERUN_TEST_ENVIRONMENT_TASK_REF/);
+assert.match(taskEnrollmentSource, /OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND/);
+assert.match(taskEnrollmentSource, /OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID/);
+assert.match(taskEnrollmentSource, /resourceKind === "local_mac"/);
+assert.match(taskEnrollmentSource, /resourceKind === "provider_vm"/);
 assert.doesNotMatch(setupSource, /buildDirectRuntimeTransition|configureDirectMode|configureCloudDirectMode/);
 
 const conflictRoot = mkdtempSync(join(tmpdir(), "oysterun-p083-identity-conflict-"));
