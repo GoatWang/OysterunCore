@@ -2277,6 +2277,19 @@ h3 {
   font-size: clamp(2.4rem, 4.2vw, 3.55rem);
 }
 
+.home-hero-meta {
+  margin: 0.9rem 0 0;
+  color: var(--subtle);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.home-hero-meta a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .home-hero-figure {
   margin: 0;
 }

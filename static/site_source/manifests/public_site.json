@@ -60,12 +60,12 @@
       "kind": "page",
       "route": "/:locale/index.html",
       "titles": {
-        "en": "Oysterun — Run Agents on your computer from anywhere",
-        "zh": "Oysterun — 隨時從手機操作電腦上的 Agent"
+        "en": "Oysterun — Open in any browser. Crafted for mobile.",
+        "zh": "Oysterun — 開瀏覽器就能用，為手機體驗細心打磨"
       },
       "descriptions": {
-        "en": "Run Codex, Claude Code, and other Agents on your own computer, continue from your phone, schedule work, and receive Mail reports.",
-        "zh": "讓 Codex、Claude Code 等 Agent 在你自己的電腦執行，並可從手機繼續、安排工作與接收 Mail 報告。"
+        "en": "Open-source, self-hosted personal AI host for macOS and Linux. Use Codex, Claude, Antigravity, Grok, and OpenCode from any browser or phone—no VPN or Tailscale.",
+        "zh": "開源、自架在 Mac／Linux 的個人 AI 主機，支援 Codex、Claude、Antigravity、Grok、OpenCode。免 VPN 與 Tailscale，從任何瀏覽器或手機順手接手。"
       }
     },
     {
