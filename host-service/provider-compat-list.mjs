@@ -5,6 +5,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { writeAtomicJsonFile } from "./atomic-file.mjs";
+import { assertCloudDestinationSafe, CloudIsolationGuardError } from "./connectivity/cloud-isolation-guard.mjs";
 
 // key_id -> SPKI PEM. Rotation ships the next public key here before the Cloud
 // signs with it; a retired key is removed in a later release. The production key
@@ -31,12 +32,18 @@ export function verifyProviderCompatList(envelope, { publicKeys = providerCompat
 }
 
 // Returns { list, source: "cloud" | "cache" | "none", error }.
-export async function loadProviderCompatList({ url, stage, cacheFile, fetchList = fetch, publicKeys }) {
+export async function loadProviderCompatList({ url, stage, cacheFile, fetchList = fetch, publicKeys, lookupFn }) {
   let cached = null;
   try { cached = verifyProviderCompatList(JSON.parse(readFileSync(cacheFile, "utf8")), { publicKeys, stage }); }
   catch {}
   let error;
   try {
+    await assertCloudDestinationSafe({
+      url,
+      effectiveBackendUrl: new URL(url).origin,
+      ...(lookupFn ? { lookupFn } : {}),
+      source: "provider_compat_list",
+    });
     const response = await fetchList(url, { redirect: "error", signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw Error("Cloud list unavailable");
     const envelope = await response.json();
@@ -45,7 +52,12 @@ export async function loadProviderCompatList({ url, stage, cacheFile, fetchList 
     if (cached && list.revision < cached.revision) throw Error("Older list than the cached one");
     writeAtomicJsonFile(cacheFile, envelope);
     return { list, source: "cloud" };
-  } catch (failure) { error = failure.message; }
+  } catch (failure) {
+    if (failure instanceof CloudIsolationGuardError) {
+      throw failure;
+    }
+    error = failure.message;
+  }
   return cached ? { list: cached, source: "cache", error } : { list: null, source: "none", error };
 }
 

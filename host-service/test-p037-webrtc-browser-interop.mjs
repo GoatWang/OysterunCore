@@ -13,6 +13,7 @@ import {
   classifySelectedPath,
   sanitizeSelectedCandidatePair,
 } from "./connectivity/webrtc-signaling-service.mjs";
+import { assertManualTurnTargetAllowed } from "./connectivity/cloud-isolation-guard.mjs";
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -62,6 +63,12 @@ async function main() {
       nodeTurnPort > 65535)
   ) {
     throw new Error("TURN interop requires valid Host, Port, Username, and Password");
+  }
+  if (useTurn) {
+    await assertManualTurnTargetAllowed({
+      turnHost,
+      source: "test-p037-webrtc-browser-interop",
+    });
   }
   const browserPeerConfig = useTurn
     ? {

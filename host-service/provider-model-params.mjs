@@ -13,6 +13,7 @@ import {
   getConfigDir,
   getProviderModelCatalogSeed,
 } from "./config.mjs";
+import { sanitizeProviderUserReason } from "./provider-discovery-presentation.mjs";
 
 export const PROVIDER_MODEL_PARAMS_VERSION = 1;
 export const PROVIDER_MODEL_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -499,10 +500,17 @@ export function loadProviderModelCatalogState(providerId, options = {}) {
         last_attempt_source: normalizeString(providerRuntime.last_attempt_source),
         last_attempt_status: normalizeString(providerRuntime.probe_status),
         process_cleanup: cloneValue(providerRuntime.process_cleanup || null),
-        // P541: the user-facing reason; the process cleanup diagnostic stays
+        // P541 / c-06: the user-facing reason; process cleanup diagnostics stay
         // in process_cleanup and the Host log (provider-model-refresh-runner).
         last_attempt_reason:
-          normalizeString(providerRuntime.refresh_skip_reason) || normalizeString(providerRuntime.last_error) || null,
+          providerRuntime.probe_status === "success"
+            ? null
+            : sanitizeProviderUserReason(
+                normalizeString(providerRuntime.refresh_skip_reason) ||
+                  normalizeString(providerRuntime.last_error) ||
+                  null,
+                providerId
+              ),
         using_previous_catalog: models.length > 0 && ["error", "skipped"].includes(providerRuntime.probe_status),
         next_refresh_at:
           normalizeString(result.params.refresh?.next_refresh_at),

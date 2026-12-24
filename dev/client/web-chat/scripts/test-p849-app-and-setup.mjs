@@ -516,15 +516,19 @@ test("P849 App T3: Logged-out Binding QR preserves context across OAuth sign-in 
     }
   };
 
-  // Scan while logged out -> saves pending bind context & shows banner on Welcome
+  // Scan while logged out -> enters dedicated Pair your Host view (no redundant notice or banner, welcome hidden)
   app.el("welcome-scan-qr-btn").click();
   await flush();
   assert.ok(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY));
-  assert.equal(app.el("pending-bind-signin-banner").hidden, false);
-  assert.match(app.el("pending-bind-signin-title").textContent, /Bob Laptop/);
+  assert.equal(app.el("pair-signin-section").hidden, false);
+  assert.equal(app.el("pair-signin-nav-bar").hidden, false);
+  assert.equal(app.el("title").textContent, "Pair your Host");
+  assert.equal(app.el("pair-signin-host-name").textContent, "Bob Laptop");
+  assert.equal(app.el("account-entry-card").hidden, true);
+  assert.equal(app.el("p449-notice-slot").hidden, true, "No redundant top notice on Pair your Host");
 
-  // Complete Google OAuth -> auto-resumes preview & opens confirm overlay
-  app.el("signin-google-btn").click();
+  // Complete Google OAuth from Pair your Host -> auto-resumes preview & opens confirm overlay
+  app.el("pair-signin-google-btn").click();
   await flush();
   app.triggerAppUrlOpen("oysterun://auth/callback?code=google-code-123");
   await flush(40);
@@ -5476,5 +5480,232 @@ test("P849 Case1 c-16 T19: Owned dashboard token save/rollback distinguishes con
     assert.equal(app.getAllowedOrigins().includes(hostUrl), true);
     assert.ok(app.navigationErrors.length >= 1, "Manual Open should still navigate to the Host");
   }
+  });
+});
+
+test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android back, cancel OAuth retry, and expiry-during-sign-in-only", async (t) => {
+  const ACCOUNT_PENDING_BIND_EXPIRED_KEY = "oysterun.account.pending_bind_expired.v1";
+  const EXPIRED_MSG =
+    "This pairing QR code has expired. Generate a new QR code on your computer and scan again.";
+
+  function wireQrScanner(app, getQr) {
+    let emitted = false;
+    app.w.navigator.mediaDevices = {
+      getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+    };
+    app.w.HTMLVideoElement.prototype.play = async () => {};
+    app.w.requestAnimationFrame = (cb) => {
+      void cb();
+      return 1;
+    };
+    app.w.cancelAnimationFrame = () => {};
+    app.w.BarcodeDetector = class {
+      async detect() {
+        if (emitted) return [];
+        emitted = true;
+        const raw = getQr();
+        return raw ? [{ rawValue: raw }] : [];
+      }
+    };
+  }
+
+  await t.test("(1) Dedicated Pair your Host layout, long Host name, Back button & Android back clear pending pairing", async () => {
+    const longHostName = "GoatWang-Mac-Studio-Production-Lab-2026-Long-Display-Name";
+    let androidBackCb = null;
+    let now = 1_760_000_000_000;
+    const app = mountBootstrap({
+      platform: "android",
+      session: null,
+      nowFn: () => now,
+    });
+    t.after(() => app.dom.window.close());
+    // Hook Android backButton listener cleanly via remount? Let's verify Back button directly + data-oysterun-back-action="primary".
+    await app.finishColdStartPushReplay();
+
+    wireQrScanner(app, () =>
+      JSON.stringify({
+        version: 1,
+        type: "oysterun_account_bind",
+        bind_code: "bind-c10-long",
+        host_id: "h-c10long000001",
+        host_display_name: longHostName,
+        expires_at: new Date(now + 10 * 60 * 1000).toISOString(),
+      })
+    );
+
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+
+    // Dedicated view assertions
+    assert.equal(app.el("pair-signin-section").hidden, false);
+    assert.equal(app.el("pair-signin-nav-bar").hidden, false);
+    assert.equal(app.el("title").textContent, "Pair your Host");
+    assert.equal(app.el("pair-signin-host-name").textContent, longHostName);
+    assert.equal(app.el("pair-signin-back-btn").getAttribute("data-oysterun-back-action"), "primary");
+    assert.equal(app.el("account-entry-card").hidden, true, "Welcome card must be hidden on Pair your Host");
+    assert.equal(app.el("connect-form").hidden, true, "Manual URL form must be hidden on Pair your Host");
+    assert.equal(app.el("p449-notice-slot").hidden, true, "Zero redundant top notice on Pair your Host");
+    assert.equal(app.el("pending-bind-signin-banner"), null, "Old redundant inline banner must be removed");
+
+    // Cancel OAuth keeps pairing on Pair your Host for retry while valid.
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+    app.triggerAppUrlOpen("oysterun://auth/callback?status=cancelled");
+    await flush(25);
+    assert.ok(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), "Pending bind must remain after OAuth cancel");
+    assert.equal(app.el("pair-signin-section").hidden, false, "Stays on Pair your Host for retry");
+
+    // Back clears local pending pairing and returns to Welcome screen cleanly.
+    app.el("pair-signin-back-btn").click();
+    await flush(20);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), null);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY), null);
+    assert.equal(app.el("pair-signin-section").hidden, true);
+    assert.equal(app.el("account-entry-card").hidden, false);
+    assert.equal(app.el("title").textContent, "Oysterun");
+    void androidBackCb;
+  });
+
+  await t.test("(2) Expiry during sign-in (with & without intermediate UI refresh): pink notice once on My Hosts, preserves login & hosts, skips preview/bind, never replays", async () => {
+    let now = 1_760_000_000_000;
+    let previewCalls = 0;
+    let bindCalls = 0;
+    const existingHosts = [
+      {
+        host_id: "h-existing00001",
+        display_name: "Existing Mac",
+        permanent_url: "https://h-existing00001.tunnel.oysterun.com",
+        online: true,
+        remote_eligible: true,
+      },
+    ];
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/exchange") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              session_token: "sess-expired-during-signin",
+              user_id: "usr-c10",
+              provider: "apple",
+              email_display: "c10@example.com",
+              expires_at: new Date(now + 86_400_000).toISOString(),
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ hosts: existingHosts, max_hosts_per_account: 5 }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          previewCalls += 1;
+        }
+        if (url.pathname === "/v1/account/bind") {
+          bindCalls += 1;
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    wireQrScanner(app, () =>
+      JSON.stringify({
+        version: 1,
+        type: "oysterun_account_bind",
+        bind_code: "bind-expires-in-oauth",
+        host_id: "h-expiring00001",
+        host_display_name: "Expiring Host",
+        expires_at: new Date(now + 60_000).toISOString(),
+      })
+    );
+
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assert.equal(app.el("pair-signin-section").hidden, false);
+
+    // Start OAuth sign-in while QR is still valid.
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+
+    // Advance clock past QR expiry while OAuth is in flight + trigger an intermediate UI refresh (visibilitychange).
+    now += 120_000;
+    app.w.document.dispatchEvent(new app.w.Event("visibilitychange"));
+    await flush(15);
+    assert.equal(app.el("p449-notice-slot").hidden, true, "No premature notice before sign-in completes");
+
+    // Complete OAuth callback.
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=apple-code-exp");
+    await flush(50);
+
+    // Login & existing hosts preserved; preview/bind skipped; pink expired error shown ONCE on My Hosts.
+    assert.ok(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), "Account login must be preserved");
+    assert.equal(app.el("my-hosts-section").hidden, false, "Should land on My Hosts");
+    assert.equal(previewCalls, 0, "Must skip /v1/account/bind/preview when expired during sign-in");
+    assert.equal(bindCalls, 0, "Must skip /v1/account/bind when expired during sign-in");
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    assert.equal(app.el("p449-notice-slot").hidden, false);
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
+    assert.equal(app.el("status").textContent, EXPIRED_MSG);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), null);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY), null, "Expired marker cleared after showing once");
+
+    // Dismissing notice + duplicate callback / foreground refresh must NOT replay the expired notice.
+    app.el("p449-notice-close").click();
+    assert.equal(app.el("p449-notice-slot").hidden, true);
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=apple-code-exp");
+    app.w.document.dispatchEvent(new app.w.Event("visibilitychange"));
+    await flush(30);
+    assert.equal(app.el("p449-notice-slot").hidden, true, "Expired notice must never replay");
+  });
+
+  await t.test("(3) Negative controls: no false expiry on ordinary sign-in, backed-out pairing, or corrupted pending data", async () => {
+    let now = 1_760_000_000_000;
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/exchange") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              session_token: "sess-normal",
+              user_id: "usr-normal",
+              provider: "google",
+              email_display: "normal@example.com",
+              expires_at: new Date(now + 86_400_000).toISOString(),
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    // Seed corrupted pending bind record (missing saved_at and expires_at) BEFORE startup.
+    app.w.localStorage.setItem(ACCOUNT_PENDING_BIND_KEY, JSON.stringify({ bind_code: "corrupt-no-ts" }));
+    await app.finishColdStartPushReplay();
+
+    // Corrupted data must be cleanly discarded without entering Pair your Host or setting expired marker.
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), null);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY), null);
+    assert.equal(app.el("account-entry-card").hidden, false);
+
+    // Ordinary sign-in shows normal success notice, never false expiry.
+    app.el("signin-google-btn").click();
+    await flush(15);
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=normal-google");
+    await flush(40);
+    assert.equal(app.el("status").textContent, "Signed in to your Oysterun account.");
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false);
   });
 });

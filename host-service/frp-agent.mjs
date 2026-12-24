@@ -3,6 +3,12 @@ import { writeAtomicTextFile } from "./atomic-file.mjs";
 import { siteLabelFor } from "./site-origin.mjs";
 import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { extractCloudErrorCode, isRemoteRevocationErrorCode } from "./host-account-binding.mjs";
+import {
+  CloudIsolationGuardError,
+  assertCloudDestinationSafe,
+  assertManagedRelayHostAllowed,
+  resolveManagedTunnelEndpointConfig,
+} from "./connectivity/cloud-isolation-guard.mjs";
 import { spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
 import { EventEmitter } from "events";
@@ -656,8 +662,8 @@ export class FrpAgent extends EventEmitter {
     deviceToken,
     configDir,
     hostStorageRoot,
-    bootstrapHost = DEFAULT_BOOTSTRAP_HOST,
-    managedDomain = DEFAULT_MANAGED_DOMAIN,
+    bootstrapHost = undefined,
+    managedDomain = undefined,
     credentialRefreshLeadMs = DEFAULT_CREDENTIAL_REFRESH_LEAD_MS,
     credentialRefreshRetryMs = DEFAULT_CREDENTIAL_REFRESH_RETRY_MS,
     heartbeatRetryFirstMs = DEFAULT_HEARTBEAT_RETRY_FIRST_MS,
@@ -687,8 +693,15 @@ export class FrpAgent extends EventEmitter {
     this.binaryCacheDir = configDir || managedPaths.binaryCacheDir;
     this.downloadTempDir = this.hostStorageRoot && resolveHostStorage(this.hostStorageRoot).version === 2
       ? path.join(this.hostStorageRoot, "runtime/tmp/frp") : this.binaryCacheDir;
-    this.bootstrapHost = requiredString(bootstrapHost, "bootstrapHost");
-    this.managedDomain = requiredString(managedDomain, "managedDomain");
+    const resolvedManagedEndpoints = resolveManagedTunnelEndpointConfig({
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      bootstrapHost,
+      managedDomain,
+    });
+    this._strictNonProductionIsolation = resolvedManagedEndpoints.strictNonProduction;
+    this.bootstrapHost = resolvedManagedEndpoints.bootstrapHost;
+    this.managedDomain = resolvedManagedEndpoints.managedDomain;
     this.credentialRefreshLeadMs = requiredPositiveInteger(
       credentialRefreshLeadMs,
       "credentialRefreshLeadMs",
@@ -947,6 +960,26 @@ export class FrpAgent extends EventEmitter {
   }
 
   async _ensureAuthority() {
+    if (!this.bootstrapHost || !this.managedDomain) {
+      throw new CloudIsolationGuardError(
+        "non_prod_managed_tunnel_endpoints_required",
+        "Managed Tunnel on a non-production Cloud requires explicit non-production OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST and OYSTERUN_MANAGED_TUNNEL_DOMAIN (production tunnel.oysterun.com fallback is forbidden)."
+      );
+    }
+    assertManagedRelayHostAllowed({
+      hostname: this.bootstrapHost,
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      allowLoopbackProdFixture: true,
+      source: "frp_agent_bootstrap_host",
+    });
+    assertManagedRelayHostAllowed({
+      hostname: this.managedDomain,
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      allowLoopbackProdFixture: true,
+      source: "frp_agent_managed_domain",
+    });
     const route = await this._requestJson("/api/connectivity/host/route", {
       method: "POST",
       authorization: this.deviceToken,
@@ -1592,6 +1625,11 @@ export class FrpAgent extends EventEmitter {
       timer.unref();
     }
     try {
+      await assertCloudDestinationSafe({
+        url,
+        effectiveBackendUrl: this.backendUrl,
+        source: "frp_agent_presence_wait",
+      });
       const response = await fetch(url, {
         method: "GET",
         headers: { Accept: "application/json" },
@@ -1888,8 +1926,14 @@ export class FrpAgent extends EventEmitter {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const targetUrl = buildCloudApiUrl(this.backendUrl, apiPath, this.backendStage);
+      await assertCloudDestinationSafe({
+        url: targetUrl,
+        effectiveBackendUrl: this.backendUrl,
+        source: "frp_agent_cloud_request",
+      });
       const response = await fetch(
-        buildCloudApiUrl(this.backendUrl, apiPath, this.backendStage),
+        targetUrl,
         {
           method,
           headers: {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { OYSTERUN_HOST_AUTH_CHANGED_EVENT } from '../../OysterunHostAuthBoundary';
+import { OysterunInfoButton } from '../../OysterunInfoButton';
 import { resolveOysterunShellNotice, showOysterunShellNotice } from '../../OysterunShellNotice';
 import OysterunAvatarUrl from '../../../../public/res/oysterun/avatars/oysterun.png';
 import './OysterunSetupSurface.css';
@@ -195,6 +196,8 @@ export function OysterunSetupSurface({
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerData, setPickerData] = useState<BrowseFoldersPayload | null>(null);
   const [pickerError, setPickerError] = useState('');
+  const [projectRootInfoOpen, setProjectRootInfoOpen] = useState(false);
+  const closeProjectRootInfo = useCallback(() => setProjectRootInfoOpen(false), []);
 
   // Step 2B QR pairing state (P849: on-demand local Cloud identity + 10-min single-use Binding QR
   // with zero-restart dynamic Managed Tunnel activation; NEVER triggered from Step 2 localhost or Step 2A Back/Skip).
@@ -658,7 +661,25 @@ export function OysterunSetupSurface({
               </div>
 
               <div className="oysterun-setup-field">
-                <label htmlFor="setup-browse-root">2. Default project browse root</label>
+                <div className="oysterun-setup-label-row">
+                  <label htmlFor="setup-browse-root">2. Default project browse root</label>
+                  <OysterunInfoButton
+                    sectionId="setup-project-root"
+                    label="Default project browse root"
+                    open={projectRootInfoOpen}
+                    onToggle={() => setProjectRootInfoOpen((current) => !current)}
+                    onClose={closeProjectRootInfo}
+                  >
+                    <p>
+                      <strong>Default project browse root (Project Root):</strong> Top-level folder
+                      where your projects live on this Host.
+                    </p>
+                    <p>
+                      Only first-level project folders directly under Project Root can use Oysterun
+                      Website, Scheduler, and one-click Skills updates.
+                    </p>
+                  </OysterunInfoButton>
+                </div>
                 <div className="oysterun-setup-input-row">
                   <input
                     id="setup-browse-root"

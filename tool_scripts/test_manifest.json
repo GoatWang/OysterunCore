@@ -3499,6 +3499,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p864-core-isolation-guard.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p87-product-skills.mjs",
       "tier": "landing"
     },
@@ -3552,6 +3556,10 @@
     },
     {
       "path": "host-service/test-r1205-restart-resume-race.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-r1219-batch1-remote-access-and-providers.mjs",
       "tier": "landing"
     },
     {

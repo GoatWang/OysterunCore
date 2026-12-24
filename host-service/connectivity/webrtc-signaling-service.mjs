@@ -17,6 +17,12 @@ import {
 import { createWebRtcHostRequestDispatcher } from "./webrtc-host-dispatcher.mjs";
 import { OysterunWebRtcLogicalTransport } from "./webrtc-logical-transport.mjs";
 import { extractCloudErrorCode, isRemoteRevocationErrorCode } from "../host-account-binding.mjs";
+import {
+  assertCloudDestinationSafe,
+  assertIceServerUrlsAllowed,
+  assertManagedRelayHostAllowed,
+  isStrictNonProductionIsolationActive,
+} from "./cloud-isolation-guard.mjs";
 
 const SIGNALING_TIMEOUT_MS = 20_000;
 const MAX_SDP_BYTES = 256 * 1024;
@@ -738,7 +744,7 @@ function boundedRequestId(value) {
 }
 
 function standardBrowserIceServers(turn, stunUrl) {
-  const servers = [{ urls: [stunUrl] }];
+  const servers = stunUrl ? [{ urls: [stunUrl] }] : [];
   if (turn) {
     servers.push({
       urls: turn.urls,
@@ -750,12 +756,14 @@ function standardBrowserIceServers(turn, stunUrl) {
 }
 
 function nodeIceServers(turn, stunHostname, stunPort) {
-  const servers = [
-    {
-      hostname: stunHostname,
-      port: stunPort,
-    },
-  ];
+  const servers = stunHostname
+    ? [
+        {
+          hostname: stunHostname,
+          port: stunPort,
+        },
+      ]
+    : [];
   for (const rawUrl of turn?.urls || []) {
     const parsed = /^(turns?):([^:?]+):(\d+)\?transport=(udp|tcp)$/.exec(
       rawUrl
@@ -805,7 +813,7 @@ export class ManagedWebRtcSignalingService {
     buildCloudApiUrl,
     fetchImpl = globalThis.fetch,
     diagnostic,
-    stunHostname = "stun.tunnel.oysterun.com",
+    stunHostname = undefined,
     stunPort = 3478,
     browserIceServersOverride = null,
     nodeIceServersOverride = null,
@@ -824,6 +832,7 @@ export class ManagedWebRtcSignalingService {
       timer.unref?.();
     }),
     onRevoked = null,
+    dnsLookupFn = undefined,
   }) {
     this.backendUrl = String(backendUrl || "").replace(/\/+$/, "");
     this.backendStage = backendStage;
@@ -832,8 +841,25 @@ export class ManagedWebRtcSignalingService {
     this.loopbackOrigin = loopbackOrigin;
     this.buildCloudApiUrl = buildCloudApiUrl;
     this.fetchImpl = fetchImpl;
+    this.dnsLookupFn = dnsLookupFn;
     this.diagnostic = diagnostic;
-    this.stunHostname = stunHostname;
+    const strictNonProd = isStrictNonProductionIsolationActive({
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+    });
+    if (stunHostname === undefined) {
+      this.stunHostname = strictNonProd ? null : "stun.tunnel.oysterun.com";
+    } else if (stunHostname) {
+      assertManagedRelayHostAllowed({
+        hostname: stunHostname,
+        backendUrl: this.backendUrl,
+        backendStage: this.backendStage,
+        source: "webrtc_stun_hostname",
+      });
+      this.stunHostname = stunHostname;
+    } else {
+      this.stunHostname = null;
+    }
     this.stunPort = stunPort;
     this.browserIceServersOverride = browserIceServersOverride;
     this.nodeIceServersOverride = nodeIceServersOverride;
@@ -1040,8 +1066,19 @@ export class ManagedWebRtcSignalingService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SIGNALING_TIMEOUT_MS);
     try {
+      const targetUrl = this.buildCloudApiUrl(
+        this.backendUrl,
+        path,
+        this.backendStage
+      );
+      await assertCloudDestinationSafe({
+        url: targetUrl,
+        effectiveBackendUrl: this.backendUrl,
+        source: "webrtc_signaling_cloud",
+        ...(this.dnsLookupFn ? { lookupFn: this.dnsLookupFn } : {}),
+      });
       const response = await this.fetchImpl(
-        this.buildCloudApiUrl(this.backendUrl, path, this.backendStage),
+        targetUrl,
         {
           method,
           headers: {
@@ -1422,6 +1459,12 @@ export class ManagedWebRtcSignalingService {
     ) {
       throw new Error("Connectivity Cloud returned an invalid TURN credential");
     }
+    assertIceServerUrlsAllowed({
+      urls: turn.urls,
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      source: "host_turn_credential",
+    });
     this.turnCache = turn;
     return turn;
   }
@@ -1505,17 +1548,24 @@ export class ManagedWebRtcSignalingService {
   async browserConfiguration() {
     const { quota, turn, transportNegotiation } =
       await this.resolveIceConfiguration();
+    const resolvedBrowserIceServers =
+      transportNegotiation.status === "managed_webrtc_available"
+        ? this.browserIceServersOverride ??
+          standardBrowserIceServers(
+            turn,
+            this.stunHostname ? `stun:${this.stunHostname}:${this.stunPort}` : null
+          )
+        : [];
+    assertIceServerUrlsAllowed({
+      servers: resolvedBrowserIceServers,
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      source: "browser_webrtc_configuration",
+    });
     return {
       status: transportNegotiation.status,
       host_id: this.deviceId,
-      ice_servers:
-        transportNegotiation.status === "managed_webrtc_available"
-          ? this.browserIceServersOverride ??
-            standardBrowserIceServers(
-              turn,
-              `stun:${this.stunHostname}:${this.stunPort}`
-            )
-          : [],
+      ice_servers: resolvedBrowserIceServers,
       turn_credential_expires_at: turn?.expires_at || null,
       quota: { ...quota },
       transport_policy: transportNegotiation.policy,
@@ -1619,11 +1669,18 @@ export class ManagedWebRtcSignalingService {
     );
     const usageHighWater = { bytes_sent: 0, bytes_received: 0 };
     let peerForUsage = null;
+    const resolvedNodeIceServers =
+      this.nodeIceServersOverride ??
+      nodeIceServers(turn, this.stunHostname, this.stunPort);
+    assertIceServerUrlsAllowed({
+      servers: resolvedNodeIceServers,
+      backendUrl: this.backendUrl,
+      backendStage: this.backendStage,
+      source: "node_webrtc_peer",
+    });
     const peer = createNodeWebRtcPeer({
       peerName: `oysterun-browser-${clientInstanceId}`,
-      iceServers:
-        this.nodeIceServersOverride ??
-        nodeIceServers(turn, this.stunHostname, this.stunPort),
+      iceServers: resolvedNodeIceServers,
       config: {
         iceTransportPolicy: this.iceTransportPolicy,
       },

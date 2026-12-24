@@ -3,6 +3,7 @@ import { readConfig } from "./config.mjs";
 import { resolveProviderCommand } from "./provider-command-detection.mjs";
 import { requireProvider } from "./provider-registry.mjs";
 import { readOpencodeSignedInProviders } from "./opencode-auth.mjs";
+import { formatProviderAuthUnknownUserMessage } from "./provider-discovery-presentation.mjs";
 
 const PROVIDER_AUTH_UNSUPPORTED_STATE = "unsupported";
 const PROVIDER_AUTH_UNKNOWN_STATE = "unknown";
@@ -48,23 +49,21 @@ function runExecFile(command, args, options = {}) {
   });
 }
 
-function buildAuthCheckUnknownStatus(providerId, commandAvailable, error) {
-  const providerLabel = requireProvider(providerId, {
-    config: readConfig(),
-  }).label;
+function buildAuthCheckUnknownStatus(providerId, commandAvailable, error, logger = null) {
   const details = sanitizeAuthOutput([
     error?.stdout || "",
     error?.stderr || "",
     error?.message || "",
   ].filter(Boolean).join("\n")).trim();
+  if (details && typeof logger?.warn === "function") {
+    logger.warn(`[provider-auth] ${providerId} sign-in check returned unknown: ${details}`);
+  }
   return {
     provider: providerId,
     supported: true,
     canStartLogin: false,
     state: PROVIDER_AUTH_UNKNOWN_STATE,
-    message: details
-      ? `Could not determine ${providerLabel} auth state: ${details}`
-      : `Could not determine ${providerLabel} auth state.`,
+    message: formatProviderAuthUnknownUserMessage(providerId, error),
     authMethod: null,
     apiProvider: null,
     checkedAt: new Date().toISOString(),
@@ -130,6 +129,7 @@ export class ProviderAuthManager {
     this.execFileFn = typeof options.execFileFn === "function" ? options.execFileFn : runExecFile;
     this.readOpencodeSignedInFn =
       typeof options.readOpencodeSignedInFn === "function" ? options.readOpencodeSignedInFn : null;
+    this.logger = options.logger || null;
   }
 
   async getStatus(providerId, config = this.getCurrentConfig()) {
@@ -176,7 +176,7 @@ export class ProviderAuthManager {
         if (parsed) {
           return normalizeClaudeAuthStatus(parsed, true);
         }
-        return buildAuthCheckUnknownStatus(providerId, true, error);
+        return buildAuthCheckUnknownStatus(providerId, true, error, this.logger);
       }
     }
 

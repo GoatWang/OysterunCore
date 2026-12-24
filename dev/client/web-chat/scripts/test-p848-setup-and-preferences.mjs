@@ -17,6 +17,8 @@ const setupSrc = readSrc("oysterun/surfaces/setup/OysterunSetupSurface.tsx");
 assert.match(setupSrc, /useState\(true\)/, "Step 1 telemetry toggle must default ON (Override 2)");
 assert.match(setupSrc, /setup-display-name/, "Step 1 must include Host name field");
 assert.match(setupSrc, /setup-browse-root/, "Step 1 must include Default project browse root field");
+assert.match(setupSrc, /sectionId="setup-project-root"/, "Step 1 question 2 must include matching Project Root info button");
+assert.match(setupSrc, /first-level project folders directly under Project Root can use Oysterun[\s\S]*Website, Scheduler, and one-click Skills updates/, "Setup question 2 info must explain first-level Project Root requirement");
 assert.match(setupSrc, /setup-password/, "Step 1 must include Host password field");
 assert.match(setupSrc, /setup-telemetry-toggle/, "Step 1 must include Help improve Oysterun? toggle");
 assert.match(setupSrc, /setup-choose-localhost-btn/, "Step 2 must include localhost choice");
@@ -49,7 +51,11 @@ assert.match(hpSrc, /label: 'Connection & QR'/, "TOC must rename Connection to C
 assert.match(hpSrc, /label: 'Host Identity & Folder'/, "TOC must rename Host Identity to Host Identity & Folder");
 assert.match(hpSrc, /tocUpdateSectionIds\.add\(HOST_PREFERENCES_UPDATE_SECTION_ID\)/, "TOC must show update dot on Host Update");
 assert.match(hpSrc, /isLocalOnly/, "Host Preferences must conditionally hide remote-only rows in Local only");
-assert.match(hpSrc, /host-connection-enable-remote-btn/, "Local only Connection & QR must show clickable Enable Remote Access");
+assert.match(hpSrc, /host-remote-access-toggle/, "Connection & QR must render the Remote Access switch");
+assert.match(hpSrc, /\/dev\/preferences\/remote-access/, "Remote Access switch must call POST /dev/preferences/remote-access");
+assert.match(hpSrc, /Bind an Apple or Google account in Account & Remote above to enable Remote Access\./, "Unbound Host must guide owner to Account & Remote");
+assert.match(hpSrc, /Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates\./, "Host Preferences Project Root info must explain first-level Website, Scheduler, and one-click Skills updates");
+assert.doesNotMatch(hpSrc, /host-connection-enable-remote-btn/, "Redundant setup shortcut button in Connection & QR must be replaced by the Remote Access switch");
 assert.doesNotMatch(hpSrc, /Stop Oysterun Host|Stop Host/, "Web Host Preferences must NOT render a Stop Host button");
 
 // 3b. P848 §2.3.1: 3-level Host Preferences TOC indentation (0 / 11 / 23px) at every width.

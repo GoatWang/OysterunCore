@@ -1,6 +1,7 @@
 // P452: the production-isolation guard runs before any Host module is imported.
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
+import { assertManualTurnTargetAllowed } from "./connectivity/cloud-isolation-guard.mjs";
 import crypto from "node:crypto";
 import dgram from "node:dgram";
 import fs from "node:fs";
@@ -167,10 +168,14 @@ function relayCandidates(result) {
 }
 
 async function main() {
-  const turnHostname =
-    process.env.OYSTERUN_P037_TURN_HOST || "turn.tunnel.oysterun.com";
-  const stunHostname =
-    process.env.OYSTERUN_P037_STUN_HOST || "stun.tunnel.oysterun.com";
+  const rawTurnHost = requiredEnv("OYSTERUN_P037_TURN_HOST");
+  const rawStunHost = (process.env.OYSTERUN_P037_STUN_HOST || "").trim() || rawTurnHost;
+  const { turnHost: turnHostname, stunHost: stunHostname } =
+    await assertManualTurnTargetAllowed({
+      turnHost: rawTurnHost,
+      stunHost: rawStunHost,
+      source: "manual-p037-turn-data-plane",
+    });
   const secret = fs
     .readFileSync(requiredEnv("OYSTERUN_P037_TURN_SECRET_FILE"), "utf8")
     .trim();
@@ -178,9 +183,10 @@ async function main() {
 
   const nowSeconds = Math.floor(Date.now() / 1000);
   const nonce = crypto.randomBytes(8).toString("hex");
-  const validUsername = `${nowSeconds + 3600}:prod:p037-data-plane-${nonce}`;
+  const stageTag = (process.env.OYSTERUN_P037_TURN_STAGE || "isolated").trim() || "isolated";
+  const validUsername = `${nowSeconds + 3600}:${stageTag}:p037-data-plane-${nonce}`;
   const validCredential = turnRestPassword(secret, validUsername);
-  const expiredUsername = `${nowSeconds - 60}:prod:p037-expired-${nonce}`;
+  const expiredUsername = `${nowSeconds - 60}:${stageTag}:p037-expired-${nonce}`;
   const expiredCredential = turnRestPassword(secret, expiredUsername);
 
   const stunMapping = await probeStun(stunHostname, 3478);

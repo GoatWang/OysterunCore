@@ -1,5 +1,6 @@
 import { CLOUD_IDENTITY_KEYS, DEBUG_CONFIG_KEYS } from "./config-storage-shape.mjs";
 import { PRODUCT_CLOUD_BACKEND_URL, normalizeCloudBackendUrl, normalizeCloudIdentity, hasCloudIdentityValue } from "./cloud-identity-envelope.mjs";
+import { assertExpectedCloudOrigin } from "./connectivity/cloud-isolation-guard.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import { withStorageLock, hostStorageLockPath } from "./storage-lock.mjs";
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
@@ -1802,19 +1803,28 @@ export function ensureHostTelemetryId() {
 }
 
 export function resolveCloudBackendUrl(config = null) {
+  let resolved = PRODUCT_CLOUD_BACKEND_URL;
   const envBackendUrl = normalizeCloudBackendUrl(process.env.OYSTERUN_BACKEND_URL);
-  if (envBackendUrl) return envBackendUrl;
-  const identityBackendUrl = normalizeCloudBackendUrl(
-    readCloudIdentity().backend_url
-  );
-  if (identityBackendUrl) return identityBackendUrl;
-  if (config && isPlainObject(config)) {
-    const configBackendUrl = normalizeCloudBackendUrl(config.backend_url);
-    if (configBackendUrl && configBackendUrl !== PRODUCT_CLOUD_BACKEND_URL) {
-      return configBackendUrl;
+  if (envBackendUrl) {
+    resolved = envBackendUrl;
+  } else {
+    const identityBackendUrl = normalizeCloudBackendUrl(
+      readCloudIdentity().backend_url
+    );
+    if (identityBackendUrl) {
+      resolved = identityBackendUrl;
+    } else if (config && isPlainObject(config)) {
+      const configBackendUrl = normalizeCloudBackendUrl(config.backend_url);
+      if (configBackendUrl && configBackendUrl !== PRODUCT_CLOUD_BACKEND_URL) {
+        resolved = configBackendUrl;
+      }
     }
   }
-  return PRODUCT_CLOUD_BACKEND_URL;
+  assertExpectedCloudOrigin({
+    effectiveBackendUrl: resolved,
+    source: "resolveCloudBackendUrl",
+  });
+  return resolved;
 }
 
 export function resolveCloudBackendStage(config = null) {

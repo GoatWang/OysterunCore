@@ -20,6 +20,7 @@ import {
   readProviderModelParams,
   writeProviderModelParams,
 } from "./provider-model-params.mjs";
+import { formatProviderDiscoveryUserError } from "./provider-discovery-presentation.mjs";
 import {
   createProviderUnavailableError,
   getConfiguredProviderCommand,
@@ -42,6 +43,12 @@ function truncateError(err) {
   return message.length > MAX_ERROR_LENGTH
     ? `${message.slice(0, MAX_ERROR_LENGTH)}...`
     : message;
+}
+
+function formatUserFacingRefreshError(providerId, err) {
+  return truncateError({
+    message: formatProviderDiscoveryUserError(providerId, err),
+  });
 }
 
 function sanitizeOperationLogError(err) {
@@ -320,7 +327,7 @@ export class ProviderModelRefreshRunner {
               probe_status: "error",
               refresh_skip_reason: null,
               last_attempt_at: attemptedAt,
-              last_error: sanitizeOperationLogError(err),
+              last_error: formatUserFacingRefreshError("claude", err),
             },
           },
         }),
@@ -376,7 +383,7 @@ export class ProviderModelRefreshRunner {
               probe_status: "error",
               refresh_skip_reason: null,
               last_attempt_at: attemptedAt,
-              last_error: sanitizeOperationLogError(err),
+              last_error: formatUserFacingRefreshError("codex", err),
             },
           },
         }),
@@ -436,7 +443,7 @@ export class ProviderModelRefreshRunner {
               probe_status: "error",
               refresh_skip_reason: null,
               last_attempt_at: attemptedAt,
-              last_error: sanitizeOperationLogError(err),
+              last_error: formatUserFacingRefreshError("xai", err),
             },
           },
         }),
@@ -497,7 +504,7 @@ export class ProviderModelRefreshRunner {
               probe_status: "error",
               refresh_skip_reason: null,
               last_attempt_at: attemptedAt,
-              last_error: sanitizeOperationLogError(err),
+              last_error: formatUserFacingRefreshError("agy", err),
             },
           },
         }),
@@ -564,7 +571,7 @@ export class ProviderModelRefreshRunner {
               probe_status: "error",
               refresh_skip_reason: null,
               last_attempt_at: attemptedAt,
-              last_error: sanitizeOperationLogError(err),
+              last_error: formatUserFacingRefreshError("opencode", err),
             },
           },
         }),
@@ -854,7 +861,9 @@ export class ProviderModelRefreshRunner {
           error:
             outcome.status === "success"
               ? null
-              : outcome.error ? truncateError(outcome.error) : null,
+              : outcome.error
+                ? formatUserFacingRefreshError(outcome.provider, outcome.error)
+                : null,
         })),
       };
     } finally {

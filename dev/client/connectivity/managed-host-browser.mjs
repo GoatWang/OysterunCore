@@ -285,6 +285,164 @@ function isManagedHostHostname(hostname, domain = hostManagedDomain()) {
   const label = name.slice(0, -domain.length - 1);
   return /^[a-z0-9-]+$/.test(label) && !RELAY_SERVICE_LABELS.has(label);
 }
+
+// Domain-separated SHA-256 digests (`oysteruncore-boundary:v1:ip:<ipv4>`)
+// matching tool_scripts/check_oysteruncore_boundary.mjs (zero plaintext prod IPs).
+export const BROWSER_BLOCKED_PRODUCTION_IP_DIGESTS = Object.freeze([
+  "7e5f48956e651856dc952f7ec5f387210393d2539e50a0acf1aeb19d644dbaee",
+  "7187aad80a5788a03154b292b2d3f8cc2249df2b24c25cc05f58faf9b3d6a45a",
+  "99548cc0a914cd03d777c9ae9a0c7a2841d79455c121ba8b270e2bdd3f886cc0",
+  "4e4d8d02b00147b6ceefaed40021c2e723b8b506c2d8bcf299595f623b120ce3",
+]);
+const BROWSER_BLOCKED_IP_DIGEST_SET = new Set(BROWSER_BLOCKED_PRODUCTION_IP_DIGESTS);
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256AsciiHex(input) {
+  const bytes = new TextEncoder().encode(String(input));
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, "0"))
+    .join("");
+}
+
+function isProductionIceOrRelayHostname(rawHost, extraBlockedIps = null) {
+  const host = String(rawHost || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (!host) return false;
+  const candidate = host.startsWith("::ffff:") ? host.slice(7) : host;
+  if (BROWSER_BLOCKED_IP_DIGEST_SET.has(sha256AsciiHex(`oysteruncore-boundary:v1:ip:${candidate}`))) {
+    return true;
+  }
+  if (extraBlockedIps && extraBlockedIps.has(candidate)) {
+    return true;
+  }
+  return (
+    host === DEFAULT_MANAGED_DOMAIN ||
+    host.endsWith(`.${DEFAULT_MANAGED_DOMAIN}`) ||
+    host === "api.oysterun.com"
+  );
+}
+
+function extractBrowserIceHostname(rawUrl) {
+  const raw = String(rawUrl || "").trim();
+  if (!raw) return null;
+  const match = /^(?:stuns?|turns?):(?:\[([^\]]+)\]|([^:?/]+))/i.exec(raw);
+  if (match) {
+    return (match[1] || match[2] || "").trim().toLowerCase() || null;
+  }
+  try {
+    return new URL(raw).hostname.trim().toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function assertBrowserIceServersAllowed(
+  iceServers,
+  { origin = null, managedDomain = null, expectedCloudOrigin = null, extraBlockedIps = null } = {}
+) {
+  if (!Array.isArray(iceServers) || iceServers.length === 0) return;
+  const domain = String(managedDomain || hostManagedDomain() || "").trim().toLowerCase();
+  const originHost = (() => {
+    try {
+      return origin ? new URL(origin).hostname.trim().toLowerCase() : "";
+    } catch {
+      return "";
+    }
+  })();
+  const expectedOrigin = String(
+    expectedCloudOrigin ?? globalThis.__OYSTERUN_EXPECTED_CLOUD_URL__ ?? ""
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, "");
+  const isNonProductionContext =
+    (Boolean(domain) && domain !== DEFAULT_MANAGED_DOMAIN) ||
+    (Boolean(expectedOrigin) && expectedOrigin !== "https://api.oysterun.com") ||
+    (Boolean(originHost) &&
+      originHost !== DEFAULT_MANAGED_DOMAIN &&
+      !originHost.endsWith(`.${DEFAULT_MANAGED_DOMAIN}`));
+  if (!isNonProductionContext) return;
+
+  const extraSet =
+    extraBlockedIps instanceof Set
+      ? extraBlockedIps
+      : Array.isArray(extraBlockedIps) && extraBlockedIps.length
+        ? new Set(extraBlockedIps.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean))
+        : null;
+
+  for (const entry of iceServers) {
+    const rawUrls = Array.isArray(entry?.urls)
+      ? entry.urls
+      : typeof entry?.urls === "string"
+        ? [entry.urls]
+        : typeof entry === "string"
+          ? [entry]
+          : [];
+    for (const rawUrl of rawUrls) {
+      const host = extractBrowserIceHostname(rawUrl);
+      if (host && isProductionIceOrRelayHostname(host, extraSet)) {
+        throw managedConfigurationError(
+          `Blocked production STUN/TURN destination (${host}) in non-production WebRTC configuration`,
+          "production_ice_destination_forbidden"
+        );
+      }
+    }
+  }
+}
 const SESSION_SNAPSHOT_PATH = /^\/session\/snapshot(?:\?|$)/;
 const TRANSPORT_PATH_KINDS = Object.freeze([
   "bootstrap",
@@ -1447,7 +1605,10 @@ function managedConfigurationError(message, code) {
   return error;
 }
 
-export function validateManagedWebRtcConfiguration(configuration) {
+export function validateManagedWebRtcConfiguration(
+  configuration,
+  { origin = null, managedDomain = null, expectedCloudOrigin = null } = {}
+) {
   if (!configuration || typeof configuration !== "object") {
     throw managedConfigurationError(
       "Host returned an invalid Managed WebRTC configuration",
@@ -1479,6 +1640,11 @@ export function validateManagedWebRtcConfiguration(configuration) {
       "managed_webrtc_protocol_incompatible"
     );
   }
+  assertBrowserIceServersAllowed(configuration.ice_servers, {
+    origin,
+    managedDomain,
+    expectedCloudOrigin,
+  });
   return configuration;
 }
 
@@ -2338,7 +2504,9 @@ export class ManagedHostBrowserConnection {
       attempt,
       () =>
         Promise.resolve(
-          validateManagedWebRtcConfiguration(configurationPayload)
+          validateManagedWebRtcConfiguration(configurationPayload, {
+            origin: this.origin,
+          })
         )
     );
     this.presenceConfiguration = normalizePresenceConfiguration(

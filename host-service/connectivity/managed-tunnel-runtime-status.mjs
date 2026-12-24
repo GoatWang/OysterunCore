@@ -16,11 +16,18 @@ function errorLooksLikeCloudUnavailable(value) {
   );
 }
 
+const SUSPENDED_REMOTE_REASONS = new Set([
+  "account_suspended",
+  "host_abuse_suspended",
+  "connectivity_route_suspended",
+]);
+
 export function deriveManagedTunnelRuntimeStatus({
   enabled,
   persistedStatus,
   persistedEndpoint,
   tunnelStatus,
+  lastRevocationReason,
 } = {}) {
   if (persistedStatus === "denied") {
     return {
@@ -34,6 +41,17 @@ export function deriveManagedTunnelRuntimeStatus({
   }
 
   if (enabled !== true) {
+    const suspensionCode = normalizedString(lastRevocationReason);
+    if (suspensionCode && SUSPENDED_REMOTE_REASONS.has(suspensionCode)) {
+      return {
+        status: "disabled",
+        reason: suspensionCode,
+        detail:
+          "Remote access is currently suspended for this Host. Local access remains available.",
+        endpoint: null,
+        persisted_status: normalizedString(persistedStatus) || "disabled",
+      };
+    }
     return {
       status: "disabled",
       reason: "managed_tunnel_disabled",

@@ -1,4 +1,6 @@
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
+import { appendHostRuntimeDiagnostic } from "./host-runtime-diagnostics.mjs";
+import { formatProviderDiscoveryUserError } from "./provider-discovery-presentation.mjs";
 
 // P423: agy is not listed. Its model list needs a signed-in agy (session/new),
 // so a not-yet-signed-in agy must not fail Setup; the Host builds the agy list
@@ -14,6 +16,7 @@ export async function initializeFirstSetupProviderModels({
   retainedConfig = {}, config, configDir,
   refreshProvider,
   report = () => {},
+  logger = null,
 } = {}) {
   if ((retainedConfig.session_defaults && typeof retainedConfig.session_defaults === "object") ||
       retainedConfig.device_id || retainedConfig.host_id || retainedConfig.registered_at) {
@@ -33,8 +36,25 @@ export async function initializeFirstSetupProviderModels({
     report("No provider installed; model initialisation skipped. Install and sign in to Claude Code, Codex, Grok, Antigravity (agy), or OpenCode later; the Host finds it and builds its model list when Session Setup opens.");
     return { status: "skipped_no_provider", updates: null, providers: [] };
   }
+  // Keep process-cleanup diagnostics in Host logs only; never print raw
+  // `[provider-model-refresh] ... process cleanup unknown` lines to setup CLI output.
+  const setupLogger = logger || {
+    warn(message) {
+      try {
+        appendHostRuntimeDiagnostic({
+          level: "warn",
+          kind: "first_setup_provider_model_refresh",
+          context: { message: String(message || "") },
+        });
+      } catch {
+        // Ignore diagnostic write errors during first setup.
+      }
+    },
+    error() {},
+    log() {},
+  };
   const runner = refreshProvider ? null : new ProviderModelRefreshRunner({
-    configDir, readConfigFn: () => config, backgroundRefreshEnabled: false,
+    configDir, readConfigFn: () => config, backgroundRefreshEnabled: false, logger: setupLogger,
   });
   const refresh = refreshProvider || ((id) => runner.refreshProvider(id, { source: "first_setup" }));
   const defaults = {};
@@ -44,7 +64,11 @@ export async function initializeFirstSetupProviderModels({
     const outcome = result.providers?.find(entry => entry.provider === provider);
     const models = result.params?.provider_models?.[provider]?.models;
     if (outcome?.status !== "success" || !outcome.model_count || !Array.isArray(models) || !models.length) {
-      throw new Error(`First setup ${provider} model refresh ${outcome?.status || result.status || "failed"}: ${outcome?.error || outcome?.reason || "empty model catalog"}. Retry setup; no fallback model was selected.`);
+      const plainFailure = formatProviderDiscoveryUserError(
+        provider,
+        outcome?.error || outcome?.reason || "empty model catalog"
+      );
+      throw new Error(`First setup ${provider} model refresh ${outcome?.status || result.status || "failed"}: ${plainFailure}. Retry setup; no fallback model was selected.`);
     }
     // P297: the initial default is a model whose configuration this refresh
     // actually proved, never a seed alias or an excluded model.

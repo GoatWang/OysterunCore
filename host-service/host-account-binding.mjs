@@ -26,6 +26,7 @@ import {
   writeAccountBindingSummary,
   writeConfig,
 } from "./config.mjs";
+import { assertCloudDestinationSafe, CloudIsolationGuardError } from "./connectivity/cloud-isolation-guard.mjs";
 
 export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE =
   "account_required_for_website_sharing";
@@ -77,6 +78,21 @@ export function extractCloudErrorCode(response, payload = null) {
 
 function normalizeString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+async function guardedCloudFetch(
+  fetchFn,
+  url,
+  init,
+  backendUrl = null,
+  source = "host_account_binding"
+) {
+  await assertCloudDestinationSafe({
+    url,
+    effectiveBackendUrl: backendUrl,
+    source,
+  });
+  return fetchFn(url, init);
 }
 
 function buildCloudUrl(backendUrl, path, stage) {
@@ -214,7 +230,8 @@ export async function ensureLocalCloudDeviceRegistration({
   const registrationRequest = ensureCloudRegistrationRequest();
   let response;
   try {
-    response = await fetchFn(
+    response = await guardedCloudFetch(
+      fetchFn,
       buildCloudApiUrl(ctx.backendUrl, "/api/device/register", ctx.stage),
       {
         method: "POST",
@@ -232,6 +249,7 @@ export async function ensureLocalCloudDeviceRegistration({
       }
     );
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to register this Host: ${err?.message || err}`,
@@ -318,7 +336,10 @@ export async function startHostAccountBinding({
 
   let response;
   try {
-    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/bind-code", ctx.stage), {
+    response = await guardedCloudFetch(
+      fetchFn,
+      buildCloudUrl(ctx.backendUrl, "/v1/account/bind-code", ctx.stage),
+      {
       method: "POST",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
@@ -331,6 +352,7 @@ export async function startHostAccountBinding({
       }),
     });
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to start account binding: ${err?.message || err}`,
@@ -428,7 +450,10 @@ export async function pollHostBindCodeStatus({
 
   let response;
   try {
-    response = await fetchFn(statusUrl.toString(), {
+    response = await guardedCloudFetch(
+      fetchFn,
+      statusUrl.toString(),
+      {
       method: "GET",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
@@ -436,6 +461,7 @@ export async function pollHostBindCodeStatus({
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to check binding status: ${err?.message || err}`,
@@ -521,7 +547,10 @@ export async function syncHostAccountBindingDetailed({
 
   let response;
   try {
-    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/host-binding", ctx.stage), {
+    response = await guardedCloudFetch(
+      fetchFn,
+      buildCloudUrl(ctx.backendUrl, "/v1/account/host-binding", ctx.stage),
+      {
       method: "GET",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
@@ -529,6 +558,7 @@ export async function syncHostAccountBindingDetailed({
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to sync account binding: ${err?.message || err}`,
@@ -674,7 +704,10 @@ export async function unbindHostAccount({
 
   let response;
   try {
-    response = await fetchFn(buildCloudUrl(ctx.backendUrl, "/v1/account/unbind", ctx.stage), {
+    response = await guardedCloudFetch(
+      fetchFn,
+      buildCloudUrl(ctx.backendUrl, "/v1/account/unbind", ctx.stage),
+      {
       method: "POST",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
@@ -683,6 +716,7 @@ export async function unbindHostAccount({
       body: JSON.stringify({ host_id: ctx.hostId }),
     });
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to unbind this Host: ${err?.message || err}`,
@@ -1226,7 +1260,8 @@ export async function startHostAccountWebLogin({
 
   let response;
   try {
-    response = await fetchFn(
+    response = await guardedCloudFetch(
+      fetchFn,
       buildCloudUrl(ctx.backendUrl, "/v1/account/host-login-start", ctx.stage),
       {
         method: "POST",
@@ -1242,6 +1277,7 @@ export async function startHostAccountWebLogin({
       }
     );
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to start account sign-in: ${err?.message || err}`,
@@ -1314,7 +1350,8 @@ export async function exchangeHostAccountWebLoginCode({
 
   let response;
   try {
-    response = await fetchFn(
+    response = await guardedCloudFetch(
+      fetchFn,
       buildCloudUrl(ctx.backendUrl, "/v1/account/host-login-exchange", ctx.stage),
       {
         method: "POST",
@@ -1329,6 +1366,7 @@ export async function exchangeHostAccountWebLoginCode({
       }
     );
   } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to complete account sign-in: ${err?.message || err}`,

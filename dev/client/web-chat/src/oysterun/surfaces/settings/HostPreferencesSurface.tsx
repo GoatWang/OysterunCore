@@ -1,9 +1,9 @@
 import { unsavedChangesQuestion, useOysterunConfirmation } from '../../useOysterunConfirmation';
 import { OysterunChevron, OysterunSwitch } from '../../OysterunControls';
+import { OysterunInfoButton } from '../../OysterunInfoButton';
 import { oysterunRestoreFailureReason } from '../../OysterunRestoreFailureText';
 import { oysterunHostActionErrorText, oysterunTranslateUserError } from '../../oysterunUserError';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -118,6 +118,7 @@ type DesiredRestoreSession = {
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
   managed_tunnel_enabled?: boolean;
+  remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
   managed_tunnel_quota?: {
     state?: string; relay_egress_bytes?: number; monthly_limit_bytes?: number;
@@ -561,127 +562,6 @@ export function computeHostPreferencesTocScrollTop({
   const rawTop = scrollTop + (targetTop - boxTop) - offset;
   return Math.min(maxScrollTop, Math.max(0, rawTop));
 }
-function SectionInfoButton({
-  sectionId,
-  label,
-  open,
-  onToggle,
-  onClose,
-  children,
-}: {
-  sectionId: string;
-  label: string;
-  open: boolean;
-  onToggle: () => void;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setPos(null);
-      return undefined;
-    }
-    const updatePosition = () => {
-      const btn = btnRef.current;
-      if (!btn || typeof btn.getBoundingClientRect !== 'function') return;
-      const rect = btn.getBoundingClientRect();
-      const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
-      const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
-      const margin = 12;
-      const popWidth = popRef.current?.offsetWidth || Math.min(360, Math.max(200, vw - margin * 2));
-      const popHeight = popRef.current?.offsetHeight || 120;
-      const left = Math.max(margin, Math.min(rect.left, vw - popWidth - margin));
-      const belowTop = rect.bottom + 8;
-      const aboveTop = rect.top - popHeight - 8;
-      const top = belowTop + popHeight <= vh - margin
-        ? belowTop
-        : aboveTop >= margin
-          ? aboveTop
-          : Math.max(margin, vh - popHeight - margin);
-      setPos({ top, left });
-    };
-    updatePosition();
-    const rafId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(updatePosition) : 0;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (btnRef.current?.contains(target) || popRef.current?.contains(target)) return;
-      onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener?.('mousedown', onPointerDown);
-    document.addEventListener?.('keydown', onKeyDown);
-    window.addEventListener?.('resize', updatePosition, { passive: true });
-    window.addEventListener?.('scroll', updatePosition, true);
-    return () => {
-      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
-      document.removeEventListener?.('mousedown', onPointerDown);
-      document.removeEventListener?.('keydown', onKeyDown);
-      window.removeEventListener?.('resize', updatePosition);
-      window.removeEventListener?.('scroll', updatePosition, true);
-    };
-  }, [open, onClose]);
-
-  const popoverNode = open ? (
-    <div
-      ref={popRef}
-      id={`hp-info-popover-${sectionId}`}
-      className="hp-info-popover"
-      data-oysterun-info-popover={sectionId}
-      role="dialog"
-      aria-label={`${label} information`}
-      style={pos ? { top: `${pos.top}px`, left: `${pos.left}px` } : { top: '56px', left: '12px', visibility: 'hidden' }}
-    >
-      {children}
-    </div>
-  ) : null;
-
-  return (
-    <span className="hp-info-wrap">
-      <button
-        ref={btnRef}
-        type="button"
-        className="hp-info-btn"
-        data-oysterun-info-btn={sectionId}
-        aria-label={`Info about ${label}`}
-        aria-expanded={open}
-        aria-controls={`hp-info-popover-${sectionId}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle();
-        }}
-      >
-        <svg
-          className="hp-info-icon"
-          viewBox="0 0 16 16"
-          width="15"
-          height="15"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.25" />
-          <path d="M8 7.2v3.6" />
-          <circle cx="8" cy="4.9" r="0.65" fill="currentColor" stroke="none" />
-        </svg>
-      </button>
-      {popoverNode
-        ? (typeof document !== 'undefined' && document.body
-          ? createPortal(popoverNode, document.body)
-          : popoverNode)
-        : null}
-    </span>
-  );
-}
 
 function ExternalLinkIcon() {
   return (
@@ -827,6 +707,7 @@ export function HostPreferencesSurface() {
   // P781: the Relay refused the Preferences read because the Oysterun traffic is used up.
   const [trafficLimited, setTrafficLimited] = useState(false);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
+  const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ManagedDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false); const [diagnosticsError, setDiagnosticsError] = useState('');
   const [restartStatus, setRestartStatus] = useState('');
@@ -861,7 +742,7 @@ export function HostPreferencesSurface() {
   const [openInfoId, setOpenInfoId] = useState<string | null>(null);
   const closeInfo = useCallback(() => setOpenInfoId(null), []);
   const renderInfo = (sectionId: string, label: string, content: React.ReactNode) => (
-    <SectionInfoButton
+    <OysterunInfoButton
       sectionId={sectionId}
       label={label}
       open={openInfoId === sectionId}
@@ -869,7 +750,7 @@ export function HostPreferencesSurface() {
       onClose={closeInfo}
     >
       {content}
-    </SectionInfoButton>
+    </OysterunInfoButton>
   );
   const [providerUpdates, setProviderUpdates] = useState<ProviderUpdateReport | null>(null);
   const [providerUpdateSubmitting, setProviderUpdateSubmitting] = useState<Record<string, boolean>>({});
@@ -2027,7 +1908,68 @@ export function HostPreferencesSurface() {
   const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
   const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
   const isLocalOnly = preferences?.managed_tunnel_enabled === false;
+  const isAccountBound = preferences?.account?.bound === true;
+  const isRemoteSuspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
+    preferences?.managed_tunnel_status_reason || ''
+  );
   const openRemoteSetup = () => navigate('/app/setup?step=phone');
+  const toggleRemoteAccess = async (nextEnabled: boolean) => {
+    if (disabled || remoteAccessSaving || !isAccountBound) return;
+    setRemoteAccessSaving(true);
+    try {
+      const result = await requestOysterunSessionSurface<{
+        preferences?: Preferences;
+        remote_enabled?: boolean;
+      }>('/dev/preferences/remote-access', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (result?.preferences) {
+        setPreferences(result.preferences);
+      } else {
+        await load();
+      }
+      showOysterunShellNotice(
+        nextEnabled
+          ? 'Remote Access turned on. Connecting to Oysterun Managed Tunnel…'
+          : 'Remote Access turned off. Your account stays linked and local access continues normally.'
+      );
+    } catch (reason) {
+      showOysterunShellNotice(
+        errorText(reason, {
+          fallback: nextEnabled
+            ? "Couldn't enable Remote Access."
+            : "Couldn't turn off Remote Access.",
+        }),
+        { error: true }
+      );
+      void load();
+    } finally {
+      setRemoteAccessSaving(false);
+    }
+  };
+  const remoteAccessStatusLabel = !isAccountBound
+    ? 'Off (Account not bound)'
+    : isRemoteSuspended
+      ? 'Suspended'
+      : isLocalOnly
+        ? 'Off (Local only)'
+        : managedStatus === 'ready'
+          ? 'On (Ready)'
+          : managedStatus === 'pending'
+            ? 'Connecting…'
+            : 'Unavailable';
+  const remoteAccessStatusHint = !isAccountBound
+    ? 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.'
+    : isRemoteSuspended
+      ? preferences?.managed_tunnel_status_detail || 'Remote access is currently suspended for this Host. Local access remains available.'
+      : isLocalOnly
+        ? 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.'
+        : managedStatus === 'ready'
+          ? 'This Host is reachable remotely through its Managed Endpoint.'
+          : managedStatus === 'pending'
+            ? managedStatusHint || 'Connecting to Oysterun Managed Tunnel…'
+            : managedStatusHint || 'Remote access is currently unavailable.';
   const tocUpdateSectionIds = new Set<string>();
   if (update?.update_available === true) {
     tocUpdateSectionIds.add(HOST_PREFERENCES_UPDATE_SECTION_ID);
@@ -2222,17 +2164,24 @@ export function HostPreferencesSurface() {
             )}
           >
             <Field label="Local address (this computer)"><div className="settings-copy-url-control"><input id="host-preferences-local-url" type="url" readOnly disabled value={preferences?.local_url || ''} placeholder={preferences?.local_url ? '' : '--'} data-oysterun-p75-copyable-url-control="local-url" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-preferences-local-url-copy-btn" type="button" disabled={!preferences?.local_url} onClick={() => void copyValue(clean(preferences?.local_url), 'Local URL')}>Copy</button></div></Field>
-            {isLocalOnly ? (
-              <Field label="Remote Access">
-                <div className="value-stack" data-oysterun-local-only-remote-row="true">
-                  <div id="host-remote-access-local-only-status">Local only</div>
-                  <div className="field-hint">This Host is running locally on this computer. Enable Remote Access to get a Managed Endpoint and pair your phone.</div>
-                  <div className="toolbar">
-                    <button className="btn-primary settings-row-action-btn" type="button" id="host-connection-enable-remote-btn" disabled={disabled} onClick={openRemoteSetup}>Enable Remote Access</button>
-                  </div>
-                </div>
-              </Field>
-            ) : (
+            <Field label="Remote Access" valueClass="settings-checkbox-row-value">
+              <div className="value-stack" data-oysterun-remote-access-row={isAccountBound ? (isLocalOnly ? 'bound-off' : 'bound-on') : 'unbound'}>
+                <label className="toggle-row">
+                  <span>
+                    <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
+                    <div className={`field-hint${isRemoteSuspended ? ' field-warning' : ''}`} id="host-remote-access-hint">{remoteAccessStatusHint}</div>
+                  </span>
+                  <OysterunSwitch
+                    id="host-remote-access-toggle"
+                    aria-label="Remote Access"
+                    checked={isAccountBound && !isLocalOnly}
+                    disabled={disabled || remoteAccessSaving || !isAccountBound}
+                    onChange={(event) => void toggleRemoteAccess(event.target.checked)}
+                  />
+                </label>
+              </div>
+            </Field>
+            {!isLocalOnly ? (
               <>
                 <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
                 {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} /></Field> : null}
@@ -2248,7 +2197,7 @@ export function HostPreferencesSurface() {
                 </div></details></Field>
                 <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
               </>
-            )}
+            ) : null}
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
           <Section
@@ -2259,7 +2208,7 @@ export function HostPreferencesSurface() {
               'Host Identity & Folder',
               <>
                 <p><strong>Host Display Name:</strong> Identifies this Host across your devices.</p>
-                <p><strong>Default Browse Root:</strong> Top-level folder where your projects live on this Host.</p>
+                <p><strong>Default Browse Root (Project Root):</strong> Top-level folder where your projects live on this Host. Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates.</p>
               </>
             )}
           >

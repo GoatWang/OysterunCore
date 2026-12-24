@@ -491,6 +491,13 @@ import {
   normalizeBrowserClientInstanceId,
   normalizeBrowserConnectionId,
 } from "./connectivity/webrtc-signaling-service.mjs";
+import {
+  assertCloudDestinationSafe,
+  assertExpectedCloudOrigin,
+  isProductionCloudOrigin,
+  isProductionRelayHostname,
+  resolveManagedTunnelEndpointConfig,
+} from "./connectivity/cloud-isolation-guard.mjs";
 import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
 import { claimRelayQuotaNotices } from "./connectivity/relay-quota-notice.mjs";
 import { readTunnelTraffic } from "./connectivity/tunnel-traffic.mjs";
@@ -845,6 +852,10 @@ let BACKEND_URL =
   getConfigValue("backend_url", "OYSTERUN_BACKEND_URL") ||
   DEFAULT_HOST_CONFIG.backend_url;
 let BACKEND_STAGE = resolveCloudBackendStage();
+assertExpectedCloudOrigin({
+  effectiveBackendUrl: BACKEND_URL,
+  source: "host_startup",
+});
 let DEVICE_ID = getConfigValue("device_id", "OYSTERUN_DEVICE_ID");
 let DEVICE_SIGNING_PUBLIC_KEY =
   getConfigValue(
@@ -909,12 +920,14 @@ let MANAGED_TUNNEL_ENABLED = normalizeBooleanConfigValue(
 );
 const MANAGED_TUNNEL_RELAY_ONLY_DEBUG_ENABLED =
   getConfigValue("debug_managed_tunnel_relay_only_enabled") === true;
-const MANAGED_TUNNEL_BOOTSTRAP_HOST =
-  normalizeString(process.env.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST) ||
-  "bootstrap.tunnel.oysterun.com";
-const MANAGED_TUNNEL_DOMAIN =
-  normalizeString(process.env.OYSTERUN_MANAGED_TUNNEL_DOMAIN) ||
-  "tunnel.oysterun.com";
+const RESOLVED_MANAGED_TUNNEL_ENDPOINTS = resolveManagedTunnelEndpointConfig({
+  backendUrl: BACKEND_URL,
+  backendStage: BACKEND_STAGE,
+  bootstrapHost: process.env.OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST,
+  managedDomain: process.env.OYSTERUN_MANAGED_TUNNEL_DOMAIN,
+});
+const MANAGED_TUNNEL_BOOTSTRAP_HOST = RESOLVED_MANAGED_TUNNEL_ENDPOINTS.bootstrapHost;
+const MANAGED_TUNNEL_DOMAIN = RESOLVED_MANAGED_TUNNEL_ENDPOINTS.managedDomain;
 const MANAGED_WEBRTC_LOG_EVENT_TYPES = new Set([
   "browser_peer_connected",
   "browser_peer_closed",
@@ -1234,6 +1247,7 @@ function pauseSharedWebsitesOnOwnerChange() {
 
 let remoteRevocationInFlight = false;
 let activateManagedTunnelInFlight = null;
+let lastRemoteRevocationReason = null;
 
 const PHONE_PAIR_BACKGROUND_POLL_INTERVAL_MS = Math.max(
   200,
@@ -1366,6 +1380,9 @@ async function teardownManagedTunnelRuntime({
   revokeAccountSessions = true,
   clearBindingSummary = false,
 } = {}) {
+  if (reason === "owner_disabled_remote_access" || reason === "host_unbind") {
+    lastRemoteRevocationReason = null;
+  }
   stopPhonePairBackgroundPoller();
   MANAGED_TUNNEL_ENABLED = false;
   if (downgradeConfig) {
@@ -1446,6 +1463,7 @@ async function handleRemoteRevocation({ code = "remote_revoked", status = 403, m
   if (remoteRevocationInFlight) return;
   remoteRevocationInFlight = true;
   try {
+    lastRemoteRevocationReason = normalizeString(code) || "remote_revoked";
     console.warn(
       `[oysterun-host] P849 immediate revocation triggered (code=${code}, status=${status}): ${message || "remote access revoked"}`
     );
@@ -1476,6 +1494,7 @@ async function activateManagedTunnelRuntime({ reason = "account_bound" } = {}) {
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
     return { activated: false, reason: "cloud_identity_missing" };
   }
+  lastRemoteRevocationReason = null;
   MANAGED_TUNNEL_ENABLED = true;
   try {
     writeConfig({
@@ -1582,6 +1601,7 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
   const synced = await refreshHostAccountBinding({
     requireEligibility,
     onUnbound: () => {
+      lastRemoteRevocationReason = null;
       pendingTeardowns.push(
         teardownManagedTunnelRuntime({
           reason: "cloud_sync_unbound",
@@ -1596,6 +1616,7 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
       dashboardSessions.revokeBySource("account");
     },
     onRemoteIneligible: ({ reason }) => {
+      lastRemoteRevocationReason = normalizeString(reason) || "remote_ineligible";
       if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
         pendingTeardowns.push(
           teardownManagedTunnelRuntime({
@@ -1608,6 +1629,9 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
       }
     },
   });
+  if (synced.account?.bound === true && synced.remote_eligible === true) {
+    lastRemoteRevocationReason = null;
+  }
   if (pendingTeardowns.length > 0) {
     await Promise.all(pendingTeardowns);
   }
@@ -13637,6 +13661,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     persistedStatus: config.managed_tunnel_status,
     persistedEndpoint: managedEndpoint,
     tunnelStatus: tunnelAgent?.status || managedIngressError,
+    lastRevocationReason: lastRemoteRevocationReason,
   });
   const payload = {
     platform: process.platform,
@@ -13673,6 +13698,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     allowed_path: buildAllowedPathDebugPayload(config),
     provider_permission: buildProviderPermissionDebugPayload(config),
     managed_tunnel_enabled: config.managed_tunnel_enabled === true,
+    remote_state: readHostRemoteState(config),
     managed_tunnel_status: managedTunnelRuntime.status,
     managed_tunnel_status_reason: managedTunnelRuntime.reason,
     managed_tunnel_status_detail: managedTunnelRuntime.detail,
@@ -22707,6 +22733,101 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    if (req.method === "POST" && path === "/dev/preferences/remote-access") {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const body = await readBody(req).catch(() => null);
+        if (!body || typeof body.enabled !== "boolean") {
+          return respond(res, 400, {
+            error: "enabled must be a boolean",
+            error_code: "invalid_remote_access_request",
+          });
+        }
+        if (body.enabled === false) {
+          await teardownManagedTunnelRuntime({
+            reason: "owner_disabled_remote_access",
+            downgradeConfig: true,
+            revokeAccountSessions: true,
+            clearBindingSummary: false,
+          });
+          return respond(res, 200, {
+            status: "disabled",
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+            preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
+          });
+        }
+        const currentBinding = readAccountBindingSummary();
+        if (currentBinding.bound !== true) {
+          return respond(res, 403, {
+            error: "Bind an Apple or Google account in Account & Remote before enabling Remote Access.",
+            error_code: "account_required_for_managed_tunnel",
+            account: currentBinding,
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+          });
+        }
+        const synced = await refreshHostAccountBindingAndApply({
+          requireEligibility: true,
+        });
+        if (synced.sync_error) {
+          return respond(res, 503, {
+            error:
+              "Couldn't verify Remote Access eligibility with Oysterun Cloud. Check your connection and try again.",
+            error_code: synced.sync_error.code || "cloud_sync_unavailable",
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+          });
+        }
+        if (!synced.account?.bound) {
+          return respond(res, 403, {
+            error:
+              "This Host is no longer bound to an Oysterun account. Bind an account in Account & Remote first.",
+            error_code: "account_required_for_managed_tunnel",
+            account: synced.account,
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+          });
+        }
+        if (synced.remote_eligible === false) {
+          const reasonCode = synced.remote_ineligible_reason || "remote_ineligible";
+          lastRemoteRevocationReason = reasonCode;
+          return respond(res, 403, {
+            error: describeRemoteIneligibleReason(reasonCode),
+            error_code: reasonCode,
+            remote_ineligible_reason: reasonCode,
+            account: synced.account,
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+          });
+        }
+        const activation = await activateManagedTunnelRuntime({
+          reason: "owner_enabled_remote_access",
+        });
+        if (!activation?.activated) {
+          return respond(res, 503, {
+            error:
+              activation?.error ||
+              "Couldn't enable Remote Access right now. Try again in a moment.",
+            error_code: activation?.reason || "remote_access_activation_failed",
+            remote_enabled: false,
+            remote_state: readHostRemoteState(),
+          });
+        }
+        return respond(res, 200, {
+          status: "enabled",
+          remote_enabled: true,
+          remote_state: readHostRemoteState(),
+          preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
+        });
+      } catch (err) {
+        return respond(res, 500, {
+          error: err?.message || "Could not update Remote Access setting.",
+          error_code: err?.code || "remote_access_toggle_failed",
+        });
+      }
+    }
+
     if (req.method === "GET" && path === "/dev/preferences") {
       if (!requireDashboardMode(claims, res)) return;
       try {
@@ -31256,6 +31377,12 @@ function buildTunnelAgentOpts(provider) {
     if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
       return null;
     }
+    if (!MANAGED_TUNNEL_BOOTSTRAP_HOST || !MANAGED_TUNNEL_DOMAIN) {
+      console.error(
+        "[oysterun-host] Refusing Managed Tunnel start on non-production Cloud without explicit non-production OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST and OYSTERUN_MANAGED_TUNNEL_DOMAIN."
+      );
+      return null;
+    }
     return {
       ...sharedOpts,
       hostStorageRoot: getConfigDir(),
@@ -31295,7 +31422,13 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
     const registrationRequest = ensureCloudRegistrationRequest();
-    const resp = await fetch(buildCloudApiUrl(backendUrl, "/api/device/register", BACKEND_STAGE), {
+    const registerUrl = buildCloudApiUrl(backendUrl, "/api/device/register", BACKEND_STAGE);
+    await assertCloudDestinationSafe({
+      url: registerUrl,
+      effectiveBackendUrl: backendUrl,
+      source: "ensureHostCloudRegistration",
+    });
+    const resp = await fetch(registerUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -32113,6 +32246,14 @@ async function reconcileHostRestartRestoreOnBoot() {
   return lastHostRestartRestoreStatus;
 }
 
+// P864 c-14: enforce expected Cloud origin and DNS non-production isolation
+// before any background Cloud I/O or listener readiness.
+await assertCloudDestinationSafe({
+  url: BACKEND_URL,
+  effectiveBackendUrl: BACKEND_URL,
+  source: "host_startup_preflight",
+});
+
 // P702: every Session and Scheduler grant names this listener identity, so it
 // exists before boot restore starts any Session.
 const cliListener = attachHostListenerIdentity(server, { root: getConfigDir(), port: PORT,
@@ -32176,6 +32317,15 @@ if (MANAGED_TUNNEL_ENABLED && !normalizeString(DEVICE_TOKEN) && normalizeString(
 }
 function createManagedWebRtcSignalingService() {
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) return null;
+  const rawStunHostname = MANAGED_TUNNEL_DOMAIN
+    ? managedStunHostname(MANAGED_TUNNEL_DOMAIN)
+    : null;
+  const stunHostname =
+    rawStunHostname &&
+    isProductionRelayHostname(rawStunHostname) &&
+    !isProductionCloudOrigin(BACKEND_URL)
+      ? null
+      : rawStunHostname;
   return new ManagedWebRtcSignalingService({
     backendUrl: BACKEND_URL,
     backendStage: BACKEND_STAGE,
@@ -32183,7 +32333,7 @@ function createManagedWebRtcSignalingService() {
     deviceToken: DEVICE_TOKEN,
     loopbackOrigin: `http://127.0.0.1:${PORT}`,
     buildCloudApiUrl,
-    stunHostname: managedStunHostname(MANAGED_TUNNEL_DOMAIN),
+    stunHostname,
     iceTransportPolicy: MANAGED_TUNNEL_RELAY_ONLY_DEBUG_ENABLED
       ? "relay"
       : "all",
