@@ -29,7 +29,7 @@ const SECRET_KEY_NAMES =
   "(?:authorization|bearer|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|token|password|passwd|credential|secret|api[_-]?key|client[_-]?secret|private[_-]?key)";
 
 const SECRET_QUERY_PARAM_PATTERN = new RegExp(
-  `([?&]${SECRET_KEY_NAMES}=)[^&#\\s]+`,
+  `([?&#]${SECRET_KEY_NAMES}=)[^&#\\s]+`,
   "gi"
 );
 
@@ -56,7 +56,7 @@ function truncateBounded(text, maxLength = MAX_PROVIDER_ERROR_LENGTH) {
 
 function sanitizeSafeHttpUrl(rawUrl) {
   return String(rawUrl)
-    .replace(/(https?:\/\/)([^/\s@:]+:[^/\s@]+@)/gi, "$1<redacted>@")
+    .replace(/(https?:\/\/)([^/\s@?#]+@)/gi, "$1<redacted>@")
     .replace(SECRET_QUERY_PARAM_PATTERN, "$1<redacted>");
 }
 

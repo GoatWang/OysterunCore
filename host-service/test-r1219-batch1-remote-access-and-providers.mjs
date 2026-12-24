@@ -836,6 +836,9 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
   const jsonSec = "json_secret_val_904";
   const urlLeak = "url_tok_leak_905";
   const urlPass = "url_pass_leak_906";
+  const urlUserOnlyTok = "synth_utok_105";
+  const urlEmptyUserPass = "synth_epass_106";
+  const urlFragTok = "synth_frag_107";
   const opLogRows = [];
   const allProviders = ["claude", "codex", "xai", "agy", "opencode"];
   const setupCmdKeyByProvider = {
@@ -846,7 +849,7 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
 
   const makeQuotedFailure = (provider) =>
     new Error(
-      `Upstream ${provider} rejected token="${dqTok}" password='${sqPass}' payload={"api_key": "${jsonKey}", "secret": "${jsonSec}"} url=https://svc:${urlPass}@api.example.test/v1?token=${urlLeak}`
+      `Upstream ${provider} rejected token="${dqTok}" password='${sqPass}' payload={"api_key": "${jsonKey}", "secret": "${jsonSec}"} url=https://svc:${urlPass}@api.example.test/v1?token=${urlLeak}#access_token=${urlFragTok} alt1=https://${urlUserOnlyTok}@api.example.test/v1 alt2=https://:${urlEmptyUserPass}@api.example.test/v1`
     );
 
   const runner = new ProviderModelRefreshRunner({
@@ -876,7 +879,17 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
     },
   });
 
-  const forbidden = [dqTok, sqPass, jsonKey, jsonSec, urlLeak, urlPass];
+  const forbidden = [
+    dqTok,
+    sqPass,
+    jsonKey,
+    jsonSec,
+    urlLeak,
+    urlPass,
+    urlUserOnlyTok,
+    urlEmptyUserPass,
+    urlFragTok,
+  ];
   for (const provider of allProviders) {
     const res = await runner.refreshProvider(provider, { source: "manual" });
     assert.equal(res.status, "error");
@@ -930,7 +943,23 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
     }
   }
 
-  // B2b idempotency: repeated passes preserve `claude /login` and safe https URLs without corrupting them.
+  // B2-R1 direct non-JSON URL userinfo checks (token-only & empty-user password) across all 5 providers.
+  for (const provider of allProviders) {
+    const userOnlyOut = formatProviderDiscoveryUserError(
+      provider,
+      `Upstream failed at https://${urlUserOnlyTok}@api.example.test/v1`
+    );
+    const emptyUserOut = formatProviderDiscoveryUserError(
+      provider,
+      `Upstream failed at https://:${urlEmptyUserPass}@api.example.test/v1`
+    );
+    assert.doesNotMatch(userOnlyOut, new RegExp(urlUserOnlyTok));
+    assert.doesNotMatch(emptyUserOut, new RegExp(urlEmptyUserPass));
+    assert.match(userOnlyOut, /https:\/\/<redacted>@api\.example\.test\/v1/);
+    assert.match(emptyUserOut, /https:\/\/<redacted>@api\.example\.test\/v1/);
+  }
+
+  // B2b idempotency: repeated passes preserve `claude /login` and safe https URLs (including @ in path) without corrupting them.
   const firstPass = formatProviderDiscoveryUserError("claude", "ACP exited unexpectedly");
   const secondPass = formatProviderDiscoveryUserError("claude", firstPass);
   const thirdPass = formatProviderDiscoveryUserError("claude", secondPass);
@@ -940,10 +969,11 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
 
   const safeUpdate = formatProviderDiscoveryUserError(
     "agy",
-    "Antigravity (agy) is too old for Oysterun. Update it to 1.2.3 (see https://oysterun.com/docs/agy-update)."
+    "Antigravity (agy) is too old for Oysterun. Update it to 1.2.3 (see https://oysterun.com/docs/agy-update and https://oysterun.com/pkg/@oysterun/cli)."
   );
   const safeUpdatePass2 = formatProviderDiscoveryUserError("agy", safeUpdate);
   assert.equal(safeUpdatePass2, safeUpdate);
   assert.match(safeUpdatePass2, /https:\/\/oysterun\.com\/docs\/agy-update/);
+  assert.match(safeUpdatePass2, /https:\/\/oysterun\.com\/pkg\/@oysterun\/cli/);
   assert.doesNotMatch(safeUpdatePass2, /https:<path_redacted>/);
 });

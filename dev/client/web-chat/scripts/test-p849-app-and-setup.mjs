@@ -72,11 +72,20 @@ function mountBootstrap({
     cloudBackendUrl: "https://api.oysterun.com",
   };
   const tokenStore = { ...dashboardTokens };
+  const openedBrowserUrls = [];
+  let browserCloseCalls = 0;
   w.Capacitor = {
     isNativePlatform: () => native,
     getPlatform: () => platform,
     Plugins: {
-      Browser: { open: async () => {}, close: async () => {} },
+      Browser: {
+        open: async (opts) => {
+          if (opts?.url) openedBrowserUrls.push(String(opts.url));
+        },
+        close: async () => {
+          browserCloseCalls += 1;
+        },
+      },
       App: {
         addListener: async (name, cb) => {
           if (name === "appUrlOpen") appUrlOpenListener = cb;
@@ -192,6 +201,18 @@ function mountBootstrap({
     getSavedPairings: () => (savedPairingsRecords ? JSON.parse(savedPairingsRecords) : []),
     getDashboardTokens: () => ({ ...tokenStore }),
     getAllowedOrigins: () => allowedOrigins,
+    getOpenedBrowserUrls: () => [...openedBrowserUrls],
+    getBrowserCloseCalls: () => browserCloseCalls,
+    buildCloudCallbackFromOpen: (openedUrl, params = {}) => {
+      const startUrl = new URL(openedUrl);
+      const rawReturnTo = startUrl.searchParams.get("return_to");
+      assert.ok(rawReturnTo, `Browser.open URL must carry return_to: ${openedUrl}`);
+      const cb = new URL(rawReturnTo);
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null) cb.searchParams.append(k, String(v));
+      }
+      return cb.toString();
+    },
     triggerAppUrlOpen: (url) => appUrlOpenListener && appUrlOpenListener({ url }),
     finishColdStartPushReplay: async () => {
       await flush(15);
@@ -530,7 +551,8 @@ test("P849 App T3: Logged-out Binding QR preserves context across OAuth sign-in 
   // Complete Google OAuth from Pair your Host -> auto-resumes preview & opens confirm overlay
   app.el("pair-signin-google-btn").click();
   await flush();
-  app.triggerAppUrlOpen("oysterun://auth/callback?code=google-code-123");
+  const googleStartUrl = app.getOpenedBrowserUrls().at(-1);
+  app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(googleStartUrl, { code: "google-code-123" }));
   await flush(40);
   assert.equal(previewBindCode, "bind-cross-oauth");
   assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
@@ -5561,7 +5583,8 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     // Cancel OAuth keeps pairing on Pair your Host for retry while valid.
     app.el("pair-signin-apple-btn").click();
     await flush(15);
-    app.triggerAppUrlOpen("oysterun://auth/callback?status=cancelled");
+    const cancelStartUrl = app.getOpenedBrowserUrls().at(-1);
+    app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(cancelStartUrl, { status: "cancelled" }));
     await flush(25);
     assert.ok(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), "Pending bind must remain after OAuth cancel");
     assert.equal(app.el("pair-signin-section").hidden, false, "Stays on Pair your Host for retry");
@@ -5646,6 +5669,7 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     // Start OAuth sign-in while QR is still valid.
     app.el("pair-signin-apple-btn").click();
     await flush(15);
+    const expStartUrl = app.getOpenedBrowserUrls().at(-1);
 
     // Advance clock past QR expiry while OAuth is in flight + trigger an intermediate UI refresh (visibilitychange).
     now += 120_000;
@@ -5654,7 +5678,8 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     assert.equal(app.el("p449-notice-slot").hidden, true, "No premature notice before sign-in completes");
 
     // Complete OAuth callback.
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=apple-code-exp");
+    const expCbUrl = app.buildCloudCallbackFromOpen(expStartUrl, { code: "apple-code-exp" });
+    app.triggerAppUrlOpen(expCbUrl);
     await flush(50);
 
     // Login & existing hosts preserved; preview/bind skipped; pink expired error shown ONCE on My Hosts.
@@ -5672,7 +5697,7 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     // Dismissing notice + duplicate callback / foreground refresh must NOT replay the expired notice.
     app.el("p449-notice-close").click();
     assert.equal(app.el("p449-notice-slot").hidden, true);
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=apple-code-exp");
+    app.triggerAppUrlOpen(expCbUrl);
     app.w.document.dispatchEvent(new app.w.Event("visibilitychange"));
     await flush(30);
     assert.equal(app.el("p449-notice-slot").hidden, true, "Expired notice must never replay");
@@ -5714,7 +5739,8 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     // Ordinary sign-in shows normal success notice, never false expiry.
     app.el("signin-google-btn").click();
     await flush(15);
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=normal-google");
+    const normalStartUrl = app.getOpenedBrowserUrls().at(-1);
+    app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(normalStartUrl, { code: "normal-google" }));
     await flush(40);
     assert.equal(app.el("status").textContent, "Signed in to your Oysterun account.");
     assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false);
@@ -5780,6 +5806,7 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     assert.equal(app.el("pair-signin-host-name").textContent, "Host One");
     app.el("pair-signin-apple-btn").click();
     await flush(15);
+    const oauth1StartUrl = app.getOpenedBrowserUrls().at(-1);
 
     // 2. Tap Back -> clears QR1 and invalidates OAuth1 intent.
     app.el("pair-signin-back-btn").click();
@@ -5803,7 +5830,7 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     assert.equal(app.el("pair-signin-host-name").textContent, "Host Two");
 
     // 4. Stale OAuth1 callback arrives -> MUST NOT exchange, MUST NOT preview QR2, MUST keep QR2 intact!
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=stale-oauth-1");
+    app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(oauth1StartUrl, { code: "stale-oauth-1" }));
     await flush(40);
     assert.equal(exchangeCalls, 0, "Stale OAuth1 callback after Back + QR2 must not exchange");
     assert.deepEqual(previewedBindCodes, [], "Old callback must never preview QR2");
@@ -5852,9 +5879,10 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     await flush(30);
     app.el("pair-signin-apple-btn").click();
     await flush(15);
+    const inflightStart1 = app.getOpenedBrowserUrls().at(-1);
 
     // Start OAuth1 callback (exchange now in flight).
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=inflight-oauth-1");
+    app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(inflightStart1, { code: "inflight-oauth-1" }));
     await flush(15);
 
     // While exchange is in flight, user taps Back and scans QR2, then starts OAuth2.
@@ -5936,9 +5964,10 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     await flush(30);
     app.el("pair-signin-apple-btn").click();
     await flush(15);
+    const exchStartUrl = app.getOpenedBrowserUrls().at(-1);
 
     // Callback arrives while QR is STILL valid; /v1/account/exchange is now in flight.
-    app.triggerAppUrlOpen("oysterun://auth/callback?code=code-exch-1");
+    app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(exchStartUrl, { code: "code-exch-1" }));
     await flush(15);
 
     // While exchange is in flight, clock passes QR expiry AND a concurrent redraw / visibility refresh runs!
@@ -5973,5 +6002,269 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
     assert.equal(app.el("status").textContent, EXPIRED_MSG);
     assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY), null, "Marker cleared after once-only alert");
+  });
+
+  await t.test("(7) B4-R1/R2 QR1 -> login1 -> Back -> QR2 -> login2: late success/cancel/error1 and missing/conflicting/duplicate flow IDs rejected before side effects; valid callback2 succeeds", async () => {
+    let now = 1_760_000_000_000;
+    const exchangedCodes = [];
+    const previewedCodes = [];
+    let actualBindCalls = 0;
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url, init) => {
+        if (url.pathname === "/v1/account/exchange") {
+          const parsed = JSON.parse(init?.body || "{}");
+          exchangedCodes.push(parsed.code);
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              session_token: `sess-${parsed.code}`,
+              user_id: "usr-b4r1",
+              provider: "google",
+              email_display: "b4r1@example.com",
+              expires_at: new Date(now + 86_400_000).toISOString(),
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          const parsed = JSON.parse(init?.body || "{}");
+          previewedCodes.push(parsed.bind_code);
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: "h-b4r1qr2001",
+              host_display_name: "Host Two",
+              expires_at: new Date(now + 600_000).toISOString(),
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind") {
+          actualBindCalls += 1;
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-r1-qr1",
+      host_id: "h-b4r1qr1001",
+      host_display_name: "Host One",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    wireQrScanner(app, () => nextQrPayload);
+
+    // QR1 -> login1
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+    const login1Url = app.getOpenedBrowserUrls().at(-1);
+    const login1ReturnTo = new URL(login1Url).searchParams.get("return_to");
+    const flow1 = new URL(login1ReturnTo).searchParams.get("oysterun_auth_flow");
+    assert.ok(flow1 && !flow1.includes("bind-r1-qr1") && !flow1.includes("h-b4r1qr1001"), "Opaque per-login correlation ID");
+
+    // Back -> QR2 -> login2
+    app.el("pair-signin-back-btn").click();
+    await flush(15);
+    now += 1000;
+    nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-r1-qr2",
+      host_id: "h-b4r1qr2001",
+      host_display_name: "Host Two",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    app.el("pair-signin-google-btn").click();
+    await flush(15);
+    const login2Url = app.getOpenedBrowserUrls().at(-1);
+    const login2ReturnTo = new URL(login2Url).searchParams.get("return_to");
+    const flow2 = new URL(login2ReturnTo).searchParams.get("oysterun_auth_flow");
+    assert.ok(flow2 && flow2 !== flow1, "Distinct per-login correlation IDs");
+
+    // Late OAuth1 success, cancel, error, plus missing/conflicting/duplicate flow IDs -> ALL rejected before any side effect!
+    const rejectedCallbacks = [
+      app.buildCloudCallbackFromOpen(login1Url, { code: "oauth1-late-code" }),
+      app.buildCloudCallbackFromOpen(login1Url, { status: "cancelled" }),
+      app.buildCloudCallbackFromOpen(login1Url, { status: "error", error: "access_denied" }),
+      "oysterun://auth/callback?code=missing-flow-code",
+      `oysterun://auth/callback?oysterun_auth_flow=${encodeURIComponent(flow1)}&oysterun_auth_flow=${encodeURIComponent(flow2)}&code=conflict-flow`,
+      `oysterun://auth/callback?oysterun_auth_flow=${encodeURIComponent(flow2)}&oysterun_auth_flow=${encodeURIComponent(flow2)}&code=dup-flow`,
+    ];
+    for (const badCb of rejectedCallbacks) {
+      app.triggerAppUrlOpen(badCb);
+      await flush(25);
+    }
+    assert.deepEqual(exchangedCodes, [], "Zero exchanges from stale/malformed callbacks");
+    assert.deepEqual(previewedCodes, [], "Zero previews from stale/malformed callbacks");
+    assert.equal(actualBindCalls, 0);
+    assert.equal(app.getBrowserCloseCalls(), 0, "Stale callbacks must NOT close OAuth2 browser");
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null);
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    const preservedIntent = JSON.parse(app.w.localStorage.getItem("oysterun.account.pending_auth_intent.v1") || "null");
+    assert.equal(preservedIntent?.auth_flow_id, flow2, "OAuth2 pending intent must stay intact");
+
+    // Valid callback2 arrives -> completes cleanly!
+    const validCb2 = app.buildCloudCallbackFromOpen(login2Url, { code: "oauth2-valid-code" });
+    app.triggerAppUrlOpen(validCb2);
+    await flush(50);
+    assert.deepEqual(exchangedCodes, ["oauth2-valid-code"]);
+    assert.deepEqual(previewedCodes, ["bind-r1-qr2"]);
+    assert.equal(actualBindCalls, 0);
+    assert.equal(app.getBrowserCloseCalls(), 1, "Browser closed once by owning attempt");
+    assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-oauth2-valid-code");
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+
+    // Same-attempt duplicate after completion is ignored.
+    app.triggerAppUrlOpen(validCb2);
+    await flush(25);
+    assert.deepEqual(exchangedCodes, ["oauth2-valid-code"]);
+    assert.equal(app.getBrowserCloseCalls(), 1);
+  });
+
+  await t.test("(8) B4-R3 Valid callback2 while stale exchange1 still pending succeeds in BOTH completion orderings without dropping callback2 or closing OAuth2 browser", async () => {
+    for (const ordering of ["ex2_first", "ex1_first"]) {
+      let now = 1_760_000_000_000;
+      let resolveEx1;
+      let resolveEx2;
+      const ex1Promise = new Promise((r) => {
+        resolveEx1 = r;
+      });
+      const ex2Promise = new Promise((r) => {
+        resolveEx2 = r;
+      });
+      const exchangedCodes = [];
+      const previewedCodes = [];
+
+      const app = mountBootstrap({
+        session: null,
+        nowFn: () => now,
+        responder: (url, init) => {
+          if (url.pathname === "/v1/account/exchange") {
+            const parsed = JSON.parse(init?.body || "{}");
+            exchangedCodes.push(parsed.code);
+            return parsed.code === "slow-oauth1" ? ex1Promise : ex2Promise;
+          }
+          if (url.pathname === "/v1/account/bind/preview") {
+            const parsed = JSON.parse(init?.body || "{}");
+            previewedCodes.push(parsed.bind_code);
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                host_id: "h-b4r3qr2001",
+                host_display_name: "Host Two R3",
+                expires_at: new Date(now + 600_000).toISOString(),
+              }),
+            };
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+        },
+      });
+      t.after(() => app.dom.window.close());
+      await app.finishColdStartPushReplay();
+
+      let nextQrPayload = JSON.stringify({
+        version: 1,
+        type: "oysterun_account_bind",
+        bind_code: "bind-r3-qr1",
+        host_id: "h-b4r3qr1001",
+        host_display_name: "Host One R3",
+        expires_at: new Date(now + 600_000).toISOString(),
+      });
+      wireQrScanner(app, () => nextQrPayload);
+
+      // QR1 -> login1 -> callback1 starts exchange1 (stays pending)
+      app.el("welcome-scan-qr-btn").click();
+      await flush(30);
+      app.el("pair-signin-apple-btn").click();
+      await flush(15);
+      const login1Url = app.getOpenedBrowserUrls().at(-1);
+      app.triggerAppUrlOpen(app.buildCloudCallbackFromOpen(login1Url, { code: "slow-oauth1" }));
+      await flush(15);
+
+      // Back -> QR2 -> login2 -> valid callback2 arrives WHILE exchange1 is STILL pending!
+      app.el("pair-signin-back-btn").click();
+      await flush(15);
+      now += 1000;
+      nextQrPayload = JSON.stringify({
+        version: 1,
+        type: "oysterun_account_bind",
+        bind_code: "bind-r3-qr2",
+        host_id: "h-b4r3qr2001",
+        host_display_name: "Host Two R3",
+        expires_at: new Date(now + 600_000).toISOString(),
+      });
+      app.el("welcome-scan-qr-btn").click();
+      await flush(30);
+      app.el("pair-signin-google-btn").click();
+      await flush(15);
+      const login2Url = app.getOpenedBrowserUrls().at(-1);
+      const cb2Url = app.buildCloudCallbackFromOpen(login2Url, { code: "valid-oauth2" });
+      app.triggerAppUrlOpen(cb2Url);
+      await flush(15);
+      // Same-attempt duplicate of cb2 while exchange2 is in flight must be ignored!
+      app.triggerAppUrlOpen(cb2Url);
+      await flush(15);
+      assert.deepEqual(exchangedCodes, ["slow-oauth1", "valid-oauth2"], `${ordering}: callback2 must NOT be dropped while exchange1 is pending`);
+      assert.equal(app.getBrowserCloseCalls(), 0, `${ordering}: neither exchange finished yet`);
+
+      const ex1Resp = {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          session_token: "sess-stale-ex1",
+          user_id: "usr-stale",
+          provider: "apple",
+          email_display: "stale@example.com",
+          expires_at: new Date(now + 86_400_000).toISOString(),
+        }),
+      };
+      const ex2Resp = {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          session_token: "sess-valid-ex2",
+          user_id: "usr-valid",
+          provider: "google",
+          email_display: "valid@example.com",
+          expires_at: new Date(now + 86_400_000).toISOString(),
+        }),
+      };
+
+      if (ordering === "ex2_first") {
+        resolveEx2(ex2Resp);
+        await flush(45);
+        assert.equal(app.getBrowserCloseCalls(), 1, "ex2_first: owning attempt closes browser once");
+        resolveEx1(ex1Resp);
+        await flush(45);
+      } else {
+        resolveEx1(ex1Resp);
+        await flush(45);
+        assert.equal(app.getBrowserCloseCalls(), 0, "ex1_first: stale exchange1 finally must NOT close OAuth2 browser");
+        assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null, "ex1_first: stale exchange1 must NOT save session");
+        resolveEx2(ex2Resp);
+        await flush(45);
+      }
+
+      assert.equal(app.getBrowserCloseCalls(), 1, `${ordering}: Browser.close called strictly once by owning attempt`);
+      assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-valid-ex2", `${ordering}: OAuth2 session preserved`);
+      assert.deepEqual(previewedCodes, ["bind-r3-qr2"], `${ordering}: only QR2 previewed`);
+      assert.equal(app.el("account-bind-confirm-overlay").hidden, false, `${ordering}: Pair this Host? opened for QR2`);
+    }
   });
 });

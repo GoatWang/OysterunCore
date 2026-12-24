@@ -402,8 +402,18 @@ test('P839 handleAccountCallbackUrl: valid native signin and delete callbacks su
   await flush();
   const recorded = JSON.parse(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY));
   assert.equal(recorded.intent, 'auth_signin');
+  assert.ok(typeof recorded.auth_flow_id === 'string' && recorded.auth_flow_id.length >= 16);
 
-  app.triggerAppUrlOpen('oysterun://auth/callback?code=valid-code-p839');
+  // Missing correlation param on a correlated sign-in flow is rejected before any side effect
+  app.triggerAppUrlOpen('oysterun://auth/callback?code=missing-flow-code');
+  await flush();
+  assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null);
+  assert.equal(app.getBrowserCloseCalls(), 0);
+
+  // Correlated Cloud-shaped callback succeeds and consumes intent
+  app.triggerAppUrlOpen(
+    `oysterun://auth/callback?oysterun_auth_flow=${encodeURIComponent(recorded.auth_flow_id)}&code=valid-code-p839`
+  );
   await flush();
   assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, 'tok-new-p839');
   assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_INTENT_KEY), null);
@@ -411,7 +421,9 @@ test('P839 handleAccountCallbackUrl: valid native signin and delete callbacks su
 
   // Replaying the same callback after intent consumption is silently ignored (no second exchange)
   const exchangeCountBeforeReplay = app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length;
-  app.triggerAppUrlOpen('oysterun://auth/callback?code=replayed-code');
+  app.triggerAppUrlOpen(
+    `oysterun://auth/callback?oysterun_auth_flow=${encodeURIComponent(recorded.auth_flow_id)}&code=replayed-code`
+  );
   await flush();
   assert.equal(
     app.fetches.filter((f) => f.url.includes('/v1/account/exchange')).length,

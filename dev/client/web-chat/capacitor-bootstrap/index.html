@@ -1892,9 +1892,32 @@
           return true;
         }
 
+        const ACCOUNT_AUTH_FLOW_PARAM = 'oysterun_auth_flow';
         let activeAuthAttemptGeneration = 0;
-        let inFlightSigninExpectedBind = null;
-        let inFlightCallbackExchange = false;
+        let activeAuthFlowId = null;
+        const inFlightAuthFlows = new Set();
+        const inFlightSigninExpectedBinds = new Map();
+        const consumedAuthFlows = new Set();
+
+        function createOpaqueAuthFlowId() {
+          try {
+            if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+              const bytes = new Uint8Array(16);
+              window.crypto.getRandomValues(bytes);
+              return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            }
+          } catch {}
+          return `${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(0, 32).padEnd(24, '0');
+        }
+
+        function recordConsumedAuthFlow(flowId) {
+          if (!flowId) return;
+          consumedAuthFlows.add(flowId);
+          if (consumedAuthFlows.size > 32) {
+            const oldest = consumedAuthFlows.values().next().value;
+            if (oldest !== undefined) consumedAuthFlows.delete(oldest);
+          }
+        }
 
         function writePendingBindExpiredMarker(identity) {
           try {
@@ -1986,9 +2009,12 @@
               pendingAuth && pendingAuth.intent === 'auth_signin'
                 ? normalizeBindAttemptIdentity(pendingAuth)
                 : null;
+            const activeInFlightBind = activeAuthFlowId
+              ? inFlightSigninExpectedBinds.get(activeAuthFlowId) || null
+              : null;
             if (
               (activeIntentBind && bindAttemptIdentitiesMatch(activeIntentBind, inspected.identity)) ||
-              (inFlightSigninExpectedBind && bindAttemptIdentitiesMatch(inFlightSigninExpectedBind, inspected.identity))
+              (activeInFlightBind && bindAttemptIdentitiesMatch(activeInFlightBind, inspected.identity))
             ) {
               writePendingBindExpiredMarker(inspected.identity);
             }
@@ -2000,7 +2026,7 @@
           writePendingBindExpiredMarker(null);
           if (invalidateAuthIntent) {
             activeAuthAttemptGeneration += 1;
-            inFlightSigninExpectedBind = null;
+            activeAuthFlowId = null;
             writePendingAccountAuthIntent(null);
           }
           try {
@@ -3527,11 +3553,23 @@
           return data.token;
         }
 
-        function getAccountAuthReturnUrl(intent) {
-          if (isCapacitorNativeRuntime()) {
-            return intent === 'delete' ? 'oysterun://auth/deleted' : 'oysterun://auth/callback';
+        function getAccountAuthReturnUrl(intent, authFlowId = null) {
+          const base = isCapacitorNativeRuntime()
+            ? intent === 'delete'
+              ? 'oysterun://auth/deleted'
+              : 'oysterun://auth/callback'
+            : `${window.location.origin}${window.location.pathname}`;
+          if (intent !== 'delete' && typeof authFlowId === 'string' && authFlowId.trim()) {
+            try {
+              const target = new URL(base);
+              target.searchParams.set(ACCOUNT_AUTH_FLOW_PARAM, authFlowId.trim());
+              return target.toString();
+            } catch {
+              const sep = base.includes('?') ? '&' : '?';
+              return `${base}${sep}${ACCOUNT_AUTH_FLOW_PARAM}=${encodeURIComponent(authFlowId.trim())}`;
+            }
           }
-          return `${window.location.origin}${window.location.pathname}`;
+          return base;
         }
 
         async function openAccountBrowserUrl(targetUrl) {
@@ -3554,6 +3592,9 @@
               };
               if (intent === 'auth_signin') {
                 payload.signin_mode = extra?.signin_mode === 'pair_qr' ? 'pair_qr' : 'ordinary';
+                if (typeof extra?.auth_flow_id === 'string' && extra.auth_flow_id.trim()) {
+                  payload.auth_flow_id = extra.auth_flow_id.trim();
+                }
                 if (typeof extra?.pending_bind_attempt_id === 'string' && extra.pending_bind_attempt_id.trim()) {
                   payload.pending_bind_attempt_id = extra.pending_bind_attempt_id.trim();
                 }
@@ -3609,7 +3650,7 @@
         function stripAccountCallbackQueryParams(rawUrl) {
           try {
             const cleaned = new URL(rawUrl);
-            for (const key of ['code', 'provider', 'status', 'error', 'error_description', 'message', 'unbound_hosts']) {
+            for (const key of ['code', 'provider', 'status', 'error', 'error_description', 'message', 'unbound_hosts', ACCOUNT_AUTH_FLOW_PARAM]) {
               cleaned.searchParams.delete(key);
             }
             window.history.replaceState({}, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
@@ -3642,45 +3683,61 @@
           return null;
         }
 
-        function buildSigninAuthIntentExtra() {
+        function buildSigninAuthIntentExtra(authFlowId) {
           writePendingBindExpiredMarker(null);
           const pending = readPendingBindQr({ recordExpiredMarkerForActiveAuth: false });
           const identity = normalizeBindAttemptIdentity(pending);
           if (pending && identity) {
             return {
               signin_mode: 'pair_qr',
+              auth_flow_id: authFlowId,
               pending_bind_attempt_id: identity.attempt_id,
               pending_bind_code: identity.bind_code,
               pending_bind_saved_at: identity.saved_at,
             };
           }
-          return { signin_mode: 'ordinary' };
+          return {
+            signin_mode: 'ordinary',
+            auth_flow_id: authFlowId,
+          };
         }
 
         async function startAccountAuthFlow(intent) {
           activeAuthAttemptGeneration += 1;
-          inFlightSigninExpectedBind = null;
           if (intent === 'delete') {
+            activeAuthFlowId = null;
             writePendingBindExpiredMarker(null);
             writePendingAccountAuthIntent('auth_delete');
-          } else {
-            writePendingAccountAuthIntent('auth_signin', buildSigninAuthIntentExtra());
+            const returnTo = getAccountAuthReturnUrl(intent);
+            const url = `${ACCOUNT_CLOUD_ORIGIN}/account/login?intent=${encodeURIComponent(intent)}&return_to=${encodeURIComponent(returnTo)}`;
+            await openAccountBrowserUrl(url);
+            return;
           }
-          const returnTo = getAccountAuthReturnUrl(intent);
+          const authFlowId = createOpaqueAuthFlowId();
+          activeAuthFlowId = authFlowId;
+          writePendingAccountAuthIntent('auth_signin', buildSigninAuthIntentExtra(authFlowId));
+          const returnTo = getAccountAuthReturnUrl(intent, authFlowId);
           const url = `${ACCOUNT_CLOUD_ORIGIN}/account/login?intent=${encodeURIComponent(intent)}&return_to=${encodeURIComponent(returnTo)}`;
           await openAccountBrowserUrl(url);
         }
 
         async function startOAuthProviderFlow(provider) {
           activeAuthAttemptGeneration += 1;
-          inFlightSigninExpectedBind = null;
-          writePendingAccountAuthIntent('auth_signin', buildSigninAuthIntentExtra());
-          const returnTo = getAccountAuthReturnUrl('login');
+          const authFlowId = createOpaqueAuthFlowId();
+          activeAuthFlowId = authFlowId;
+          writePendingAccountAuthIntent('auth_signin', buildSigninAuthIntentExtra(authFlowId));
+          const returnTo = getAccountAuthReturnUrl('login', authFlowId);
           const url = `${ACCOUNT_CLOUD_ORIGIN}/account/oauth/${encodeURIComponent(provider)}/start?intent=login&return_to=${encodeURIComponent(returnTo)}`;
           await openAccountBrowserUrl(url);
         }
 
-        async function exchangeAccountLoginCode(code, { expectedBind = null, exchangeGen = activeAuthAttemptGeneration } = {}) {
+        async function exchangeAccountLoginCode(
+          code,
+          { expectedBind = null, exchangeGen = activeAuthAttemptGeneration, authFlowId = null } = {}
+        ) {
+          const isStillOwningAttempt = () =>
+            exchangeGen === activeAuthAttemptGeneration &&
+            (!authFlowId || activeAuthFlowId === authFlowId);
           const response = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/exchange`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -3689,7 +3746,7 @@
           const data = await readJson(response);
           // B4: If Back, QR replacement, or a newer login attempt occurred while exchange was
           // in flight, discard this stale callback without touching newer session/QR/expiry/intent.
-          if (exchangeGen !== activeAuthAttemptGeneration) {
+          if (!isStillOwningAttempt()) {
             return { stale: true };
           }
           if (response.status === 403) {
@@ -4201,6 +4258,26 @@
             }
             return false;
           }
+          // B4-R1/R2/R3: Correlate every sign-in callback AT ARRIVAL using the opaque
+          // per-login correlation parameter before any code/cancel/error side effect or Browser.close().
+          const expectedFlowId =
+            callbackKind === 'auth_signin' &&
+            typeof pendingIntent.auth_flow_id === 'string' &&
+            pendingIntent.auth_flow_id.trim()
+              ? pendingIntent.auth_flow_id.trim()
+              : null;
+          if (callbackKind === 'auth_signin' && expectedFlowId) {
+            const rawFlowParams = parsed.searchParams.getAll(ACCOUNT_AUTH_FLOW_PARAM);
+            const normalizedFlows = rawFlowParams.map((v) => String(v || '').trim());
+            const missingOrInvalid =
+              normalizedFlows.length !== 1 ||
+              !normalizedFlows[0] ||
+              normalizedFlows[0] !== expectedFlowId ||
+              consumedAuthFlows.has(expectedFlowId);
+            if (missingOrInvalid) {
+              return false;
+            }
+          }
           const closeNativeBrowser = () => {
             if (isCapacitorNativeRuntime()) {
               window.Capacitor?.Plugins?.Browser?.close?.().catch(() => undefined);
@@ -4229,6 +4306,13 @@
             return true;
           }
           if (statusParam === 'cancelled') {
+            if (expectedFlowId && inFlightAuthFlows.has(expectedFlowId)) {
+              return false;
+            }
+            if (expectedFlowId) {
+              recordConsumedAuthFlow(expectedFlowId);
+              if (activeAuthFlowId === expectedFlowId) activeAuthFlowId = null;
+            }
             writePendingAccountAuthIntent(null);
             writePendingBindExpiredMarker(null);
             closeNativeBrowser();
@@ -4241,6 +4325,13 @@
             return true;
           }
           if (statusParam === 'error' || parsed.searchParams.get('error')) {
+            if (expectedFlowId && inFlightAuthFlows.has(expectedFlowId)) {
+              return false;
+            }
+            if (expectedFlowId) {
+              recordConsumedAuthFlow(expectedFlowId);
+              if (activeAuthFlowId === expectedFlowId) activeAuthFlowId = null;
+            }
             writePendingAccountAuthIntent(null);
             writePendingBindExpiredMarker(null);
             closeNativeBrowser();
@@ -4254,28 +4345,48 @@
             return true;
           }
           if (callbackKind === 'auth_signin' && code) {
-            if (inFlightCallbackExchange) {
+            const flowKey = expectedFlowId || `uncorrelated:${activeAuthAttemptGeneration}`;
+            if (inFlightAuthFlows.has(flowKey)) {
               return false;
             }
+            // Adopt the persisted flow across cold reloads when activeAuthFlowId was unset in memory.
+            if (expectedFlowId && activeAuthFlowId === null) {
+              activeAuthFlowId = expectedFlowId;
+            }
             const exchangeGen = activeAuthAttemptGeneration;
-            inFlightCallbackExchange = true;
-            inFlightSigninExpectedBind = expectedBind;
+            const isOwningAttempt = () =>
+              exchangeGen === activeAuthAttemptGeneration &&
+              (!expectedFlowId || activeAuthFlowId === expectedFlowId);
+            inFlightAuthFlows.add(flowKey);
+            if (expectedFlowId) {
+              inFlightSigninExpectedBinds.set(expectedFlowId, expectedBind);
+            }
             try {
               setStatus('Completing account sign-in...');
-              await exchangeAccountLoginCode(code, { expectedBind, exchangeGen });
+              await exchangeAccountLoginCode(code, {
+                expectedBind,
+                exchangeGen,
+                authFlowId: expectedFlowId,
+              });
             } catch (err) {
-              if (exchangeGen === activeAuthAttemptGeneration) {
+              if (isOwningAttempt()) {
                 writePendingBindExpiredMarker(null);
                 setConnectSurfaceVisible(true);
                 setStatus(err.message || 'Account sign-in failed.', 'error');
               }
             } finally {
-              inFlightCallbackExchange = false;
-              if (exchangeGen === activeAuthAttemptGeneration) {
-                inFlightSigninExpectedBind = null;
-                writePendingAccountAuthIntent(null);
+              inFlightAuthFlows.delete(flowKey);
+              if (expectedFlowId) {
+                inFlightSigninExpectedBinds.delete(expectedFlowId);
               }
-              closeNativeBrowser();
+              if (isOwningAttempt()) {
+                if (expectedFlowId) {
+                  recordConsumedAuthFlow(expectedFlowId);
+                  activeAuthFlowId = null;
+                }
+                writePendingAccountAuthIntent(null);
+                closeNativeBrowser();
+              }
             }
             return true;
           }

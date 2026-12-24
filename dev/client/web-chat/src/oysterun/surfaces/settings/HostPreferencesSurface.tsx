@@ -117,7 +117,7 @@ type DesiredRestoreSession = {
 };
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
-  managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean; remote_state?: string;
+  managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
   managed_tunnel_quota?: {
