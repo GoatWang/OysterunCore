@@ -3499,6 +3499,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p864-09-disposable-task-enrollment.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p864-core-isolation-guard.mjs",
       "tier": "landing"
     },

@@ -1,0 +1,589 @@
+// P452: the production-isolation guard runs before any Host module is imported.
+import "./production-isolation-test-guard.mjs";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import http from "node:http";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  TaskEnrollmentError,
+  buildTaskEnrollmentConfigUpdates,
+  resolveTaskEnvironmentRegistrationBinding,
+} from "./task-enrollment.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CORE_ROOT = resolve(__dirname, "..");
+
+function runProc(cmd, args, opts = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...opts });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", rejectPromise);
+    child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
+  });
+}
+
+function readBodyJson(req) {
+  return new Promise((res, rej) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      try {
+        const txt = Buffer.concat(chunks).toString("utf8");
+        res(txt ? JSON.parse(txt) : {});
+      } catch (e) {
+        rej(e);
+      }
+    });
+    req.on("error", rej);
+  });
+}
+
+async function startFakeCloud() {
+  const registered = new Map();
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const body = req.method === "POST" ? await readBodyJson(req) : null;
+    requests.push({ method: req.method, pathname: url.pathname, body });
+    const json = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "POST" && url.pathname === "/api/device/register") {
+      const reqId = body.registration_request_id || `dev-${registered.size + 1}`;
+      const reqCred = body.registration_request_credential || `tok_${"c".repeat(40)}`;
+      const binding = {
+        environment_lifecycle: body.environment_lifecycle ?? null,
+        task_ref: body.task_ref ?? null,
+        resource_kind: body.resource_kind ?? null,
+        provider_vm_id: body.provider_vm_id ?? null,
+      };
+      if (registered.has(reqId)) {
+        const existing = registered.get(reqId);
+        if (JSON.stringify(existing.binding) !== JSON.stringify(binding)) {
+          return json(409, { detail: "registration_request_environment_binding_mismatch" });
+        }
+        return json(200, existing.response);
+      }
+      const response = {
+        device_id: reqId,
+        host_id: reqId,
+        device_token: reqCred,
+        host_credential: reqCred,
+        device_signing_public_key: "PUB",
+        device_signing_kid: `${reqId}-v1`,
+      };
+      registered.set(reqId, { binding, response });
+      return json(200, response);
+    }
+    if (req.method === "POST" && url.pathname === "/api/connectivity/host/route") {
+      return json(403, { detail: "account_required_for_managed_tunnel" });
+    }
+    return json(404, { detail: "not_found" });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    registered,
+    close: () => new Promise((c) => server.close(c)),
+  };
+}
+
+async function makeCleanTempDir(t, prefix) {
+  const base = process.platform === "darwin" ? "/private/tmp" : tmpdir();
+  const dir = await mkdtemp(join(base, prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function writeSetupInput(taskRoot, displayName = "P864 Enrollment Host") {
+  const inputPath = join(taskRoot, "setup-input.env");
+  await writeFile(
+    inputPath,
+    `display_name=${displayName}\ndefault_browse_root=${taskRoot}\ndashboard_password=SyntheticPassword123!\ndaily_telemetry_enabled=true\n`,
+    { mode: 0o600 }
+  );
+  return inputPath;
+}
+
+function isolatedEnv(baseDir, cfgDir, cloudOrigin, extra = {}) {
+  return {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: join(baseDir, "home"),
+    TMPDIR: baseDir,
+    OYSTERUN_CONFIG_DIR: cfgDir,
+    OYSTERUN_BACKEND_URL: cloudOrigin,
+    OYSTERUN_EXPECTED_CLOUD_URL: cloudOrigin,
+    OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(cfgDir, "matrix.sqlite"),
+    OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(cfgDir, "media"),
+    ...extra,
+  };
+}
+
+async function runDeferredRegistrationHelper(env) {
+  const bindingUrl = pathToFileURL(join(CORE_ROOT, "host-service", "host-account-binding.mjs")).href;
+  return await runProc(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { ensureLocalCloudDeviceRegistration } from ${JSON.stringify(bindingUrl)};
+try {
+  const out = await ensureLocalCloudDeviceRegistration();
+  process.stdout.write(JSON.stringify({ ok: true, out }));
+} catch (err) {
+  process.stdout.write(JSON.stringify({ ok: false, code: err.code || null, message: err.message }));
+}`,
+    ],
+    { encoding: "utf8", env }
+  );
+}
+
+test("P864 #9 unit: shared resolver handles ordinary, local_mac, provider_vm, missing, invalid, and conflicting bindings", () => {
+  // 1. Ordinary user Host -> {}
+  assert.deepEqual(
+    resolveTaskEnvironmentRegistrationBinding({ config: { environment_lifecycle: null }, env: {} }),
+    {}
+  );
+  assert.deepEqual(buildTaskEnrollmentConfigUpdates({}), {});
+
+  // 2. Valid local_mac from env -> builds exact persisted update
+  const macEnv = resolveTaskEnvironmentRegistrationBinding({
+    config: {},
+    env: {
+      OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-mac",
+      OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+    },
+  });
+  assert.deepEqual(macEnv, {
+    environment_lifecycle: "disposable_task",
+    task_ref: "ROUND_20261219-mac",
+    resource_kind: "local_mac",
+    provider_vm_id: null,
+  });
+  assert.deepEqual(buildTaskEnrollmentConfigUpdates(macEnv), {
+    environment_lifecycle: "disposable_task",
+    task_enrollment: macEnv,
+  });
+
+  // 3. Valid provider_vm from persisted config with NO env vars
+  const vmPersisted = resolveTaskEnvironmentRegistrationBinding({
+    config: {
+      environment_lifecycle: "disposable_task",
+      task_enrollment: {
+        environment_lifecycle: "disposable_task",
+        task_ref: "ROUND_20261219-vm",
+        resource_kind: "provider_vm",
+        provider_vm_id: "vm-55501",
+      },
+    },
+    env: {},
+  });
+  assert.deepEqual(vmPersisted, {
+    environment_lifecycle: "disposable_task",
+    task_ref: "ROUND_20261219-vm",
+    resource_kind: "provider_vm",
+    provider_vm_id: "vm-55501",
+  });
+
+  // 4. Matching persisted + env succeeds
+  assert.deepEqual(
+    resolveTaskEnvironmentRegistrationBinding({
+      config: { environment_lifecycle: "disposable_task", task_enrollment: vmPersisted },
+      env: {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-vm",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "provider_vm",
+        OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID: "vm-55501",
+      },
+    }),
+    vmPersisted
+  );
+
+  // 5. Fail-closed cases: missing binding, invalid resource/vm combinations, conflicts, corrupted persisted object
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: { environment_lifecycle: "disposable_task" },
+        env: {},
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_missing"
+  );
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: {
+          environment_lifecycle: "disposable_task",
+          task_enrollment: { environment_lifecycle: "disposable_task", task_ref: "T1", resource_kind: "provider_vm" },
+        },
+        env: {},
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_invalid"
+  );
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: {
+          environment_lifecycle: "disposable_task",
+          task_enrollment: {
+            environment_lifecycle: "disposable_task",
+            task_ref: "T1",
+            resource_kind: "local_mac",
+            provider_vm_id: "vm-forbidden",
+          },
+        },
+        env: {},
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_invalid"
+  );
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: { environment_lifecycle: "disposable_task", task_enrollment: "corrupted" },
+        env: {},
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_invalid"
+  );
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: { environment_lifecycle: null, task_enrollment: macEnv },
+        env: {},
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_conflict"
+  );
+  assert.throws(
+    () =>
+      resolveTaskEnvironmentRegistrationBinding({
+        config: { environment_lifecycle: "disposable_task", task_enrollment: macEnv },
+        env: {
+          OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-other",
+          OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+        },
+      }),
+    (err) => err instanceof TaskEnrollmentError && err.code === "disposable_task_registration_binding_conflict"
+  );
+});
+
+test("P864 #9 E2E: ordinary unpinned user setup & deferred registration remain unchanged (zero task_enrollment persisted or sent)", async (t) => {
+  const cloud = await startFakeCloud();
+  t.after(() => cloud.close());
+  const dir = await makeCleanTempDir(t, "p864-09-ordinary-");
+  const cfgDir = join(dir, "host");
+  await mkdir(join(dir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(cfgDir, { recursive: true, mode: 0o700 });
+  const inputPath = await writeSetupInput(dir, "Ordinary User Host");
+  const env = isolatedEnv(dir, cfgDir, cloud.origin);
+
+  const setup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19741", "--service-stack", "r1219-ordinary", "--setup-input-file", inputPath,
+    ],
+    { encoding: "utf8", env }
+  );
+  assert.equal(setup.status, 0, setup.stderr);
+  const hostJson = JSON.parse(await readFile(join(cfgDir, "config", "host.json"), "utf8"));
+  assert.equal(hostJson.environment_lifecycle, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(hostJson, "task_enrollment"), false);
+
+  const deferred = await runDeferredRegistrationHelper(env);
+  assert.equal(deferred.status, 0, deferred.stderr);
+  const parsed = JSON.parse(deferred.stdout);
+  assert.equal(parsed.ok, true, deferred.stdout);
+  assert.equal(parsed.out.registered, true);
+  const regReq = cloud.requests.find((r) => r.pathname === "/api/device/register");
+  assert.equal(regReq.body.environment_lifecycle, undefined);
+  assert.equal(regReq.body.task_ref, undefined);
+  assert.equal(regReq.body.resource_kind, undefined);
+  assert.equal(regReq.body.provider_vm_id, undefined);
+
+  // Re-calling deferred registration reuses existing identity without calling Cloud again.
+  const callsBeforeReuse = cloud.requests.length;
+  const reuse = await runDeferredRegistrationHelper(env);
+  assert.equal(reuse.status, 0, reuse.stderr);
+  assert.equal(JSON.parse(reuse.stdout).out.reused, true);
+  assert.equal(cloud.requests.length, callsBeforeReuse);
+});
+
+test("P864 #9 E2E: local_mac & provider_vm persist through local-first setup, writeConfig, deferred registration, crash-retry, and explicit --enable-cloud", async (t) => {
+  const cloud = await startFakeCloud();
+  t.after(() => cloud.close());
+
+  // Part A: local_mac local-first setup -> writeConfig update -> crash-retry with same registration_request_id -> deferred registration with NO ambient env vars!
+  const macDir = await makeCleanTempDir(t, "p864-09-mac-");
+  const macCfg = join(macDir, "host");
+  await mkdir(join(macDir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(macCfg, { recursive: true, mode: 0o700 });
+  const macInput = await writeSetupInput(macDir, "Mac Task Host");
+
+  const macSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19742", "--service-stack", "r1219-mac", "--setup-input-file", macInput,
+    ],
+    {
+      encoding: "utf8",
+      env: isolatedEnv(macDir, macCfg, cloud.origin, {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-mac-task",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+      }),
+    }
+  );
+  assert.equal(macSetup.status, 0, macSetup.stderr);
+  const macHostJson = JSON.parse(await readFile(join(macCfg, "config", "host.json"), "utf8"));
+  assert.equal(macHostJson.environment_lifecycle, "disposable_task");
+  assert.deepEqual(macHostJson.task_enrollment, {
+    environment_lifecycle: "disposable_task",
+    task_ref: "ROUND_20261219-mac-task",
+    resource_kind: "local_mac",
+    provider_vm_id: null,
+  });
+
+  // Simulate later config write + pre-crash pending registration_request_id recorded on Cloud with the exact disposable grant.
+  const configUrl = pathToFileURL(join(CORE_ROOT, "host-service", "config.mjs")).href;
+  const prepRetry = await runProc(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { writeConfig, ensureCloudRegistrationRequest } from ${JSON.stringify(configUrl)};
+writeConfig({ display_name: "Mac Task Host Updated" });
+const req = ensureCloudRegistrationRequest();
+process.stdout.write(JSON.stringify(req));`,
+    ],
+    { encoding: "utf8", env: isolatedEnv(macDir, macCfg, cloud.origin) }
+  );
+  assert.equal(prepRetry.status, 0, prepRetry.stderr);
+  const pendingReq = JSON.parse(prepRetry.stdout);
+
+  // Confirm writeConfig preserved sticky task_enrollment!
+  const afterUpdateHostJson = JSON.parse(await readFile(join(macCfg, "config", "host.json"), "utf8"));
+  assert.deepEqual(afterUpdateHostJson.task_enrollment, macHostJson.task_enrollment);
+
+  // Seed fake Cloud with attempt #1 using the same registration_request_id + exact disposable grant (simulating crash before local save).
+  const seedResp = await fetch(`${cloud.origin}/api/device/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...pendingReq,
+      environment_lifecycle: "disposable_task",
+      task_ref: "ROUND_20261219-mac-task",
+      resource_kind: "local_mac",
+      provider_vm_id: null,
+    }),
+  });
+  assert.equal(seedResp.status, 200);
+
+  // Deferred registration retry with NO ambient test env vars MUST match exact 4-tuple and succeed (200, zero 409 mismatch)!
+  const macRetry = await runDeferredRegistrationHelper(isolatedEnv(macDir, macCfg, cloud.origin));
+  assert.equal(macRetry.status, 0, macRetry.stderr);
+  const macRetryOut = JSON.parse(macRetry.stdout);
+  assert.equal(macRetryOut.ok, true, macRetry.stdout);
+  assert.equal(macRetryOut.out.registered, true);
+  assert.equal(macRetryOut.out.host_id, pendingReq.registration_request_id);
+
+  // Part B: provider_vm via local-first setup -> deferred registration with NO env vars!
+  const vmDir = await makeCleanTempDir(t, "p864-09-vm-");
+  const vmCfg = join(vmDir, "host");
+  await mkdir(join(vmDir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(vmCfg, { recursive: true, mode: 0o700 });
+  const vmInput = await writeSetupInput(vmDir, "VM Task Host");
+
+  const vmSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19743", "--service-stack", "r1219-vm", "--setup-input-file", vmInput,
+    ],
+    {
+      encoding: "utf8",
+      env: isolatedEnv(vmDir, vmCfg, cloud.origin, {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-vm-task",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "provider_vm",
+        OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID: "do-vm-8801",
+      }),
+    }
+  );
+  assert.equal(vmSetup.status, 0, vmSetup.stderr);
+  const vmDeferred = await runDeferredRegistrationHelper(isolatedEnv(vmDir, vmCfg, cloud.origin));
+  assert.equal(vmDeferred.status, 0, vmDeferred.stderr);
+  assert.equal(JSON.parse(vmDeferred.stdout).ok, true, vmDeferred.stdout);
+  const vmRegReq = cloud.requests.filter((r) => r.pathname === "/api/device/register").at(-1);
+  assert.equal(vmRegReq.body.environment_lifecycle, "disposable_task");
+  assert.equal(vmRegReq.body.task_ref, "ROUND_20261219-vm-task");
+  assert.equal(vmRegReq.body.resource_kind, "provider_vm");
+  assert.equal(vmRegReq.body.provider_vm_id, "do-vm-8801");
+
+  // Part C: Explicit --enable-cloud Setup also persists task_enrollment before registration (without broadening --enable-cloud behavior).
+  const cloudSetupDir = await makeCleanTempDir(t, "p864-09-enable-cloud-");
+  const cloudSetupCfg = join(cloudSetupDir, "host");
+  await mkdir(join(cloudSetupDir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(cloudSetupCfg, { recursive: true, mode: 0o700 });
+  const cloudInput = await writeSetupInput(cloudSetupDir, "Explicit Cloud Task Host");
+  await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation", "--enable-cloud",
+      "--port", "19744", "--service-stack", "r1219-cloud", "--setup-input-file", cloudInput,
+    ],
+    {
+      encoding: "utf8",
+      env: isolatedEnv(cloudSetupDir, cloudSetupCfg, cloud.origin, {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-cloud-task",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "provider_vm",
+        OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID: "do-vm-8802",
+      }),
+    }
+  );
+  const cloudSetupHostJson = JSON.parse(await readFile(join(cloudSetupCfg, "config", "host.json"), "utf8"));
+  assert.deepEqual(cloudSetupHostJson.task_enrollment, {
+    environment_lifecycle: "disposable_task",
+    task_ref: "ROUND_20261219-cloud-task",
+    resource_kind: "provider_vm",
+    provider_vm_id: "do-vm-8802",
+  });
+});
+
+test("P864 #9 E2E: live server.mjs ensureHostCloudRegistration preserves persisted disposable_task binding with no env vars and fails closed on incomplete/conflicting records", async (t) => {
+  const cloud = await startFakeCloud();
+  t.after(() => cloud.close());
+
+  // 1. Positive: local-first setup -> launch real server.mjs with MANAGED_TUNNEL_ENABLED=true and ZERO test env vars -> background ensureHostCloudRegistration sends exact persisted disposable_task grant!
+  const okDir = await makeCleanTempDir(t, "p864-09-srv-ok-");
+  const okCfg = join(okDir, "host");
+  await mkdir(join(okDir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(okCfg, { recursive: true, mode: 0o700 });
+  const okInput = await writeSetupInput(okDir, "Server Deferred Host");
+  const okSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19745", "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
+    ],
+    {
+      encoding: "utf8",
+      env: isolatedEnv(okDir, okCfg, cloud.origin, {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-srv-task",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+      }),
+    }
+  );
+  assert.equal(okSetup.status, 0, okSetup.stderr);
+
+  const srvOk = spawn(process.execPath, [join(CORE_ROOT, "host-service", "server.mjs")], {
+    cwd: join(CORE_ROOT, "host-service"),
+    stdio: ["ignore", "pipe", "pipe"],
+    env: isolatedEnv(okDir, okCfg, cloud.origin, {
+      OYSTERUN_PORT: "0",
+      OYSTERUN_MANAGED_TUNNEL_ENABLED: "true",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+      OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+    }),
+  });
+  t.after(() => {
+    try { srvOk.kill("SIGTERM"); } catch {}
+  });
+  const deadline = Date.now() + 8000;
+  let observedReg = null;
+  while (Date.now() < deadline) {
+    observedReg = cloud.requests.find(
+      (r) => r.pathname === "/api/device/register" && r.body?.task_ref === "ROUND_20261219-srv-task"
+    );
+    if (observedReg) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  srvOk.kill("SIGTERM");
+  assert.ok(observedReg, "server.mjs ensureHostCloudRegistration must send persisted disposable_task grant");
+  assert.equal(observedReg.body.environment_lifecycle, "disposable_task");
+  assert.equal(observedReg.body.resource_kind, "local_mac");
+  assert.equal(observedReg.body.provider_vm_id, null);
+
+  // 2. Negative: server.mjs on disposable_task Host missing task_enrollment MUST fail closed with ZERO /api/device/register calls!
+  const badDir = await makeCleanTempDir(t, "p864-09-srv-bad-");
+  const badCfg = join(badDir, "host");
+  await mkdir(join(badDir, "home"), { recursive: true, mode: 0o700 });
+  await mkdir(badCfg, { recursive: true, mode: 0o700 });
+  const badInput = await writeSetupInput(badDir, "Server Missing Binding");
+  const badSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19746", "--service-stack", "r1219-srv-bad", "--setup-input-file", badInput,
+    ],
+    { encoding: "utf8", env: isolatedEnv(badDir, badCfg, cloud.origin) }
+  );
+  assert.equal(badSetup.status, 0, badSetup.stderr);
+  const badHostPath = join(badCfg, "config", "host.json");
+  const badHostJson = JSON.parse(await readFile(badHostPath, "utf8"));
+  badHostJson.environment_lifecycle = "disposable_task";
+  await writeFile(badHostPath, `${JSON.stringify(badHostJson, null, 2)}\n`, { mode: 0o600 });
+
+  const regCountBefore = cloud.requests.filter((r) => r.pathname === "/api/device/register").length;
+  let srvBadLogs = "";
+  const srvBad = spawn(process.execPath, [join(CORE_ROOT, "host-service", "server.mjs")], {
+    cwd: join(CORE_ROOT, "host-service"),
+    stdio: ["ignore", "pipe", "pipe"],
+    env: isolatedEnv(badDir, badCfg, cloud.origin, {
+      OYSTERUN_PORT: "0",
+      OYSTERUN_MANAGED_TUNNEL_ENABLED: "true",
+      OYSTERUN_MANAGED_TUNNEL_BOOTSTRAP_HOST: "bootstrap.rehearsal.invalid",
+      OYSTERUN_MANAGED_TUNNEL_DOMAIN: "rehearsal.invalid",
+    }),
+  });
+  srvBad.stdout.on("data", (d) => { srvBadLogs += d.toString("utf8"); });
+  srvBad.stderr.on("data", (d) => { srvBadLogs += d.toString("utf8"); });
+  t.after(() => {
+    try { srvBad.kill("SIGTERM"); } catch {}
+  });
+  const badDeadline = Date.now() + 8000;
+  while (Date.now() < badDeadline) {
+    if (srvBadLogs.includes("disposable_task_registration_binding_missing")) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  srvBad.kill("SIGTERM");
+  assert.match(srvBadLogs, /disposable_task_registration_binding_missing/);
+  assert.equal(
+    cloud.requests.filter((r) => r.pathname === "/api/device/register").length,
+    regCountBefore,
+    "server.mjs must make ZERO /api/device/register calls when disposable_task binding is missing"
+  );
+
+  // 3. Negative: conflicting ambient env vars on re-setup of disposable Host fails closed before config mutation.
+  const conflictSetup = await runProc(
+    process.execPath,
+    [
+      join(CORE_ROOT, "host-service", "setup.mjs"),
+      "--release-setup", "--non-interactive", "--defer-service-activation",
+      "--port", "19745", "--service-stack", "r1219-srv-ok", "--setup-input-file", okInput,
+    ],
+    {
+      encoding: "utf8",
+      env: isolatedEnv(okDir, okCfg, cloud.origin, {
+        OYSTERUN_TEST_ENVIRONMENT_TASK_REF: "ROUND_20261219-conflict-other",
+        OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND: "local_mac",
+      }),
+    }
+  );
+  assert.notEqual(conflictSetup.status, 0, "conflicting task_ref on re-setup must fail closed");
+  assert.match(conflictSetup.stderr + conflictSetup.stdout, /disagree with persisted config task_enrollment/);
+});

@@ -21,12 +21,14 @@ import {
   readAccountBindingSummary,
   readCloudIdentity,
   readConfig,
+  readRawConfigSource,
   resolveCloudBackendStage,
   resolveCloudBackendUrl,
   writeAccountBindingSummary,
   writeConfig,
 } from "./config.mjs";
 import { assertCloudDestinationSafe, CloudIsolationGuardError } from "./connectivity/cloud-isolation-guard.mjs";
+import { resolveTaskEnvironmentRegistrationBinding, TaskEnrollmentError } from "./task-enrollment.mjs";
 
 export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE =
   "account_required_for_website_sharing";
@@ -212,11 +214,13 @@ function extractCloudError(payload, fallbackMessage, response = null) {
 }
 
 export async function ensureLocalCloudDeviceRegistration({
-  config = readConfig(),
+  config = undefined,
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
 } = {}) {
-  const ctx = resolveHostAccountCloudContext({ config });
+  const resolvedConfig = config ?? readConfig();
+  const rawConfig = config === undefined ? readRawConfigSource() : null;
+  const ctx = resolveHostAccountCloudContext({ config: resolvedConfig });
   if (ctx.hostId && ctx.deviceToken) {
     return { registered: false, reused: true, host_id: ctx.hostId };
   }
@@ -227,6 +231,11 @@ export async function ensureLocalCloudDeviceRegistration({
       400
     );
   }
+  const taskBinding = resolveTaskEnvironmentRegistrationBinding({
+    config: resolvedConfig,
+    rawConfig,
+    env: process.env,
+  });
   const registrationRequest = ensureCloudRegistrationRequest();
   let response;
   try {
@@ -238,18 +247,19 @@ export async function ensureLocalCloudDeviceRegistration({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           device_type: "macmini",
-          display_name: normalizeString(config.display_name) || getDefaultHostDisplayName(),
+          display_name: normalizeString(resolvedConfig.display_name) || getDefaultHostDisplayName(),
           app_version: "0.1.0",
           connection_mode: "local",
-          local_service_port: Number(config.port) || 8802,
+          local_service_port: Number(resolvedConfig.port) || 8802,
           capabilities: HOST_ADVERTISED_CAPABILITIES,
+          ...taskBinding,
           ...registrationRequest,
         }),
         signal: AbortSignal.timeout(timeoutMs),
       }
     );
   } catch (err) {
-    if (err instanceof CloudIsolationGuardError) throw err;
+    if (err instanceof CloudIsolationGuardError || err instanceof TaskEnrollmentError) throw err;
     throw createHostAccountError(
       "cloud_unreachable",
       `Could not reach Oysterun Cloud to register this Host: ${err?.message || err}`,

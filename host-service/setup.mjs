@@ -92,6 +92,11 @@ const releaseServiceScript =
     ? resolve(process.env.OYSTERUN_SETUP_RELEASE_SERVICE_SCRIPT)
     : defaultReleaseServiceScript;
 const OYSTERUN_PHONE_APP_DOWNLOAD_URL = "https://oysterun.com/download";
+import {
+  buildTaskEnrollmentConfigUpdates,
+  resolveTaskEnvironmentRegistrationBinding,
+} from "./task-enrollment.mjs";
+
 const execFileAsync = promisify(execFile);
 const SETUP_TOTAL_STEPS = 7;
 let activeSetupTotalSteps = SETUP_TOTAL_STEPS;
@@ -100,34 +105,12 @@ function managedIdentitySource(config) {
   return { ...config, ...readCloudIdentity() };
 }
 
-function taskEnvironmentRegistrationBinding() {
-  const taskRef = String(
-    process.env.OYSTERUN_TEST_ENVIRONMENT_TASK_REF || ""
-  ).trim();
-  const resourceKind = String(
-    process.env.OYSTERUN_TEST_ENVIRONMENT_RESOURCE_KIND || ""
-  ).trim();
-  const providerVmId = String(
-    process.env.OYSTERUN_TEST_ENVIRONMENT_PROVIDER_VM_ID || ""
-  ).trim();
-  if (!taskRef && !resourceKind && !providerVmId) return {};
-  if (!taskRef || !new Set(["local_mac", "provider_vm"]).has(resourceKind)) {
-    throw new Error(
-      "Task enrollment requires OYSTERUN_TEST_ENVIRONMENT_TASK_REF and resource kind local_mac or provider_vm"
-    );
-  }
-  if (resourceKind === "provider_vm" && !providerVmId) {
-    throw new Error("provider_vm task enrollment requires provider VM ID");
-  }
-  if (resourceKind === "local_mac" && providerVmId) {
-    throw new Error("local_mac task enrollment must not include provider VM ID");
-  }
-  return {
-    environment_lifecycle: "disposable_task",
-    task_ref: taskRef,
-    resource_kind: resourceKind,
-    provider_vm_id: providerVmId || null,
-  };
+function taskEnvironmentRegistrationBinding(config = null) {
+  return resolveTaskEnvironmentRegistrationBinding({
+    config,
+    rawConfig: readRawConfigSource(),
+    env: process.env,
+  });
 }
 
 function printDetectedProviderStatus(detectedCommands) {
@@ -1211,14 +1194,11 @@ async function configureCloudMode(
   const localHostUrl = managedSetupLocalHostUrl(port);
 
   printSetupStep(4, "Managed connectivity");
-  const taskBinding = taskEnvironmentRegistrationBinding();
-  const taskLifecycleUpdate =
-    taskBinding.environment_lifecycle === "disposable_task"
-      ? { environment_lifecycle: "disposable_task" }
-      : {};
+  const taskBinding = taskEnvironmentRegistrationBinding(config);
+  const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
   if (taskLifecycleUpdate.environment_lifecycle === "disposable_task") {
-    // Persist disposable_task locally before any registration attempt, reuse, or failure
-    // so telemetry can never fall back to production Cloud if registration fails or restarts.
+    // Persist disposable_task and task_enrollment locally before any registration attempt,
+    // reuse, or failure so deferred registration and telemetry keep the exact task binding.
     config = writeConfig(taskLifecycleUpdate);
   }
   const managedIdentity = managedIdentitySource(config);
@@ -1473,11 +1453,8 @@ async function configureLocalFirstMode(opts, config, providerState) {
     stepNumber: 4,
   });
 
-  const taskBinding = taskEnvironmentRegistrationBinding();
-  const taskLifecycleUpdate =
-    taskBinding.environment_lifecycle === "disposable_task"
-      ? { environment_lifecycle: "disposable_task" }
-      : {};
+  const taskBinding = taskEnvironmentRegistrationBinding(config);
+  const taskLifecycleUpdate = buildTaskEnrollmentConfigUpdates(taskBinding);
 
   const preserveRemote =
     opts.localOnly !== true &&

@@ -6,6 +6,7 @@ import {
   normalizeOriginUrl,
   readExpectedCloudOrigin,
 } from "./connectivity/cloud-isolation-guard.mjs";
+import { normalizeTaskEnrollmentRecord } from "./task-enrollment.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import { withStorageLock, hostStorageLockPath } from "./storage-lock.mjs";
 import { hostStoragePath, resolveHostStorage } from "./storage-layout.mjs";
@@ -2285,10 +2286,27 @@ function normalizeConfigForStorage(config, existingRawConfig = {}) {
     if (normalizeEnvironmentLifecycle(existingRawConfig.environment_lifecycle) === "disposable_task") {
       storedConfig.environment_lifecycle = "disposable_task";
     }
+    if (
+      Object.prototype.hasOwnProperty.call(existingRawConfig, "task_enrollment") &&
+      existingRawConfig.task_enrollment !== null &&
+      existingRawConfig.task_enrollment !== undefined &&
+      (storedConfig.task_enrollment === undefined || storedConfig.task_enrollment === null)
+    ) {
+      storedConfig.task_enrollment = cloneValue(existingRawConfig.task_enrollment);
+    }
     for (const key of RETIRED_HOST_ADDRESS_CONFIG_KEYS) {
       if (Object.prototype.hasOwnProperty.call(existingRawConfig, key)) {
         storedConfig[key] = existingRawConfig[key];
       }
+    }
+  }
+  if (storedConfig.task_enrollment === undefined || storedConfig.task_enrollment === null) {
+    delete storedConfig.task_enrollment;
+  } else {
+    const normalizedTaskEnrollment = normalizeTaskEnrollmentRecord(storedConfig.task_enrollment);
+    if (normalizedTaskEnrollment) {
+      storedConfig.task_enrollment = normalizedTaskEnrollment;
+      storedConfig.environment_lifecycle = "disposable_task";
     }
   }
   if (!providerPermissionDebugModeEnabled) {
@@ -2491,6 +2509,11 @@ function normalizeConfig(config) {
     environment_lifecycle: normalizeEnvironmentLifecycle(
       migratedCredentialConfig.environment_lifecycle
     ),
+    ...(Object.prototype.hasOwnProperty.call(migratedCredentialConfig, "task_enrollment") &&
+    migratedCredentialConfig.task_enrollment !== undefined &&
+    migratedCredentialConfig.task_enrollment !== null
+      ? { task_enrollment: cloneValue(migratedCredentialConfig.task_enrollment) }
+      : {}),
     voice_input: normalizeVoiceInputPreference(
       migratedCredentialConfig.voice_input
     ),

@@ -175,6 +175,7 @@ import {
   readCloudIdentity,
   resolveLocalHostIdentity,
 } from "./config.mjs";
+import { resolveTaskEnvironmentRegistrationBinding, TaskEnrollmentError } from "./task-enrollment.mjs";
 import {
   ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
   HOST_ADVERTISED_CAPABILITIES,
@@ -31586,6 +31587,12 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
+    const currentConfig = readConfig();
+    const taskBinding = resolveTaskEnvironmentRegistrationBinding({
+      config: currentConfig,
+      rawConfig: readRawConfigSource(),
+      env: process.env,
+    });
     const registrationRequest = ensureCloudRegistrationRequest();
     const registerUrl = buildCloudApiUrl(backendUrl, "/api/device/register", BACKEND_STAGE);
     await assertCloudDestinationSafe({
@@ -31598,11 +31605,12 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         device_type: "macmini",
-        display_name: normalizeString(readConfig().display_name) || "Oysterun Host",
+        display_name: normalizeString(currentConfig.display_name) || "Oysterun Host",
         app_version: "0.1.0",
         connection_mode: connectionMode,
         local_service_port: PORT,
         capabilities: HOST_ADVERTISED_CAPABILITIES,
+        ...taskBinding,
         ...registrationRequest,
       }),
       signal: ctrl.signal,
@@ -31646,6 +31654,12 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
       `[oysterun-host] Auto-registered with Cloud at ${backendUrl} (host ${hostId}, mode=${connectionMode})`
     );
   } catch (err) {
+    if (err instanceof TaskEnrollmentError) {
+      console.warn(
+        `[oysterun-host] Refusing auto cloud registration (${err.code}): ${err.message}`
+      );
+      throw err;
+    }
     console.warn(
       `[oysterun-host] Auto cloud registration error at ${backendUrl}: ${err.message}`
     );
@@ -32478,7 +32492,7 @@ ensureLocalHostId();
 // Local only Hosts start cleanly offline; when Managed Tunnel is enabled and
 // credentials are still absent, register asynchronously in the background.
 if (MANAGED_TUNNEL_ENABLED && !normalizeString(DEVICE_TOKEN) && normalizeString(BACKEND_URL)) {
-  void ensureHostCloudRegistration();
+  void ensureHostCloudRegistration().catch(() => {});
 }
 function createManagedWebRtcSignalingService() {
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) return null;
