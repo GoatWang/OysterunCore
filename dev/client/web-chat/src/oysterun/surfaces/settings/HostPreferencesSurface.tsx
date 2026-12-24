@@ -117,7 +117,7 @@ type DesiredRestoreSession = {
 };
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
-  managed_tunnel_enabled?: boolean;
+  managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean; remote_state?: string;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
   managed_tunnel_quota?: {
@@ -1907,11 +1907,32 @@ export function HostPreferencesSurface() {
   const activeTocItem = tocItems.find((item) => item.id === activeSectionId) || tocItems[0];
   const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
   const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
-  const isLocalOnly = preferences?.managed_tunnel_enabled === false;
+  const persistedRemoteEnabled = preferences?.managed_tunnel_enabled === true;
+  const runtimeRemoteEnabled =
+    typeof preferences?.remote_runtime_enabled === 'boolean'
+      ? preferences.remote_runtime_enabled
+      : persistedRemoteEnabled;
+  const isLocalOnly = !runtimeRemoteEnabled;
   const isAccountBound = preferences?.account?.bound === true;
+  const hasRemoteOffPersistenceWarning =
+    isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;
   const isRemoteSuspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
     preferences?.managed_tunnel_status_reason || ''
   );
+  const lastPersistenceWarningNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (hasRemoteOffPersistenceWarning) {
+      if (!lastPersistenceWarningNotifiedRef.current) {
+        lastPersistenceWarningNotifiedRef.current = true;
+        showOysterunShellNotice(
+          'Remote Access was stopped for this session, but the change could not be saved to Host configuration and may turn back on after restart. Check file permissions and try again.',
+          { error: true }
+        );
+      }
+    } else {
+      lastPersistenceWarningNotifiedRef.current = false;
+    }
+  }, [hasRemoteOffPersistenceWarning]);
   const openRemoteSetup = () => navigate('/app/setup?step=phone');
   const toggleRemoteAccess = async (nextEnabled: boolean) => {
     if (disabled || remoteAccessSaving || !isAccountBound) return;
@@ -1935,6 +1956,7 @@ export function HostPreferencesSurface() {
           : 'Remote Access turned off. Your account stays linked and local access continues normally.'
       );
     } catch (reason) {
+      lastPersistenceWarningNotifiedRef.current = true;
       showOysterunShellNotice(
         errorText(reason, {
           fallback: nextEnabled
@@ -1943,7 +1965,7 @@ export function HostPreferencesSurface() {
         }),
         { error: true }
       );
-      void load();
+      await load();
     } finally {
       setRemoteAccessSaving(false);
     }
@@ -1963,13 +1985,15 @@ export function HostPreferencesSurface() {
     ? 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.'
     : isRemoteSuspended
       ? preferences?.managed_tunnel_status_detail || 'Remote access is currently suspended for this Host. Local access remains available.'
-      : isLocalOnly
-        ? 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.'
-        : managedStatus === 'ready'
-          ? 'This Host is reachable remotely through its Managed Endpoint.'
-          : managedStatus === 'pending'
-            ? managedStatusHint || 'Connecting to Oysterun Managed Tunnel…'
-            : managedStatusHint || 'Remote access is currently unavailable.';
+      : hasRemoteOffPersistenceWarning
+        ? 'Remote access is off for this session, but the change could not be saved to Host configuration and may turn back on after restart. Your account binding stays linked and local access continues normally.'
+        : isLocalOnly
+          ? 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.'
+          : managedStatus === 'ready'
+            ? 'This Host is reachable remotely through its Managed Endpoint.'
+            : managedStatus === 'pending'
+              ? managedStatusHint || 'Connecting to Oysterun Managed Tunnel…'
+              : managedStatusHint || 'Remote access is currently unavailable.';
   const tocUpdateSectionIds = new Set<string>();
   if (update?.update_available === true) {
     tocUpdateSectionIds.add(HOST_PREFERENCES_UPDATE_SECTION_ID);
@@ -2169,7 +2193,7 @@ export function HostPreferencesSurface() {
                 <label className="toggle-row">
                   <span>
                     <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
-                    <div className={`field-hint${isRemoteSuspended ? ' field-warning' : ''}`} id="host-remote-access-hint">{remoteAccessStatusHint}</div>
+                    <div className={`field-hint${isRemoteSuspended || hasRemoteOffPersistenceWarning ? ' field-warning' : ''}`} id="host-remote-access-hint">{remoteAccessStatusHint}</div>
                   </span>
                   <OysterunSwitch
                     id="host-remote-access-toggle"

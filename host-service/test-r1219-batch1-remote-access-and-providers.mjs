@@ -827,3 +827,123 @@ test("owner_todo #2 redaction: secrets and filesystem paths are redacted across 
   assert.doesNotMatch(stackFallback, /synth_only|synth-owner|file:\/\//);
   assert.match(stackFallback, /Codex|codex login/i);
 });
+
+test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 providers and repeated passes preserve `claude /login` and safe URLs", async (t) => {
+  const dir = makeTempDir(t, "oysterun-b2-quoted-");
+  const dqTok = "dq_secret_val_901";
+  const sqPass = "sq_pass_val_902";
+  const jsonKey = "json_apikey_val_903";
+  const jsonSec = "json_secret_val_904";
+  const urlLeak = "url_tok_leak_905";
+  const urlPass = "url_pass_leak_906";
+  const opLogRows = [];
+  const allProviders = ["claude", "codex", "xai", "agy", "opencode"];
+  const setupCmdKeyByProvider = {
+    claude: "claude_command",
+    codex: "codex_command",
+    xai: "grok_command",
+  };
+
+  const makeQuotedFailure = (provider) =>
+    new Error(
+      `Upstream ${provider} rejected token="${dqTok}" password='${sqPass}' payload={"api_key": "${jsonKey}", "secret": "${jsonSec}"} url=https://svc:${urlPass}@api.example.test/v1?token=${urlLeak}`
+    );
+
+  const runner = new ProviderModelRefreshRunner({
+    configDir: dir,
+    backgroundRefreshEnabled: false,
+    readConfigFn: () => ({}),
+    getConfiguredProviderCommandFn: (id) => id,
+    isProviderCommandAvailableFn: () => true,
+    appendOperationLogFn: (row) => {
+      opLogRows.push(row);
+    },
+    logger: { log() {}, warn() {}, error() {} },
+    discoverClaudeAcpProviderModelsFn: async () => {
+      throw makeQuotedFailure("claude");
+    },
+    discoverCodexProviderModelsFn: async () => {
+      throw makeQuotedFailure("codex");
+    },
+    discoverGrokProviderModelsFn: async () => {
+      throw makeQuotedFailure("xai");
+    },
+    discoverAgyProviderModelsFn: async () => {
+      throw makeQuotedFailure("agy");
+    },
+    discoverOpencodeProviderModelsFn: async () => {
+      throw makeQuotedFailure("opencode");
+    },
+  });
+
+  const forbidden = [dqTok, sqPass, jsonKey, jsonSec, urlLeak, urlPass];
+  for (const provider of allProviders) {
+    const res = await runner.refreshProvider(provider, { source: "manual" });
+    assert.equal(res.status, "error");
+    const catalog = loadProviderModelCatalogState(provider, { configDir: dir });
+    const fields = [
+      res.params.provider_runtime[provider].last_error,
+      res.providers?.[0]?.error || "",
+      catalog.status.error,
+      catalog.status.last_attempt_reason,
+      catalog.status.runtime.last_error,
+    ];
+    for (const val of fields) {
+      for (const secret of forbidden) {
+        assert.doesNotMatch(String(val || ""), new RegExp(secret), `${provider}: leaked ${secret}`);
+      }
+    }
+    // JSON-secret dump maps to known safe actionable guidance instead of echoing untrusted JSON.
+    assert.match(catalog.status.last_attempt_reason, /couldn't load its model list right now|sign in|Host Terminal/i);
+    if (provider === "claude") {
+      assert.match(catalog.status.last_attempt_reason, /`claude \/login`/, "Repeated formatting must preserve `claude /login`");
+      assert.doesNotMatch(catalog.status.last_attempt_reason, /claude <path_redacted>/);
+    }
+
+    const setupCmdKey = setupCmdKeyByProvider[provider];
+    if (setupCmdKey) {
+      await assert.rejects(
+        initializeFirstSetupProviderModels({
+          configDir: dir,
+          config: { [setupCmdKey]: provider },
+          refreshProvider: async () => res,
+        }),
+        (err) => {
+          const msg = String(err?.message || "");
+          for (const secret of forbidden) {
+            assert.doesNotMatch(msg, new RegExp(secret));
+          }
+          if (provider === "claude") {
+            assert.match(msg, /`claude \/login`/);
+            assert.doesNotMatch(msg, /claude <path_redacted>/);
+          }
+          return true;
+        }
+      );
+    }
+  }
+
+  for (const row of opLogRows) {
+    const serialized = JSON.stringify(row);
+    for (const secret of forbidden) {
+      assert.doesNotMatch(serialized, new RegExp(secret), `operation_log leaked ${secret}`);
+    }
+  }
+
+  // B2b idempotency: repeated passes preserve `claude /login` and safe https URLs without corrupting them.
+  const firstPass = formatProviderDiscoveryUserError("claude", "ACP exited unexpectedly");
+  const secondPass = formatProviderDiscoveryUserError("claude", firstPass);
+  const thirdPass = formatProviderDiscoveryUserError("claude", secondPass);
+  assert.equal(secondPass, firstPass);
+  assert.equal(thirdPass, firstPass);
+  assert.match(thirdPass, /`claude \/login`/);
+
+  const safeUpdate = formatProviderDiscoveryUserError(
+    "agy",
+    "Antigravity (agy) is too old for Oysterun. Update it to 1.2.3 (see https://oysterun.com/docs/agy-update)."
+  );
+  const safeUpdatePass2 = formatProviderDiscoveryUserError("agy", safeUpdate);
+  assert.equal(safeUpdatePass2, safeUpdate);
+  assert.match(safeUpdatePass2, /https:\/\/oysterun\.com\/docs\/agy-update/);
+  assert.doesNotMatch(safeUpdatePass2, /https:<path_redacted>/);
+});

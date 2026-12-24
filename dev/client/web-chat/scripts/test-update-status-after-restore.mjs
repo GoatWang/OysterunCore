@@ -112,6 +112,26 @@ vm.runInNewContext(compiled, {
     if (id === './oysterunTrafficLimit' || id === '../../oysterunTrafficLimit') return P781_TRAFFIC_LIMIT_STUB;
     if (id === './TrafficLimitIncreaseLine' || id === '../../TrafficLimitIncreaseLine') return { TrafficLimitIncreaseLine: () => null };
     if (id === '../../oysterunUserError') return { oysterunTranslateUserError: (e, opts) => (e instanceof Error ? e.message : opts?.fallback || String(e || '')), oysterunHostActionErrorText: (a, e) => `${a}: ${e instanceof Error ? e.message : String(e || '')}` };
+    if (id === '../../OysterunInfoButton') {
+      const leaf = { exports: {} };
+      vm.runInNewContext(
+        ts.transpileModule(fs.readFileSync(new URL('../src/oysterun/OysterunInfoButton.tsx', import.meta.url), 'utf8'), {
+          compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+        }).outputText,
+        {
+          module: leaf,
+          exports: leaf.exports,
+          require: (dep) => {
+            if (dep === 'react') return React;
+            if (dep === 'react-dom') return { createPortal: (node) => node };
+            throw new Error(`unexpected import ${dep}`);
+          },
+          document,
+          window: windowObject,
+        }
+      );
+      return leaf.exports;
+    }
     if (id === 'react-dom') return { createPortal: (node) => node };
     throw new Error(`Unexpected dependency ${id}`);
   },

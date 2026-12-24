@@ -304,7 +304,7 @@ try {
     ["host-preferences-workspace-restore-section", "Restore previously running Sessions after Oysterun stops."],
     ["host-notification-card", "Notifications are allowed for this site. Sound switches mute alert sounds only without disabling notifications."],
     ["host-preferences-telemetry-section", "Sends one daily anonymous usage summary. Never sends chats, prompts, files, paths, terminal output, project names, or secrets."],
-    ["host-preferences-identity-section", "Host Display Name: Identifies this Host across your devices.\n\nDefault Browse Root: Top-level folder where your projects live on this Host."],
+    ["host-preferences-identity-section", "Host Display Name: Identifies this Host across your devices.\n\nDefault Browse Root (Project Root): Top-level folder where your projects live on this Host. Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates."],
     ["host-preferences-session-defaults-section", "Fresh Session Setup uses this default runtime when no folder or saved session config overrides it."],
     ["host-preferences-provider-claude-section", "Custom Claude CLI path. Leave blank to auto-detect from your terminal PATH."],
     ["host-preferences-provider-codex-section", "Custom Codex CLI path. Leave blank to auto-detect from your terminal PATH."],

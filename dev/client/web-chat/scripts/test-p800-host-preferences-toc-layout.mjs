@@ -218,6 +218,26 @@ vm.runInNewContext(compiled, {
     if (id === './oysterunTrafficLimit' || id === '../../oysterunTrafficLimit') return P781_TRAFFIC_LIMIT_STUB;
     if (id === './TrafficLimitIncreaseLine' || id === '../../TrafficLimitIncreaseLine') return { TrafficLimitIncreaseLine: () => null };
     if (id === '../../oysterunUserError') return { oysterunTranslateUserError: (e, opts) => (e instanceof Error ? e.message : opts?.fallback || String(e || '')), oysterunHostActionErrorText: (a, e) => `${a}: ${e instanceof Error ? e.message : String(e || '')}` };
+    if (id === '../../OysterunInfoButton') {
+      const leaf = { exports: {} };
+      vm.runInNewContext(
+        ts.transpileModule(fs.readFileSync(new URL('../src/oysterun/OysterunInfoButton.tsx', import.meta.url), 'utf8'), {
+          compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+        }).outputText,
+        {
+          module: leaf,
+          exports: leaf.exports,
+          require: (dep) => {
+            if (dep === 'react') return React;
+            if (dep === 'react-dom') return { createPortal: (node) => node };
+            throw new Error(`unexpected import ${dep}`);
+          },
+          document: mockDocument,
+          window: windowObject,
+        }
+      );
+      return leaf.exports;
+    }
     if (id === 'react-dom') return { createPortal: (node) => node };
     throw new Error(`Unexpected dependency ${id}`);
   },
@@ -257,7 +277,7 @@ const basePreferences = (overrides = {}) => ({
   ...overrides,
 });
 
-async function mountSurface(prefsOverrides = {}, onPut = null) {
+async function mountSurface(prefsOverrides = {}, onPut = null, { onPostRemoteAccess = null } = {}) {
   storage.clear();
   scrollIntoViewCalls.length = 0;
   const calls = { requests: [], shellNotices: [], puts: [] };
@@ -286,12 +306,15 @@ async function mountSurface(prefsOverrides = {}, onPut = null) {
     controller,
     async request(pathname, init) {
       calls.requests.push({ pathname, init });
+      if (pathname === '/dev/preferences/remote-access' && init?.method === 'POST' && onPostRemoteAccess) {
+        return await onPostRemoteAccess(JSON.parse(init.body || '{}'), prefs);
+      }
       if (pathname === '/dev/preferences' && init?.method === 'PUT') {
         const body = JSON.parse(init.body);
         calls.puts.push(body);
         return { preferences: onPut ? onPut(body, prefs) : { ...prefs, ...body } };
       }
-      if (pathname === '/dev/preferences') return prefs;
+      if (pathname === '/dev/preferences') return { ...prefs };
       if (pathname === '/providers') return { providers: [] };
       throw new Error(`Unexpected request ${pathname}`);
     },
@@ -939,5 +962,86 @@ test('P800 mobile TOC fix: computeHostPreferencesTocScrollTop clamps bottom over
     }),
     0,
     'top target clamps to 0'
+  );
+});
+
+test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails (immediate error + reload AND reopen), hides managed/custom/QR controls, and shows P449 error notice', async (t) => {
+  // 1. Immediate toggle Off write failure (runtime stopped, disk still managed_tunnel_enabled=true).
+  const persistenceErrorText =
+    'Remote Access was stopped for this session, but the change could not be saved to Host configuration and may turn back on after restart. Check file permissions and try again.';
+  const hImmediate = await mountSurface(
+    {
+      managed_tunnel_enabled: true,
+      remote_runtime_enabled: true,
+      remote_state: 'remote_ready',
+      managed_tunnel_status: 'ready',
+      managed_endpoint: 'https://h-b1demo000001.tunnel.oysterun.com',
+      account: { bound: true, provider: 'apple', email_display: 'owner@example.test' },
+    },
+    null,
+    {
+      onPostRemoteAccess: async (body, prefs) => {
+        assert.equal(body.enabled, false);
+        prefs.managed_tunnel_enabled = true;
+        prefs.remote_runtime_enabled = false;
+        prefs.remote_state = 'local_only';
+        prefs.managed_tunnel_status = 'disabled';
+        throw new Error(persistenceErrorText);
+      },
+    }
+  );
+  t.after(hImmediate.unmount);
+
+  // Initially On with Managed Endpoint & QR visible.
+  assert.equal(hImmediate.byId('host-remote-access-toggle')[0].props.checked, true);
+  assert.equal(hImmediate.byId('host-managed-endpoint').length, 1);
+  assert.equal(hImmediate.byId('host-login-qr-btn').length, 1);
+
+  // Trigger toggle Off -> server throws 500 persistence error -> UI refreshes to actual runtime Off!
+  await act(async () => {
+    await hImmediate.byId('host-remote-access-toggle')[0].props.onChange({ target: { checked: false } });
+  });
+
+  assert.equal(hImmediate.byId('host-remote-access-toggle')[0].props.checked, false, 'Switch must be Off when runtime is stopped');
+  assert.equal(hImmediate.byId('host-remote-access-status')[0].children.join(''), 'Off (Local only)');
+  assert.match(
+    hImmediate.byId('host-remote-access-hint')[0].children.join(''),
+    /could not be saved|after restart/i
+  );
+  assert.equal(hImmediate.byId('host-managed-endpoint').length, 0, 'Managed Endpoint must be hidden when runtime is Off');
+  assert.equal(hImmediate.byId('host-managed-tunnel-status').length, 0, 'Managed Tunnel Status must be hidden when runtime is Off');
+  assert.equal(hImmediate.byId('host-managed-relay-usage').length, 0, 'Managed Relay Usage must be hidden when runtime is Off');
+  assert.equal(hImmediate.byId('host-login-qr-btn').length, 0, 'Login QR action must be hidden when runtime is Off');
+  assert.ok(
+    hImmediate.shellNotices.some(
+      ([msg, opts]) => opts?.error === true && /could not be saved|after restart/i.test(String(msg || ''))
+    ),
+    'Explicit P449 persistence failure error notice must be shown'
+  );
+
+  // 2. Reopening Host Preferences while managed_tunnel_enabled=true & remote_runtime_enabled=false.
+  const hReopen = await mountSurface({
+    managed_tunnel_enabled: true,
+    remote_runtime_enabled: false,
+    remote_state: 'local_only',
+    managed_tunnel_status: 'disabled',
+    managed_endpoint: 'https://h-b1demo000001.tunnel.oysterun.com',
+    account: { bound: true, provider: 'apple', email_display: 'owner@example.test' },
+  });
+  t.after(hReopen.unmount);
+
+  assert.equal(hReopen.byId('host-remote-access-toggle')[0].props.checked, false, 'Reopened switch must be Off');
+  assert.equal(hReopen.byId('host-remote-access-status')[0].children.join(''), 'Off (Local only)');
+  assert.match(
+    hReopen.byId('host-remote-access-hint')[0].children.join(''),
+    /could not be saved|after restart/i
+  );
+  assert.equal(hReopen.byId('host-managed-endpoint').length, 0);
+  assert.equal(hReopen.byId('host-login-qr-btn').length, 0);
+  assert.ok(
+    hReopen.shellNotices.some(
+      ([msg, opts]) => opts?.error === true && /could not be saved|after restart/i.test(String(msg || ''))
+    ),
+    'Reopening with unsaved Off state must surface explicit P449 persistence failure notice'
   );
 });

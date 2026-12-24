@@ -1840,12 +1840,72 @@
           return Date.parse(normalized);
         }
 
-        function writePendingBindExpiredMarker(savedAt) {
+        function normalizeBindAttemptIdentity(raw) {
+          if (!raw || typeof raw !== 'object') return null;
+          const savedAt =
+            typeof raw.saved_at === 'number' && Number.isFinite(raw.saved_at) && raw.saved_at > 0
+              ? raw.saved_at
+              : typeof raw.pending_bind_saved_at === 'number' &&
+                  Number.isFinite(raw.pending_bind_saved_at) &&
+                  raw.pending_bind_saved_at > 0
+                ? raw.pending_bind_saved_at
+                : null;
+          const bindCode =
+            typeof raw.bind_code === 'string' && raw.bind_code.trim()
+              ? raw.bind_code.trim()
+              : typeof raw.pending_bind_code === 'string' && raw.pending_bind_code.trim()
+                ? raw.pending_bind_code.trim()
+                : null;
+          const attemptId =
+            typeof raw.attempt_id === 'string' && raw.attempt_id.trim()
+              ? raw.attempt_id.trim()
+              : typeof raw.pending_bind_attempt_id === 'string' && raw.pending_bind_attempt_id.trim()
+                ? raw.pending_bind_attempt_id.trim()
+                : null;
+          if (savedAt === null && !bindCode && !attemptId) return null;
+          return {
+            attempt_id: attemptId,
+            bind_code: bindCode,
+            saved_at: savedAt,
+          };
+        }
+
+        function bindAttemptIdentitiesMatch(expected, candidate) {
+          const a = normalizeBindAttemptIdentity(expected);
+          const b = normalizeBindAttemptIdentity(candidate);
+          if (!a || !b) return false;
+          if (a.attempt_id || b.attempt_id) {
+            if (!a.attempt_id || !b.attempt_id || a.attempt_id !== b.attempt_id) {
+              return false;
+            }
+          }
+          if (a.bind_code || b.bind_code) {
+            if (!a.bind_code || !b.bind_code || a.bind_code !== b.bind_code) {
+              return false;
+            }
+          }
+          if (a.saved_at !== null || b.saved_at !== null) {
+            if (a.saved_at === null || b.saved_at === null || a.saved_at !== b.saved_at) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        let activeAuthAttemptGeneration = 0;
+        let inFlightSigninExpectedBind = null;
+        let inFlightCallbackExchange = false;
+
+        function writePendingBindExpiredMarker(identity) {
           try {
-            if (typeof savedAt === 'number' && Number.isFinite(savedAt) && savedAt > 0) {
+            const normalized =
+              typeof identity === 'number' && Number.isFinite(identity) && identity > 0
+                ? { attempt_id: null, bind_code: null, saved_at: identity }
+                : normalizeBindAttemptIdentity(identity);
+            if (normalized) {
               localStorage.setItem(
                 ACCOUNT_PENDING_BIND_EXPIRED_KEY,
-                JSON.stringify({ saved_at: savedAt, expired_at: Date.now() })
+                JSON.stringify({ ...normalized, expired_at: Date.now() })
               );
             } else {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY);
@@ -1858,17 +1918,12 @@
             const raw = localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY);
             if (!raw) return null;
             const parsed = JSON.parse(raw);
-            if (
-              !parsed ||
-              typeof parsed !== 'object' ||
-              typeof parsed.saved_at !== 'number' ||
-              !Number.isFinite(parsed.saved_at) ||
-              parsed.saved_at <= 0
-            ) {
+            const normalized = normalizeBindAttemptIdentity(parsed);
+            if (!normalized) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY);
               return null;
             }
-            return parsed;
+            return { ...normalized, expired_at: parsed.expired_at ?? null };
           } catch {
             try { localStorage.removeItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY); } catch {}
             return null;
@@ -1878,11 +1933,11 @@
         function inspectPendingBindQrRecord() {
           try {
             const raw = localStorage.getItem(ACCOUNT_PENDING_BIND_QR_KEY);
-            if (!raw) return { state: 'absent', record: null, savedAt: null };
+            if (!raw) return { state: 'absent', record: null, savedAt: null, identity: null };
             const parsed = JSON.parse(raw);
             if (!parsed || typeof parsed !== 'object' || typeof parsed.bind_code !== 'string' || !parsed.bind_code.trim()) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
-              return { state: 'corrupt', record: null, savedAt: null };
+              return { state: 'corrupt', record: null, savedAt: null, identity: null };
             }
             const expMs = parsed.expires_at ? parseUtcTimestampMs(parsed.expires_at) : NaN;
             const savedAt =
@@ -1891,17 +1946,32 @@
                 : NaN;
             if (!Number.isFinite(expMs) && !Number.isFinite(savedAt)) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
-              return { state: 'corrupt', record: null, savedAt: null };
+              return { state: 'corrupt', record: null, savedAt: null, identity: null };
             }
+            const identity = normalizeBindAttemptIdentity({
+              attempt_id: parsed.attempt_id,
+              bind_code: parsed.bind_code,
+              saved_at: Number.isFinite(savedAt) ? savedAt : null,
+            });
             const deadline = Number.isFinite(expMs) ? expMs : savedAt + ACCOUNT_PENDING_BIND_QR_TTL_MS;
             if (Date.now() > deadline) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
-              return { state: 'expired', record: null, savedAt: Number.isFinite(savedAt) ? savedAt : null };
+              return {
+                state: 'expired',
+                record: null,
+                savedAt: Number.isFinite(savedAt) ? savedAt : null,
+                identity,
+              };
             }
-            return { state: 'valid', record: parsed, savedAt: Number.isFinite(savedAt) ? savedAt : null };
+            return {
+              state: 'valid',
+              record: parsed,
+              savedAt: Number.isFinite(savedAt) ? savedAt : null,
+              identity,
+            };
           } catch {
             try { localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY); } catch {}
-            return { state: 'corrupt', record: null, savedAt: null };
+            return { state: 'corrupt', record: null, savedAt: null, identity: null };
           }
         }
 
@@ -1910,27 +1980,39 @@
           if (inspected.state === 'valid') {
             return inspected.record;
           }
-          if (inspected.state === 'expired' && recordExpiredMarkerForActiveAuth && inspected.savedAt !== null) {
+          if (inspected.state === 'expired' && recordExpiredMarkerForActiveAuth && inspected.identity) {
             const pendingAuth = readPendingAccountAuthIntent();
+            const activeIntentBind =
+              pendingAuth && pendingAuth.intent === 'auth_signin'
+                ? normalizeBindAttemptIdentity(pendingAuth)
+                : null;
             if (
-              pendingAuth &&
-              pendingAuth.intent === 'auth_signin' &&
-              pendingAuth.pending_bind_saved_at === inspected.savedAt
+              (activeIntentBind && bindAttemptIdentitiesMatch(activeIntentBind, inspected.identity)) ||
+              (inFlightSigninExpectedBind && bindAttemptIdentitiesMatch(inFlightSigninExpectedBind, inspected.identity))
             ) {
-              writePendingBindExpiredMarker(inspected.savedAt);
+              writePendingBindExpiredMarker(inspected.identity);
             }
           }
           return null;
         }
 
-        function writePendingBindQr(bindQr) {
+        function writePendingBindQr(bindQr, { invalidateAuthIntent = true } = {}) {
           writePendingBindExpiredMarker(null);
+          if (invalidateAuthIntent) {
+            activeAuthAttemptGeneration += 1;
+            inFlightSigninExpectedBind = null;
+            writePendingAccountAuthIntent(null);
+          }
           try {
             if (!bindQr || !bindQr.bind_code) {
               localStorage.removeItem(ACCOUNT_PENDING_BIND_QR_KEY);
               return null;
             }
-            const record = { ...bindQr, saved_at: Date.now() };
+            const attemptId =
+              typeof bindQr.attempt_id === 'string' && bindQr.attempt_id.trim()
+                ? bindQr.attempt_id.trim()
+                : `bind-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const record = { ...bindQr, saved_at: Date.now(), attempt_id: attemptId };
             localStorage.setItem(ACCOUNT_PENDING_BIND_QR_KEY, JSON.stringify(record));
             return record;
           } catch {
@@ -3470,13 +3552,21 @@
                 created_at: now,
                 expires_at: now + ACCOUNT_PENDING_AUTH_INTENT_TTL_MS,
               };
-              if (
-                intent === 'auth_signin' &&
-                typeof extra?.pending_bind_saved_at === 'number' &&
-                Number.isFinite(extra.pending_bind_saved_at) &&
-                extra.pending_bind_saved_at > 0
-              ) {
-                payload.pending_bind_saved_at = extra.pending_bind_saved_at;
+              if (intent === 'auth_signin') {
+                payload.signin_mode = extra?.signin_mode === 'pair_qr' ? 'pair_qr' : 'ordinary';
+                if (typeof extra?.pending_bind_attempt_id === 'string' && extra.pending_bind_attempt_id.trim()) {
+                  payload.pending_bind_attempt_id = extra.pending_bind_attempt_id.trim();
+                }
+                if (typeof extra?.pending_bind_code === 'string' && extra.pending_bind_code.trim()) {
+                  payload.pending_bind_code = extra.pending_bind_code.trim();
+                }
+                if (
+                  typeof extra?.pending_bind_saved_at === 'number' &&
+                  Number.isFinite(extra.pending_bind_saved_at) &&
+                  extra.pending_bind_saved_at > 0
+                ) {
+                  payload.pending_bind_saved_at = extra.pending_bind_saved_at;
+                }
               }
               window.localStorage.setItem(
                 ACCOUNT_PENDING_AUTH_INTENT_KEY,
@@ -3555,13 +3645,21 @@
         function buildSigninAuthIntentExtra() {
           writePendingBindExpiredMarker(null);
           const pending = readPendingBindQr({ recordExpiredMarkerForActiveAuth: false });
-          if (pending && typeof pending.saved_at === 'number' && Number.isFinite(pending.saved_at) && pending.saved_at > 0) {
-            return { pending_bind_saved_at: pending.saved_at };
+          const identity = normalizeBindAttemptIdentity(pending);
+          if (pending && identity) {
+            return {
+              signin_mode: 'pair_qr',
+              pending_bind_attempt_id: identity.attempt_id,
+              pending_bind_code: identity.bind_code,
+              pending_bind_saved_at: identity.saved_at,
+            };
           }
-          return null;
+          return { signin_mode: 'ordinary' };
         }
 
         async function startAccountAuthFlow(intent) {
+          activeAuthAttemptGeneration += 1;
+          inFlightSigninExpectedBind = null;
           if (intent === 'delete') {
             writePendingBindExpiredMarker(null);
             writePendingAccountAuthIntent('auth_delete');
@@ -3574,19 +3672,26 @@
         }
 
         async function startOAuthProviderFlow(provider) {
+          activeAuthAttemptGeneration += 1;
+          inFlightSigninExpectedBind = null;
           writePendingAccountAuthIntent('auth_signin', buildSigninAuthIntentExtra());
           const returnTo = getAccountAuthReturnUrl('login');
           const url = `${ACCOUNT_CLOUD_ORIGIN}/account/oauth/${encodeURIComponent(provider)}/start?intent=login&return_to=${encodeURIComponent(returnTo)}`;
           await openAccountBrowserUrl(url);
         }
 
-        async function exchangeAccountLoginCode(code, { expectedBindSavedAt = null } = {}) {
+        async function exchangeAccountLoginCode(code, { expectedBind = null, exchangeGen = activeAuthAttemptGeneration } = {}) {
           const response = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/exchange`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ code }),
           });
           const data = await readJson(response);
+          // B4: If Back, QR replacement, or a newer login attempt occurred while exchange was
+          // in flight, discard this stale callback without touching newer session/QR/expiry/intent.
+          if (exchangeGen !== activeAuthAttemptGeneration) {
+            return { stale: true };
+          }
           if (response.status === 403) {
             const errCode = extractResponseErrorCode(response, data);
             if (isRemoteRevocationCode(errCode)) {
@@ -3610,31 +3715,40 @@
             expires_at: data.expires_at,
           });
           // Re-check pending bind BEFORE switching to My Hosts so an expiry that
-          // occurred during sign-in is detected once without premature deletion.
+          // occurred during sign-in (or during /v1/account/exchange) is detected once
+          // ONLY for the exact pairing attempt that started this login.
           const inspectedBind = inspectPendingBindQrRecord();
           const expiredMarker = readPendingBindExpiredMarker();
-          writePendingBindExpiredMarker(null);
-          const hasExpectedBind =
-            typeof expectedBindSavedAt === 'number' &&
-            Number.isFinite(expectedBindSavedAt) &&
-            expectedBindSavedAt > 0;
-          const expiredDuringSignin =
-            hasExpectedBind &&
-            ((inspectedBind.state === 'expired' && inspectedBind.savedAt === expectedBindSavedAt) ||
-              (inspectedBind.state === 'absent' && expiredMarker?.saved_at === expectedBindSavedAt));
-          const validPendingBind = inspectedBind.state === 'valid' ? inspectedBind.record : null;
+          const normalizedExpected = normalizeBindAttemptIdentity(expectedBind);
+          const matchingValidBind =
+            normalizedExpected &&
+            inspectedBind.state === 'valid' &&
+            bindAttemptIdentitiesMatch(normalizedExpected, inspectedBind.identity)
+              ? inspectedBind.record
+              : null;
+          const matchingExpiredDuringSignin =
+            Boolean(normalizedExpected) &&
+            ((inspectedBind.state === 'expired' &&
+              bindAttemptIdentitiesMatch(normalizedExpected, inspectedBind.identity)) ||
+              (inspectedBind.state === 'absent' &&
+                Boolean(expiredMarker) &&
+                bindAttemptIdentitiesMatch(normalizedExpected, expiredMarker)));
+          if (matchingExpiredDuringSignin) {
+            writePendingBindExpiredMarker(null);
+          }
 
           pendingBindReturnOrigin = 'none';
           manualEntryOrigin = 'none';
           setConnectSurfaceVisible(true);
-          if (expiredDuringSignin) {
+          if (matchingExpiredDuringSignin) {
             setStatus(formatBindErrorMessage('bind_code_expired', null), 'error');
-            return;
+            return { stale: false, expiredDuringSignin: true };
           }
           setStatus('Signed in to your Oysterun account.', 'ok');
-          if (validPendingBind) {
-            void openAccountBindConfirm(validPendingBind);
+          if (matchingValidBind) {
+            void openAccountBindConfirm(matchingValidBind);
           }
+          return { stale: false, expiredDuringSignin: false };
         }
 
         function formatBindErrorMessage(code, data) {
@@ -4092,12 +4206,10 @@
               window.Capacitor?.Plugins?.Browser?.close?.().catch(() => undefined);
             }
           };
-          const expectedBindSavedAt =
-            typeof pendingIntent.pending_bind_saved_at === 'number' &&
-            Number.isFinite(pendingIntent.pending_bind_saved_at) &&
-            pendingIntent.pending_bind_saved_at > 0
-              ? pendingIntent.pending_bind_saved_at
-              : null;
+          const expectedBind =
+            pendingIntent.signin_mode === 'ordinary'
+              ? null
+              : normalizeBindAttemptIdentity(pendingIntent);
           const code = parsed.searchParams.get('code');
           const statusParam = parsed.searchParams.get('status');
           if (callbackKind === 'auth_delete' && statusParam === 'deleted') {
@@ -4142,15 +4254,27 @@
             return true;
           }
           if (callbackKind === 'auth_signin' && code) {
-            writePendingAccountAuthIntent(null);
+            if (inFlightCallbackExchange) {
+              return false;
+            }
+            const exchangeGen = activeAuthAttemptGeneration;
+            inFlightCallbackExchange = true;
+            inFlightSigninExpectedBind = expectedBind;
             try {
               setStatus('Completing account sign-in...');
-              await exchangeAccountLoginCode(code, { expectedBindSavedAt });
+              await exchangeAccountLoginCode(code, { expectedBind, exchangeGen });
             } catch (err) {
-              writePendingBindExpiredMarker(null);
-              setConnectSurfaceVisible(true);
-              setStatus(err.message || 'Account sign-in failed.', 'error');
+              if (exchangeGen === activeAuthAttemptGeneration) {
+                writePendingBindExpiredMarker(null);
+                setConnectSurfaceVisible(true);
+                setStatus(err.message || 'Account sign-in failed.', 'error');
+              }
             } finally {
+              inFlightCallbackExchange = false;
+              if (exchangeGen === activeAuthAttemptGeneration) {
+                inFlightSigninExpectedBind = null;
+                writePendingAccountAuthIntent(null);
+              }
               closeNativeBrowser();
             }
             return true;

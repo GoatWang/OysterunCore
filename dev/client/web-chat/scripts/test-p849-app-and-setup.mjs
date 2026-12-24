@@ -5490,15 +5490,26 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
 
   function wireQrScanner(app, getQr) {
     let emitted = false;
+    let rafId = 0;
+    const cancelled = new Set();
     app.w.navigator.mediaDevices = {
-      getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      getUserMedia: async () => {
+        emitted = false;
+        return { getTracks: () => [{ stop() {} }] };
+      },
     };
     app.w.HTMLVideoElement.prototype.play = async () => {};
     app.w.requestAnimationFrame = (cb) => {
-      void cb();
-      return 1;
+      const id = ++rafId;
+      if (emitted) return id;
+      Promise.resolve().then(() => {
+        if (!cancelled.has(id)) void cb();
+      });
+      return id;
     };
-    app.w.cancelAnimationFrame = () => {};
+    app.w.cancelAnimationFrame = (id) => {
+      cancelled.add(id);
+    };
     app.w.BarcodeDetector = class {
       async detect() {
         if (emitted) return [];
@@ -5707,5 +5718,260 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     await flush(40);
     assert.equal(app.el("status").textContent, "Signed in to your Oysterun account.");
     assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false);
+  });
+
+  await t.test("(4) B4 QR1 -> login -> Back -> QR2 -> old OAuth1 return must NOT preview/consume/overwrite QR2 or open Pair this Host?", async () => {
+    let now = 1_760_000_000_000;
+    let exchangeCalls = 0;
+    const previewedBindCodes = [];
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url, init) => {
+        if (url.pathname === "/v1/account/exchange") {
+          exchangeCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              session_token: "sess-stale-oauth1",
+              user_id: "usr-b4",
+              provider: "apple",
+              email_display: "b4@example.com",
+              expires_at: new Date(now + 86_400_000).toISOString(),
+            }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          const parsed = JSON.parse(init?.body || "{}");
+          previewedBindCodes.push(parsed.bind_code);
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: "h-qr20000001",
+              host_display_name: "Host Two",
+              expires_at: new Date(now + 600_000).toISOString(),
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-qr-1",
+      host_id: "h-qr10000001",
+      host_display_name: "Host One",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    wireQrScanner(app, () => nextQrPayload);
+
+    // 1. Scan QR1 -> enter Pair your Host -> start OAuth1.
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assert.equal(app.el("pair-signin-section").hidden, false);
+    assert.equal(app.el("pair-signin-host-name").textContent, "Host One");
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+
+    // 2. Tap Back -> clears QR1 and invalidates OAuth1 intent.
+    app.el("pair-signin-back-btn").click();
+    await flush(20);
+    assert.equal(app.el("pair-signin-section").hidden, true);
+    assert.equal(app.el("account-entry-card").hidden, false);
+
+    // 3. Scan QR2 -> enters Pair your Host for Host Two.
+    now += 1000;
+    nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-qr-2",
+      host_id: "h-qr20000001",
+      host_display_name: "Host Two",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assert.equal(app.el("pair-signin-section").hidden, false);
+    assert.equal(app.el("pair-signin-host-name").textContent, "Host Two");
+
+    // 4. Stale OAuth1 callback arrives -> MUST NOT exchange, MUST NOT preview QR2, MUST keep QR2 intact!
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=stale-oauth-1");
+    await flush(40);
+    assert.equal(exchangeCalls, 0, "Stale OAuth1 callback after Back + QR2 must not exchange");
+    assert.deepEqual(previewedBindCodes, [], "Old callback must never preview QR2");
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    assert.equal(app.el("pair-signin-section").hidden, false);
+    assert.equal(app.el("pair-signin-host-name").textContent, "Host Two");
+    const keptPending = JSON.parse(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY) || "null");
+    assert.equal(keptPending?.bind_code, "bind-qr-2", "QR2 must remain untouched");
+  });
+
+  await t.test("(5) B4 In-flight exchange superseded by Back + QR2 must NOT overwrite session, QR2, expiry, or intent", async () => {
+    let now = 1_760_000_000_000;
+    let resolveExchange;
+    const exchangePromise = new Promise((r) => {
+      resolveExchange = r;
+    });
+    const previewedBindCodes = [];
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url, init) => {
+        if (url.pathname === "/v1/account/exchange") {
+          return exchangePromise;
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          const parsed = JSON.parse(init?.body || "{}");
+          previewedBindCodes.push(parsed.bind_code);
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-inflight-1",
+      host_id: "h-inf1000001",
+      host_display_name: "Inflight One",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    wireQrScanner(app, () => nextQrPayload);
+
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+
+    // Start OAuth1 callback (exchange now in flight).
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=inflight-oauth-1");
+    await flush(15);
+
+    // While exchange is in flight, user taps Back and scans QR2, then starts OAuth2.
+    app.el("pair-signin-back-btn").click();
+    await flush(15);
+    now += 1000;
+    nextQrPayload = JSON.stringify({
+      version: 1,
+      type: "oysterun_account_bind",
+      bind_code: "bind-inflight-2",
+      host_id: "h-inf2000002",
+      host_display_name: "Inflight Two",
+      expires_at: new Date(now + 600_000).toISOString(),
+    });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    app.el("pair-signin-google-btn").click();
+    await flush(15);
+
+    // Now the stale in-flight OAuth1 exchange resolves -> must be discarded cleanly!
+    resolveExchange({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => ({
+        session_token: "sess-stale-inflight",
+        user_id: "usr-stale",
+        provider: "apple",
+        email_display: "stale@example.com",
+        expires_at: new Date(now + 86_400_000).toISOString(),
+      }),
+    });
+    await flush(40);
+
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), null, "Stale in-flight exchange must not write session");
+    assert.deepEqual(previewedBindCodes, [], "Stale in-flight exchange must never preview QR2");
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
+    const keptPending = JSON.parse(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY) || "null");
+    assert.equal(keptPending?.bind_code, "bind-inflight-2", "QR2 must remain untouched");
+    const keptIntent = JSON.parse(app.w.localStorage.getItem("oysterun.account.pending_auth_intent.v1") || "null");
+    assert.equal(keptIntent?.pending_bind_code, "bind-inflight-2", "QR2 auth intent must not be cleared by stale exchange");
+  });
+
+  await t.test("(6) B4 QR expires DURING in-flight /v1/account/exchange + concurrent redraw preserves once-only My Hosts expired notice", async () => {
+    let now = 1_760_000_000_000;
+    let resolveExchange;
+    const exchangePromise = new Promise((r) => {
+      resolveExchange = r;
+    });
+    let previewCalls = 0;
+    const app = mountBootstrap({
+      session: null,
+      nowFn: () => now,
+      responder: (url) => {
+        if (url.pathname === "/v1/account/exchange") {
+          return exchangePromise;
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          previewCalls += 1;
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    wireQrScanner(app, () =>
+      JSON.stringify({
+        version: 1,
+        type: "oysterun_account_bind",
+        bind_code: "bind-expire-during-exchange",
+        host_id: "h-exch000001",
+        host_display_name: "Exchange Host",
+        expires_at: new Date(now + 20_000).toISOString(),
+      })
+    );
+
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    app.el("pair-signin-apple-btn").click();
+    await flush(15);
+
+    // Callback arrives while QR is STILL valid; /v1/account/exchange is now in flight.
+    app.triggerAppUrlOpen("oysterun://auth/callback?code=code-exch-1");
+    await flush(15);
+
+    // While exchange is in flight, clock passes QR expiry AND a concurrent redraw / visibility refresh runs!
+    now += 60_000;
+    app.w.document.dispatchEvent(new app.w.Event("visibilitychange"));
+    await flush(15);
+    assert.ok(
+      app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY) ||
+        app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY),
+      "Expiry must be preserved through in-flight exchange + concurrent redraw"
+    );
+
+    // Now /v1/account/exchange resolves -> MUST show once-only My Hosts expired notice!
+    resolveExchange({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => ({
+        session_token: "sess-exch-ok",
+        user_id: "usr-exch",
+        provider: "apple",
+        email_display: "exch@example.com",
+        expires_at: new Date(now + 86_400_000).toISOString(),
+      }),
+    });
+    await flush(50);
+
+    assert.ok(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY), "Valid login must be preserved");
+    assert.equal(app.el("my-hosts-section").hidden, false);
+    assert.equal(previewCalls, 0);
+    assert.equal(app.el("p449-notice-slot").hidden, false);
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
+    assert.equal(app.el("status").textContent, EXPIRED_MSG);
+    assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_EXPIRED_KEY), null, "Marker cleared after once-only alert");
   });
 });

@@ -25,6 +25,22 @@ const CLEANUP_DIAGNOSTIC_PATTERNS = [
 
 const MAX_PROVIDER_ERROR_LENGTH = 500;
 
+const SECRET_KEY_NAMES =
+  "(?:authorization|bearer|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|token|password|passwd|credential|secret|api[_-]?key|client[_-]?secret|private[_-]?key)";
+
+const SECRET_QUERY_PARAM_PATTERN = new RegExp(
+  `([?&]${SECRET_KEY_NAMES}=)[^&#\\s]+`,
+  "gi"
+);
+
+const QUOTED_OR_UNQUOTED_SECRET_VALUE =
+  '(?:"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'|(?:Bearer\\s+)?[^\\s\'",;)}\\]]+)';
+
+const SECRET_KEY_VALUE_PATTERN = new RegExp(
+  `(["']?\\b${SECRET_KEY_NAMES}\\b["']?\\s*[=:]\\s*)${QUOTED_OR_UNQUOTED_SECRET_VALUE}`,
+  "gi"
+);
+
 function providerUserLabel(providerId) {
   return PROVIDER_USER_LABELS[providerId] || String(providerId || "Provider");
 }
@@ -38,23 +54,68 @@ function truncateBounded(text, maxLength = MAX_PROVIDER_ERROR_LENGTH) {
   return str.length > maxLength ? `${str.slice(0, maxLength)}...` : str;
 }
 
+function sanitizeSafeHttpUrl(rawUrl) {
+  return String(rawUrl)
+    .replace(/(https?:\/\/)([^/\s@:]+:[^/\s@]+@)/gi, "$1<redacted>@")
+    .replace(SECRET_QUERY_PARAM_PATTERN, "$1<redacted>");
+}
+
 /**
- * Redact secrets and filesystem paths from raw provider error/diagnostic text.
- * Preserves at least the prior sanitizeOperationLogError secret/path redaction
- * across all five providers, stored/returned errors, setup, and UI.
+ * Redact quoted, JSON, and unquoted secrets plus filesystem paths from raw
+ * provider error/diagnostic text. Preserves safe actionable backticked slash
+ * commands (e.g. `claude /login`) and safe http(s) URLs (with userinfo/secret
+ * query params redacted) idempotently across repeated formatting passes.
  */
 export function redactSensitiveProviderErrorText(rawText) {
   const text = String(rawText || "");
   if (!text) return "";
-  return text
+
+  // 1. Redact all quoted, JSON, and unquoted credentials/secrets first.
+  let redacted = text
+    .replace(SECRET_KEY_VALUE_PATTERN, "$1<redacted>")
     .replace(
-      /\b(authorization|bearer|access[_-]?token|refresh[_-]?token|token|password|passwd|credential|secret|api[_-]?key)(\s*[=:]\s*)(?:Bearer\s+)?[^\s'",;)}\]]+/gi,
-      "$1$2<redacted>"
+      /\bBearer\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9._~+/=-]{6,})/gi,
+      "Bearer <redacted>"
     )
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, "Bearer <redacted>")
-    .replace(/\b(?:sk|xai|ghp|gho|glpat|oyr)[-_][A-Za-z0-9._-]{8,}/g, "<redacted>")
-    .replace(/\b[A-Za-z]:\\[^\s'",;)}\]]+/g, "<path_redacted>")
-    .replace(/(?:\/[^\s'",;:]+)+/g, "<path_redacted>");
+    .replace(
+      /\b(?:sk|pk|xai|ghp|gho|ghu|ghs|glpat|oyr|ant|anthropic)[-_][A-Za-z0-9._-]{6,}/gi,
+      "<redacted>"
+    );
+
+  // 2. Protect safe backticked slash commands (e.g., `claude /login`) and safe
+  //    http(s) URLs before path redaction so repeated passes never corrupt them.
+  const preserved = [];
+  const stash = (value) => {
+    const idx = preserved.length;
+    preserved.push(value);
+    return `__OYSTERUN_SAFE_TOKEN_${idx}__`;
+  };
+
+  redacted = redacted.replace(
+    /`[a-z0-9._-]+(?:\s+[a-z0-9._/-]+)*\s+\/[a-z0-9._-]+`/gi,
+    (match) => stash(match)
+  );
+  redacted = redacted.replace(
+    /\bhttps?:\/\/[^\s'"<>()[\]{}]+/gi,
+    (match) => {
+      const trailing = match.match(/[.,;:!?)]+$/)?.[0] || "";
+      const core = trailing ? match.slice(0, -trailing.length) : match;
+      return `${stash(sanitizeSafeHttpUrl(core))}${trailing}`;
+    }
+  );
+
+  // 3. Redact file:// URLs, Windows paths, and Unix absolute paths (including quoted paths).
+  redacted = redacted
+    .replace(/\bfile:\/\/[^\s'",;)}\]`]+/gi, "<path_redacted>")
+    .replace(/\b[A-Za-z]:\\[^\s'",;)}\]`]+/g, "<path_redacted>")
+    .replace(/(?:\/[^\s'",;)}\]`]+)+/g, "<path_redacted>");
+
+  // 4. Restore protected safe commands and sanitized URLs.
+  redacted = redacted.replace(/__OYSTERUN_SAFE_TOKEN_(\d+)__/g, (_m, idx) => {
+    return preserved[Number(idx)] ?? "";
+  });
+
+  return redacted;
 }
 
 export function stripProcessCleanupDiagnostics(rawText) {
@@ -69,7 +130,7 @@ export function stripProcessCleanupDiagnostics(rawText) {
     .trim();
 }
 
-function looksLikeRawStackOrUnactionableNoise(text) {
+function looksLikeUntrustedOrUnactionableNoise(text) {
   const value = String(text || "").trim();
   if (!value) return true;
   if (
@@ -78,10 +139,17 @@ function looksLikeRawStackOrUnactionableNoise(text) {
   ) {
     return true;
   }
+  // Structured JSON / object dumps containing secrets or paths should map to known safe guidance.
+  if (/\{[^}]*(?:<redacted>|<path_redacted>|"[^"]+"\s*:)[^}]*\}/.test(value)) {
+    return true;
+  }
   const strippedPlaceholders = value
     .replace(/<(?:redacted|path_redacted)>/g, "")
-    .replace(/\b(?:authorization|bearer|access[_-]?token|refresh[_-]?token|token|password|passwd|credential|secret|api[_-]?key|command|path)\s*[=:]\s*/gi, "")
-    .replace(/[\s:.;,()[\]{}-]+/g, "");
+    .replace(
+      /\b(?:authorization|bearer|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|token|password|passwd|credential|secret|api[_-]?key|client[_-]?secret|private[_-]?key|command|path)\s*[=:]\s*/gi,
+      ""
+    )
+    .replace(/[\s:.;,()[\]{}"'-]+/g, "");
   return strippedPlaceholders.length === 0;
 }
 
@@ -108,12 +176,14 @@ export function formatProviderDiscoveryUserError(providerId, errorOrMessage) {
   const cleaned = redactSensitiveProviderErrorText(stripped);
 
   // Preserve already-clear actionable messages (e.g., version update required or explicit sign-in guidance),
-  // with any embedded secrets or filesystem paths already redacted.
+  // with any embedded secrets or filesystem paths already redacted and safe commands/URLs preserved.
   if (
     code === "agy_update_required" ||
     code === "grok_update_required" ||
     code === "opencode_authentication_required" ||
-    /too old for Oysterun|Update it to|is not signed in to any provider/i.test(cleaned)
+    /too old for Oysterun|Update it to|is not signed in to any provider|couldn't load its model list right now|is not signed in on this Host|CLI is not available on this Host|model check timed out/i.test(
+      cleaned
+    )
   ) {
     return truncateBounded(cleaned || `${label} needs attention before loading models.`);
   }
@@ -149,7 +219,7 @@ export function formatProviderDiscoveryUserError(providerId, errorOrMessage) {
     return `${label} couldn't load its model list right now. ${signInHint} or verify the CLI works in Host Terminal, then retry.`;
   }
 
-  if (cleaned && !looksLikeRawStackOrUnactionableNoise(cleaned)) {
+  if (cleaned && !looksLikeUntrustedOrUnactionableNoise(cleaned)) {
     return truncateBounded(cleaned);
   }
 
