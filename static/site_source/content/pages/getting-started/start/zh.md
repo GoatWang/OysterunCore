@@ -40,7 +40,7 @@ updated: 2026-12-25
 
 選擇桌面 App 或終端機安裝方式：
 
-- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
 - **終端機**（macOS 或 Ubuntu，也可透過 SSH）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
@@ -62,12 +62,12 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 新 Host（在你電腦或伺服器上執行的 Oysterun 服務）預設為 **Local only**，在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，請綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。
 
-AI 工具可稍後再安裝。在瀏覽器輸入 Host 名稱、**Default project browse root**（專案根目錄）和密碼，再確認密碼。確認 **Help improve Oysterun?** 的選項後按 **Save & Start Oysterun**。若只在本機使用，選 **Use on this computer (localhost)**。
+設定時不必先安裝 AI 工具。在瀏覽器輸入 Host 名稱、**Default project browse root**（專案根目錄）和密碼，再確認密碼。確認 **Help improve Oysterun?** 的選項後按 **Save & Start Oysterun**。若只在本機使用，選 **Use on this computer (localhost)**。
 
 **使用終端機時**，依序回答以下問題。
 
-1. **Host name**（電腦名稱）選一個在手機上容易認出的名稱。
-2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
+1. 看到 **Name this Host** 時，選一個在手機上容易認出的名稱。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
 3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
 4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
 

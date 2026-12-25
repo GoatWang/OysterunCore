@@ -112,7 +112,7 @@ If a command fails or the result differs, stop: do not repeat the commands or ov
 
 ## Install Oysterun {#install-oysterun-host}
 
-- **Mac app** (Apple Silicon, macOS 13 or later) — [Download the disk image](/download), open it, drag **Oysterun Host.app** to Applications, and launch it. Setup opens in your browser.
+- **Mac app** (Apple Silicon, macOS 13 or later) — [Download the disk image](/download/), open it, drag **Oysterun Host.app** to Applications, and launch it. Setup opens in your browser.
 - **Terminal** (macOS or Ubuntu, including SSH) — Run this as the user who will run Oysterun and your AI tools.
 
 ```bash
@@ -147,12 +147,12 @@ The release channel identifies the version track. **Package verified** means the
 
 New Hosts start in **Local only**. You can work locally without an Oysterun account. To enable remote access in the new setup flow, link a verified Apple or Google account. Existing unbound Hosts can still use previously enabled remote access.
 
-You can install your AI tools later. In the browser, enter the Host name, **Default project browse root**, and password, then confirm the password. Review **Help improve Oysterun?** and click **Save & Start Oysterun**. For local use, choose **Use on this computer (localhost)**.
+Setup does not require a Provider. You can install your AI tools later. In the browser, enter the Host name, **Default project browse root**, and password, then confirm the password. Review **Help improve Oysterun?** and click **Save & Start Oysterun**. For local use, choose **Use on this computer (localhost)**.
 
 **In Terminal**, answer these prompts.
 
-1. **Host name** — Give this computer a name you’ll recognize on your phone.
-2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Only projects directly inside this **Project Root** support Website, Scheduler, and one-click Skill updates.
+1. At **Name this Host**, give this computer a name you’ll recognize on your phone.
+2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Setup prints your choice as **Default Browse Root**. Only projects directly inside this **Project Root** support Website, Scheduler, and one-click Skill updates.
 3. **Host password** — Enter it twice yourself. Use it for local and direct password sign-in. Apple or Google sign-in is separate.
 4. **Help improve Oysterun?** — Daily usage statistics are on by default. At **Enable daily telemetry?**, type `n` to opt out. You can also turn them off in **Host Preferences**. Reports exclude conversations, files, and passwords.
 

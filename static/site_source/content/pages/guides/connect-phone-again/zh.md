@@ -44,7 +44,7 @@ Android App 目前僅供內部測試，請用手機瀏覽器。iPhone 也可從 
 **第一次用 App 配對**
 
 1. 設定時選 **Use on Phone App (Remote Access)**。若已完成設定，選 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**，或在 Host 開啟 `/app/setup?step=phone`。
-2. 用手機相機掃第一張 QR code 可開啟[下載頁](/download)。安裝後，在電腦按 **I have the Oysterun App →**。
+2. 用手機相機掃第一張 QR code 可開啟[下載頁](/download/)。安裝後，在電腦按 **I have the Oysterun App →**。
 3. 在 App 點 **Scan QR Code**，於 10 分鐘內掃第二張一次性配對碼。依提示用 Apple 或 Google 登入，核對 Host 名稱後確認配對，等電腦顯示 **Remote Ready**。
 
 若 App 提示掃到下載碼，請回到第 2 步。若無法辨識，請確認掃的是 Oysterun 顯示的配對碼。過期或取消後，按 **Generate New QR Code** 重新產生。
