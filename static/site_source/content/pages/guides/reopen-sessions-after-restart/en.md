@@ -36,7 +36,7 @@ When it is on, Oysterun starts restoring after the Host returns. You can still u
 2. Choose **Restore** on a single Session, or choose **Restore all** to restore every eligible Session at once.
 3. Check the status row for each Session's result.
 
-![Previous Sessions expanded with Restore and Restore all](media/restore-controls.webp "Choose Restore for one Session or Restore all for every eligible Session."){.small}
+![Session Workspace Restore with Automatic restore switch, expanded Previous Sessions (2), Restore all (2), and per-row Restore buttons](media/restore-controls.webp "Turn on Automatic restore, or expand Previous Sessions (2) to choose Restore on a single row or Restore all (2) for every eligible Session."){.small}
 
 Success means the Session returns to **Running Sessions** with its conversation history. Work interrupted by the restart is not replayed; read the last completed reply before continuing.
 

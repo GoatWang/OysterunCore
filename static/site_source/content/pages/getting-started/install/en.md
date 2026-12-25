@@ -252,9 +252,7 @@ If you scan the correct second pairing QR code and the app still reports a missi
 
 In Terminal, `oysterun bind` asks whether you have the app. Answering no shows the download QR code first. Use the single-use pairing code with a supported App build, or open the private sign-in link in any browser. If pairing expires or you cancel, run `oysterun bind` again.
 
-Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. To sign another phone into an already-ready Host (separate from pairing), use **Host Preferences → Connection & QR → Generate Login QR** (valid 15 minutes).
-
-![Login QR code and expiry in Connection & QR](media/login-qr.webp "The login code lasts 15 minutes and signs into an already-ready Host. Keep it private."){.small}
+Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. To sign another phone into an already-ready Host (separate from pairing), use **Host Preferences → Connection & QR → Generate Login QR** (valid 15 minutes; see [Connect your phone](/guides/connect-phone-again/en/index.html#generate-login-qr)).
 
 ![Oysterun app welcome screen supporting QR pairing and Apple and Google sign-in](media/app-sign-in.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
 

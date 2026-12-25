@@ -36,7 +36,7 @@ updated: 2026-12-25
 2. 可以針對單一對話按 **Restore**，或按 **Restore all** 一次恢復全部符合條件的對話。
 3. 確認清單上顯示的恢復狀態與結果。
 
-![展開 Previous Sessions 後的 Restore 和 Restore all 按鈕](media/restore-controls.webp "按 Restore 恢復單一 Session，或按 Restore all 恢復所有可用的 Session。"){.small}
+![Session Workspace Restore 顯示 Automatic restore 開關、展開的 Previous Sessions (2)、Restore all (2) 與逐列 Restore 按鈕](media/restore-controls.webp "開啟 Automatic restore，或展開 Previous Sessions (2) 按逐列 Restore 恢復單一 Session，或按 Restore all (2) 一次恢復所有可用的 Session。"){.small}
 
 成功時，Session 會回到 **Running Sessions**，並保留對話紀錄。重新啟動時中斷的工作不會重做；繼續前先看最後一則完整回覆。
 

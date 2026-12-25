@@ -251,9 +251,7 @@ Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。i
 
 在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可用支援配對的 App 掃描一次性配對碼，或直接用任何瀏覽器開啟私人登入連結。若已過期或取消配對，請重新執行 `oysterun bind`。
 
-Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入已就緒的 Host（與首次配對分開），請到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼（15 分鐘內有效）。
-
-![Connection & QR 區塊的登入碼與到期時間](media/login-qr.webp "登入碼供已就緒的 Host 使用，有效期為 15 分鐘，請勿分享。"){.small}
+Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入已就緒的 Host（與首次配對分開），請到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼（15 分鐘內有效；詳見[用手機重新連線](/guides/connect-phone-again/zh/index.html#generate-login-qr)）。
 
 ![支援 QR 配對與 Apple、Google 登入的 Oysterun App 歡迎頁](media/app-sign-in.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
 
