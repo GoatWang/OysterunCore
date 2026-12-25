@@ -16,6 +16,7 @@ import {
   writeDiscoveryArtifacts
 } from "./static_site_p132.mjs";
 import { buildMarkdownPages, mergeMarkdownDiscovery } from "./static_site_markdown.mjs";
+import { writeDownloadPage } from "./static_site_download.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 
@@ -132,7 +133,11 @@ function assertSafeSiteRoot(repoRoot, siteRoot) {
   return resolvedSite;
 }
 
-export async function build({ repoRoot = DEFAULT_REPO_ROOT, siteRoot = DEFAULT_SITE_ROOT } = {}) {
+export async function build({
+  repoRoot = DEFAULT_REPO_ROOT,
+  siteRoot = DEFAULT_SITE_ROOT,
+  macosDmgPath = process.env.OYSTERUN_SITE_MACOS_DMG_PATH || ""
+} = {}) {
   await validateCrossCollectionIdentity(repoRoot);
   const contract = await readP132PublicSiteContract({ repoRoot });
   const resolvedSiteRoot = assertSafeSiteRoot(repoRoot, siteRoot);
@@ -163,7 +168,14 @@ export async function build({ repoRoot = DEFAULT_REPO_ROOT, siteRoot = DEFAULT_S
   const installerTarget = path.join(resolvedSiteRoot, "install.sh");
   await fs.copyFile(installerSource, installerTarget);
   await fs.chmod(installerTarget, 0o755);
-  return { shell, docs, blog, markdown, discovery, redirects };
+  const download = await writeDownloadPage({
+    repoRoot,
+    siteRoot: resolvedSiteRoot,
+    hostInstallManifest: contract.install,
+    publicOrigin: contract.site.public_origin,
+    macosDmgPath
+  });
+  return { shell, docs, blog, markdown, discovery, redirects, download };
 }
 
 function parseArgs(argv) {
@@ -180,6 +192,11 @@ function parseArgs(argv) {
         throw new Error("--repo-root requires a directory path");
       }
       options.repoRoot = argv[++index];
+    } else if (arg === "--macos-dmg") {
+      if (index + 1 >= argv.length || !argv[index + 1] || argv[index + 1].startsWith("--")) {
+        throw new Error("--macos-dmg requires a file path");
+      }
+      options.macosDmgPath = argv[++index];
     } else if (arg === "--help" || arg === "-h") {
       options.help = true;
     } else {
@@ -192,7 +209,7 @@ function parseArgs(argv) {
 if (process.argv[1] === SCRIPT_PATH) {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log("Usage: node tool_scripts/build_static_site.mjs [--site-root <dir>] [--repo-root <dir>]");
+    console.log("Usage: node tool_scripts/build_static_site.mjs [--site-root <dir>] [--repo-root <dir>] [--macos-dmg <file>]");
   } else {
     build(options).catch((error) => {
       console.error(error);

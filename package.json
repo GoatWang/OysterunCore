@@ -32,7 +32,7 @@
     "site:build:blog": "node tool_scripts/build_static_site_blog.mjs",
     "site:build:tutorials": "node tool_scripts/build_static_site_tutorials.mjs",
     "site:build": "node tool_scripts/build_static_site.mjs",
-    "site:test": "npm run site:test:p132 && node tool_scripts/test_p100_markdown_site.mjs && node tool_scripts/test_p228_public_onboarding.mjs && node tool_scripts/test_p230_linux_installer.mjs && node --test tool_scripts/test_p262_reinstall_delivery.mjs tool_scripts/test_p262_bash_arrays.mjs && node tool_scripts/test_static_site_content.mjs",
+    "site:test": "npm run site:test:p132 && node tool_scripts/test_p100_markdown_site.mjs && node tool_scripts/test_p228_public_onboarding.mjs && node tool_scripts/test_p230_linux_installer.mjs && node --test tool_scripts/test_p262_reinstall_delivery.mjs tool_scripts/test_p262_bash_arrays.mjs && node tool_scripts/test_static_site_content.mjs && node tool_scripts/test_static_site_download.mjs",
     "site:test:p132": "node tool_scripts/test_p132_static_site_contract.mjs",
     "site:preview": "node tool_scripts/preview_static_site_content.mjs",
     "site:content:init": "node tool_scripts/init_static_site_content.mjs",
