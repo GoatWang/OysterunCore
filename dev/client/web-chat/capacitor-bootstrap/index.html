@@ -5031,10 +5031,13 @@
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             throw new Error(NON_OYSTERUN_QR_NOTICE);
           }
-          const payload =
-            parsed.qr_payload && typeof parsed.qr_payload === 'object' && !Array.isArray(parsed.qr_payload)
-              ? parsed.qr_payload
-              : parsed;
+          let payload = parsed;
+          if (Object.prototype.hasOwnProperty.call(parsed, 'qr_payload')) {
+            if (!parsed.qr_payload || typeof parsed.qr_payload !== 'object' || Array.isArray(parsed.qr_payload)) {
+              throw new Error(NON_OYSTERUN_QR_NOTICE);
+            }
+            payload = parsed.qr_payload;
+          }
           const host = payload.u || payload.direct_host_url || payload.host_url || payload.url;
           const bootstrapToken = payload.b || payload.bootstrap_token;
           if (!host || !bootstrapToken) {

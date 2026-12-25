@@ -6708,4 +6708,132 @@ test("P849 c-24-03: Oysterun App download QR and non-Oysterun QRs show plain P44
       "valid setup/login QR must call /auth/app-handoff"
     );
   });
+
+  await t.test("(5) Malformed nested qr_payload with outer u/b login fields never falls back to outer object (0 network requests, preserved signed-in/My Hosts state); valid nested qr_payload still works", async () => {
+    const setupOrigin = "https://h-c2403nested001.tunnel.oysterun.com";
+    const session = {
+      session_token: "sess-c2403-nested-keep",
+      user_id: "usr-c2403-nested",
+      provider: "apple",
+      email_display: "owner@example.com",
+    };
+    const hostsResponse = [
+      {
+        host_id: "h-existing000009",
+        display_name: "Kept Host",
+        permanent_url: "https://h-existing000009.tunnel.oysterun.com",
+        online: true,
+        bound: true,
+        remote_eligible: true,
+      },
+    ];
+    let loginCalls = 0;
+    const app = mountBootstrap({
+      session,
+      savedTargets: null,
+      dashboardTokens: { "https://h-existing000009.tunnel.oysterun.com": "tok-kept-dash" },
+      responder: (url) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ hosts: hostsResponse, bound_hosts_count: hostsResponse.length, max_hosts_per_account: 5 }),
+          };
+        }
+        if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ host_id: "h-c2403nested001", origin: setupOrigin }),
+          };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/login") {
+          loginCalls += 1;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-nested-tok" }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/dev/preferences") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ preferences: { display_name: "Nested Mac" } }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/app-handoff") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: "nested-handoff-code", target_path: "/app/setup" }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    assert.equal(app.el("my-hosts-section").hidden, false);
+    assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+
+    let nextQr = "";
+    wireScanner(app, () => nextQr);
+
+    const fetchesBefore = app.fetches.length;
+    const malformedNestedValues = ["bad-string", "", ["nested", "array"], 12345, 0, true, false, null];
+
+    for (const badNested of malformedNestedValues) {
+      nextQr = JSON.stringify({
+        qr_payload: badNested,
+        u: setupOrigin,
+        b: "outer-should-never-be-used",
+        h: "h-c2403nested001",
+      });
+      app.el("my-hosts-scan-qr-btn").click();
+      await flush(30);
+      assertP449ErrorNotice(app, NON_OYSTERUN_QR_NOTICE);
+      assert.equal(app.fetches.length, fetchesBefore, `malformed qr_payload=${JSON.stringify(badNested)} must trigger 0 network fetches`);
+      assert.equal(loginCalls, 0, `malformed qr_payload=${JSON.stringify(badNested)} must never reach /auth/login`);
+      assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-c2403-nested-keep");
+      assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+      assert.equal(app.getDashboardTokens()["https://h-existing000009.tunnel.oysterun.com"], "tok-kept-dash");
+      app.el("p449-notice-close").click();
+      await flush(10);
+      assert.equal(app.el("p449-notice-slot").hidden, true);
+      assert.equal(app.el("my-hosts-scan-qr-btn").disabled, false);
+    }
+
+    // Empty nested qr_payload object with outer u/b also never falls back to outer fields
+    nextQr = JSON.stringify({
+      qr_payload: {},
+      u: setupOrigin,
+      b: "outer-should-never-be-used",
+      h: "h-c2403nested001",
+    });
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, "QR payload is missing Host URL or login token.");
+    assert.equal(app.fetches.length, fetchesBefore);
+    assert.equal(loginCalls, 0);
+    app.el("p449-notice-close").click();
+    await flush(10);
+
+    // Valid nested qr_payload object continues to work cleanly
+    nextQr = JSON.stringify({
+      qr_payload: {
+        u: setupOrigin,
+        b: "boot-tok-valid-nested",
+        h: "h-c2403nested001",
+      },
+    });
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(80);
+    assert.equal(loginCalls, 1, "valid nested qr_payload object must still reach /auth/login");
+    assert.ok(
+      app.fetches.some(
+        (f) =>
+          f.url === `${setupOrigin}/auth/login` &&
+          f.method === "POST" &&
+          JSON.parse(f.body || "{}").bootstrap_token === "boot-tok-valid-nested"
+      ),
+      "valid nested qr_payload object must POST its nested bootstrap_token"
+    );
+  });
 });
