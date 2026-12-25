@@ -25,9 +25,12 @@ updated: 2026-12-25
 3. 等目前工作可以中斷時，選 **Restart Host**。重新啟動會立即開始。
 4. 倒數時請保持頁面開啟。
 
-![Connection & QR 裡的 Restart Host 按鈕](media/restart-host-control.webp "Restart Host 會重新啟動 Oysterun 並恢復 Session。點 Connection & QR 旁的 ⓘ 查看說明。"){.small}
+![Connection & QR 裡的 Restart Host 按鈕](media/restart-host-control.webp "手動按 Restart Host 會建立重啟快照並優先嘗試恢復原先執行中的 Sessions（不會重播中斷的請求）。點 Connection & QR 旁的 ⓘ 查看說明。"){.small}
 
-成功時，頁面會重新連線並顯示 Host 已連線。若有開啟 **Automatic restore**（自動恢復），Oysterun 接著會帶回先前的 Sessions——中斷的工作不會自動重做，請繼續前先確認最後一則回覆；若未開啟自動恢復，請依[重啟電腦自動重建 Session（手動恢復）](/guides/reopen-sessions-after-restart/zh/index.html#manual-restore)手動恢復。
+成功時，頁面會重新連線並顯示 Host 已連線。
+
+- **手動按 Restart Host 後：** Oysterun 會建立重啟快照，重新啟動後優先嘗試恢復原本執行中的 Sessions（中斷的工作不會自動重做，請繼續前先確認最後一則回覆）。重連後請先查看 **Running Sessions**；若有個別未恢復的對話，再到 **Previous Sessions** 或 **Stopped** 處理，避免重複建立。
+- **一般電腦重新開機（或沒有有效重啟快照的啟動）：** 這類啟動才會依 **Automatic restore**（自動恢復）開關決定是否自動恢復；若開關關閉，請至 **Previous Sessions** 手動恢復（見[重啟電腦自動重建 Session（手動恢復）](/guides/reopen-sessions-after-restart/zh/index.html#manual-restore)）。
 
 <details>
 <summary>更多說明</summary>

@@ -48,7 +48,7 @@ updated: 2026-12-25
 
 當 Host 已綁定已驗證帳號且啟用 **Managed Tunnel**（Oysterun 託管中繼連線）時，**OYSTERUN → Host Preferences → Connection & QR** 會顯示 **Custom address** 欄位（**Local only** 模式下會隱藏；**Managed Tunnel Status** 為 **Ready** 時即可儲存），讓你替 **Managed Endpoint**（託管遠端網址）取一個更好記的名稱：
 
-- **設定與驗證步驟：** 在欄位輸入想要的名稱（例如 `studio-mac`），按 **Save**（儲存）並等待成功提示。若畫面提示名稱已被占用或受限，請改用其他名稱再按儲存。完成後，點更新後的 **Oysterun Managed Endpoint** 旁的 **Copy**，貼到瀏覽器開啟以確認能正常載入。
+- **設定與驗證步驟：** 在欄位輸入想要的名稱（例如 `studio-mac`），按 **Save**（儲存）並等待成功提示。若畫面提示名稱已被占用或受限，請改用其他名稱再按儲存。儲存成功後，請按 **Custom address 列的 Copy**（不是原本永久網址的 **Oysterun Managed Endpoint** 列），核對複製出的網址已顯示新的自訂主機名稱，再貼到瀏覽器開啟驗證。
 - **命名規則：** 3–32 個小寫英文字母、數字或連字號（`-`），必須以英文字母開頭、不可使用 `h-` 開頭、不可結尾為連字號、也不可包含連續連字號（`--`）；保留字與受限名稱亦無法使用。
 - **保留原有網址：** 設定自訂名稱後，原本的 `h-...` 永久網址仍會保留為備用，**Generate Login QR** 也會同時帶入永久網址與自訂名稱。
 - **解除綁定與 30 天保留期：** 遠端連線與網站對外分享會在解除帳號綁定時立即停止——包含 Managed Tunnel（託管中繼連線）、TURN／WebRTC（中繼與點對點即時連線）與對外分享網站（Host 回到 **Local only**，同時完整保留本機檔案、對話與 Host 密碼），並為同一帳號保留該自訂網址 **30 天**。若這台 Host 日後改綁到不同帳號，原本設為公開或密碼保護的網站僅限擁有者查看，直到新擁有者明確重新發佈。
@@ -70,8 +70,8 @@ updated: 2026-12-25
 
 ## 檢查連線診斷資訊 {#check-diagnostics}
 
-1. 登入 Oysterun 後，點左側 **OYSTERUN → Host Preferences**（手機版先按左上角 **>|**），捲動到 **Connection Diagnostics**（或在主機設定左側頁內導覽直接點選），再按該區段內的 **Refresh**。畫面會顯示目前使用的連線路徑和狀態。
-2. 只要能開啟 Oysterun，請優先點側邊欄 **Report a Bug**（Bug 圖示）或請 Agent 協助起草，直接附上自動去敏診斷送給 Oysterun Cloud（見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)）；若處於無法連上 Cloud 的離線情境，可在 **Connection Diagnostics** 區段內點 **Copy Debug Info**，先檢查內容並移除私人資訊再分享。
+1. 登入 Oysterun 後，點左側 **OYSTERUN → Host Preferences**（手機版先按左上角 **>|**）→ **Connection & QR**，展開預設收合的 **Connection Diagnostics**，再按 **Refresh** 載入目前的連線路徑與狀態。（注意：當 Host 處於 **Local only** 模式時，畫面不會顯示 **Connection Diagnostics** 列；此時請先查看 **Local address (this computer)** 與 **Remote Access** 狀態。）
+2. 只要能開啟 Oysterun，請優先點側邊欄 **Report a Bug**（Bug 圖示）或請 Agent 協助起草，直接附上自動去敏診斷送給 Oysterun Cloud（見[在 Oysterun App 內回報 Bug](/guides/report-a-bug/zh/index.html)）；若處於無法連上 Cloud 的離線情境，請在 **Connection Diagnostics** 按 **Refresh** 載入診斷資料後，再點 **Copy Debug Info**，先檢查內容並移除私人資訊再分享。
 
 絕對不要分享密碼、登入權杖或登入 QR code 的內容。
 

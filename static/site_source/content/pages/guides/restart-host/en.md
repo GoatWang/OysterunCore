@@ -25,9 +25,12 @@ Restarting interrupts active replies, terminal commands, Loops, and Scheduler wo
 3. Wait until active work can be interrupted, then choose **Restart Host**. It begins immediately.
 4. Keep the page open during the countdown.
 
-![Restart Host button in Connection & QR](media/restart-host-control.webp "Restart Host restarts Oysterun and restores Sessions. Choose ⓘ beside Connection & QR for details."){.small}
+![Restart Host button in Connection & QR](media/restart-host-control.webp "Restart Host restarts Oysterun and uses a restart snapshot to restore previously running Sessions without replaying interrupted prompts. Choose ⓘ beside Connection & QR for details."){.small}
 
-Success means the page reconnects and shows the Host as connected. If **Automatic restore** is turned on, Oysterun then brings back your previous Sessions—interrupted work is not replayed, so check the last completed reply before asking again; if automatic restore is off, restore Sessions manually in [Auto-restore Sessions after restart](/guides/reopen-sessions-after-restart/en/index.html#manual-restore).
+Success means the page reconnects and shows the Host as connected.
+
+- **After manually choosing Restart Host:** Oysterun saves a restart snapshot and attempts to restore previously running Sessions first (interrupted work is not replayed, so check the last completed reply before asking again). Once reconnected, check **Running Sessions** first; if any individual Session did not return, recover it from **Previous Sessions** or **Stopped** instead of creating a duplicate.
+- **After an ordinary computer reboot (or a start without a valid restart snapshot):** Automatic recovery follows the **Automatic restore** switch. If it is off, restore Sessions manually in **Previous Sessions**—see [Auto-restore Sessions after restart](/guides/reopen-sessions-after-restart/en/index.html#manual-restore).
 
 <details>
 <summary>More details</summary>

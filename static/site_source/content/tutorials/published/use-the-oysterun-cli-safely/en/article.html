@@ -8,9 +8,9 @@
   <section aria-labelledby="before-you-start">
     <h2 id="before-you-start">Before you start</h2>
     <ul class="checklist">
-      <li>Oysterun is installed on the machine where you will run the command.</li>
+      <li>These terminal CLI commands apply to terminal installations of Oysterun (see <a href="/getting-started/install/en/index.html#install-oysterun-host">Install Oysterun</a>; if you use the Mac app, use the menu bar and browser UI instead).</li>
       <li>You know which Oysterun Host the command is meant to reach.</li>
-      <li>You already have approved access for that Host, either from an authenticated operator terminal or the current live Session environment.</li>
+      <li>You already have terminal authorization for that Host—either running inside an active Oysterun Session (which inherits that Session's authority) or from a standalone terminal that has completed CLI authorization for that Host (browser sign-in does not populate CLI credentials).</li>
       <li>You have the exact Session, schedule, Loop, Mail, Website, or Agent identifier needed by the operation.</li>
     </ul>
     <p><strong>Starting screen:</strong> open a terminal on the machine that owns or can reach the intended Host. Do not begin by guessing an action name.</p>
@@ -46,11 +46,11 @@
       <figcaption>Visible checkpoint: the redacted Host read returns <code>ok</code>, <code>sessions status</code>, and the intended exact Session in the result envelope.</figcaption>
     </figure>
 
-    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Copy the Host origin (protocol + host + port only, <strong>without</strong> <code>/app</code>—for example <code>http://localhost:8802</code> or <code>https://example-host.tunnel.oysterun.com</code>) from left sidebar <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>, and replace the entire <code>&lt;HOST_ORIGIN&gt;</code> placeholder including angle brackets. Start with a read:</p>
+    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Copy your Host origin (protocol + host + port only, <strong>without</strong> <code>/app</code>—for example <code>http://localhost:8802</code> or <code>https://example-host.tunnel.oysterun.com</code>) from left sidebar <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>. Replace <code>http://localhost:8802</code> in all three examples below with your own Host origin, and in the third command replace <code>sess-demo-01</code> with a real <code>session_id</code> from your <code>sessions list</code> output. Start with a read:</p>
     <pre><code>oysterun sessions list --host http://localhost:8802 --json</code></pre>
-    <p>If you are using previously approved dashboard CLI access (see <a href="/getting-started/install/en/index.html#browser-and-phone">Sign in and pair</a> if authorization is required), you can check sign-in status without changing a Session:</p>
+    <p>If you are using a previously authorized standalone terminal (running inside an active Oysterun Session automatically inherits Session authority), check CLI sign-in status without changing a Session:</p>
     <pre><code>oysterun auth status --host http://localhost:8802 --json</code></pre>
-    <p>Copy a <code>session_id</code> from the <code>sessions list</code> output (replacing <code>&lt;SESSION_ID&gt;</code> including angle brackets, for example <code>sess-demo-01</code>) and confirm that exact Session with a read-only status check:</p>
+    <p>Confirm one exact Session with a read-only status check (you will reuse this check in step 8):</p>
     <pre><code>oysterun sessions status --host http://localhost:8802 --session-id sess-demo-01 --json</code></pre>
     <ol>
       <li>Read the target and returned status.</li>
@@ -157,7 +157,7 @@
     <ul class="checklist">
       <li><strong>Unknown command or action:</strong> stop and return to <code>oysterun --help</code>. Do not try nearby action names.</li>
       <li><strong>Host origin is required or the wrong Host responds:</strong> stop, copy the approved Host origin (without <code>/app</code>) from <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>, and rerun a read with explicit <strong>--host</strong>.</li>
-      <li><strong>Authorization is required:</strong> run <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> or follow <a href="/getting-started/install/en/index.html#browser-and-phone">Sign in and pair</a> for that Host (or use the current live Session authority). Do not paste a broad token as a shortcut.</li>
+      <li><strong>Authorization is required:</strong> running inside an active Oysterun Session uses that Session's authority automatically. In a standalone terminal, browser sign-in does not write CLI credentials and <code>oysterun auth login</code> has no interactive password prompt—authorize the CLI for that Host using <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> with <code>--bootstrap-token</code> or <code>--password</code> supplied from a protected environment (never write real passwords or tokens into docs, chats, or shared shell history).</li>
       <li><strong>The CLI requires --confirm:</strong> do not append it immediately. Run the same protected operation with <strong>--dry-run --json</strong>, review the plan, then request authorization if it is not already explicit.</li>
       <li><strong>A target name is ambiguous:</strong> use a read command to obtain the exact identifier, then retry only the intended operation.</li>
       <li><strong>A dry-run plan lacks <code>dry_run: true</code>:</strong> do not proceed to confirmation. Preserve the redacted output and check the current command guidance; never use an undocumented dry-run as a safety test.</li>

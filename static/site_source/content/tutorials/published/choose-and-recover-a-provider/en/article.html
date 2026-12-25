@@ -29,11 +29,11 @@
     <div class="provider-grid">
       <article class="provider-card claude-card">
         <h3 id="claude-controls">Claude</h3>
-        <p>Labeled <strong>Claude</strong> in the UI, it uses <strong>Permission Mode</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> A grey fixed control is not an availability failure. Claude reasoning choices may include <code>auto</code>, which leaves the effort at the provider default.</p>
+        <p>Labeled <strong>Claude</strong> in the UI, it uses <strong>Permission Mode</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> A grey fixed control is not an availability failure and does not mean Claude is blocked from editing files or running commands: Oysterun locks this mode to non-interactive approval (approve everything) so the Agent can read/edit files and run commands without pausing for an interactive confirmation at every step. Confirm your <strong>Start Folder</strong> before starting. Claude reasoning choices may include <code>auto</code>, which leaves the effort at the provider default.</p>
       </article>
       <article class="provider-card codex-card">
         <h3 id="codex-controls">Codex</h3>
-        <p>Codex uses <strong>Approval Style</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> Codex has no <code>auto</code> reasoning choice. Oysterun displays the product label <code>max</code> when the selected Codex model supports native <code>xhigh</code>.</p>
+        <p>Codex uses <strong>Approval Style</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> A grey fixed control means you cannot change the approval style here—not that Codex is read-only or blocked: Oysterun locks this setting to non-interactive execution so Codex can read/edit files and run commands directly without stopping for per-step approval prompts. Confirm your <strong>Start Folder</strong> before starting. Codex has no <code>auto</code> reasoning choice. Oysterun displays the product label <code>max</code> when the selected Codex model supports native <code>xhigh</code>.</p>
       </article>
       <article class="provider-card grok-card">
         <h3 id="grok-controls">Grok</h3>

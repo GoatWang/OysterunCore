@@ -48,7 +48,7 @@ Success means Oysterun loads and shows the Host as connected. **Local address (t
 
 When your Host is bound to a verified account and Managed Tunnel is enabled, **OYSTERUN → Host Preferences → Connection & QR** shows the **Custom address** row (hidden in **Local only** mode; ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
 
-- **How to set and verify:** Enter a short name (for example `studio-mac`), click **Save**, and wait for confirmation. If the screen reports that the name is already taken or reserved, pick a different name and save again. Once saved, click **Copy** beside the updated **Oysterun Managed Endpoint** and open it in a browser to verify it loads.
+- **How to set and verify:** Enter a short name (for example `studio-mac`), click **Save**, and wait for confirmation. If the screen reports that the name is already taken or reserved, pick a different name and save again. Once saved, click **Copy** on the **Custom address** row (not the permanent **Oysterun Managed Endpoint** row), confirm the copied URL shows your new custom hostname, and open it in a browser to verify it loads.
 - **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter, not starting with `h-`, with no trailing hyphen and no consecutive hyphens (`--`). Reserved and restricted names cannot be used.
 - **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Login QR** carries both the permanent address and custom name.
 - **Unbind & 30-day hold:** Unbinding your account immediately stops remote access and external website sharing—including Managed Tunnel, TURN/WebRTC relay/peer connections, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact)—and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites stay visible only to the owner until the new owner explicitly publishes them again.
@@ -70,8 +70,8 @@ If you already have network forwarding or your own HTTPS reverse proxy and want 
 
 ## Check connection diagnostics {#check-diagnostics}
 
-1. Sign in to Oysterun, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap top-left **>|** first), and scroll to **Connection Diagnostics** (or pick it from the Host Preferences page navigation). Click **Refresh** inside that section to inspect the current route and connection state.
-2. When you can open Oysterun, use the sidebar **Report a Bug** icon (or ask an Agent to draft a report) to send sanitized diagnostics directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). For offline situations where the app cannot reach Cloud, click **Copy Debug Info** inside **Connection Diagnostics**, inspect the text, and remove anything private before sharing it.
+1. Sign in to Oysterun, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap top-left **>|** first) → **Connection & QR**, expand **Connection Diagnostics**, and click **Refresh** to load the current route and connection state. (When the Host is in **Local only** mode, the **Connection Diagnostics** row is hidden—check **Local address (this computer)** and **Remote Access** status first.)
+2. When you can open Oysterun, use the sidebar **Report a Bug** icon (or ask an Agent to draft a report) to send sanitized diagnostics directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). For offline situations where the app cannot reach Cloud, wait until **Refresh** loads diagnostic data inside **Connection Diagnostics**, click **Copy Debug Info**, inspect the text, and remove anything private before sharing it.
 
 Never share passwords, tokens, or a login QR payload.
 

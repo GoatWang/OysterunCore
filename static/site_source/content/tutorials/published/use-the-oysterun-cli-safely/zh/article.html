@@ -46,11 +46,11 @@
       <figcaption>已遮蔽 Host 的唯讀命令回傳 <code>ok</code>、<code>sessions status</code>，並顯示預期的目標 Session。</figcaption>
     </figure>
 
-    <p>有多個 Host 可用時，請提供明確的 <strong>--host</strong>。Host 網址（<code>&lt;HOST_ORIGIN&gt;</code>）可從左側 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 複製，只保留協定、主機與埠號、<strong>不要加 <code>/app</code></strong>（例如 <code>http://localhost:8802</code> 或 <code>https://example-host.tunnel.oysterun.com</code>），並連同尖括號整組替換。先從唯讀操作開始：</p>
+    <p>有多個 Host 可用時，請提供明確的 <strong>--host</strong>。Host 網址可從左側 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 複製，只保留協定、主機與埠號、<strong>不要加 <code>/app</code></strong>（例如 <code>http://localhost:8802</code> 或 <code>https://example-host.tunnel.oysterun.com</code>）。以下三條範例都要把 <code>http://localhost:8802</code> 換成你自己的主機網址；最後一條還要把 <code>sess-demo-01</code> 換成 <code>sessions list</code> 輸出裡的真實 <code>session_id</code>。先從唯讀操作開始：</p>
     <pre><code>oysterun sessions list --host http://localhost:8802 --json</code></pre>
-    <p>如果你使用先前已核准的終端機登入存取權（若提示需要登入，可執行 <code>oysterun auth login</code> 或參考<a href="/getting-started/install/zh/index.html#browser-and-phone">登入說明</a>），可在不變更 Session 的情況下檢查登入狀態：</p>
+    <p>在執行中的 Oysterun Session 內會沿用該 Session 授權；若在獨立終端機操作且已完成該 Host 的終端機授權（瀏覽器登入不會寫入 CLI 憑證），可在不變更 Session 的情況下檢查登入狀態：</p>
     <pre><code>oysterun auth status --host http://localhost:8802 --json</code></pre>
-    <p>從 <code>sessions list</code> 輸出複製目標的 <code>session_id</code>（連同尖括號整組替換 <code>&lt;SESSION_ID&gt;</code>，以下用合成範例 <code>sess-demo-01</code> 示範），再用唯讀命令核對該 Session 狀態（步驟 8 也會用這條命令再次確認）：</p>
+    <p>用唯讀命令核對清單裡某一筆目標 Session 狀態（步驟 8 也會用這條命令再次確認）：</p>
     <pre><code>oysterun sessions status --host http://localhost:8802 --session-id sess-demo-01 --json</code></pre>
     <ol>
       <li>閱讀目標與回傳狀態。</li>
@@ -157,7 +157,7 @@
     <ul class="checklist">
       <li><strong>Unknown command 或 action：</strong>停止並回到 <code>oysterun --help</code>。不要嘗試相近的指令名稱。</li>
       <li><strong>Host origin is required 或錯誤的 Host 回應：</strong>停止、到 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 複製目標 Host 網址（不含 <code>/app</code>），再使用明確的 <strong>--host</strong> 重跑唯讀操作。</li>
-      <li><strong>需要授權：</strong>請以 <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> 或依<a href="/getting-started/install/zh/index.html#browser-and-phone">登入說明</a>完成該 Host 的授權（或使用目前的即時 Session 授權）。不要把廣泛權杖當成捷徑貼入。</li>
+      <li><strong>需要授權：</strong>在執行中的 Oysterun Session 內操作會沿用該 Session 授權；在獨立終端機操作時，瀏覽器登入不會寫入 CLI 憑證，且 <code>oysterun auth login</code> 沒有互動式密碼提示（缺少憑證會直接失敗）——請在受保護環境透過 <code>--bootstrap-token</code> 或 <code>--password</code> 執行 <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> 完成該 Host 終端機授權，切勿把真實密碼或權杖寫進文件、對話或共用 shell 歷史紀錄。</li>
       <li><strong>CLI 要求 --confirm：</strong>不要立即加上它。對同一個受保護操作使用 <strong>--dry-run --json</strong>、檢查計畫；若尚未有明確授權，再提出授權要求。</li>
       <li><strong>目標名稱不明確：</strong>使用唯讀命令取得確切識別碼，再只重試預定操作。</li>
       <li><strong>dry-run 計畫沒有 <code>dry_run: true</code>：</strong>不要進入確認步驟。保留已遮蔽輸出並檢查目前的命令指南；切勿把未記載的 dry-run 當成安全測試。</li>

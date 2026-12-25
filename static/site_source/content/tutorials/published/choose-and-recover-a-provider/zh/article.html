@@ -29,11 +29,11 @@
     <div class="provider-grid">
       <article class="provider-card claude-card">
         <h3 id="claude-controls">Claude</h3>
-        <p>介面標籤為 <strong>Claude</strong>，使用 <strong>Permission Mode</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> 灰色固定控制項不是不可用錯誤。Claude 的推理選項可能包含 <code>auto</code>，表示沿用提供者的預設 effort。</p>
+        <p>介面標籤為 <strong>Claude</strong>，使用 <strong>Permission Mode</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> 灰色固定控制項不是錯誤，也不代表 Claude 不能讀寫檔案或執行指令：Oysterun 會為一般 Session 鎖定工具的自動核准執行模式，讓 Agent 工作期間可直接讀寫檔案與執行指令，不會每一步都跳出互動確認卡住；不需手動更改，開始前請先核對工作資料夾。Claude 的推理選項可能包含 <code>auto</code>，表示沿用提供者的預設 effort。</p>
       </article>
       <article class="provider-card codex-card">
         <h3 id="codex-controls">Codex</h3>
-        <p>Codex 使用 <strong>Approval Style</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> Codex 沒有 <code>auto</code> 推理選項。若所選 Codex 模型支援最高思考程度（<code>xhigh</code>），Oysterun 會顯示產品標籤 <code>max</code>。</p>
+        <p>Codex 使用 <strong>Approval Style</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> 灰色固定控制項代表不能在這裡變更核准方式，並非唯讀或受限：Oysterun 會鎖定為非互動執行模式，讓 Codex 可直接讀寫與執行指令，不會逐步停下來等待互動確認；開始前請先確認工作資料夾。Codex 沒有 <code>auto</code> 推理選項。若所選 Codex 模型支援最高思考程度（<code>xhigh</code>），Oysterun 會顯示產品標籤 <code>max</code>。</p>
       </article>
       <article class="provider-card grok-card">
         <h3 id="grok-controls">Grok</h3>
