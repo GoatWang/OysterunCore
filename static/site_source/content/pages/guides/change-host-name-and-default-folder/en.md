@@ -29,9 +29,10 @@ The new name appears after the save succeeds. It does not change the Host URL or
 
 ## Change the default folder {#change-default-folder}
 
-**Default Browse Root** is the top-level folder Oysterun can browse. Your project folders go inside it.
+**Default Browse Root** is the top-level folder Oysterun can browse. Put project folders directly inside it (for example, `Projects/Sales` when the root is `Projects`):
 
-Only folders directly inside **Project Root** (**Default Browse Root**) support Oysterun Website, Scheduler and one-click Skill updates. For example, if the root is `Projects`, choose `Projects/Sales`. A deeper folder such as `Projects/Sales/Reports` lacks these features.
+- **Oysterun Website** and **Scheduler** require a first-level project folder directly under **Default Browse Root** (not a deeper folder such as `Projects/Sales/Reports`), and **Scheduler** also requires a `.oysterun` folder inside that project folder.
+- **Oysterun Skills → Update all** scans both first-level folders and active or historical Session folders under **Default Browse Root** (including nested Session folders), and updates only installed, recognized, unmodified, outdated Oysterun Skill copies.
 
 1. In **Default Browse Root**, enter an existing folder, or choose the folder button and select one.
 2. Choose **Save**.

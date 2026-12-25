@@ -67,7 +67,7 @@ Setup does not require a Provider. You can install your AI tools later. In the b
 **In Terminal**, answer these prompts.
 
 1. At **Name this Host**, give this computer a name you’ll recognize on your phone.
-2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Setup prints your choice as **Default Browse Root**. Only projects directly inside this **Project Root** support Website, Scheduler, and one-click Skill updates.
+2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Setup prints your choice as **Default Browse Root**. Put project folders directly inside this **Project Root** whenever possible: **Oysterun Website** and **Scheduler** require a first-level project folder directly under **Default Browse Root** (**Scheduler** also requires a `.oysterun` folder inside that project). For **Oysterun Skills**, **Update all** checks both first-level folders and active or historical Session folders under that root (including nested Session folders), and updates only installed, recognized, unmodified, outdated copies.
 3. **Host password** — Enter it twice yourself. Use it for local and direct password sign-in. Apple or Google sign-in is separate.
 4. **Help improve Oysterun?** — Daily usage statistics are on by default. At **Enable daily telemetry?**, type `n` to opt out. You can also turn them off in **Host Preferences**. Reports exclude conversations, files, and passwords.
 
@@ -87,15 +87,24 @@ For local use, sign in with your Host password if prompted. To use your phone, f
 
 ![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Enter your password, then press Open Oysterun."){.small}
 
-On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](/login/) in your phone browser.
+**Connect from your phone browser (works on iPhone and Android)**
 
-**If your app has Scan QR Code**
+1. On your computer, open **Host Preferences → Account & Remote** and choose **Sign in to Enable Remote** (if already bound, turn on **Remote Access** under **Connection & QR**).
+2. Wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**).
+3. On your phone, open [My Hosts](/login/) (`https://oysterun.com/login/`) in your browser, sign in with that same Apple or Google account, and select your Host.
 
-1. In desktop Setup, choose **Use on Phone App (Remote Access)**. To pair later, choose **Enable Remote Access…** in the Mac menu bar.
-2. **Download Oysterun App** shows a download code. Scan it with the phone camera if needed. On the computer, click **I have the Oysterun App →** to see the pairing code.
-3. In the app, tap **Scan QR Code** and scan the second code. Sign in with Apple or Google and check the name under **Pair this Host?** before tapping **Bind & Connect**. The code works once for 10 minutes. If it expires or you cancel, click **Generate New QR Code**.
+The Android app is in Google Play internal testing only—use your mobile browser on Android. On iPhone, you can also view [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). Older App builds already show a **Scan QR code** button, but that older scanner only accepts a Host URL and login token—not account-binding QR pairing.
 
-![Oysterun welcome screen with Scan QR Code and account sign-in](media/app-connect.webp "Scan the pairing code, or sign in to open a Host already linked to your account."){.small}
+**Two-step QR pairing (only if your App welcome screen says "pair and enable Remote Access")**
+
+1. Only use two-step QR pairing if the App welcome screen explicitly says *"Scan the QR code on your computer to pair and enable Remote Access"*. Otherwise, use the computer sign-in + phone browser path above.
+2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
+3. **Download Oysterun App** shows the first QR code (download page only). Scan it with your phone camera if needed, then click **I have the Oysterun App →** on the computer to show the second, single-use pairing QR code (valid 10 minutes).
+4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google and check the name under **Pair this Host?** before tapping **Bind & Connect**. If it expires or you cancel, click **Generate New QR Code**.
+
+If scanning the second pairing QR code still asks for a Host URL or bootstrap token, or never shows **Pair this Host?**, stop rescanning and use **Sign in on this computer instead** + [My Hosts](/login/) in your phone browser.
+
+![Oysterun welcome screen supporting QR pairing and account sign-in](media/app-connect.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
 
 **You should see:** **Connected** near the top. On a computer, the left sidebar shows the **OYSTERUN** tiles and **Running Sessions**. On a phone, tap the top-left **>|** toggle to open the same drawer.
 
@@ -221,7 +230,7 @@ Run only the commands for the tool you installed. If your first Oysterun convers
 
 ![Codex selected in Session Setup with the provider-model refresh control](media/session-provider-neutral.webp "Your screen shows your own install location; paths and the text in brackets may differ slightly from this screenshot. Use the same field names."){.small}
 
-3. Under **Start Folder**, choose one folder inside `~/OysterunAgents`. If it is empty, open **Start Folder**, press the folder-plus control named **Add folder here**, enter `my-first-project` in **Folder Name**, and press **Create Folder**.
+3. Under **Start Folder**, choose a folder inside the **Default Browse Root** you chose earlier (default `~/OysterunAgents`). If it is empty, open **Start Folder**, press the folder-plus control named **Add folder here**, enter `my-first-project` in **Folder Name**, and press **Create Folder**.
 
 ![Creating my-first-project in the folder picker](media/session-folder-neutral.webp "Create my-first-project inside the folder shown in the picker, then choose it as the Start Folder."){.small}
 

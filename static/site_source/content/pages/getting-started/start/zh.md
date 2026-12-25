@@ -67,7 +67,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 **使用終端機時**，依序回答以下問題。
 
 1. 看到 **Name this Host** 時，選一個在手機上容易認出的名稱。
-2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。請優先把專案資料夾放在這個 **Project Root**（專案根目錄）的第一層：**Oysterun Website**（網站）與 **Scheduler**（排程工作）須使用 **Default Browse Root** 下第一層的專案資料夾（**Scheduler** 另外要求該資料夾內已有 `.oysterun` 目錄）；**Oysterun Skills** 的 **Update all** 則會掃描該根目錄下第一層資料夾以及其下的執行中與歷史 Session 資料夾（包含較深層的 Session 目錄），但只會更新已安裝、可辨識、未自行修改且過期的 Oysterun Skill 副本。
 3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
 4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
 
@@ -87,15 +87,24 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 ![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "輸入密碼，再按 Open Oysterun。"){.small}
 
-iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](/login/)，選擇這台 Host。
+**用手機瀏覽器連線（iPhone 與 Android 皆適用）**
 
-**若 App 有 Scan QR Code 按鈕**
+1. 在電腦上開啟 **Host Preferences → Account & Remote**，選 **Sign in to Enable Remote** 完成帳號登入（若已綁定，改到 **Connection & QR** 開啟 **Remote Access**）。
+2. 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**）。
+3. 在手機瀏覽器開啟 [My Hosts](/login/)（`https://oysterun.com/login/`），用同一個 Apple 或 Google 帳號登入並點選這台 Host。
 
-1. 在桌面設定頁選 **Use on Phone App (Remote Access)**。若稍後才配對，可從 Mac 選單列選 **Enable Remote Access…**。
-2. **Download Oysterun App** 顯示的是下載碼，需要時可用手機相機掃描。回到電腦按 **I have the Oysterun App →**，才會顯示配對碼。
-3. 在 App 點 **Scan QR Code** 掃描第二個碼，用 Apple 或 Google 登入。在 **Pair this Host?** 核對名稱後，按 **Bind & Connect**。配對碼限用一次，10 分鐘內有效。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
+Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。iPhone 也可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL 與登入權杖，不支援新版帳號綁定配對碼。
 
-![Oysterun 歡迎頁的掃碼與帳號登入選項](media/app-connect.webp "點 Scan QR Code 掃描配對碼，或登入帳號開啟已綁定的 Host。"){.small}
+**兩階段 QR 配對（僅限 App 歡迎頁明示「pair and enable Remote Access」的版本）**
+
+1. 只有 App 歡迎頁明示 *「Scan the QR code on your computer to pair and enable Remote Access」* 的版本，才走以下兩階段掃碼；否則請直接使用上方「電腦登入＋手機瀏覽器」方式。
+2. 在桌面設定頁選 **Use on Phone App (Remote Access)**（日後也可從 Mac 選單列選 **Enable Remote Access…**，或到 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**）。
+3. **Download Oysterun App** 顯示的是第一張下載碼（只開啟下載頁），需要時可用手機相機掃描；回到電腦按 **I have the Oysterun App →**，才會顯示第二張一次性配對碼（10 分鐘內有效）。
+4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，用 Apple 或 Google 登入，在 **Pair this Host?** 核對名稱後按 **Bind & Connect**。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
+
+若掃描第二張配對碼仍提示缺少 Host URL／bootstrap token，或未出現 **Pair this Host?**，請勿反覆重掃，改按電腦上的 **Sign in on this computer instead**，再用手機瀏覽器登入 [My Hosts](/login/)。
+
+![支援 QR 配對與帳號登入的 Oysterun 歡迎頁](media/app-connect.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
 
 **你會看到**：上方顯示 **Connected**。電腦版左邊欄有 **OYSTERUN** 功能磚和 **Running Sessions**（正在執行的對話）；手機版按左上角 **>|** 開關即可打開同一個側邊選單。
 
@@ -221,7 +230,7 @@ opencode auth list
 
 ![在 Session Setup 選擇 Codex，並看到重新整理模型的控制](media/session-provider-neutral.webp "你的畫面會顯示你自己電腦上的安裝位置；截圖裡的路徑和括號中的文字可能和你看到的略有不同，照同樣的欄位名稱操作即可。"){.small}
 
-3. 在 **Start Folder** 選擇 `~/OysterunAgents` 裡的一個資料夾。如果裡面是空的，打開 **Start Folder**，按名稱為 **Add folder here** 的資料夾加號控制，在 **Folder Name** 輸入 `my-first-project`，再按 **Create Folder**。
+3. 在 **Start Folder** 選擇先前設定的 **Default Browse Root**（預設為 `~/OysterunAgents`）裡的一個資料夾。如果裡面是空的，打開 **Start Folder**，按名稱為 **Add folder here** 的資料夾加號控制，在 **Folder Name** 輸入 `my-first-project`，再按 **Create Folder**。
 
 ![在資料夾選擇器建立 my-first-project](media/session-folder-neutral.webp "在資料夾選擇器顯示的資料夾裡建立 my-first-project，再把它選為 Start Folder。"){.small}
 

@@ -151,7 +151,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 **使用終端機時**，依序回答以下問題。
 
 1. 看到 **Name this Host** 時，選一個在手機上容易認出的名稱。
-2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。請優先把專案資料夾放在這個 **Project Root**（專案根目錄）的第一層：**Oysterun Website**（網站）與 **Scheduler**（排程工作）須使用 **Default Browse Root** 下第一層的專案資料夾（**Scheduler** 另外要求該資料夾內已有 `.oysterun` 目錄）；**Oysterun Skills** 的 **Update all** 則會掃描該根目錄下第一層資料夾以及其下的執行中與歷史 Session 資料夾（包含較深層的 Session 目錄），但只會更新已安裝、可辨識、未自行修改且過期的 Oysterun Skill 副本。
 3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
 4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
 
@@ -159,20 +159,22 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 接著看到 **Enable remote access on your phone now?** 時，按 Enter 略過配對，終端機就不會印出 QR code。輸入 `y` 可立即配對，也可日後執行 `oysterun bind`。用瀏覽器開啟綁定連結時，無須設定 SSH 轉發。安裝完成時會看到 **Oysterun is ready.**
 
-若要免互動設定，請以執行 Host 的使用者建立權限為 `600` 的私人檔案，使用不經符號連結的絕對路徑。以下 Bash 範例先在可信任的終端機隱藏輸入密碼，再用已安裝的命令列工具自動完成設定。全自動執行時，可用密碼管理工具提供相同的四個欄位。
+若要免互動設定，請以執行 Host 的使用者建立權限為 `600` 的私人檔案，使用不經符號連結的絕對路徑。與互動式設定不同，免互動設定不會自動建立不存在的 `default_browse_root`——該路徑必須是已存在且屬於執行者的實際目錄。以下 Bash 範例會先建立 `$HOME/OysterunAgents`（在 `set -eu` 下若建立失敗會立即停止，不會繼續執行）、在可信任終端機隱藏輸入密碼（不寫入命令列），並於結束時自動清除暫存檔。你也可以將 `browse_root` 改成另一個已存在且屬於自己的絕對目錄。全自動執行時，可用密碼管理工具提供相同的四個欄位。
 
 ```bash
 (
   set -eu
   set +x
   umask 077
+  browse_root="$HOME/OysterunAgents"
+  mkdir -p "$browse_root"
   file=$(mktemp "$HOME/.oysterun-setup.XXXXXXXX")
   trap 'rm -f "$file"' EXIT
   unset password
   IFS= read -rs -p 'Host password: ' password </dev/tty
   printf '\n'
   printf '%s\n' 'display_name=my-host' \
-    "default_browse_root=$HOME/OysterunAgents" \
+    "default_browse_root=$browse_root" \
     "dashboard_password=$password" \
     'daily_telemetry_enabled=true' > "$file"
   unset password
@@ -230,23 +232,30 @@ Ubuntu 只會顯示一種 **Start at boot**（伺服器重開後自動啟動）�
 
 ![還沒有任何 Session 時顯示的畫面](media/sessions-ready.webp "還沒有任何 Session 時，No sessions yet 表示瀏覽器已連入新的 Host。OYSTERUN 功能磚裡有 New Session、Mail 和 Host Preferences。")
 
-iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](/login/)，選擇這台 Host。
+**用手機瀏覽器連線（iPhone 與 Android 皆適用）**
 
-**若 App 有 Scan QR Code 按鈕**
+1. 在電腦上開啟 **Host Preferences → Account & Remote**，選 **Sign in to Enable Remote** 完成帳號登入（若這台 Host 已綁定，改到 **Connection & QR** 開啟 **Remote Access**）。
+2. 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**）。
+3. 在手機瀏覽器開啟 [My Hosts](/login/)（`https://oysterun.com/login/`），以同一個 Apple 或 Google 帳號登入並點選這台 Host。
 
-1. 在桌面設定頁選 **Use on Phone App (Remote Access)**。若稍後才配對，可從 Mac 選單列選 **Enable Remote Access…**。
-2. **Download Oysterun App** 顯示的是下載碼，需要時可用手機相機掃描。回到電腦按 **I have the Oysterun App →**，才會顯示配對碼。
-3. 在 App 點 **Scan QR Code** 掃描第二個碼，用 Apple 或 Google 登入。在 **Pair this Host?** 核對名稱後，按 **Bind & Connect**。配對碼限用一次，10 分鐘內有效。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
+Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL 與登入權杖，不支援新版帳號綁定配對碼。
 
-也可從 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)** 開始配對。若 App 提示掃到下載碼，請在電腦切換到第二個碼。若提示不是 Oysterun 的配對碼或登入碼，請改掃 Oysterun 畫面上的碼。
+**兩階段 QR 配對（僅限 App 歡迎頁明示「pair and enable Remote Access」的版本）**
 
-在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可掃描一次性配對碼，或在瀏覽器開啟私人連結。若已過期或取消配對，請重新執行 `oysterun bind`。
+1. 先看手機上 Oysterun App 的歡迎頁：只有畫面明示 *「Scan the QR code on your computer to pair and enable Remote Access」* 的版本，才走以下兩階段掃碼；否則請直接使用上方「電腦登入＋手機瀏覽器」方式。
+2. 在桌面設定頁選 **Use on Phone App (Remote Access)**（日後也可從 Mac 選單列選 **Enable Remote Access…**，或到 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**）。
+3. **Download Oysterun App** 顯示的是第一張下載碼（只開啟下載頁），需要時可用手機相機掃描；回到電腦按 **I have the Oysterun App →**，才會顯示第二張一次性配對碼（10 分鐘內有效）。
+4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，依提示用 Apple 或 Google 登入，在 **Pair this Host?** 核對 Host 名稱後按 **Bind & Connect**。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
 
-連線成功後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入，可到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼。
+若已掃描正確的第二張配對碼，App 仍提示缺少 Host URL／bootstrap token，或未出現 **Pair this Host?**，代表目前安裝的 App 尚未支援帳號綁定配對——請勿反覆重掃，改點電腦上的 **Sign in on this computer instead**（或到 **Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。
 
-![Connection & QR 區塊的登入碼與到期時間](media/login-qr.webp "登入碼有效期為 15 分鐘，請勿分享。"){.small}
+在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可用支援配對的 App 掃描一次性配對碼，或直接用任何瀏覽器開啟私人登入連結。若已過期或取消配對，請重新執行 `oysterun bind`。
 
-![Oysterun App 的掃碼與 Apple、Google 登入選項](media/app-sign-in.webp "點 Scan QR Code 配對，或登入帳號從 My Hosts 找到已綁定的電腦。"){.small}
+Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入已就緒的 Host（與首次配對分開），請到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼（15 分鐘內有效）。
+
+![Connection & QR 區塊的登入碼與到期時間](media/login-qr.webp "登入碼供已就緒的 Host 使用，有效期為 15 分鐘，請勿分享。"){.small}
+
+![支援 QR 配對與 Apple、Google 登入的 Oysterun App 歡迎頁](media/app-sign-in.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
 
 關閉 **Remote Access** 會保留帳號綁定。**Unbind Account** 只解除這台 Host 的綁定。**Delete account** 會解除所有 Host 的綁定，並取消自訂網址的 30 天保留。本機檔案、對話與 Host 密碼都會保留。
 
@@ -389,8 +398,8 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 
 1. 選擇剛才登入的 Provider。
 2. 選擇可用的 **Model**，以及 **Reasoning Effort**（Agent 用多少時間與運算量思考）。
-3. 為 Agent 和 Session 取容易辨識的名稱。
-4. 選擇要交給 Agent 的確切專案資料夾。
+3. 在 **Start Folder** 選擇要交給 Agent 的確切專案資料夾。
+4. 確認或修改 **Session Name**（也可按 **Generate name** 自動命名）；畫面上沒有另外的 Agent 名稱欄位。
 5. 保持勾選 **Install/Overwrite Oysterun Skills**（安裝或更新 Oysterun 說明檔）。它只會安裝或更新給 Agent 使用的 Oysterun 指令說明檔，不會覆寫專案檔案。
 6. 選擇 **Start Session**。
 

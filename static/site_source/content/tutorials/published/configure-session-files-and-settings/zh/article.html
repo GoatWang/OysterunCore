@@ -8,7 +8,7 @@
   <section aria-labelledby="prepare-folder">
     <h2 id="prepare-folder">1. 準備範圍明確的任務資料夾</h2>
     <p>從 Oysterun 的 <strong>Sessions</strong> 頁面開始。你必須能存取預期的 Host，而且該 Host 必須能讀取現有的任務資料夾。</p>
-    <p>只有放在 <strong>Project Root</strong>（<strong>Default Browse Root</strong>，專案根目錄）底下第一層的資料夾能使用 Oysterun Website（網站）、Scheduler（排程）和一鍵更新 Skill。例如根目錄是 <code>Projects</code>，請選 <code>Projects/Sales</code>，再下一層的 <code>Projects/Sales/Reports</code> 就無法使用這三項功能。</p>
+    <p><strong>Oysterun Website</strong>（網站）與 <strong>Scheduler</strong>（排程）只會掃描 <strong>Project Root</strong>（<strong>Default Browse Root</strong>，專案根目錄）底下第一層的資料夾，且 <strong>Scheduler</strong> 另外需要該資料夾內已有 <code>.oysterun</code>。例如根目錄是 <code>Projects</code>，請選 <code>Projects/Sales</code>；再下一層的 <code>Projects/Sales/Reports</code> 不支援 Website 與 Scheduler。至於 <strong>Oysterun Skills → Update all</strong>，它會掃描根目錄下的第一層資料夾以及現有或歷史 Session 資料夾（含更深層的 Session 資料夾），只更新已安裝、可識別、未被手動改過且有新版的 Skill。</p>
     <ol>
       <li>把本次工作需要的檔案集中在一個範圍明確的資料夾。</li>
       <li>不要只為了方便設定，就選擇磁碟根目錄、整個家目錄，或範圍很大的共用上層資料夾。</li>

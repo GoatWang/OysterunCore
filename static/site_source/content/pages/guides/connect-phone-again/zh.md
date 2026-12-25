@@ -36,24 +36,25 @@ updated: 2026-12-25
 
 **用 iPhone 或 Android 瀏覽器登入**
 
-Android App 目前僅供內部測試，請用手機瀏覽器。iPhone 也可從 [App Store](https://apps.apple.com/tw/app/oysterun/id6762069229) 下載 Oysterun。若你的 App 尚未顯示下方配對選項，可先用瀏覽器。
+Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPhone 也可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL 與登入權杖，不支援新版帳號綁定配對碼。若你的 App 尚未支援下方配對畫面，請先用手機瀏覽器：
 
 1. 新 Host 請在電腦選 **Host Preferences → Account & Remote → Sign in to Enable Remote**。若已綁定，到 **Connection & QR** 開啟 **Remote Access**。
-2. 等 **Managed Tunnel Status** 顯示 **Ready**，在手機用綁定的帳號登入 [My Hosts](/login/)，選擇這台 Host。也可以在 **Oysterun Managed Endpoint** 旁按 **Copy**，私下將網址傳到手機，開啟後輸入 Host 密碼。
+2. 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**），在手機瀏覽器開啟 [My Hosts](/login/)（`https://oysterun.com/login/`），以綁定的 Apple 或 Google 帳號登入並選擇這台 Host。也可以在 **Oysterun Managed Endpoint** 旁按 **Copy**，私下將網址傳到手機，開啟後輸入 Host 密碼。
 
-**第一次用 App 配對**
+**兩階段 QR 配對（僅限 App 歡迎頁明示「pair and enable Remote Access」的版本）**
 
-1. 設定時選 **Use on Phone App (Remote Access)**。若已完成設定，選 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**，或在 Host 開啟 `/app/setup?step=phone`。
-2. 用手機相機掃第一張 QR code 可開啟[下載頁](/download/)。安裝後，在電腦按 **I have the Oysterun App →**。
-3. 在 App 點 **Scan QR Code**，於 10 分鐘內掃第二張一次性配對碼。依提示用 Apple 或 Google 登入，核對 Host 名稱後確認配對，等電腦顯示 **Remote Ready**。
+1. 先確認手機上 Oysterun App 的歡迎頁：只有畫面明示 *「Scan the QR code on your computer to pair and enable Remote Access」* 的版本，才走以下兩階段掃碼；否則請直接使用上方「電腦登入＋手機瀏覽器」方式。
+2. 設定時選 **Use on Phone App (Remote Access)**。若已完成設定，選 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)** 或 Mac 選單列的 **Enable Remote Access…**（或在 Host 開啟 `/app/setup?step=phone`）。
+3. 需要時可用手機相機掃第一張下載碼開啟[下載頁](/download/)；回到電腦按 **I have the Oysterun App →**，才會顯示第二張一次性配對碼（10 分鐘內有效）。
+4. 在 App 點 **Scan QR Code**，於 10 分鐘內掃描第二張配對碼。依提示用 Apple 或 Google 登入，在 **Pair this Host?** 核對 Host 名稱後按 **Bind & Connect**，等電腦顯示 **Remote Ready**。
 
-若 App 提示掃到下載碼，請回到第 2 步。若無法辨識，請確認掃的是 Oysterun 顯示的配對碼。過期或取消後，按 **Generate New QR Code** 重新產生。
+若已掃描正確的第二張配對碼，App 仍提示缺少 Host URL／bootstrap token，或未出現 **Pair this Host?**，請勿反覆重掃——改按電腦上的 **Sign in on this computer instead**（或到 **Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。過期或取消後，按 **Generate New QR Code** 重新產生。
 
-透過 SSH 操作時，可在 Host 執行 `oysterun bind`，依提示掃碼或開啟登入連結，不必轉送連接埠。過期或取消後重新執行即可。
+透過 SSH 操作時，可在 Host 執行 `oysterun bind`，以支援配對的 App 掃碼或在任何瀏覽器開啟私人登入連結，不必轉送連接埠。過期或取消後重新執行即可。
 
-**重新連上已就緒的 Host**
+**重新連上已就緒的 Host（登入 QR）**
 
-到 **My Hosts** 選擇這台 Host，或在電腦開啟 **Host Preferences → Connection & QR**，按 **Generate Login QR**，在 15 分鐘內用 App 掃描登入碼。
+到 [My Hosts](/login/) 選擇這台 Host，或在電腦開啟 **Host Preferences → Connection & QR → Generate Login QR**，讓另一支手機登入已就緒的 Host（與首次綁定配對分開），在 15 分鐘內用 App 掃描登入碼。
 
 ![產生登入碼的 Generate Login QR 按鈕](media/login-qr-button.webp "手機準備好掃描時，再產生登入碼。"){.small}
 

@@ -152,7 +152,7 @@ Setup does not require a Provider. You can install your AI tools later. In the b
 **In Terminal**, answer these prompts.
 
 1. At **Name this Host**, give this computer a name you’ll recognize on your phone.
-2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Setup prints your choice as **Default Browse Root**. Only projects directly inside this **Project Root** support Website, Scheduler, and one-click Skill updates.
+2. **Default project folder** — Accept `~/OysterunAgents` or choose another folder. Setup prints your choice as **Default Browse Root**. Put project folders directly inside this **Project Root** whenever possible: **Oysterun Website** and **Scheduler** require a first-level project folder directly under **Default Browse Root** (**Scheduler** also requires a `.oysterun` folder inside that project). For **Oysterun Skills**, **Update all** checks both first-level folders and active or historical Session folders under that root (including nested Session folders), and updates only installed, recognized, unmodified, outdated copies.
 3. **Host password** — Enter it twice yourself. Use it for local and direct password sign-in. Apple or Google sign-in is separate.
 4. **Help improve Oysterun?** — Daily usage statistics are on by default. At **Enable daily telemetry?**, type `n` to opt out. You can also turn them off in **Host Preferences**. Reports exclude conversations, files, and passwords.
 
@@ -160,20 +160,22 @@ When **Local access is ready** appears, open the address under **Open Oysterun**
 
 At **Enable remote access on your phone now?**, press Enter to skip pairing without printing a QR code. Type `y` to pair now, or run `oysterun bind` later. The binding link opens in a browser without SSH forwarding. When the installer finishes, look for **Oysterun is ready.**
 
-For unattended Setup, prepare a private file as the Host user. Use a real absolute path without symlinks and permissions `600`. This Bash example prompts once for the password on a trusted terminal, then runs Setup without further input using an installed CLI. For automation, supply the same four fields from your secret manager.
+For unattended Setup, prepare a private file as the Host user using a real absolute path without symlinks and permissions `600`. Unlike interactive Setup, unattended Setup does not create a missing `default_browse_root` automatically—the folder must already exist as a real directory owned by the Host user. This Bash example creates `$HOME/OysterunAgents` first (stopping immediately under `set -eu` if directory creation fails), prompts once for the password on a trusted terminal without putting it on the command line, and removes the temporary file on exit. You can also set `browse_root` to another existing absolute directory you own. For automation, supply the same four fields from your secret manager.
 
 ```bash
 (
   set -eu
   set +x
   umask 077
+  browse_root="$HOME/OysterunAgents"
+  mkdir -p "$browse_root"
   file=$(mktemp "$HOME/.oysterun-setup.XXXXXXXX")
   trap 'rm -f "$file"' EXIT
   unset password
   IFS= read -rs -p 'Host password: ' password </dev/tty
   printf '\n'
   printf '%s\n' 'display_name=my-host' \
-    "default_browse_root=$HOME/OysterunAgents" \
+    "default_browse_root=$browse_root" \
     "dashboard_password=$password" \
     'daily_telemetry_enabled=true' > "$file"
   unset password
@@ -231,23 +233,30 @@ Before any Session exists, this screen shows **No sessions yet**. After your fir
 
 ![The screen shown before any Session exists](media/sessions-ready.webp "Before any Session exists, No sessions yet proves the browser reached the new Host. New Session, Mail, and Host Preferences are under OYSTERUN.")
 
-On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](/login/) in your phone browser.
+**Connect from your phone browser (works on iPhone and Android)**
 
-**If your app has Scan QR Code**
+1. On your computer, open **Host Preferences → Account & Remote** and choose **Sign in to Enable Remote** (if this Host is already bound, turn on **Remote Access** under **Connection & QR**).
+2. Wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**).
+3. On your phone, open [My Hosts](/login/) (`https://oysterun.com/login/`) in your mobile browser, sign in with that same Apple or Google account, and select your Host.
 
-1. In desktop Setup, choose **Use on Phone App (Remote Access)**. To pair later, choose **Enable Remote Access…** in the Mac menu bar.
-2. **Download Oysterun App** shows a download code. Scan it with the phone camera if needed. On the computer, click **I have the Oysterun App →** to see the pairing code.
-3. In the app, tap **Scan QR Code** and scan the second code. Sign in with Apple or Google and check the name under **Pair this Host?** before tapping **Bind & Connect**. The code works once for 10 minutes. If it expires or you cancel, click **Generate New QR Code**.
+The Android app is currently in Google Play internal testing only—use your mobile browser on Android. On iPhone, you can view [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). Older App builds already show a **Scan QR code** button, but that older scanner only accepts a Host URL and login token—not the new account-binding QR code.
 
-You can also start pairing from **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**. If the app recognizes the download code, advance to the second code on the computer. If it rejects an unrelated code, scan the one shown by Oysterun.
+**Two-step QR pairing (only when your App welcome screen says "pair and enable Remote Access")**
 
-In Terminal, `oysterun bind` asks whether you have the app. Answering no shows a download code first. Use the single-use pairing code or open the private link in any browser. If pairing expires or you cancel, run `oysterun bind` again.
+1. Check the welcome screen of your Oysterun mobile app first. Only use two-step QR pairing if it explicitly says *"Scan the QR code on your computer to pair and enable Remote Access"*. Otherwise, use the computer sign-in + phone browser path above.
+2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
+3. **Download Oysterun App** shows the first QR code (download link only). Scan it with your phone camera if needed, then click **I have the Oysterun App →** on the computer to show the second, single-use pairing QR code (valid 10 minutes).
+4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google, check the Host name under **Pair this Host?**, and tap **Bind & Connect**. If it expires or you cancel, click **Generate New QR Code**.
 
-Once connected, the Mac menu offers **Copy Remote URL** and **Generate QR Code**. To sign in on another phone, use **Host Preferences → Connection & QR → Generate Login QR**.
+If you scan the correct second pairing QR code and the app still reports a missing Host URL or bootstrap token, or never opens **Pair this Host?**, your installed App build does not support account-binding QR pairing yet—do not rescan repeatedly; use **Sign in on this computer instead** (or **Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
 
-![Login QR code and expiry in Connection & QR](media/login-qr.webp "The login code lasts 15 minutes. Keep it private."){.small}
+In Terminal, `oysterun bind` asks whether you have the app. Answering no shows the download QR code first. Use the single-use pairing code with a supported App build, or open the private sign-in link in any browser. If pairing expires or you cancel, run `oysterun bind` again.
 
-![Oysterun app with Scan QR Code and Apple and Google sign-in options](media/app-sign-in.webp "Choose Scan QR Code to pair, or sign in to find linked computers in My Hosts."){.small}
+Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. To sign another phone into an already-ready Host (separate from pairing), use **Host Preferences → Connection & QR → Generate Login QR** (valid 15 minutes).
+
+![Login QR code and expiry in Connection & QR](media/login-qr.webp "The login code lasts 15 minutes and signs into an already-ready Host. Keep it private."){.small}
+
+![Oysterun app welcome screen supporting QR pairing and Apple and Google sign-in](media/app-sign-in.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
 
 Turning off **Remote Access** keeps your account linked. **Unbind Account** disconnects this Host. **Delete account** disconnects all your Hosts and releases any 30-day Custom Address reservations. Your local files, Sessions and Host password stay on your computer.
 
@@ -392,8 +401,8 @@ From the desktop sidebar, choose **New Session** under **OYSTERUN**. On a phone,
 
 1. Choose the Provider you just signed in to.
 2. Choose an available model and reasoning effort—how much time and computation the Agent spends thinking.
-3. Give the Agent and Session recognizable names.
-4. Select the exact project folder you want the Agent to use.
+3. Select the exact project folder in **Start Folder**.
+4. Confirm or edit **Session Name** (or click **Generate name**); there is no separate Agent name field.
 5. Keep **Install/Overwrite Oysterun Skills** selected. It installs or updates only Oysterun instruction files for the Agent; it never overwrites project files.
 6. Choose **Start Session**.
 

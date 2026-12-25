@@ -29,9 +29,10 @@ updated: 2026-12-25
 
 ## 更改預設資料夾 {#change-default-folder}
 
-**Default Browse Root**：Oysterun 可以瀏覽的最上層資料夾，你的專案資料夾都放在它底下。
+**Default Browse Root**：Oysterun 可以瀏覽的最上層資料夾，建議優先把專案資料夾放在它底下第一層（例如根目錄是 `Projects`，專案放在 `Projects/Sales`）：
 
-只有放在 **Project Root**（**Default Browse Root**，專案根目錄）底下第一層的資料夾能使用 Oysterun Website（網站）、Scheduler（排程）和一鍵更新 Skill。例如根目錄是 `Projects`，請選 `Projects/Sales`，再下一層的 `Projects/Sales/Reports` 就無法使用這三項功能。
+- **Oysterun Website**（網站）與 **Scheduler**（排程）須使用 **Default Browse Root** 底下第一層的專案資料夾（較深層如 `Projects/Sales/Reports` 不適用），且 **Scheduler** 另外要求該資料夾內已有 `.oysterun` 目錄。
+- **Oysterun Skills → Update all** 會掃描 **Default Browse Root** 下的第一層資料夾以及其下的執行中與歷史 Session 資料夾（包含較深層的 Session 目錄），但只會更新已安裝、可辨識、未自行修改且過期的 Oysterun Skill 副本。
 
 1. 在 **Default Browse Root** 輸入已存在的資料夾，或選資料夾按鈕再選擇。
 2. 選 **Save**。

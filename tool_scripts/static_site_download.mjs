@@ -192,13 +192,13 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Download Oysterun — macOS, Linux, iPhone &amp; Android</title>
-  <meta name="description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Linux/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
+  <title>Download Oysterun — macOS, Ubuntu 22.04+, iPhone &amp; Android</title>
+  <meta name="description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Ubuntu 22.04+/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
   <meta name="robots" content="noindex" />
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Download Oysterun" />
-  <meta property="og:description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Linux/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
+  <meta property="og:description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Ubuntu 22.04+/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
   <meta property="og:image" content="${escapeHtml(publicOrigin)}/assets/oysterun-social-preview.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -422,7 +422,7 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
             <h2>macOS Host App</h2>
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
-          <p class="dl-desc">Apple Silicon (M1–M4), macOS 13 or later. Signed and Apple-notarized installer image.</p>
+          <p class="dl-desc">Apple Silicon, macOS 13 or later. Signed and Apple-notarized installer image.</p>
           <a
             id="dl-link-macos-dmg"
             class="dl-btn dl-btn-primary"
@@ -442,7 +442,7 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
             <h2>iPhone &amp; iPad</h2>
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
-          <p class="dl-desc">Install the official Oysterun app from the Apple App Store to pair with your Host and manage Sessions on the go.</p>
+          <p class="dl-desc">Download Oysterun for iPhone and iPad from the Apple App Store. If your installed build does not yet show the QR pairing prompt, sign in on your computer (Host Preferences → Account &amp; Remote → Sign in to Enable Remote) and open <a href="/login/">My Hosts (/login/)</a> in Safari.</p>
           <a
             id="dl-link-ios-appstore"
             class="dl-btn dl-btn-primary"
@@ -457,10 +457,10 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
 
         <article class="dl-card" id="dl-card-linux" data-platform-card="linux" data-recommended="false">
           <div class="dl-card-header">
-            <h2>Linux &amp; Intel Mac (Terminal)</h2>
+            <h2>Ubuntu 22.04+ &amp; Intel Mac (Terminal)</h2>
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
-          <p class="dl-desc">Install Oysterun Host from the terminal on Linux or Intel-based Macs using the official install script.</p>
+          <p class="dl-desc">Install Oysterun Host from the terminal on Ubuntu 22.04+ (x86_64 or arm64) or Intel-based Macs using the official install script. Other Linux distributions are not supported by install.sh.</p>
           <pre class="dl-cmd" id="dl-linux-install-cmd">${escapeHtml(installer.command)}</pre>
           <div class="dl-banner-actions">
             <button type="button" id="dl-copy-install-btn" class="dl-btn dl-btn-primary">Copy command</button>
@@ -626,8 +626,8 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
         shLink.textContent = "Inspect install.sh";
         setBanner(
           "info",
-          "Linux detected — Install Oysterun Host via terminal",
-          "Run " + config.installCommand + " in your terminal, or choose another platform below.",
+          "Linux detected — Terminal installer supports Ubuntu 22.04+ only",
+          "Run " + config.installCommand + " in your terminal on Ubuntu 22.04+ (x86_64 or arm64). Other Linux distributions are not supported by install.sh, or choose another platform below.",
           [shLink]
         );
       }

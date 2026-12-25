@@ -90,6 +90,10 @@ async function main() {
   assert(downloadHtml.includes(manifest.macos_dmg.public_path), "download/index.html missing versioned macOS DMG path");
   assert(downloadHtml.includes(manifest.macos_dmg.sha256), "download/index.html missing macOS DMG SHA-256");
   assert(downloadHtml.includes(manifest.terminal_installer.path), "download/index.html missing /install.sh link");
+  assert(!downloadHtml.includes("M1–M4") && !downloadHtml.includes("M1-M4"), "download/index.html must not imply an M1-M4 Apple Silicon cap");
+  assert(downloadHtml.includes("Ubuntu 22.04+"), "download/index.html must specify Ubuntu 22.04+ for the Linux terminal installer");
+  assert(downloadHtml.includes("/login/"), "download/index.html must include /login/ mobile browser fallback guidance");
+  assert(!downloadHtml.includes("to pair with your Host and manage Sessions on the go"), "download/index.html must not over-promise immediate App Store QR pairing");
 
   const verifyWithoutDmg = await verifyStaticSiteRelease({ siteRoot: SITE_ROOT, repoRoot: REPO_ROOT, requireMacosDmg: false });
   assert.equal(verifyWithoutDmg.download_route, "/download/index.html");
@@ -180,7 +184,7 @@ async function main() {
       await ctx.close();
     }
 
-    // 2d. Linux UA: recommends terminal install.sh and preserves all other platform options.
+    // 2d. Linux UA: recommends terminal install.sh for Ubuntu 22.04+ only and preserves all other platform options.
     {
       const ctx = await browser.newContext({
         userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -191,6 +195,11 @@ async function main() {
       assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "linux");
       assert.equal(await page.locator("#dl-card-linux").getAttribute("data-recommended"), "true");
       assert.equal(await page.locator("#dl-link-install-sh").getAttribute("href"), "/install.sh");
+      const bannerTitle = await page.locator("#dl-smart-title").innerText();
+      const bannerBody = await page.locator("#dl-smart-body").innerText();
+      assert.match(bannerTitle, /Ubuntu 22\.04\+/);
+      assert.match(bannerBody, /Ubuntu 22\.04\+/);
+      assert.match(bannerBody, /Other Linux distributions are not supported/i);
       await ctx.close();
     }
   } finally {

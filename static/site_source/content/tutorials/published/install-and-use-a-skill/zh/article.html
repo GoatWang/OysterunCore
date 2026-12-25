@@ -101,7 +101,7 @@
       <li>等待時間軸結果。透過輸入框完成更新時會顯示 <q>Oysterun skills updated for this agent folder. Provider delivery suppressed.</q></li>
       <li>不要因為選單關閉就再次選取。只有在時間軸結果出現後，才重新開啟 <strong>/</strong>。</li>
     </ol>
-    <aside class="boundary-note"><strong>一次更新已安裝的 Skill</strong> — 只有 <strong>Default Browse Root</strong>（Project Root，專案根目錄）下已安裝 Skill 的第一層專案資料夾支援一鍵更新。請到 <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> 使用 <strong>Update all</strong>（或透過 CLI 執行 <code>oysterun skills status</code> 與 <code>oysterun skills update --all</code>）。若只想檢查單一 Session，也可開 <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> 閱讀 <strong>Provider Skill Set</strong>。</aside>
+    <aside class="boundary-note"><strong>一次更新已安裝的 Skill</strong> — <strong>Update all</strong> 會掃描 <strong>Default Browse Root</strong>（Project Root，專案根目錄）底下第一層資料夾，以及該根目錄下的現有與歷史 Session 資料夾（包含較深層的 Session 資料夾），只會更新已安裝、可識別、未被手動修改且有新版的 Skill。請到 <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> 使用 <strong>Update all</strong>（或透過 CLI 執行 <code>oysterun skills status</code> 與 <code>oysterun skills update --all</code>）。若只想檢查單一 Session，也可開 <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> 閱讀 <strong>Provider Skill Set</strong>。</aside>
   </section>
 
   <section aria-labelledby="verify-installation-zh">

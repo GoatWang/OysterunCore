@@ -48,7 +48,7 @@ Success means Oysterun loads and shows the Host as connected. **Local address (t
 
 When your Host is bound to a verified account and Managed Tunnel is enabled, **Connection & QR** shows the **Custom address** row (hidden in **Local only** mode; ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
 
-- **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter and not starting with `h-`.
+- **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter, not starting with `h-`, with no trailing hyphen and no consecutive hyphens (`--`). Reserved and restricted names cannot be used.
 - **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Login QR** carries both the permanent address and custom name.
 - **Unbind & 30-day hold:** Unbinding your account immediately stops Managed Tunnel, TURN/WebRTC, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact) and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites stay visible only to the owner until the new owner explicitly publishes them again.
 - **Renames and existing links:** Renaming is rate-limited; links you already shared keep their earlier address, and older app builds may need a fresh QR scan.
@@ -57,12 +57,12 @@ When your Host is bound to a verified account and Managed Tunnel is enabled, **C
 
 If you use Oysterun's built-in Managed address, your Dashboard and published websites are already separated automatically (Managed websites use `https://<name>--sites.<domain>`), with no extra port setup needed.
 
-If you connect directly with your own fixed IP, LAN address, or domain, keep these two ports separate so visitors opening a shared website cannot touch your Oysterun sign-in:
+If you connect directly on a **trusted LAN** (local network) with your own fixed IP, or over the internet with your own **HTTPS** domain, keep these two ports separate so visitors opening a shared website cannot touch your Oysterun sign-in:
 
 - **Oysterun Dashboard (chat and agent management):** default port **`8802`**
-- **Published websites (`/sites/...`):** default port **`8803`** (for example `http://<your-ip-or-domain>:8803/sites/...`; if `8803` is busy during setup or first start, Oysterun picks a free port once and saves it without shifting it on later restarts)
+- **Published websites (`/sites/...`):** default port **`8803`** (for example `http://<your-lan-ip>:8803/sites/...` on a trusted LAN, or `https://<your-domain>/sites/...` behind your HTTPS reverse proxy; if `8803` is busy during setup or first start, Oysterun picks a free port once and saves it without shifting it on later restarts)
 
-**About HTTPS:** Without an HTTPS domain (connecting over plain `http://`), only the **web browser** is limited on these two features (the Oysterun App is not restricted):
+**About HTTPS:** Use plain `http://` only on a trusted LAN—never expose plain `http://` to the public internet, because traffic, passwords, and session tokens would not be encrypted in transit. Always put external access behind HTTPS (`https://`). In addition, on plain `http://` in a **web browser**, these two features are unavailable (the Oysterun App is not restricted by browser secure-context rules):
 
 1. Browser push notifications
 2. Browser microphone voice input
@@ -84,7 +84,7 @@ Never share passwords, tokens, or a login QR payload.
 
 Choose **Usage** under **OYSTERUN**, then open **Tunnel Traffic**.
 
-- This page tracks **Oysterun traffic** and **Site traffic** separately per UTC quota month (10 GB each) along with the last 30 days, shows a notice at 80%, and provides a link if you need more traffic.
+- This page tracks **Oysterun traffic** and **Site traffic** separately per UTC quota month (default 10 GB each; check the page for your Host's current allowance) along with the last 30 days, shows a notice at 80%, and provides a link if you need more traffic.
 - Direct traffic is shown for visibility and does **not** count against your Managed quota.
 - Hosts that do not use Managed Connectivity display **This Host does not use Oysterun Managed Connectivity**.
 

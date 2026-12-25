@@ -26,7 +26,7 @@ updated: 2026-12-25
 
 在家裡電腦[安裝 Oysterun](/getting-started/install/zh/index.html)、[安裝並登入一個 Provider](/getting-started/install/zh/index.html#choose-provider)，再[開啟第一個 Session](/getting-started/install/zh/index.html#first-session)。
 
-只有放在 **Project Root**（**Default Browse Root**，專案根目錄）底下第一層的資料夾能使用 Oysterun Website（網站）、Scheduler（排程）和一鍵更新 Skill。例如根目錄是 `Projects`，請選 `Projects/Sales`，再下一層的 `Projects/Sales/Reports` 就無法使用這三項功能。
+請優先選擇 **Default Browse Root**（專案根目錄）底下第一層、且內含 `.oysterun` 目錄的專案資料夾（例如根目錄是 `Projects` 時選 `Projects/Sales`）。**Scheduler**（排程）與 **Oysterun Website**（網站）不適用更深層的資料夾（如 `Projects/Sales/Reports`），且 **Scheduler** 另外要求該資料夾已有 `.oysterun`。至於 **Oysterun Skills** 的 **Update all**，會掃描 **Default Browse Root** 下的第一層資料夾以及其下的執行中與歷史 Session 資料夾（含較深層目錄），但只更新已安裝、可辨識、未自行修改且過期的副本。
 
 1. 在銷售資料夾開一個 Session。練習時可用空資料夾，放一份 CSV，內含同幣別的兩筆銷售，日期均為當地時區的昨天，金額分別是 `12` 和 `8`。讓 Host 保持開機。
 2. 確認資料夾與時區。將下列提示貼進 Oysterun Session 一次，建立每天的排程並試跑一次。若助手已完成建立與試跑，直接到第 3 步。

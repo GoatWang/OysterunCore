@@ -64,8 +64,8 @@
         "zh": "Oysterun — 開瀏覽器就能用，為手機體驗細心打磨"
       },
       "descriptions": {
-        "en": "Open-source, self-hosted personal AI host for macOS and Linux. Use Codex, Claude, Antigravity, Grok, and OpenCode from any browser or phone—no VPN or Tailscale.",
-        "zh": "開源、自架在 Mac／Linux 的個人 AI 主機，支援 Codex、Claude、Antigravity、Grok、OpenCode。免 VPN 與 Tailscale，從任何瀏覽器或手機順手接手。"
+        "en": "Open-source, self-hosted personal AI host for macOS and Ubuntu 22.04+. Use Codex, Claude, Antigravity, Grok, and OpenCode from any browser or phone—no VPN or Tailscale.",
+        "zh": "開源、自架在 Mac／Ubuntu 22.04+ 的個人 AI 主機，支援 Codex、Claude、Antigravity、Grok、OpenCode。免 VPN 與 Tailscale，從任何瀏覽器或手機順手接手。"
       }
     },
     {

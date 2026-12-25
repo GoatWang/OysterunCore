@@ -26,7 +26,7 @@ Open https://oysterun.com/guides/schedule-a-daily-mail-report/en/index.html and 
 
 On the home computer, [install Oysterun](/getting-started/install/en/index.html), [install and sign in to a provider](/getting-started/install/en/index.html#choose-provider), then [start your first Session](/getting-started/install/en/index.html#first-session).
 
-Only folders directly inside **Project Root** (**Default Browse Root**) support Oysterun Website, Scheduler and one-click Skill updates. For example, if the root is `Projects`, choose `Projects/Sales`. A deeper folder such as `Projects/Sales/Reports` lacks these features.
+Choose a first-level project folder directly inside **Default Browse Root** (**Project Root**) that contains a `.oysterun` folder (for example, `Projects/Sales` when the root is `Projects`). **Scheduler** and **Oysterun Website** do not use deeper folders such as `Projects/Sales/Reports` (and **Scheduler** requires `.oysterun` inside that project). For **Oysterun Skills**, **Update all** checks both first-level folders and active or historical Session folders under **Default Browse Root** (including nested Session folders), updating only installed, recognized, unmodified, outdated copies.
 
 1. Start a Session in your sales folder. For practice, use an empty folder with a CSV containing two sales in the same currency dated yesterday in your local time zone, with amounts `12` and `8`. Leave the Host awake.
 2. Confirm the folder and time zone. Paste the following into your Oysterun Session once. It asks for one daily schedule and one test run. If your agent already created and tested it, proceed to step 3.
