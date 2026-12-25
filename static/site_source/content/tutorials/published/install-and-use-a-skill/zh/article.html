@@ -1,5 +1,5 @@
 <div data-oysterun-article-body lang="zh-Hant">
-  <p class="article-lead">當你希望 Oysterun Session（支援 Claude、Codex、Grok、Antigravity 與 OpenCode）透過已安裝的 Skill 執行 Oysterun 產品任務時，請使用本指南。你會找出目前的 Skill 狀態、安裝或更新受管理的 Oysterun Skill 組（或透過 Host Preferences 全機更新）、從可見 UI 驗證，並使用一個 Skill 完成唯讀任務。</p>
+  <p class="article-lead"><strong>Skill</strong> 是給 AI 的操作說明檔。當你希望 Oysterun Session（支援 Claude、Codex、Grok、Antigravity 與 OpenCode）透過已安裝的 Skill 執行 Oysterun 產品任務時，請使用本指南。你會找出目前的 Skill 狀態、安裝或更新受管理的 Oysterun Skill 組（或透過 Host Preferences 全機更新）、從可見 UI 驗證，並使用一個 Skill 完成唯讀任務。</p>
 
   <aside class="tutorial-result">
     <strong>簡短原則：</strong>選取安裝或更新項目後會立即執行；產品 Skill 輔助項目只會在草稿中插入參照。決定下一步前，務必讀清楚項目與草稿。
@@ -68,7 +68,7 @@
         <tr><td data-label="可見狀態"><code>/update_oysterun_skill</code> 與產品 Skill 輔助項目</td><td data-label="意義">由 Oysterun 管理的 Skill 組已安裝；這是新建且符合條件之 Session 的一般狀態。</td><td data-label="下一步">略過步驟 2。驗證或使用；只有需要時才更新。</td></tr>
         <tr><td data-label="可見狀態">Oysterun skill folder is not managed</td><td data-label="意義">現有資料夾並非由 Oysterun 管理。</td><td data-label="下一步">停止；Oysterun 不會覆寫。</td></tr>
         <tr><td data-label="可見狀態">Oysterun skills unavailable</td><td data-label="意義">這個 provider 沒有受支援的 Skill 資料夾。</td><td data-label="下一步">改用受支援的 provider（Claude、Codex、Grok、Antigravity 或 OpenCode）。</td></tr>
-        <tr><td data-label="可見狀態">Oysterun commands unavailable</td><td data-label="意義">狀態檢查失敗。</td><td data-label="下一步">使用步驟 8 的有界復原。</td></tr>
+        <tr><td data-label="可見狀態">Oysterun commands unavailable</td><td data-label="意義">狀態檢查失敗。</td><td data-label="下一步">依步驟 8 重查一次。</td></tr>
       </tbody>
     </table>
     <aside class="tutorial-result"><strong>檢查點：</strong>選單對這個 Session 顯示一個明確的未安裝、已安裝、非管理、未支援或無法取得狀態。</aside>
@@ -127,9 +127,9 @@
         <tr><th>輔助項目</th><th>用途</th></tr>
       </thead>
       <tbody>
-        <tr><td data-label="輔助項目"><code>/oysterun_sessions_skill</code></td><td data-label="用途">Session 清單、狀態、URL、profile、啟動、續接、重新命名、重新啟動、中斷或停止</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_sessions_skill</code></td><td data-label="用途">Session 清單、狀態、網址（URL）、對話設定（profile）、啟動、續接、重新命名、重新啟動、中斷或停止</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_session_chat_skill</code></td><td data-label="用途">Session 訊息、搜尋、傳送或 Session 內 Loop</td></tr>
-        <tr><td data-label="輔助項目"><code>/oysterun_scheduler_skill</code></td><td data-label="用途">Host schedules 及其執行或記錄，不是 Session 內 Loop</td></tr>
+        <tr><td data-label="輔助項目"><code>/oysterun_scheduler_skill</code></td><td data-label="用途">主機排程（Host schedules）及其執行或記錄，不是 Session 內 Loop</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_mail_skill</code></td><td data-label="用途">Oysterun Mail</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_notifications_skill</code></td><td data-label="用途">通知狀態，或已明確授權的傳送</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_website_skill</code></td><td data-label="用途">Website 狀態、設定、驗證、URL 或存取</td></tr>
@@ -149,19 +149,19 @@
     </figure>
     <ol>
       <li>在同一個輸入框輸入 <strong>/oysterun_sessions_skill</strong>。</li>
-      <li>選取相符的輔助項目。Oysterun 會把適用於該 provider 的正確 Skill 參照插入草稿；此時不會傳送或執行任何內容。</li>
-      <li>在插入的參照後加入：<q>Show this current Session's status and URL. Do not change anything.</q></li>
+      <li>選取相符的輔助項目。Oysterun 會把適用於該 AI 工具的正確 Skill 參照插入草稿；此時不會傳送或執行任何內容。</li>
+      <li>在插入的參照後加入：<q>請顯示這個對話的狀態和網址，不要變更任何內容。</q></li>
       <li>檢查完整草稿，再選取一次 <strong>Send message</strong>。</li>
-      <li>等待 provider 的終端回覆。確認內容回報目前 Session 的狀態與 URL，而不是一般說明或另一個 Session。</li>
+      <li>等待 AI 的最後回覆。確認內容回報目前 Session 的狀態與網址（出現 <code>No changes made</code> 代表未做任何變更），而不是一般說明或另一個 Session。</li>
     </ol>
-    <aside class="tutorial-result"><strong>完成：</strong>輔助項目選取了符合條件的 Skill、provider 回傳要求的唯讀產品結果，而且結果符合一開始的 Session。</aside>
+    <aside class="tutorial-result"><strong>完成：</strong>輔助項目選取了符合條件的 Skill、AI 回傳要求的唯讀產品結果，而且結果符合一開始的 Session。</aside>
   </section>
 
   <section aria-labelledby="provider-parity-zh">
     <h2 id="provider-parity-zh">7. 跨 Provider 行為一致</h2>
     <ul class="checklist">
-      <li>5 家受支援的 provider（Claude、Codex、Grok、Antigravity、OpenCode）都提供相同的 7 個 <code>/oysterun_*_skill</code> 輔助項目（另加 <code>/loop</code> 與 <code>/search</code>）。</li>
-      <li>這段流程沒有另外的 capability 選擇步驟。符合條件且已安裝的 Oysterun Skill 組預設會顯示輔助項目，但每個選取的 Skill 仍保留自己的安全與授權規則。</li>
+      <li>5 家受支援的 AI 工具（Claude、Codex、Grok、Antigravity、OpenCode）都提供相同的 7 個 <code>/oysterun_*_skill</code> 輔助項目（另加 <code>/loop</code> 與 <code>/search</code>）。</li>
+      <li>這段流程沒有另外的功能權限選擇步驟。符合條件且已安裝的 Oysterun Skill 組預設會顯示輔助項目，但每個選取的 Skill 仍保留自己的安全與授權規則。</li>
       <li>讓選單插入符合目前 provider 的 Skill 參照。不要把某個 provider Session 產生的路徑直接複製到另一個 provider。</li>
       <li>變更 Session provider 或 Session 資料夾，就會改變 Skill 狀態的目標。重新開啟 <strong>/</strong> 檢查新狀態，不要假設先前安裝仍適用。</li>
       <li>安裝只代表 Skill 檔案可用；provider 仍必須遵循選取的 Skill，並回傳要求的結果。</li>

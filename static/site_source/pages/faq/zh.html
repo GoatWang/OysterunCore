@@ -18,13 +18,13 @@
   </article>
   <article>
     <h2>設定前需要準備什麼？</h2>
-    <p>安裝與設定 Host 時，AI 工具 與 Oysterun 帳號皆非必需——新 Host 預設以 <strong>Local only</strong> 模式在本機 <code>http://localhost:8802/app/sessions</code>（或 SSH 埠轉發）啟動。建立第一個對話前，再為同一作業系統使用者安裝並登入任一支援的 AI 工具（Codex、Claude Code、Grok、Antigravity 或 OpenCode）。請注意：Oysterun 使用獨立私有 Node.js 22 執行環境，絕不將 <code>node</code> 或 <code>npm</code> 加入終端機 <code>PATH</code> 或改寫 <code>~/.npmrc</code>，因此以 npm 安裝的 Codex／Grok 需要你在終端機自行安裝 Node.js 與 npm。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
+    <p>安裝與設定 Host 時，AI 工具 與 Oysterun 帳號皆非必需——新 Host 預設以 <strong>Local only</strong> 模式在本機 <code>http://localhost:8802/app/sessions</code>（或 SSH 埠轉發）啟動。建立第一個對話前，再為同一作業系統使用者安裝並登入任一支援的 AI 工具（Codex、Claude Code、Grok、Antigravity 或 OpenCode）。請注意：Oysterun 使用獨立私有 Node.js 22 執行環境，絕不將 <code>node</code> 或 <code>npm</code> 加入終端機尋找指令的位置（<code>PATH</code>）或改寫 <code>~/.npmrc</code>，因此以 npm 安裝的 Codex／Grok 需要你在終端機自行安裝 Node.js 與 npm。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
   </article>
   <article>
     <h2>使用遠端連線需要 Oysterun 帳號嗎？</h2>
     <p>在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，須綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。 <a href="/account-deletion/zh/index.html">查看解除綁定與刪除帳號的影響。</a></p>
-    <p>在新 Host 上開啟 <strong>Host Preferences → Account &amp; Remote</strong>。選 <strong>Sign in to Enable Remote</strong> 用瀏覽器登入，或選 <strong>Enable Remote Access (Phone QR)</strong> 配對手機。</p>
-    <p>到 <strong>Connection &amp; QR</strong> 查看 <strong>Remote Access</strong>。若有 ⓘ，可點開查看說明。</p>
+    <p>在新 Host 上先於電腦登入 Oysterun，點左側 <strong>OYSTERUN → Host Preferences</strong>（主機設定；手機版先按左上角 <strong>&gt;|</strong>），打開 <strong>Account &amp; Remote</strong>。選 <strong>Sign in to Enable Remote</strong> 用瀏覽器登入後，在手機開啟 <a href="/login/">My Hosts（/login/）</a>即可連線；若手機 App 歡迎頁明示新版 QR 配對提示，也可用 <strong>Enable Remote Access (Phone QR)</strong> 配對（舊版 App 的 <strong>Scan QR code</strong> 僅支援 Host URL 與登入權杖，請改用手機瀏覽器開啟 <a href="/login/">My Hosts</a>）。</p>
+    <p>到左側 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 查看 <strong>Remote Access</strong>（手機連不上時請先回到電腦本機頁確認）。若有 ⓘ，可點開查看說明。</p>
     <ul>
       <li><strong>Off (Account not bound)</strong> — 請先綁定帳號。</li>
       <li><strong>Off (Local only)</strong> — 手動關閉會一併停止網站對外開放。重啟後開關仍維持關閉，帳號綁定也會保留，可直接重新開啟。</li>
@@ -40,7 +40,7 @@
   </article>
   <article>
     <h2>任務操作說明在哪裡？</h2>
-    <p>使用<a href="/guides/zh/index.html">使用指南</a>搜尋目前已發佈的指引，或依任務群組瀏覽。</p>
+    <p>到<a href="/guides/zh/index.html">使用指南</a>搜尋目前已發佈的指引，或依任務群組瀏覽。</p>
   </article>
   <article>
     <h2>所有提供者、Host 設定與未來功能都有保證嗎？</h2>
@@ -52,7 +52,7 @@
   </article>
   <article>
     <h2>怎麼參與貢獻、回報問題或提建議？</h2>
-    <p>最有幫助的貢獻方式<strong>不是寫程式</strong>，而是直接到 <a href="https://github.com/GoatWang/OysterunCore/issues" target="_blank" rel="noopener">GitHub Issues</a> 開一張 Issue，附上<strong>截圖或簡短螢幕錄影</strong>與詳細說明（你想做什麼、實際發生了什麼、預期結果、重現步驟，以及作業系統／瀏覽器／裝置）。針對 <code>beta</code> 分支的小範圍修補或文件 PR 歡迎提交；較大的改動或新功能請先開 Issue 討論。</p>
+    <p>最有幫助的貢獻方式<strong>不是寫程式</strong>，而是直接到 <a href="https://github.com/GoatWang/OysterunCore/issues" target="_blank" rel="noopener">GitHub Issues</a> 開一張 Issue，附上<strong>截圖或簡短螢幕錄影</strong>（公開前請遮住私人 Host 網址、密碼、登入碼與個人資料）與詳細說明（你想做什麼、實際發生了什麼、預期結果、重現步驟，以及作業系統／瀏覽器／裝置）。針對 <code>beta</code> 分支的小範圍修補或文件修改提案（PR）歡迎提交；較大的改動或新功能請先開 Issue 討論。</p>
   </article>
   <article>
     <h2>如何檢舉 tunnel.oysterun.com 底下的濫用網站？</h2>

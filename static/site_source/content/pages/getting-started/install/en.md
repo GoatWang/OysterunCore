@@ -137,9 +137,10 @@ The release channel identifies the version track. **Package verified** means the
 
 | Problem | What to do |
 |---|---|
-| Installation fails | Check that the download works, the current user can write to `~/.local/share/oysterun`, and the OS is supported |
-| Non-interactive SSH / no TTY | Re-run with `ssh -t` for interactive Setup, or pass `--setup-input-file <path>` (see below) |
-| Installation succeeds but Setup does not open | Run `oysterun setup` as the same user |
+| **Mac app** does not open Setup or shows an error | Check the Oysterun icon in the Mac menu bar for status, choose **Open Local Web** (or reopen `http://localhost:8802/app/sessions`), or report the message and macOS version in [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) |
+| **Terminal** installation fails | Check that the download works, the current user can write to `~/.local/share/oysterun`, and the OS is macOS or Ubuntu 22.04+ |
+| **Terminal** non-interactive SSH / no TTY | Re-run with `ssh -t` for interactive Setup, or pass `--setup-input-file <path>` (see below) |
+| **Terminal** installation succeeds but Setup does not open | Run `oysterun setup` as the same user |
 
 </details>
 
@@ -160,7 +161,7 @@ When **Local access is ready** appears, open the address under **Open Oysterun**
 
 At **Enable remote access on your phone now?**, press Enter to skip pairing without printing a QR code. Type `y` to pair now, or run `oysterun bind` later. The binding link opens in a browser without SSH forwarding. When the installer finishes, look for **Oysterun is ready.**
 
-For unattended Setup, prepare a private file as the Host user using a real absolute path without symlinks and permissions `600`. Unlike interactive Setup, unattended Setup does not create a missing `default_browse_root` automatically—the folder must already exist as a real directory owned by the Host user. This Bash example creates `$HOME/OysterunAgents` first (stopping immediately under `set -eu` if directory creation fails), prompts once for the password on a trusted terminal without putting it on the command line, and removes the temporary file on exit. You can also set `browse_root` to another existing absolute directory you own. For automation, supply the same four fields from your secret manager.
+For unattended Setup, prepare a private file as the Host user using a real absolute path without symlinks and permissions `600`. Unlike interactive Setup, unattended Setup does not create a missing `default_browse_root` automatically—the folder must already exist as a real directory (for security, we recommend using a directory owned by the Host user). This Bash example creates `$HOME/OysterunAgents` first (stopping immediately under `set -eu` if directory creation fails), prompts once for the password on a trusted terminal without putting it on the command line, and removes the temporary file on exit. You can also set `browse_root` to another existing absolute directory. For automation, supply the same four fields from your secret manager.
 
 ```bash
 (
@@ -226,17 +227,16 @@ Run `oysterun service:status` anytime to verify the active service status, confi
 ## Sign in and pair the phone App {#browser-and-phone}
 
 1. Open the local address from Setup on your computer. If prompted, enter the Host password. For SSH, keep the forwarding connection open.
-2. Choose the **Host Preferences** tile under **OYSTERUN**. On a phone, tap the top-left **>|** toggle to open the drawer first.
-3. Under **Host Identity & Folder**, compare **Host Display Name** with the name entered in Setup.
+2. Confirm you land on the **Sessions** screen: before any Session exists, it shows **No sessions yet** (after your first Session, sign-in opens your last conversation instead, and **Running Sessions** in the left sidebar lists your Sessions; on a phone, tap the top-left **>|** toggle).
 
-Before any Session exists, this screen shows **No sessions yet**. After your first Session, sign-in opens your last conversation instead. Use **Running Sessions** in the desktop sidebar to find the list; on a phone, open the same drawer with the top-left **>|** toggle.
+![The screen shown before any Session exists](media/sessions-ready.webp "Before any Session exists, No sessions yet proves the browser reached the new Host. New Session, Mail, and Host Preferences are under OYSTERUN (current builds label the usage tile Usage; older screenshots show Token Usage).")
 
-![The screen shown before any Session exists](media/sessions-ready.webp "Before any Session exists, No sessions yet proves the browser reached the new Host. New Session, Mail, and Host Preferences are under OYSTERUN.")
+3. To verify your Host name, choose **OYSTERUN → Host Preferences** in the left sidebar (on a phone, tap **>|** first) and compare **Host Display Name** under **Host Identity & Folder** with the name you entered in Setup.
 
 **Connect from your phone browser (works on iPhone and Android)**
 
-1. On your computer, open **Host Preferences → Account & Remote** and choose **Sign in to Enable Remote** (if this Host is already bound, turn on **Remote Access** under **Connection & QR**).
-2. Wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**).
+1. After signing in on your computer, open left sidebar **OYSTERUN → Host Preferences → Account & Remote** and choose **Sign in to Enable Remote** (if this Host is already bound, open **Connection & QR** and turn on **Remote Access**).
+2. In **Connection & QR**, wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**).
 3. On your phone, open [My Hosts](/login/) (`https://oysterun.com/login/`) in your mobile browser, sign in with that same Apple or Google account, and select your Host.
 
 The Android app is currently in Google Play internal testing only—use your mobile browser on Android. On iPhone, you can view [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). Older App builds already show a **Scan QR code** button, but that older scanner only accepts a Host URL and login token—not the new account-binding QR code.
@@ -244,11 +244,11 @@ The Android app is currently in Google Play internal testing only—use your mob
 **Two-step QR pairing (only when your App welcome screen says "pair and enable Remote Access")**
 
 1. Check the welcome screen of your Oysterun mobile app first. Only use two-step QR pairing if it explicitly says *"Scan the QR code on your computer to pair and enable Remote Access"*. Otherwise, use the computer sign-in + phone browser path above.
-2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
+2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or open **OYSTERUN → Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
 3. **Download Oysterun App** shows the first QR code (download link only). Scan it with your phone camera if needed, then click **I have the Oysterun App →** on the computer to show the second, single-use pairing QR code (valid 10 minutes).
-4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google, check the Host name under **Pair this Host?**, and tap **Bind & Connect**. If it expires or you cancel, click **Generate New QR Code**.
+4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google, check the Host name under **Pair this Host?** (first-time pairing) or **Reconnect this Host?** (reconnecting a Host already linked to the same account), and tap **Bind & Connect**. If an explicit error appears (such as sign-in expired, QR code expired, or network failure), follow the prompt to sign in again, click **Generate New QR Code**, or check your connection.
 
-If you scan the correct second pairing QR code and the app still reports a missing Host URL or bootstrap token, or never opens **Pair this Host?**, your installed App build does not support account-binding QR pairing yet—do not rescan repeatedly; use **Sign in on this computer instead** (or **Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
+If an older scanner asks for a Host URL or bootstrap token, or you still cannot confirm pairing, do not rescan repeatedly—use **Sign in on this computer instead** (or **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
 
 In Terminal, `oysterun bind` asks whether you have the app. Answering no shows the download QR code first. Use the single-use pairing code with a supported App build, or open the private sign-in link in any browser. If pairing expires or you cancel, run `oysterun bind` again.
 
@@ -267,7 +267,7 @@ Turning off **Remote Access** keeps your account linked. **Unbind Account** disc
 | A security warning remains | Do not enter the password; report the warning text and system version directly in [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) |
 | The password is rejected | Return to sign-in and enter the Host password set in Setup |
 | Binding is required | Under **Account & Remote**, choose **Sign in to Enable Remote** or **Bind this Host**, whichever appears |
-| The URL is unreachable | Confirm the Host is running with `oysterun service:status`; for local-only Hosts, open `http://localhost:8802/app/sessions` (or via `ssh -L 8802:localhost:8802 <user>@<server>`) |
+| The URL is unreachable | **Mac app:** check the Oysterun icon in the Mac menu bar and reopen the local page (`http://localhost:8802/app/sessions`). **Terminal install:** confirm the Host is running with `oysterun service:status`; for local-only Hosts, open `http://localhost:8802/app/sessions` (or via `ssh -L 8802:localhost:8802 <user>@<server>`) |
 
 Find the macOS version in **Apple menu → About This Mac**, the Ubuntu version with `lsb_release -a`, or the iOS version in **Settings → General → About**. Never include a password, QR code, or token.
 
@@ -383,7 +383,7 @@ If your first Oysterun conversation shows **Login required**, return to this sec
 **Check that Oysterun found the Provider:**
 
 1. From the desktop sidebar, choose the **New Session** tile under **OYSTERUN** to open **Session Setup**. On a phone, first open the drawer with the top-left **>|** toggle. You can also press **⌘⇧P** on macOS to open the command palette and choose **Open New Session**.
-2. Select the Provider and press **Refresh provider models**.
+2. Select the Provider and press the **↻** button under **Model** (**Refresh provider models**).
 
 A model is the AI version the Provider uses to answer and work. A running Host uses that button to find a newly installed Provider and build its model list; without it, discovery happens at the next Host start.
 
@@ -399,7 +399,7 @@ From the desktop sidebar, choose **New Session** under **OYSTERUN**. On a phone,
 
 1. Choose the Provider you just signed in to.
 2. Choose an available model and reasoning effort—how much time and computation the Agent spends thinking.
-3. Select the exact project folder in **Start Folder**.
+3. Select the exact project folder in **Start Folder** (if your **Default Browse Root** is empty, click **Add folder here** to create a subfolder, open it, and click the triangle **Use this folder** button beside the path—see [Quick Start step 5](/getting-started/en/index.html#first-session)).
 4. Confirm or edit **Session Name** (or click **Generate name**); there is no separate Agent name field.
 5. Keep **Install/Overwrite Oysterun Skills** selected. It installs or updates only Oysterun instruction files for the Agent; it never overwrites project files.
 6. Choose **Start Session**.
@@ -431,7 +431,7 @@ Send a small, read-only first request:
 Read this project without changing files. Tell me the project folder name and summarize what it contains in three bullets.
 ```
 
-![The first read-only request ready to send](media/first-prompt.webp "This small first request asks the Agent to read without changing files.")
+![The first read-only request ready to send](media/first-prompt.webp "This small first request asks the Agent to read without changing files. The screenshots below show separate illustrative examples.")
 
 Wait for the final reply:
 
@@ -441,7 +441,7 @@ Wait for the final reply:
 | **Typing** or **Working** | The Agent is still processing |
 | The full reply at the bottom of the conversation, and Typing/Working is gone | The task is complete |
 
-![The first Session while Codex is still typing](media/session-working.webp "Typing or Working is progress, not the completed answer.")
+![The first Session while Codex is still typing](media/session-working.webp "Typing or Working is progress, not the completed answer (illustrative example showing Codex; current builds label the sidebar tile Usage).")
 
 To come back to it later:
 
@@ -467,9 +467,9 @@ The /oysterun_… at the start tells the Agent which Oysterun skill to use.
 
 Oysterun Mail is not an external email message.
 
-![The first report in the Oysterun Mail inbox](media/mail-inbox.webp "The Mail tile opens Inbox, which shows the new report title and one-sentence summary.")
+![The first report in the Oysterun Mail inbox](media/mail-inbox.webp "The Mail tile opens Inbox, which shows the new report title and one-sentence summary (illustrative Inbox example; current builds label the usage tile Usage).")
 
-![The opened Getting Started Demo report](media/mail-report.webp "Open the Mail item to read the complete report.")
+![The opened Getting Started Demo report](media/mail-report.webp "Open the Mail item to read the complete report (illustrative report example).")
 
 <details>
 <summary>More details</summary>

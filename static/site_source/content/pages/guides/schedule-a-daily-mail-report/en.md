@@ -26,18 +26,26 @@ Open https://oysterun.com/guides/schedule-a-daily-mail-report/en/index.html and 
 
 On the home computer, [install Oysterun](/getting-started/install/en/index.html), [install and sign in to a provider](/getting-started/install/en/index.html#choose-provider), then [start your first Session](/getting-started/install/en/index.html#first-session).
 
-Choose a first-level project folder directly inside **Default Browse Root** (**Project Root**) that contains a `.oysterun` folder (for example, `Projects/Sales` when the root is `Projects`). **Scheduler** and **Oysterun Website** do not use deeper folders such as `Projects/Sales/Reports` (and **Scheduler** requires `.oysterun` inside that project). For **Oysterun Skills**, **Update all** checks both first-level folders and active or historical Session folders under **Default Browse Root** (including nested Session folders), updating only installed, recognized, unmodified, outdated copies.
+Choose a first-level project folder directly inside **Default Browse Root** (**Project Root**) that contains a `.oysterun` folder (for example, `Projects/Sales` when the root is `Projects`). Oysterun creates the hidden `.oysterun` folder automatically once you start a Session in that first-level project folder—if it is missing, open **New Session** and start one Session there first. **Scheduler** and **Oysterun Website** do not use deeper folders such as `Projects/Sales/Reports`. For **Oysterun Skills**, **Update all** checks both first-level folders and active or historical Session folders under **Default Browse Root** (including nested Session folders), updating only installed, recognized, unmodified, outdated copies.
 
-1. Start a Session in your sales folder. For practice, use an empty folder with a CSV containing two sales in the same currency dated yesterday in your local time zone, with amounts `12` and `8`. Leave the Host awake.
+1. Start a Session in your sales folder. For practice, create an empty first-level folder and save a CSV (comma-separated spreadsheet text file) such as `sales.csv` with two rows dated yesterday in your local time zone (replace the date below with yesterday's `YYYY-MM-DD`):
+
+```text
+date,amount,currency
+2026-12-24,12,USD
+2026-12-24,8,USD
+```
+
+Leave the Host awake.
 2. Confirm the folder and time zone. Paste the following into your Oysterun Session once. It asks for one daily schedule and one test run. If your agent already created and tested it, proceed to step 3.
 
 ```prompt
 /oysterun_scheduler_skill Every morning at 9, summarize yesterday's sales and mail me a report. Ask which sales folder and time zone to use. Send the result to Oysterun Mail and test the schedule once. https://oysterun.com/guides/schedule-a-daily-mail-report/en/index.html
 ```
 
-3. Under **OYSTERUN → Scheduler**, find the enabled 09:00 job. Open its **⋯ → Runs / Logs** and select the test run marked **Log**. Read its log for its result or failure details.
-4. On your phone, sign in to the same Host and open **>| → Mail → Inbox**. Open the new report. Verify it covers yesterday and totals **20**.
+3. Under **OYSTERUN → Scheduler**, find the enabled 09:00 job. Open its **⋯ → Runs / Logs** and select the test run marked **Log**. Read its log for its result or failure details. If no run appears yet, check the job schedule, time zone, and whether the Agent finished running the test before recreating the job.
+4. On your phone, sign in to the same Host (see [iPhone / Android sign-in](/guides/connect-phone-again/en/index.html)) and open **>| → Mail → Inbox**. Open the new report. Verify it covers yesterday—and with the practice CSV above, totals **20** (for your real data, verify against your own CSV).
 
-![Scheduler](media/sched-3-result.webp "Scheduler shows the enabled daily job.")
+![Scheduler](media/sched-3-result.webp "Scheduler showing an enabled daily job before its first test run (No runs); after running the test in step 2, open ⋯ → Runs / Logs to inspect the run log.")
 
 [Watch the narrated Mail walkthrough](/getting-started/install/en/index.html#first-mail-report)

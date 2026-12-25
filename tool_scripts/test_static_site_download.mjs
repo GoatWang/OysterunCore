@@ -131,6 +131,23 @@ async function main() {
       assert.equal(redirectedUrls.length, 0, "iPhone redirect must not fire after user clicks Cancel");
       assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
 
+      // Mobile 375x812 layout regression guard: topbar nav links must stay inside .nav and viewport.
+      await page.setViewportSize({ width: 375, height: 812 });
+      const mobileLayout = await page.evaluate(() => {
+        const nav = document.querySelector(".topbar .nav");
+        const navRect = nav.getBoundingClientRect();
+        const maxLinkRight = Math.max(...[...nav.querySelectorAll("a")].map((a) => a.getBoundingClientRect().right));
+        const shell = document.querySelector(".site-shell");
+        return {
+          navRight: navRect.right,
+          maxLinkRight,
+          viewportWidth: window.innerWidth,
+          shellScrollWidth: shell ? shell.scrollWidth : document.documentElement.scrollWidth
+        };
+      });
+      assert(mobileLayout.maxLinkRight <= mobileLayout.navRight + 0.5, `Topbar nav link overflows .nav at 375px: ${JSON.stringify(mobileLayout)}`);
+      assert(mobileLayout.shellScrollWidth <= mobileLayout.viewportWidth + 0.5, `Download page overflows 375px viewport: ${JSON.stringify(mobileLayout)}`);
+
       // Without clicking cancel, smart redirect lands on canonical App Store URL.
       const page2 = await ctx.newPage();
       await page2.goto(`${srv.baseUrl}/download`, { waitUntil: "domcontentloaded" });

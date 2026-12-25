@@ -27,7 +27,7 @@ Restarting interrupts active replies, terminal commands, Loops, and Scheduler wo
 
 ![Restart Host button in Connection & QR](media/restart-host-control.webp "Restart Host restarts Oysterun and restores Sessions. Choose ⓘ beside Connection & QR for details."){.small}
 
-Success means the page reconnects and shows the Host as connected. Existing Sessions are then restored; see [Bring back your Sessions after a restart](/guides/reopen-sessions-after-restart/en/index.html).
+Success means the page reconnects and shows the Host as connected. If **Automatic restore** is turned on, Oysterun then brings back your previous Sessions—interrupted work is not replayed, so check the last completed reply before asking again; if automatic restore is off, restore Sessions manually in [Auto-restore Sessions after restart](/guides/reopen-sessions-after-restart/en/index.html#manual-restore).
 
 <details>
 <summary>More details</summary>

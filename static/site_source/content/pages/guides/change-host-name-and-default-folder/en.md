@@ -23,9 +23,9 @@ Both settings are in **Host Preferences** → **Host Identity & Folder**. On a c
 ## Change the Host name {#change-host-name}
 
 1. In **Host Display Name**, enter a name that helps you recognize this computer.
-2. Choose **Save**.
+2. Choose **Save** in the **Host Preferences** save bar at the bottom of the page.
 
-The new name appears after the save succeeds. It does not change the Host URL or your Sessions.
+The new name appears after the save succeeds. It does not change the Host URL or your Sessions. If saving fails, read the notice at the top of the page, confirm the Host is still connected and the name is not blank, and try saving again.
 
 ## Change the default folder {#change-default-folder}
 
@@ -35,7 +35,7 @@ The new name appears after the save succeeds. It does not change the Host URL or
 - **Oysterun Skills → Update all** scans both first-level folders and active or historical Session folders under **Default Browse Root** (including nested Session folders), and updates only installed, recognized, unmodified, outdated Oysterun Skill copies.
 
 1. In **Default Browse Root**, enter an existing folder, or choose the folder button and select one.
-2. Choose **Save**.
+2. Choose **Save** in the **Host Preferences** save bar at the bottom of the page.
 
 | After saving | What changes |
 |---|---|

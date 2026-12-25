@@ -19,7 +19,7 @@
 </section>
 <section>
   <h2 id="host-telemetry">Optional Host daily usage statistics</h2>
-  <p>Daily statistics are <strong>on by default</strong> in Setup. You can turn them off at <strong>Help improve Oysterun?</strong> during Setup or later in <strong>Host Preferences</strong>. While enabled, your Host sends one daily summary directly to Oysterun Cloud after each local day ends. No third-party analytics service is involved. After time offline, the Host can send up to <strong>30 completed days</strong> of summaries.</p>
+  <p>Daily statistics are <strong>on by default</strong> in Setup. You can turn them off at <strong>Help improve Oysterun?</strong> during Setup or later in left sidebar <strong>OYSTERUN → Host Preferences → Help improve Oysterun?</strong> (on a phone, tap top-left <strong>&gt;|</strong> first; toggle it off, click <strong>Save</strong>, and confirm it remains off). While enabled, your Host sends one daily summary directly to Oysterun Cloud after each local day ends. No third-party analytics service is involved. After time offline, the Host can send up to <strong>30 completed days</strong> of summaries.</p>
   <p>Each daily summary contains a random local telemetry ID (<code>telemetry_id</code>, which persists across days on that installation to count active installations and is not linked to your Oysterun account, email, or Host identity), Oysterun version, operating system, CPU architecture, Node.js major version, a daily active flag, and aggregate feature-usage counts. It never sends chats, prompts, files, file paths, terminal output, project names, or credentials/secrets.</p>
   <p>During HTTPS transmission, the network layer sees your egress IP address; Oysterun Cloud uses it only in memory for short-term rate limiting and never writes it to telemetry tables or request logs. Daily Host reports are retained on Oysterun Cloud for <strong>45 days</strong>. Turning daily telemetry off in Host Preferences immediately stops future reports and clears unsent local counts; reports already submitted remain subject to the 45-day retention window, and requests already in flight to the server may still complete (Oysterun does not claim remote deletion of already submitted aggregates).</p>
 </section>
@@ -48,7 +48,7 @@
 </section>
 <section>
   <h2>Your choices</h2>
-  <p>You choose which Host to use, which local folders Agents may access, which third-party providers and tools receive data, whether notifications are enabled, whether optional Host daily statistics are enabled, and whether to opt out of homepage counts via Do Not Track or <code>?analytics=off</code>. You can remove local Host data using your own machine's controls and stop using optional Cloud pairing or notification features.</p>
+  <p>You choose which Host to use, which <strong>Start Folder</strong> each Session starts in (note: the Start Folder sets the starting workspace and is not a provider-independent OS sandbox—always review provider file-permission prompts), which third-party providers and tools receive data, whether notifications are enabled, whether optional Host daily statistics are enabled, and whether to opt out of homepage counts via Do Not Track or <code>https://oysterun.com/en/?analytics=off</code>. You can remove local Host data using your own machine's controls, stop using optional Cloud pairing or notification features, or <a href="/account-deletion/en/index.html">delete your Oysterun account</a>.</p>
 </section>
 <section>
   <h2>Contact</h2>

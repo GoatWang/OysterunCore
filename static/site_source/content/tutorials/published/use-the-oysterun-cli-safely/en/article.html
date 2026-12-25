@@ -46,10 +46,12 @@
       <figcaption>Visible checkpoint: the redacted Host read returns <code>ok</code>, <code>sessions status</code>, and the intended exact Session in the result envelope.</figcaption>
     </figure>
 
-    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Start with a read:</p>
-    <pre><code>oysterun sessions list --host &lt;HOST_ORIGIN&gt; --json</code></pre>
-    <p>If you are using previously approved dashboard CLI access, you can check it without changing a Session:</p>
-    <pre><code>oysterun auth status --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Copy the Host origin (protocol + host + port only, <strong>without</strong> <code>/app</code>—for example <code>http://localhost:8802</code> or <code>https://example-host.tunnel.oysterun.com</code>) from left sidebar <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>, and replace the entire <code>&lt;HOST_ORIGIN&gt;</code> placeholder including angle brackets. Start with a read:</p>
+    <pre><code>oysterun sessions list --host http://localhost:8802 --json</code></pre>
+    <p>If you are using previously approved dashboard CLI access (see <a href="/getting-started/install/en/index.html#browser-and-phone">Sign in and pair</a> if authorization is required), you can check sign-in status without changing a Session:</p>
+    <pre><code>oysterun auth status --host http://localhost:8802 --json</code></pre>
+    <p>Copy a <code>session_id</code> from the <code>sessions list</code> output (replacing <code>&lt;SESSION_ID&gt;</code> including angle brackets, for example <code>sess-demo-01</code>) and confirm that exact Session with a read-only status check:</p>
+    <pre><code>oysterun sessions status --host http://localhost:8802 --session-id sess-demo-01 --json</code></pre>
     <ol>
       <li>Read the target and returned status.</li>
       <li>Confirm that the listed Sessions belong to the intended Host.</li>
@@ -125,7 +127,7 @@
         <tr><td data-label="Area">Bug report</td><td data-label="Operations"><code>bug-report clear</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
       </tbody>
     </table>
-    <p>First preview the exact operation. Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>
+    <p>First preview the exact operation (replace <code>&lt;HOST_ORIGIN&gt;</code> and <code>&lt;SESSION_ID&gt;</code> including angle brackets with the exact values from step 2, e.g. <code>http://localhost:8802</code> and <code>sess-demo-01</code>). Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>
     <pre><code>oysterun sessions restart \
   --host &lt;HOST_ORIGIN&gt; \
   --session-id &lt;SESSION_ID&gt; \
@@ -134,7 +136,7 @@
     <ol>
       <li>Confirm that the result contains <code>dry_run: true</code>.</li>
       <li>Recheck the explicit Host in the command you typed. In the redacted plan, verify the request method and path plus the exact target identifier.</li>
-      <li>If anything is wrong or unclear, stop. The dry run made no mutation.</li>
+      <li>If anything is wrong or unclear—or if you are only practicing—stop here and skip straight to step 8's read-only check. The dry run made no mutation.</li>
       <li>Only when the mutation is explicitly authorized, rerun the same reviewed command with the bare <strong>--confirm</strong> flag instead of <strong>--dry-run</strong>. That second command performs the mutation.</li>
     </ol>
     <aside class="tutorial-result"><strong>Checkpoint:</strong> without either boundary, the CLI refuses with a message such as <q>sessions restart requires --confirm. Use --dry-run to preview without mutation.</q> A dry run returns <code>dry_run: true</code>; a confirmed run is a real state change.</aside>
@@ -154,8 +156,8 @@
     <h2 id="recover">7. Recover without turning a read into a mutation</h2>
     <ul class="checklist">
       <li><strong>Unknown command or action:</strong> stop and return to <code>oysterun --help</code>. Do not try nearby action names.</li>
-      <li><strong>Host origin is required or the wrong Host responds:</strong> stop, obtain the approved Host origin, and rerun a read with explicit <strong>--host</strong>.</li>
-      <li><strong>Authorization is required:</strong> use the approved sign-in path for that Host or the current live Session authority. Do not paste a broad token as a shortcut.</li>
+      <li><strong>Host origin is required or the wrong Host responds:</strong> stop, copy the approved Host origin (without <code>/app</code>) from <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>, and rerun a read with explicit <strong>--host</strong>.</li>
+      <li><strong>Authorization is required:</strong> run <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> or follow <a href="/getting-started/install/en/index.html#browser-and-phone">Sign in and pair</a> for that Host (or use the current live Session authority). Do not paste a broad token as a shortcut.</li>
       <li><strong>The CLI requires --confirm:</strong> do not append it immediately. Run the same protected operation with <strong>--dry-run --json</strong>, review the plan, then request authorization if it is not already explicit.</li>
       <li><strong>A target name is ambiguous:</strong> use a read command to obtain the exact identifier, then retry only the intended operation.</li>
       <li><strong>A dry-run plan lacks <code>dry_run: true</code>:</strong> do not proceed to confirmation. Preserve the redacted output and check the current command guidance; never use an undocumented dry-run as a safety test.</li>

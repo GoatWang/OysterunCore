@@ -388,6 +388,56 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
       text-decoration: underline;
       text-underline-offset: 3px;
     }
+    .dl-hero-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+    .dl-hero-links a {
+      color: var(--ink);
+      font-weight: 650;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .dl-desc-zh {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .dl-desc a,
+    .dl-desc-zh a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    @media (max-width: 560px) {
+      .topbar {
+        gap: 10px;
+        padding: 12px 14px;
+        flex-wrap: wrap;
+      }
+      .topbar .brand {
+        gap: 8px;
+        font-size: 16px;
+      }
+      .topbar .brand img {
+        width: 32px;
+        height: 32px;
+      }
+      .topbar .nav {
+        max-width: 100%;
+        gap: 2px;
+        padding: 3px;
+      }
+      .topbar .nav a {
+        min-height: 32px;
+        padding: 0 9px;
+        font-size: 13px;
+      }
+    }
   </style>
 </head>
 <body data-oysterun-download-page="true" data-detected-platform="fallback">
@@ -408,6 +458,11 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
       <section class="dl-hero">
         <h1>Download Oysterun</h1>
         <p>Choose your device below to install Oysterun Host on your computer or connect from your phone.</p>
+        <p class="dl-desc-zh" lang="zh-Hant">請依裝置選擇安裝方式：Apple Silicon Mac（macOS 13 以上）直接下載 .dmg；Intel Mac 或 Ubuntu 22.04+ 請使用下方終端機指令；iPhone／iPad 可至 App Store 或用瀏覽器開啟 My Hosts。</p>
+        <div class="dl-hero-links">
+          <a href="/getting-started/install/zh/index.html" lang="zh-Hant">完整安裝指南（繁中）→</a>
+          <a href="/getting-started/install/en/index.html">Full Installation Guide (EN) →</a>
+        </div>
       </section>
 
       <section id="dl-smart-banner" class="dl-banner" data-visible="false" data-tone="info" aria-live="polite">
@@ -422,7 +477,8 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
             <h2>macOS Host App</h2>
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
-          <p class="dl-desc">Apple Silicon, macOS 13 or later. Signed and Apple-notarized installer image.</p>
+          <p class="dl-desc">Apple Silicon, macOS 13 or later. Signed and Apple-notarized installer image. Check Apple menu → About This Mac if you are unsure whether your Mac is Apple Silicon or Intel.</p>
+          <p class="dl-desc-zh" lang="zh-Hant">適用 Apple Silicon 晶片、macOS 13 以上（已簽章並通過 Apple 公證）。不確定晶片或版本時，點左上角「蘋果選單 → 關於這台 Mac」查看；若為 Intel Mac，請改用下方終端機指令。</p>
           <a
             id="dl-link-macos-dmg"
             class="dl-btn dl-btn-primary"
@@ -442,7 +498,8 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
             <h2>iPhone &amp; iPad</h2>
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
-          <p class="dl-desc">Download Oysterun for iPhone and iPad from the Apple App Store. If your installed build does not yet show the QR pairing prompt, sign in on your computer (Host Preferences → Account &amp; Remote → Sign in to Enable Remote) and open <a href="/login/">My Hosts (/login/)</a> in Safari.</p>
+          <p class="dl-desc">Download Oysterun for iPhone and iPad from the Apple App Store. If your installed build does not yet show the QR pairing prompt, sign in on your computer first (after signing in to your Host, open left sidebar OYSTERUN → Host Preferences → Account &amp; Remote → Sign in to Enable Remote), wait for On (Ready), and open <a href="/login/">My Hosts (/login/)</a> in Safari.</p>
+          <p class="dl-desc-zh" lang="zh-Hant">由 Apple App Store 下載 Oysterun。若已安裝版本尚未顯示新版 QR 配對提示，請先在電腦登入 Host 後點左側 OYSTERUN → Host Preferences（主機設定）→ Account &amp; Remote → Sign in to Enable Remote，待顯示 On (Ready)，再於手機 Safari 開啟 <a href="/login/">My Hosts（/login/）</a>。</p>
           <a
             id="dl-link-ios-appstore"
             class="dl-btn dl-btn-primary"
@@ -461,6 +518,7 @@ export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oyste
             <span class="dl-badge dl-badge-rec">Recommended for this device</span>
           </div>
           <p class="dl-desc">Install Oysterun Host from the terminal on Ubuntu 22.04+ (x86_64 or arm64) or Intel-based Macs using the official install script. Other Linux distributions are not supported by install.sh.</p>
+          <p class="dl-desc-zh" lang="zh-Hant">在 Ubuntu 22.04 以上（x86_64／arm64）或 Intel Mac 打開「終端機」貼上以下官方安裝指令；其他 Linux 發行版不支援 install.sh。</p>
           <pre class="dl-cmd" id="dl-linux-install-cmd">${escapeHtml(installer.command)}</pre>
           <div class="dl-banner-actions">
             <button type="button" id="dl-copy-install-btn" class="dl-btn dl-btn-primary">Copy command</button>

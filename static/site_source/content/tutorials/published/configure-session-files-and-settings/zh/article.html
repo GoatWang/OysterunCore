@@ -2,20 +2,20 @@
   <p class="article-lead">使用 Session Setup 選擇範圍明確的任務根目錄；瀏覽資料夾時保留其他設定草稿，並決定可儲存的設定只套用於這次啟動，或跟著專案保存。</p>
 
   <aside class="tutorial-result">
-    <strong>安全結果：</strong>選擇 <strong>Start Session</strong> 前，畫面上的 <strong>Start Folder</strong> 是你預期的明確任務資料夾、provider 設定仍正確，而且設定檔選項符合你是否要讓未來的 Session 重用這些設定。啟動後，<strong>Working Directory</strong> 與 <strong>Workspace Policy Root</strong> 都指向同一個資料夾。
+    <strong>安全結果：</strong>選擇 <strong>Start Session</strong> 前，畫面上的 <strong>Start Folder</strong> 是你預期的明確任務資料夾、AI 工具設定仍正確，而且設定檔選項符合你是否要讓未來的 Session 重用這些設定。啟動後，<strong>Working Directory</strong> 與 <strong>Workspace Policy Root</strong> 都指向同一個資料夾。
   </aside>
 
   <section aria-labelledby="prepare-folder">
     <h2 id="prepare-folder">1. 準備範圍明確的任務資料夾</h2>
-    <p>從 Oysterun 的 <strong>Sessions</strong> 頁面開始。你必須能存取預期的 Host，而且該 Host 必須能讀取現有的任務資料夾。</p>
+    <p>從 Oysterun 的 <strong>Sessions</strong> 頁面開始（手機版先點左上角 <strong>&gt;|</strong> 打開側邊欄）。你必須能存取預期的 Host，而且該 Host 必須能讀取現有的任務資料夾。</p>
     <p><strong>Oysterun Website</strong>（網站）與 <strong>Scheduler</strong>（排程）只會掃描 <strong>Project Root</strong>（<strong>Default Browse Root</strong>，專案根目錄）底下第一層的資料夾，且 <strong>Scheduler</strong> 另外需要該資料夾內已有 <code>.oysterun</code>。例如根目錄是 <code>Projects</code>，請選 <code>Projects/Sales</code>；再下一層的 <code>Projects/Sales/Reports</code> 不支援 Website 與 Scheduler。至於 <strong>Oysterun Skills → Update all</strong>，它會掃描根目錄下的第一層資料夾以及現有或歷史 Session 資料夾（含更深層的 Session 資料夾），只更新已安裝、可識別、未被手動改過且有新版的 Skill。</p>
     <ol>
       <li>把本次工作需要的檔案集中在一個範圍明確的資料夾。</li>
       <li>不要只為了方便設定，就選擇磁碟根目錄、整個家目錄，或範圍很大的共用上層資料夾。</li>
-      <li>確認你要使用的 provider 已經可在這個 Host 上使用。</li>
+      <li>確認你要使用的 AI 工具（provider）已經可在這個 Host 上使用。</li>
     </ol>
     <aside class="safety-note">
-      <strong>目前的資料夾保護限制：</strong>正常產品刻意不提供並隱藏 <strong>Allowed Paths</strong>。縮小 Start Folder 可以清楚表達預期工作範圍，但它不是與 provider 無關的安全邊界。仍要檢查 provider 的權限請求；如果請求出現非預期路徑，就停止操作。
+      <strong>目前的資料夾保護限制：</strong>正常產品刻意不提供並隱藏 <strong>Allowed Paths</strong>。縮小 Start Folder 可以清楚表達預期工作範圍，但選好起始資料夾後，AI 工具仍可能讀寫其他位置。仍要持續檢查 AI 工具的權限請求；如果請求出現非預期路徑，就停止操作。
     </aside>
   </section>
 
@@ -23,22 +23,22 @@
     <h2 id="understand-precedence">2. 了解畫面上哪些設定優先</h2>
     <p>全新的 Session Setup 依照以下順序組合設定：</p>
     <ol class="precedence-list">
-      <li><strong>Host 預設值</strong>先填入新表單，包括Default Browse Root（預設瀏覽根目錄）和 AI 工具。</li>
+      <li><strong>Host 預設值</strong>先填入新表單，包括 Default Browse Root（預設瀏覽根目錄）和 AI 工具。</li>
       <li>所選資料夾中的<strong>專案設定</strong>可以提供共用的 Session 預設值。</li>
       <li><strong>你目前在 Session Setup 選擇的值</strong>是這次啟動使用的值。即將生效的草稿，以表單上看得到的值為準。</li>
     </ol>
-    <p>共用的專案設定屬於 <code>.oysterun/config.json</code>。密碼、token 與其他私密值不應寫入這個檔案。之後若在 <strong>Session Profile</strong> 只變更執行中的設定，預設只影響執行中的 Session；必須明確選擇該區域的 update-config 選項，才會影響未來設定。</p>
+    <p>共用的專案設定屬於 <code>.oysterun/config.json</code>。密碼、token 與其他私密值不應寫入這個檔案。之後若在 <strong>Session Profile</strong> 只變更執行中的設定，預設只影響執行中的 Session；必須明確選擇該區域的更新專案設定選項（update-config），才會影響未來設定。</p>
   </section>
 
   <section aria-labelledby="open-session-setup">
     <h2 id="open-session-setup">3. 開啟 Session Setup 並檢查草稿</h2>
     <ol>
-      <li>在 <strong>OYSTERUN</strong> 側欄選擇 <strong>New Session</strong>（若想複製既有設定，也可在既有 Session 的選單使用 <strong>Duplicate Setup</strong>）。</li>
+      <li>在 <strong>OYSTERUN</strong> 側欄選擇 <strong>New Session</strong>（手機版先按左上角 <strong>&gt;|</strong>；若想複製既有設定，也可在既有 Session 的選單使用 <strong>Duplicate Setup</strong>）。</li>
       <li>確認頁面標題是 <strong>Session Setup</strong>。</li>
-      <li>依畫面順序檢查：<strong>Start Folder</strong>（先選資料夾）、<strong>Session Name</strong>（必填且不可重複；選完資料夾後可用 <strong>Generate name</strong> 自動命名）、<strong>Session Tags</strong>、<strong>Notifications</strong>，以及 <strong>Agent Runtime</strong>／<strong>Model</strong> 與 reasoning。</li>
+      <li>依畫面順序檢查：<strong>Start Folder</strong>（先選資料夾）、<strong>Session Name</strong>（必填且不可重複；選完資料夾後可用 <strong>Generate name</strong> 自動命名）、<strong>Session Tags</strong>、<strong>Notifications</strong>，以及 <strong>Agent Runtime</strong>／<strong>Model</strong>（模型）與思考程度（reasoning）。</li>
       <li>如果這個 Session 不採用目前顯示的預設值，現在就調整 <strong>Agent Runtime</strong> 與 <strong>Model</strong> 欄位。</li>
     </ol>
-    <p><strong>檢查點：</strong>開啟 Folder Picker 前，你能確認草稿中顯示的完整 Start Folder、Session Name、Agent Runtime、Model 與 reasoning 值。</p>
+    <p><strong>檢查點：</strong>開啟 Folder Picker 前，你能確認草稿中顯示的完整 Start Folder、Session Name、Agent Runtime、模型（Model）與思考程度（reasoning）值。</p>
 
     <figure class="tutorial-screenshot" data-publication-screenshot="session-setup-confirmed">
       <img src="../assets/publication/session-setup-confirmed.webp" width="1280" height="796" alt="Session Setup 依序顯示 Start Folder、Session Name（含 Generate name）、Session Tags、Notifications，以及已選擇的 Agent Runtime。" loading="lazy" decoding="async">
@@ -48,7 +48,7 @@
 
   <section aria-labelledby="picker-save-cancel">
     <h2 id="picker-save-cancel">4. 確認或取消資料夾選擇，而且不遺失草稿</h2>
-    <p>只瀏覽資料夾不會確認選擇。使用 <strong>Go back</strong> 取消並回到同一份草稿；若要確認目前顯示的資料夾，則使用 breadcrumb 旁的三角形 <strong>Use this folder</strong> 動作。</p>
+    <p>只瀏覽資料夾不會確認選擇。使用頂端返回箭頭 <strong>Go back</strong> 取消並回到同一份草稿；若要確認目前顯示的資料夾，則點上方資料夾路徑列旁的三角形 <strong>Use this folder</strong> 按鈕。</p>
     <figure class="tutorial-screenshot" data-publication-screenshot="folder-picker-focused">
       <img src="../assets/publication/folder-picker-focused.webp" width="1280" height="800" alt="Folder Picker 聚焦在空的任務資料夾，並顯示完整 breadcrumb、Go back 控制項與三角形 Use this folder 動作。" loading="lazy" decoding="async">
       <figcaption>完整 breadcrumb 指出目前的任務資料夾；Go back 會取消，而三角形 Use this folder 動作會確認畫面上的資料夾。</figcaption>
@@ -56,25 +56,25 @@
 
     <h3 id="picker-cancel">取消 Folder Picker</h3>
     <ol>
-      <li>使用 <strong>Start Folder</strong> 旁的 <strong>Choose folder</strong> 控制項。</li>
+      <li>按 <strong>Start Folder</strong> 旁的資料夾圖示按鈕（<strong>Choose folder</strong>）。</li>
       <li>在 <strong>Folder Picker</strong> 中瀏覽其他資料夾；你也可以只是檢查內容。</li>
-      <li>若要取消，使用頂端列的 <strong>Go back</strong> 控制項，不要選擇 <strong>Use this folder</strong>。</li>
+      <li>若要取消，按頂端列的返回箭頭（<strong>Go back</strong>），不要按 <strong>Use this folder</strong>。</li>
     </ol>
-    <p><strong>取消檢查點：</strong>回到 Session Setup 後，Start Folder、Session Name、Agent Runtime、Model 與 reasoning 都沒有改變。只在 Folder Picker 裡瀏覽，不會確認任何選擇。</p>
+    <p><strong>取消檢查點：</strong>回到 Session Setup 後，Start Folder、Session Name、Agent Runtime、模型（Model）與思考程度（reasoning）都沒有改變。只在 Folder Picker 裡瀏覽，不會確認任何選擇。</p>
 
     <h3 id="picker-confirm">確認預期的資料夾</h3>
     <ol>
-      <li>再次開啟 <strong>Choose folder</strong>，前往範圍明確的任務資料夾。</li>
-      <li>對那個正確資料夾選擇 <strong>Use this folder</strong>。</li>
+      <li>再次按資料夾圖示（<strong>Choose folder</strong>），前往範圍明確的任務資料夾。</li>
+      <li>在上方資料夾路徑列旁對那個正確資料夾按三角形 <strong>Use this folder</strong>。</li>
       <li>回到 Session Setup 後，閱讀完整的 <strong>Start Folder</strong> 值，不要只看路徑最後一段名稱。</li>
-      <li>確認必填的 <strong>Session Name</strong>（或點 <strong>Generate name</strong> 產生名稱），並再次檢查 <strong>Agent Runtime</strong>、<strong>Model</strong> 與 reasoning。</li>
+      <li>確認必填的 <strong>Session Name</strong>（或點 <strong>Generate name</strong> 產生名稱），並再次檢查 <strong>Agent Runtime</strong>、模型（<strong>Model</strong>）與思考程度（reasoning）。</li>
     </ol>
     <p><strong>確認檢查點：</strong>Start Folder 現在顯示預期的資料夾。<strong>Use this folder</strong> 只更新 Session Setup 草稿；它本身不會啟動 Session，也不會寫入專案設定。</p>
   </section>
 
   <section aria-labelledby="choose-persistence">
     <h2 id="choose-persistence">5. 決定是否儲存設定</h2>
-    <p>Session Setup 的啟動動作是 <strong>Start Session</strong>。使用前先看清楚設定檔 checkbox 的標籤；它的含義取決於所選資料夾是否已經有共用設定檔。標籤說明的是勾選後會採取的動作。</p>
+    <p>Session Setup 的啟動動作是 <strong>Start Session</strong>。使用前先看清楚設定檔核取方塊的標籤；它的含義取決於所選資料夾是否已經有共用設定檔。標籤說明的是勾選後會採取的動作。</p>
     <div class="choice-grid">
       <article>
         <h3 id="existing-config">資料夾已有 <code>.oysterun/config.json</code></h3>

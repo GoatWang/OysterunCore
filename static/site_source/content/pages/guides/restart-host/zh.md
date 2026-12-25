@@ -27,7 +27,7 @@ updated: 2026-12-25
 
 ![Connection & QR 裡的 Restart Host 按鈕](media/restart-host-control.webp "Restart Host 會重新啟動 Oysterun 並恢復 Session。點 Connection & QR 旁的 ⓘ 查看說明。"){.small}
 
-成功時，頁面會重新連線並顯示 Host 已連線。接著 Oysterun 會恢復原本開著的 Sessions；請看[重新啟動後，帶回原本的 Sessions](/guides/reopen-sessions-after-restart/zh/index.html)。
+成功時，頁面會重新連線並顯示 Host 已連線。若有開啟 **Automatic restore**（自動恢復），Oysterun 接著會帶回先前的 Sessions——中斷的工作不會自動重做，請繼續前先確認最後一則回覆；若未開啟自動恢復，請依[重啟電腦自動重建 Session（手動恢復）](/guides/reopen-sessions-after-restart/zh/index.html#manual-restore)手動恢復。
 
 <details>
 <summary>更多說明</summary>

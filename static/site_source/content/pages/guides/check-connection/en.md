@@ -21,13 +21,13 @@ updated: 2026-12-25
 
 Check whether your Host can be reached, and collect safe details when it cannot.
 
-![Local address and Remote Access switch in Connection & QR](media/connection-section.webp "Check the status beside Remote Access. Choose ⓘ for details when available."){.small}
+![Local address and Remote Access switch in Connection & QR](media/connection-section.webp "Check the status beside Remote Access. Choose ⓘ for details when available. The localhost:19650 port shown here is an illustrative example—use the address shown on your own screen."){.small}
 
 ## Check the connection status {#check-status}
 
 New Hosts start in **Local only** mode. To enable remote access during setup, link a verified Apple or Google account. Existing Hosts can still use previously enabled remote connections without linking an account.
 
-1. Open **Host Preferences → Connection & QR**. On a phone, open the **>|** drawer first.
+1. After signing in to Oysterun on your computer, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap the top-left **>|** drawer first), then open **Connection & QR**. If your phone cannot reach the Host, open the local address on the Host computer first.
 2. Check **Remote Access**. Choose **ⓘ** when available to see what the status means.
 
 | Remote Access | What to do |
@@ -40,27 +40,28 @@ New Hosts start in **Local only** mode. To enable remote access during setup, li
 
 If you see **Unavailable**, check **Managed Tunnel Status** and the message below it.
 
-Turning off **Remote Access** keeps the account linked. **Unbind Account** disconnects just this Host. Deleting the account removes the link for all its Hosts.
+Turning off **Remote Access** stops remote access and external website sharing while keeping your account linked. **Unbind Account** stops remote access and external website sharing and disconnects just this Host. Deleting the account removes the link for all its Hosts.
 
 Success means Oysterun loads and shows the Host as connected. **Local address (this computer)** works only from the Host computer (or via `ssh -L 8802:localhost:8802 <user>@<server>`).
 
 ## Set a Custom address {#custom-address}
 
-When your Host is bound to a verified account and Managed Tunnel is enabled, **Connection & QR** shows the **Custom address** row (hidden in **Local only** mode; ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
+When your Host is bound to a verified account and Managed Tunnel is enabled, **OYSTERUN → Host Preferences → Connection & QR** shows the **Custom address** row (hidden in **Local only** mode; ready to save once **Managed Tunnel Status** is **Ready**) so you can choose a shorter Managed Endpoint name:
 
+- **How to set and verify:** Enter a short name (for example `studio-mac`), click **Save**, and wait for confirmation. If the screen reports that the name is already taken or reserved, pick a different name and save again. Once saved, click **Copy** beside the updated **Oysterun Managed Endpoint** and open it in a browser to verify it loads.
 - **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter, not starting with `h-`, with no trailing hyphen and no consecutive hyphens (`--`). Reserved and restricted names cannot be used.
 - **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Login QR** carries both the permanent address and custom name.
-- **Unbind & 30-day hold:** Unbinding your account immediately stops Managed Tunnel, TURN/WebRTC, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact) and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites stay visible only to the owner until the new owner explicitly publishes them again.
+- **Unbind & 30-day hold:** Unbinding your account immediately stops remote access and external website sharing—including Managed Tunnel, TURN/WebRTC relay/peer connections, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact)—and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites stay visible only to the owner until the new owner explicitly publishes them again.
 - **Renames and existing links:** Renaming is rate-limited; links you already shared keep their earlier address, and older app builds may need a fresh QR scan.
 
 ## Connect with your own fixed IP or domain {#direct-ip-or-domain}
 
 If you use Oysterun's built-in Managed address, your Dashboard and published websites are already separated automatically (Managed websites use `https://<name>--sites.<domain>`), with no extra port setup needed.
 
-If you connect directly on a **trusted LAN** (local network) with your own fixed IP, or over the internet with your own **HTTPS** domain, keep these two ports separate so visitors opening a shared website cannot touch your Oysterun sign-in:
+If you already have network forwarding or your own HTTPS reverse proxy and want to connect directly on a **trusted LAN** (local network) with your own fixed IP, or over the internet with your own **HTTPS** domain, keep these two ports separate so visitors opening a shared website cannot touch your Oysterun sign-in:
 
 - **Oysterun Dashboard (chat and agent management):** default port **`8802`**
-- **Published websites (`/sites/...`):** default port **`8803`** (for example `http://<your-lan-ip>:8803/sites/...` on a trusted LAN, or `https://<your-domain>/sites/...` behind your HTTPS reverse proxy; if `8803` is busy during setup or first start, Oysterun picks a free port once and saves it without shifting it on later restarts)
+- **Published websites (`/sites/...`):** default port **`8803`** (for example `http://<your-lan-ip>:8803/sites/...` on a trusted LAN, or `https://<your-domain>/sites/...` behind your HTTPS reverse proxy; if `8803` is busy during setup or first start, Oysterun picks a free port once and saves it without shifting it on later restarts—check **OYSTERUN → Web** or `oysterun service:status` to see the saved website port)
 
 **About HTTPS:** Use plain `http://` only on a trusted LAN—never expose plain `http://` to the public internet, because traffic, passwords, and session tokens would not be encrypted in transit. Always put external access behind HTTPS (`https://`). In addition, on plain `http://` in a **web browser**, these two features are unavailable (the Oysterun App is not restricted by browser secure-context rules):
 
@@ -69,8 +70,8 @@ If you connect directly on a **trusted LAN** (local network) with your own fixed
 
 ## Check connection diagnostics {#check-diagnostics}
 
-1. Open **Connection Diagnostics**, then choose **Refresh**. The rows show the current route and connection state.
-2. When you can open Oysterun, use the sidebar **Report a Bug** icon (or ask an Agent to draft a report) to send sanitized diagnostics directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). For offline situations where the app cannot reach Cloud, choose **Copy Debug Info**, inspect the text, and remove anything private before sharing it.
+1. Sign in to Oysterun, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap top-left **>|** first), and scroll to **Connection Diagnostics** (or pick it from the Host Preferences page navigation). Click **Refresh** inside that section to inspect the current route and connection state.
+2. When you can open Oysterun, use the sidebar **Report a Bug** icon (or ask an Agent to draft a report) to send sanitized diagnostics directly to Oysterun Cloud — see [Report a bug from inside Oysterun](/guides/report-a-bug/en/index.html). For offline situations where the app cannot reach Cloud, click **Copy Debug Info** inside **Connection Diagnostics**, inspect the text, and remove anything private before sharing it.
 
 Never share passwords, tokens, or a login QR payload.
 

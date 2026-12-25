@@ -15,11 +15,11 @@
 <section>
   <h2 id="website-analytics">官網首頁輕量分析（oysterun.com 首頁）</h2>
   <p>公開的 <code>oysterun.com</code> 中英文首頁會直接傳送輕量的第一方事件計數至 Oysterun Cloud（不使用第三方分析服務），用來了解頁面瀏覽、區塊瀏覽、主要安裝按鈕點擊與外連點擊。</p>
-  <p>官網首頁分析不使用 Cookie、不建立訪客識別碼、不夾帶帳號憑證，也不傳送完整目的網址、查詢字串（query）或 <code>#hash</code>。Oysterun Cloud 僅儲存每日聚合計數，並保留 <strong>45 天</strong>。你可以透過瀏覽器的 Do Not Track 設定，或在首頁網址加上 <code>?analytics=off</code> 退出。非首頁的文件與條款頁面不會傳送官網分析事件。</p>
+  <p>官網首頁分析不使用 Cookie、不建立訪客識別碼、不夾帶帳號憑證，也不傳送完整目的網址、查詢字串（query）或網址井字號（<code>#hash</code>）後的內容。Oysterun Cloud 僅儲存每日聚合計數，並保留 <strong>45 天</strong>。你可以開啟瀏覽器的「請勿追蹤」（Do Not Track）設定，或直接以 <code>https://oysterun.com/zh/?analytics=off</code> 開啟繁中首頁來停用（此參數僅適用於首頁）。非首頁的文件與條款頁面不會傳送官網分析事件。</p>
 </section>
 <section>
   <h2 id="host-telemetry">可選的 Host 每日使用統計</h2>
-  <p>首次設定時，每日使用統計<strong>預設開啟</strong>。你可在設定時於 <strong>Help improve Oysterun?</strong> 關閉，也可日後到 <strong>Host Preferences</strong>（Host 設定頁）關閉。開啟期間，Host 每天在當地時間一天結束後，直接傳送一份統計至 Oysterun Cloud，不使用第三方分析服務。離線後最多補送最近 <strong>30 個完整日</strong>的統計。</p>
+  <p>首次設定時，每日使用統計<strong>預設開啟</strong>。你可在設定時於 <strong>Help improve Oysterun?</strong> 關閉，也可日後登入 Oysterun 後點左側 <strong>OYSTERUN → Host Preferences</strong>（主機設定；手機版先按左上角 <strong>&gt;|</strong>）→ <strong>Help improve Oysterun?</strong> 關閉開關、按 <strong>Save</strong>（儲存）並確認已維持關閉。開啟期間，Host 每天在當地時間一天結束後，直接傳送一份統計至 Oysterun Cloud，不使用第三方分析服務。離線後最多補送最近 <strong>30 個完整日</strong>的統計。</p>
   <p>每份每日統計包含一份可跨日辨識同一份安裝的本機隨機統計碼（<code>telemetry_id</code>，不關聯你的 Oysterun 帳號、Email 或 Host 身分）、Oysterun 版本、作業系統、CPU 架構、Node.js 主版本、當日運行狀態與各功能使用彙總次數。絕不傳送對話、提示詞、檔案內容或路徑、終端機輸出、專案名稱或任何密碼／憑證。</p>
   <p>在 HTTPS 傳輸過程中，網路層可見你的出口 IP 位址；Oysterun Cloud 僅在記憶體中將其用於短期頻率限制，絕不寫入統計資料表或請求日誌。Host 每日報告在 Oysterun Cloud 保留 <strong>45 天</strong>。在 Host Preferences 關閉開關後，會立即停止後續上報並清除尚未送出的本機計數；已送出的彙總報告仍依 45 天保留期限處理，且已在傳輸途中的請求仍可能完成（Oysterun 不宣稱遠端刪除已送出的彙總紀錄）。</p>
 </section>
@@ -48,7 +48,7 @@
 </section>
 <section>
   <h2>你的選擇</h2>
-  <p>你可以選擇使用哪個 Host、Agents 可存取哪些本機資料夾、哪些第三方提供者與工具會收到資料、是否啟用通知、是否開啟可選的 Host 每日使用統計，以及透過 Do Not Track 或 <code>?analytics=off</code> 退出官網首頁計數。你可以透過自己的電腦控制移除本機 Host 資料，並停止使用選用的 Cloud 配對或通知功能。</p>
+  <p>你可以選擇使用哪個 Host、為每個對話選擇起始工作資料夾（注意：選好起始資料夾只代表工作起點，並非作業系統層級的強制隔離，實際檔案存取仍須依各 AI 工具的權限提示確認）、哪些第三方提供者與工具會收到資料、是否啟用通知、是否開啟可選的 Host 每日使用統計，以及透過瀏覽器的「請勿追蹤」（Do Not Track）或 <code>https://oysterun.com/zh/?analytics=off</code> 停用官網首頁計數。你可以透過自己的電腦控制移除本機 Host 資料、停止使用選用的 Cloud 配對或通知功能，或前往<a href="/account-deletion/zh/index.html">刪除 Oysterun 帳號</a>。</p>
 </section>
 <section>
   <h2>聯絡方式</h2>

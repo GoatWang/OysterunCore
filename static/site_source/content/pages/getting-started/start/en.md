@@ -89,8 +89,8 @@ For local use, sign in with your Host password if prompted. To use your phone, f
 
 **Connect from your phone browser (works on iPhone and Android)**
 
-1. On your computer, open **Host Preferences → Account & Remote** and choose **Sign in to Enable Remote** (if already bound, turn on **Remote Access** under **Connection & QR**).
-2. Wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**).
+1. After signing in to Oysterun on your computer, open **OYSTERUN → Host Preferences** in the left sidebar (on a phone, tap the top-left **>|** drawer first), then open **Account & Remote** and choose **Sign in to Enable Remote** (if this Host is already bound, open **Connection & QR** and turn on **Remote Access**).
+2. In **Connection & QR**, wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**). If your phone cannot reach the Host, check that status on the computer's local page first.
 3. On your phone, open [My Hosts](/login/) (`https://oysterun.com/login/`) in your browser, sign in with that same Apple or Google account, and select your Host.
 
 The Android app is in Google Play internal testing only—use your mobile browser on Android. On iPhone, you can also view [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). Older App builds already show a **Scan QR code** button, but that older scanner only accepts a Host URL and login token—not account-binding QR pairing.
@@ -98,17 +98,17 @@ The Android app is in Google Play internal testing only—use your mobile browse
 **Two-step QR pairing (only if your App welcome screen says "pair and enable Remote Access")**
 
 1. Only use two-step QR pairing if the App welcome screen explicitly says *"Scan the QR code on your computer to pair and enable Remote Access"*. Otherwise, use the computer sign-in + phone browser path above.
-2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
+2. In desktop Setup, choose **Use on Phone App (Remote Access)** (or later choose **Enable Remote Access…** in the Mac menu bar, or open **OYSTERUN → Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**).
 3. **Download Oysterun App** shows the first QR code (download page only). Scan it with your phone camera if needed, then click **I have the Oysterun App →** on the computer to show the second, single-use pairing QR code (valid 10 minutes).
-4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google and check the name under **Pair this Host?** before tapping **Bind & Connect**. If it expires or you cancel, click **Generate New QR Code**.
+4. In the app, tap **Scan QR Code** and scan that second pairing code. Sign in with Apple or Google, check the Host name under **Pair this Host?** (first-time pairing) or **Reconnect this Host?** (reconnecting a Host already linked to the same account), and tap **Bind & Connect**. If an explicit error appears (such as sign-in expired, QR code expired, or network failure), follow that prompt to sign in again, click **Generate New QR Code**, or check your connection.
 
-If scanning the second pairing QR code still asks for a Host URL or bootstrap token, or never shows **Pair this Host?**, stop rescanning and use **Sign in on this computer instead** + [My Hosts](/login/) in your phone browser.
+If an older scanner asks for a Host URL or bootstrap token, or you still cannot confirm pairing, stop rescanning and use **Sign in on this computer instead** (or **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
 
 ![Oysterun welcome screen supporting QR pairing and account sign-in](media/app-connect.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
 
 **You should see:** **Connected** near the top. On a computer, the left sidebar shows the **OYSTERUN** tiles and **Running Sessions**. On a phone, tap the top-left **>|** toggle to open the same drawer.
 
-Before any Session exists, the screen shows **No sessions yet**, **Start from an existing project folder.**, **New Session**, and **Open Explorer**. Press **New Session** in the middle, or choose the **New Session** tile under **OYSTERUN**; either one starts step 5.
+Before any Session exists, the screen shows **No sessions yet**, **Start from an existing project folder.**, **New Session**, and **Open Explorer**. If you have not installed and signed in to an AI tool yet, complete step 4 first; once your Agent is ready, pressing **New Session** in the middle or under **OYSTERUN** starts step 5.
 
 ![The screen shown before any Session exists](media/sessions-ready.webp "Before any Session exists, No sessions yet appears with the New Session button."){.small}
 
@@ -226,18 +226,19 @@ Run only the commands for the tool you installed. If your first Oysterun convers
 ## 5. Start your first conversation {#first-session}
 
 1. On a computer, use the left sidebar and choose the **New Session** tile under **OYSTERUN**. On a phone, tap the top-left **>|** toggle to open the drawer, then choose **New Session**. You can also press **⌘⇧P** on macOS to open the command palette and choose **Open New Session**.
-2. In **Session Setup**, under **Agent Runtime**, choose the Agent you installed: **Codex**, **Claude**, **Grok**, **Antigravity**, or **OpenCode**. If no model appears, press the ↻ button under **Model** (**Refresh provider models**).
+2. Under **Start Folder**, choose a project folder inside the **Default Browse Root** you selected earlier (default `~/OysterunAgents`). If it is empty, open **Start Folder**, press the folder-plus control named **Add folder here**, enter `my-first-project` in **Folder Name**, press **Create Folder**, open `my-first-project`, and click the triangle **Use this folder** button beside the path to confirm it.
 
-![Codex selected in Session Setup with the provider-model refresh control](media/session-provider-neutral.webp "Your screen shows your own install location; paths and the text in brackets may differ slightly from this screenshot. Use the same field names."){.small}
-
-3. Under **Start Folder**, choose a folder inside the **Default Browse Root** you chose earlier (default `~/OysterunAgents`). If it is empty, open **Start Folder**, press the folder-plus control named **Add folder here**, enter `my-first-project` in **Folder Name**, and press **Create Folder**.
-
-![Creating my-first-project in the folder picker](media/session-folder-neutral.webp "Create my-first-project inside the folder shown in the picker, then choose it as the Start Folder."){.small}
+![Creating my-first-project in the folder picker](media/session-folder-neutral.webp "Create and enter my-first-project inside the folder shown in the picker, then click the triangle Use this folder button beside the path."){.small}
 
 Folder paths in these screenshots may differ from the paths on your computer.
 
-4. Press **Start Session**.
-5. Send this request:
+3. Check **Session Name** (required and unique)—confirm the filled name, type your own, or click **Generate name** after picking the folder.
+4. Under **Agent Runtime**, choose the Agent you installed and signed in to in step 4: **Codex**, **Claude**, **Grok**, **Antigravity**, or **OpenCode**, then confirm a **Model**. If no model appears, press the **↻** button under **Model** (**Refresh provider models**).
+
+![Codex selected in Session Setup with the provider-model refresh control](media/session-provider-neutral.webp "Your screen shows your own install location; paths and the text in brackets may differ slightly from this screenshot. Use the same field names."){.small}
+
+5. Press **Start Session**. If **Start Session** is disabled (greyed out), check that **Start Folder** is confirmed with **Use this folder**, **Session Name** is filled and unique, and an installed, signed-in **Agent Runtime** with an available **Model** is selected.
+6. Send this request:
 
 ```prompt
 Tell me what is in this folder.

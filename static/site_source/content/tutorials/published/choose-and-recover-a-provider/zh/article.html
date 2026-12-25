@@ -2,18 +2,18 @@
   <p class="article-lead">為新 Session（工作對話）選擇 Provider（執行 Agent 的 AI 工具），分清楚 Oysterun 和 AI 工具各自的登入方式，再送一則訊息確認能收到回覆。</p>
 
   <aside class="tutorial-result">
-    <strong>成功結果：</strong><strong>Session Setup</strong> 顯示預期的 <strong>Agent Runtime</strong>、目前有效的 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>；<strong>Start Session</strong> 進入 Chat；而一則簡短訊息收到該 Session 的回覆。開始重新整理、略過重新整理、命令不可用或出現登入提示，都不等於就緒。
+    <strong>成功結果：</strong><strong>Session Setup</strong> 顯示預期的 <strong>Agent Runtime</strong>、目前有效的 <strong>Model</strong>（模型）與 <strong>Reasoning Effort</strong>（思考程度）；<strong>Start Session</strong> 進入 Chat；而一則簡短訊息收到該 Session 的回覆。開始重新整理、略過重新整理、命令不可用或出現登入提示，都不等於就緒。
   </aside>
 
   <section aria-labelledby="prepare-provider">
     <h2 id="prepare-provider">1. 從正確的 Host 與資料夾開始</h2>
     <ul>
       <li>開啟預期的 Oysterun Host 並進入 <strong>Sessions</strong>。輸入 Host dashboard 密碼只會解鎖 Oysterun，不會替 Codex、Claude、Grok、Antigravity 或 OpenCode 登入。</li>
-      <li>請用執行 Host 的使用者帳號開啟終端機，確認能執行所選的 AI 工具。若工具只安裝在另一個帳號下，Host 可能找不到它。</li>
+      <li>請用執行 Host 的使用者帳號開啟終端機，確認能執行所選的 AI 工具（終端機指令工具／CLI）。若工具只安裝在另一個帳號下，Host 可能找不到它。</li>
       <li>先知道新 Session 應使用哪個 <strong>Start Folder</strong>。你要確認的是即將建立之 Session 的提供者狀態，不是另一個 Host 或資料夾。</li>
     </ul>
     <aside class="safety-note">
-      <strong>不要讓祕密進入 Oysterun 內容：</strong>絕不可把提供者 token、登入碼、Host 密碼、dashboard token 或私密登入 URL 貼進 Chat、AgentFolder 檔案、支援報告或截圖。只在提供者支援的登入流程輸入憑證。
+      <strong>不要讓祕密進入 Oysterun 內容：</strong>絕不可把提供者權杖（token）、登入碼、Host 密碼、登入憑證或私密登入網址貼進 Chat、工作資料夾檔案、支援報告或截圖。只在提供者支援的登入流程輸入憑證。
     </aside>
   </section>
 
@@ -33,11 +33,11 @@
       </article>
       <article class="provider-card codex-card">
         <h3 id="codex-controls">Codex</h3>
-        <p>Codex 使用 <strong>Approval Style</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> Codex 沒有 <code>auto</code> 推理選項。若所選 Codex 模型支援原生 <code>xhigh</code>，Oysterun 會顯示產品標籤 <code>max</code>。</p>
+        <p>Codex 使用 <strong>Approval Style</strong>。在一般 Oysterun Sessions 中，它會刻意停用並顯示 <strong>Fixed for Oysterun Sessions.</strong> Codex 沒有 <code>auto</code> 推理選項。若所選 Codex 模型支援最高思考程度（<code>xhigh</code>），Oysterun 會顯示產品標籤 <code>max</code>。</p>
       </article>
       <article class="provider-card grok-card">
         <h3 id="grok-controls">Grok</h3>
-        <p>Model 與 Reasoning Effort 來自 provider 的結構化 metadata；若 Oysterun 提示官方 CLI 版本過舊或無法驗證，請先依提示更新 CLI。</p>
+        <p>Model（模型）與 Reasoning Effort（思考程度）來自 AI 工具提供的模型清單；若 Oysterun 提示官方終端機工具（CLI）版本過舊或無法驗證，請先依提示更新。</p>
       </article>
       <article class="provider-card agy-card">
         <h3 id="agy-controls">Antigravity（<code>agy</code>）</h3>
@@ -53,13 +53,13 @@
   </section>
 
   <section aria-labelledby="refresh-catalog">
-    <h2 id="refresh-catalog">3. 有需要時，只重新整理所選目錄一次</h2>
-    <p>Oysterun 會在背景維護 Host 擁有的提供者目錄。若選項是空的、過時，或與所選提供者目前支援的內容不符，再使用手動控制項：</p>
+    <h2 id="refresh-catalog">3. 有需要時，只更新模型清單一次</h2>
+    <p>Oysterun 會在背景維護這台 Host 的可用模型清單。若選項是空的、過時，或與所選 AI 工具目前支援的內容不符，再使用手動更新按鈕：</p>
     <ol>
       <li>確認已選擇預期的 <strong>Agent Runtime</strong>。</li>
       <li>在 <strong>Model</strong> 旁選擇 ↻ 按鈕；它的無障礙標籤是 <strong>Refresh provider models</strong>。</li>
-      <li>等待終止狀態。成功訊息會說所選提供者的 <strong>models and reasoning efforts refreshed</strong>，並可能包含模型數量。</li>
-      <li>重新讀取 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>。已移除的值會退回重新整理後目錄中的有效值；不要靠猜測重建舊值。</li>
+      <li>等待畫面顯示更新結果。成功訊息會說所選提供者的 <strong>models and reasoning efforts refreshed</strong>，並可能包含模型數量。</li>
+      <li>重新讀取 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>。已移除的值會退回更新後清單中的有效值；不要靠猜測重建舊值。</li>
     </ol>
     <p><strong>以下不是成功：</strong><strong>refresh skipped</strong>、<strong>provider unavailable</strong> 或 <strong>Could not refresh</strong> 都表示就緒狀態仍未確認。不要連續按重新整理，也不要宣稱推理選項已更新。</p>
 
@@ -96,7 +96,7 @@
       <li>在左側 <strong>OYSTERUN</strong> 選單打開 <strong>Host Preferences</strong>（手機版先點左上角 <strong>&gt;|</strong>）。</li>
       <li>找到對應的 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode Runtime Defaults</strong>。</li>
       <li>指令欄位留白時，Oysterun 會自動尋找工具。找到時會顯示 <strong>Installed: version</strong> 和版本號。看到 <strong>Not installed.</strong> 時，請檢查安裝狀態和你填入的路徑。</li>
-      <li>在本機安裝好該工具或修正執行檔路徑後按 <strong>Save</strong>，再回到 Session Setup 重新選取即可。</li>
+      <li><a href="/getting-started/install/zh/index.html#choose-provider">在本機安裝好該工具</a>或修正執行檔路徑後按 <strong>Save</strong>，再回到 Session Setup 重新選取即可。</li>
     </ol>
     <p>注意：指令欄位只填執行檔名稱或路徑，不要填入密碼、token 或登入碼。</p>
   </section>
@@ -112,7 +112,7 @@
 
     <ol>
       <li>打開電腦的終端機（或直接點提示中的 <strong>Open Terminal</strong>）。</li>
-      <li>執行對應的登入指令：Claude 用 <code>claude /login</code>；Codex 用 <code>codex login</code>；Grok 用 <code>grok login</code>；Antigravity 執行 <code>agy</code> 依提示登入；OpenCode 用 <code>opencode auth login</code>。</li>
+      <li>在電腦終端機執行對應的登入指令：Claude 用 <code>claude auth login</code>（若已在互動式 Claude Code 內則輸入 <code>/login</code>）；Codex 用 <code>codex login</code>（若已在互動式 Codex 內則輸入 <code>/login</code>）；Grok 用 <code>grok login</code>；Antigravity 執行 <code>agy</code> 依提示登入；OpenCode 用 <code>opencode auth login</code>。</li>
       <li>在瀏覽器或終端機完成登入。</li>
       <li>回到原本的對話，點右上角 <strong>More Options</strong>（<code>⋮</code>）→ <strong>Restart</strong> 重新啟動這個 Session。</li>
       <li>傳送一句簡短訊息，收到正常回覆就完成了。</li>

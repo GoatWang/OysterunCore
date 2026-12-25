@@ -118,6 +118,10 @@ export function renderMarkdown(body, imageDimensions = new Map(), language = "en
     if (info === "step-player") return renderStepPlayer(tokens[index].content, language);
     return defaultFence(tokens, index, options, env, self);
   };
+  const defaultTableOpen = markdown.renderer.rules.table_open || ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options));
+  const defaultTableClose = markdown.renderer.rules.table_close || ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options));
+  markdown.renderer.rules.table_open = (tokens, index, options, env, self) => `<div class="article-table-wrap">${defaultTableOpen(tokens, index, options, env, self)}`;
+  markdown.renderer.rules.table_close = (tokens, index, options, env, self) => `${defaultTableClose(tokens, index, options, env, self)}</div>`;
   markdown.core.ruler.push("oysterun_heading_ids", (state) => {
     let index = 0;
     for (const token of state.tokens) if (token.type === "heading_open" && Number(token.tag.slice(1)) >= 2) token.attrSet("id", ids[index++]);

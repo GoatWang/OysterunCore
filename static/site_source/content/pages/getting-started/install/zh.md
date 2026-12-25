@@ -71,7 +71,7 @@ updated: 2026-12-25
 | 磁碟 | 10 GB 磁碟空間，更新時至少保留 2 GiB 可用空間 | `df -h .` |
 | 網路 | 安裝、登入和使用 Managed connectivity（不用固定 IP，也能從外面連到你的 Host 的連線技術）時要能連網 | 開啟 `https://oysterun.com` |
 
-GB 和 GiB 都是容量單位。Mac App 內含專用執行環境。終端機安裝程式會下載並驗證 Oysterun 專用的 Node.js 22，放在 `~/.local/share/oysterun/runtime`。兩種方式都不會修改 `~/.npmrc`，也不會把 `node` 或 `npm` 加入終端機的 `PATH`。
+GB 和 GiB 都是容量單位。Mac App 內含專用執行環境。終端機安裝程式會下載並驗證 Oysterun 專用的 Node.js 22，放在 `~/.local/share/oysterun/runtime`。兩種方式都不會修改 `~/.npmrc`，也不會把 `node` 或 `npm`（Node.js 套件安裝工具）加入終端機的 `PATH`（終端機尋找指令的位置）。
 
 <details>
 <summary>更多說明</summary>
@@ -80,7 +80,7 @@ GB 和 GiB 都是容量單位。Mac App 內含專用執行環境。終端機安�
 
 </details>
 
-### 新增 Linux 交換空間（swap，記憶體不足時才需要） {#add-linux-swap}
+### 新增 Linux 交換空間（swap，僅限低記憶體 Linux 伺服器，一般 Mac 使用者可略過） {#add-linux-swap}
 
 如果 Linux Host 只有 1 GB 記憶體，就需要至少 2 GiB 交換空間（swap）。它是硬碟上暫時當記憶體用的空間。若你不熟悉終端機管理指令，請交給管理這台電腦的人。建立交換空間需要管理員權限，因此 Oysterun 不會自動建立。
 
@@ -111,7 +111,7 @@ swapon --show
 ## 安裝 Oysterun {#install-oysterun-host}
 
 - **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
-- **終端機**（macOS 或 Ubuntu，也可透過 SSH）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
+- **終端機**（macOS 或 Ubuntu 22.04 以上，也可透過 SSH 遠端登入伺服器操作；在 Mac 可由 Spotlight 搜尋「終端機」開啟）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
 curl -fsSL https://oysterun.com/install.sh | bash
@@ -136,9 +136,10 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 | 問題 | 怎麼做 |
 |---|---|
-| 安裝失敗 | 檢查能否下載、目前使用者是否可寫入 `~/.local/share/oysterun`，以及作業系統是否受支援 |
-| 非互動式 SSH／沒有 TTY | 改用 `ssh -t` 進行互動設定，或傳入 `--setup-input-file <path>`（見下方範例） |
-| 安裝成功但 Setup 沒有開啟 | 用同一個使用者執行 `oysterun setup` |
+| **Mac App** 未開啟設定頁或出現錯誤 | 查看 Mac 上方選單列的 Oysterun 圖示狀態，選開啟本機頁（或重開 `http://localhost:8802/app/sessions`）；無法排解時帶系統版本至 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報 |
+| **終端機**安裝失敗 | 檢查能否下載、目前使用者是否可寫入 `~/.local/share/oysterun`，以及系統是否為 macOS 或 Ubuntu 22.04 以上 |
+| **終端機**非互動式 SSH／沒有 TTY（伺服器專用，一般 Mac 可略過） | 改用 `ssh -t` 進行互動設定，或傳入 `--setup-input-file <path>`（見下方範例） |
+| **終端機**安裝成功但 Setup 沒有開啟 | 用同一個使用者執行 `oysterun setup` |
 
 </details>
 
@@ -159,7 +160,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 接著看到 **Enable remote access on your phone now?** 時，按 Enter 略過配對，終端機就不會印出 QR code。輸入 `y` 可立即配對，也可日後執行 `oysterun bind`。用瀏覽器開啟綁定連結時，無須設定 SSH 轉發。安裝完成時會看到 **Oysterun is ready.**
 
-若要免互動設定，請以執行 Host 的使用者建立權限為 `600` 的私人檔案，使用不經符號連結的絕對路徑。與互動式設定不同，免互動設定不會自動建立不存在的 `default_browse_root`——該路徑必須是已存在且屬於執行者的實際目錄。以下 Bash 範例會先建立 `$HOME/OysterunAgents`（在 `set -eu` 下若建立失敗會立即停止，不會繼續執行）、在可信任終端機隱藏輸入密碼（不寫入命令列），並於結束時自動清除暫存檔。你也可以將 `browse_root` 改成另一個已存在且屬於自己的絕對目錄。全自動執行時，可用密碼管理工具提供相同的四個欄位。
+若要免互動設定（伺服器自動化用，一般單機 Mac 使用者可略過），請以執行 Host 的使用者建立權限為 `600` 的私人檔案，使用不經符號連結的絕對路徑。與互動式設定不同，免互動設定不會自動建立不存在的 `default_browse_root`——該路徑必須是已存在的實際目錄（基於安全建議，請選用由執行者擁有的目錄）。以下 Bash 範例會先建立 `$HOME/OysterunAgents`（在 `set -eu` 下若建立失敗會立即停止，不會繼續執行）、在可信任終端機隱藏輸入密碼（不寫入命令列），並於結束時自動清除暫存檔。你也可以將 `browse_root` 改成另一個已存在的絕對目錄。全自動執行時，可用密碼管理工具提供相同的四個欄位。
 
 ```bash
 (
@@ -186,12 +187,12 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 Host 網址和 Host 密碼都要保密。QR code 可能包含暫時登入或綁定資訊，因此絕對不要把仍有效的 QR code 發佈到文件或聊天中，也不要保存它。
 
-Ubuntu 只會顯示一種 **Start at boot**（伺服器重開後自動啟動）結果；macOS 不會顯示這段結果：
+Ubuntu 只會顯示一種 **Start at boot**（伺服器重開後自動啟動，一般 Mac 使用者可略過）結果；macOS 不會顯示這段結果：
 
 | Start at boot | 怎麼做 |
 |---|---|
 | **enabled**（已開啟） | 不用再操作 |
-| **not enabled yet**（尚未開啟） | 貼上畫面顯示的 `sudo loginctl enable-linger [你的 Ubuntu 帳號]`，再按 Enter。若系統要求密碼，輸入你登入這台 Ubuntu 電腦使用的密碼；輸入時畫面不會顯示。接著執行 `loginctl show-user [你的 Ubuntu 帳號] -p Linger`；看到 `Linger=yes` 就成功了。 |
+| **not enabled yet**（尚未開啟） | 貼上畫面顯示的 `sudo loginctl enable-linger [你的 Ubuntu 帳號]`（`sudo` 為暫時取得系統管理員權限），再按 Enter。若系統要求密碼，輸入你登入這台 Ubuntu 電腦使用的密碼；輸入時畫面不會顯示。接著執行 `loginctl show-user [你的 Ubuntu 帳號] -p Linger`；看到 `Linger=yes` 就成功了。 |
 | **not set up**（尚未設定） | 執行 `oysterun setup` 再跑一次 Setup，或使用 `--reinstall` 重新執行安裝程式，再依新的結果處理 |
 | **this system does not support it (no systemd)**（這個系統不支援） | 每次伺服器重開後，執行 `oysterun service:start` |
 
@@ -224,30 +225,29 @@ Ubuntu 只會顯示一種 **Start at boot**（伺服器重開後自動啟動）�
 
 ## 登入並配對手機 App {#browser-and-phone}
 
-1. 在自己的電腦開啟設定時顯示的本機網址。若出現登入畫面，輸入 Host 密碼。透過 SSH 使用時，請保持轉發連線。
-2. 電腦版在左邊欄 **OYSTERUN** 選 **Host Preferences**；手機版先按左上角 **>|** 開關打開側邊選單，再選 **Host Preferences**。
-3. 在 **Host Identity & Folder**（Host 識別資訊和瀏覽根目錄）下比較 **Host Display Name**（Host 顯示名稱）和 Setup 時輸入的名稱。
+1. 在自己的電腦開啟設定時顯示的本機網址。若出現登入畫面，輸入 Host 密碼。透過 SSH（遠端登入伺服器）使用時，請保持轉發連線。
+2. 先確認已進入 **Sessions** 畫面：還沒有任何 Session 時，畫面會顯示 **No sessions yet**（建立第一個 Session 後，登入會直接打開上次的對話；所有對話都列在左邊欄 **Running Sessions**，手機版按左上角 **>|** 打開側邊選單）。
 
-還沒有任何 Session 時，這個畫面會顯示 **No sessions yet**。建立第一個 Session 後，登入會直接打開上次的對話。電腦版從側邊欄的 **Running Sessions** 找到所有 Session；手機版先按左上角 **>|** 打開同一個側邊選單。
+![還沒有任何 Session 時顯示的畫面](media/sessions-ready.webp "還沒有任何 Session 時，No sessions yet 表示瀏覽器已連入新的 Host。OYSTERUN 功能磚裡有 New Session、Mail 和 Host Preferences（現行版本用量磚標示為 Usage，舊圖顯示 Token Usage）。")
 
-![還沒有任何 Session 時顯示的畫面](media/sessions-ready.webp "還沒有任何 Session 時，No sessions yet 表示瀏覽器已連入新的 Host。OYSTERUN 功能磚裡有 New Session、Mail 和 Host Preferences。")
+3. 若要核對 Host 名稱，再點左邊欄 **OYSTERUN → Host Preferences**（手機版先按左上角 **>|**），在 **Host Identity & Folder**（Host 識別資訊與瀏覽根目錄）下比較 **Host Display Name** 與 Setup 時輸入的名稱。
 
 **用手機瀏覽器連線（iPhone 與 Android 皆適用）**
 
-1. 在電腦上開啟 **Host Preferences → Account & Remote**，選 **Sign in to Enable Remote** 完成帳號登入（若這台 Host 已綁定，改到 **Connection & QR** 開啟 **Remote Access**）。
-2. 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**）。
+1. 在電腦登入後，點左側 **OYSTERUN → Host Preferences → Account & Remote**，選 **Sign in to Enable Remote** 完成帳號登入（若這台 Host 已綁定，改到 **Connection & QR** 開啟 **Remote Access**）。
+2. 在 **Connection & QR** 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**）。
 3. 在手機瀏覽器開啟 [My Hosts](/login/)（`https://oysterun.com/login/`），以同一個 Apple 或 Google 帳號登入並點選這台 Host。
 
-Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL 與登入權杖，不支援新版帳號綁定配對碼。
+Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL（主機網址）與 bootstrap token（一次性登入憑證），不支援新版帳號綁定配對碼。
 
 **兩階段 QR 配對（僅限 App 歡迎頁明示「pair and enable Remote Access」的版本）**
 
 1. 先看手機上 Oysterun App 的歡迎頁：只有畫面明示 *「Scan the QR code on your computer to pair and enable Remote Access」* 的版本，才走以下兩階段掃碼；否則請直接使用上方「電腦登入＋手機瀏覽器」方式。
-2. 在桌面設定頁選 **Use on Phone App (Remote Access)**（日後也可從 Mac 選單列選 **Enable Remote Access…**，或到 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**）。
+2. 在桌面設定頁選 **Use on Phone App (Remote Access)**（日後也可從 Mac 選單列選 **Enable Remote Access…**，或在電腦點左側 **OYSTERUN → Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**）。
 3. **Download Oysterun App** 顯示的是第一張下載碼（只開啟下載頁），需要時可用手機相機掃描；回到電腦按 **I have the Oysterun App →**，才會顯示第二張一次性配對碼（10 分鐘內有效）。
-4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，依提示用 Apple 或 Google 登入，在 **Pair this Host?** 核對 Host 名稱後按 **Bind & Connect**。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
+4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，依提示用 Apple 或 Google 登入，在 **Pair this Host?**（首次配對）或 **Reconnect this Host?**（同帳號重新連線）核對 Host 名稱後按 **Bind & Connect**。若出現明確錯誤（例如登入過期、配對碼過期或網路失敗），請依提示重新登入、按 **Generate New QR Code** 換碼或檢查連線。
 
-若已掃描正確的第二張配對碼，App 仍提示缺少 Host URL／bootstrap token，或未出現 **Pair this Host?**，代表目前安裝的 App 尚未支援帳號綁定配對——請勿反覆重掃，改點電腦上的 **Sign in on this computer instead**（或到 **Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。
+若舊掃碼器要求輸入 Host URL（主機網址）或 bootstrap token（一次性登入憑證），或仍無法確認配對，請勿反覆重掃，改點電腦上的 **Sign in on this computer instead**（或左側 **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。
 
 在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可用支援配對的 App 掃描一次性配對碼，或直接用任何瀏覽器開啟私人登入連結。若已過期或取消配對，請重新執行 `oysterun bind`。
 
@@ -266,7 +266,7 @@ Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 
 | 仍出現安全性警告 | 不要輸入密碼；到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報警告文字和系統版本，但不要附密碼、QR code 或登入憑證 |
 | 密碼被拒絕 | 回到登入畫面，重新輸入 Setup 設定的 Host 密碼 |
 | 畫面要求綁定帳號 | 在 **Account & Remote** 選畫面顯示的 **Sign in to Enable Remote** 或 **Bind this Host** |
-| 網址無法開啟 | 先用 `oysterun service:status` 確認服務正在執行；Local only 模式請開啟 `http://localhost:8802/app/sessions`（或透過 `ssh -L 8802:localhost:8802 <user>@<server>`） |
+| 網址無法開啟 | **Mac App：** 檢查 Mac 上方選單列的 Oysterun 圖示狀態並重開本機頁（`http://localhost:8802/app/sessions`）。**終端機安裝：** 先用 `oysterun service:status` 確認服務正在執行；Local only 模式請開啟 `http://localhost:8802/app/sessions`（或透過 `ssh -L 8802:localhost:8802 <user>@<server>`） |
 
 </details>
 
@@ -274,7 +274,7 @@ Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 
 
 Provider 會在每個 Session 中執行 Agent。Oysterun 平等支援五種選擇；只要安裝其中一種就能繼續。請用執行 Host 的同一個作業系統帳號安裝。
 
-> **安裝 npm 型 Provider（Codex、Grok）前置說明：** Oysterun 將自身的 Node.js 22 執行環境保持私有隔離，絕不把 `node` 或 `npm` 放進終端機 `PATH`，也不修改 `~/.npmrc`。若終端機尚未安裝 `npm`，請先自行安裝 Node.js 與 npm（`nodejs.org`、`nvm` 或 Homebrew），或改選不需 npm 的 **Claude Code**、**Antigravity** 或 **OpenCode**。
+> **安裝 npm 型 Provider（Codex、Grok）前置說明：** `npm` 是 Node.js 的套件安裝工具。Oysterun 將自身的 Node.js 22 執行環境保持私有隔離，絕不把 `node` 或 `npm` 放進終端機 `PATH`（終端機尋找指令的位置），也不修改 `~/.npmrc`。若終端機尚未安裝 `npm`，請先自行安裝 Node.js 與 npm（`nodejs.org`、`nvm` 或 Homebrew），或改選不需 npm 的 **Claude Code**、**Antigravity** 或 **OpenCode**。
 
 ### [Codex](https://developers.openai.com/codex/cli/) {#install-codex}
 
@@ -344,7 +344,7 @@ grok
 curl -fsSL https://antigravity.google/cli/install.sh | bash
 ```
 
-2. 登入。瀏覽器會打開。依照 [Google 登入流程](https://antigravity.google/docs/install?tab=cli)，個人 Google 帳號選 Google OAuth，組織帳號則選組織使用的 Google Cloud 方式。完成瀏覽器流程後回到終端機：
+2. 登入。瀏覽器會打開。依照 [Google 登入流程](https://antigravity.google/docs/install?tab=cli)，個人 Google 帳號選 Google OAuth（由瀏覽器授權的 Google 登入），組織帳號則選組織使用的 Google Cloud 方式。完成瀏覽器流程後回到終端機：
 
 ```bash
 agy
@@ -380,7 +380,7 @@ Oysterun 沒有規定 OpenCode 的最低版本。
 **確認 Oysterun 找到 Provider：**
 
 1. 從電腦版側邊欄的 **OYSTERUN** 功能磚選 **New Session** 開啟 **Session Setup**。手機版先按左上角 **>|** 開關打開側邊選單。Mac 也可按 **⌘⇧P** 打開指令選單，再選 **Open New Session**。
-2. 選擇該 Provider，再按 **Refresh provider models**（重新尋找 Provider 和模型）。
+2. 選擇該 Provider，再按 **Model** 下方的 **↻** 圖示按鈕（**Refresh provider models**，重新尋找 Provider 與模型）。
 
 Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在執行時，這個按鈕會尋找剛安裝的 Provider 執行程式和模型；如果不按，要等到下一次 Host 啟動才會自動找到。
 
@@ -396,7 +396,7 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 
 1. 選擇剛才登入的 Provider。
 2. 選擇可用的 **Model**，以及 **Reasoning Effort**（Agent 用多少時間與運算量思考）。
-3. 在 **Start Folder** 選擇要交給 Agent 的確切專案資料夾。
+3. 在 **Start Folder** 選擇要交給 Agent 的確切專案資料夾（若 **Default Browse Root** 裡面是空的，請按 **Add folder here** 建立子資料夾並點進資料夾，再按路徑旁的三角形 **Use this folder** 確認，步驟見[快速開始第 5 步](/getting-started/zh/index.html#first-session)）。
 4. 確認或修改 **Session Name**（也可按 **Generate name** 自動命名）；畫面上沒有另外的 Agent 名稱欄位。
 5. 保持勾選 **Install/Overwrite Oysterun Skills**（安裝或更新 Oysterun 說明檔）。它只會安裝或更新給 Agent 使用的 Oysterun 指令說明檔，不會覆寫專案檔案。
 6. 選擇 **Start Session**。
@@ -426,7 +426,7 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 只讀取這個專案，不要變更檔案。告訴我專案資料夾名稱，並用三個重點摘要內容。
 ```
 
-![準備傳送的第一個唯讀要求](media/first-prompt.webp "範圍明確的第一個要求，請 Agent 讀取但不要變更檔案。")
+![準備傳送的第一個唯讀要求](media/first-prompt.webp "範圍明確的第一個要求，請 Agent 讀取但不要變更檔案（以下兩張為不同示範範例）。")
 
 等待最後回覆：
 
@@ -436,7 +436,7 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 | **Typing**（正在輸入）或 **Working**（正在處理） | Agent 還沒完成 |
 | 完整回覆出現在對話最下方，而且 Typing／Working 消失 | 工作完成 |
 
-![Codex 還在輸入時的第一個 Session](media/session-working.webp "Typing 或 Working 都表示還在處理，不是最後答案。")
+![Codex 還在輸入時的第一個 Session](media/session-working.webp "Typing 或 Working 都表示還在處理，不是最後答案（此為 Codex 示範範例；現行版本側欄標示為 Usage）。")
 
 之後要回到這個對話：
 
@@ -462,9 +462,9 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 
 Oysterun Mail 不是寄到外部的電子郵件。
 
-![Oysterun Mail Inbox 裡的第一份報告](media/mail-inbox.webp "Mail 功能磚會打開 Inbox，顯示新報告的標題和一句話摘要。")
+![Oysterun Mail Inbox 裡的第一份報告](media/mail-inbox.webp "Mail 功能磚會打開 Inbox，顯示新報告的標題和一句話摘要（示意用收件匣範例；現行版本側欄用量磚標示為 Usage）。")
 
-![已開啟的 Getting Started Demo 報告](media/mail-report.webp "開啟 Mail 項目即可閱讀完整的網頁格式報告。")
+![已開啟的 Getting Started Demo 報告](media/mail-report.webp "開啟 Mail 項目即可閱讀完整的網頁格式報告（示意用報告範例）。")
 
 <details>
 <summary>更多說明</summary>

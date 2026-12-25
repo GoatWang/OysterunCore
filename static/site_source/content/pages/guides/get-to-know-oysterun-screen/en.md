@@ -72,11 +72,11 @@ The selected tool opens in the main area without hiding the sidebar.
 | What you want | Mac | Windows/Linux |
 |---|---|---|
 | Switch Session: type a few letters, Enter | **⌘P** | **Ctrl+P** |
-| Focus the Session list, move with ↑ ↓ (⌘↑ ⌘↓ first or last), open with Enter | **⌘⇧E** | **Ctrl+Shift+E** |
+| Focus the Session list, move with ↑ ↓, open with Enter (**⌘↑ ⌘↓** jumps to first/last on macOS) | **⌘⇧E** | **Ctrl+Shift+E** |
 | Open the command palette and search for an action, such as **Open New Session**, **Open Host Preferences**, or **Open Usage** | **⌘⇧P** | **Ctrl+Shift+P** |
 | Open Full Text Search | **⌘⇧F** | **Ctrl+Shift+F** |
 | Show or hide the Session list | **⌘B** | **Ctrl+B** |
-| Focus the messages, move with ↑ ↓, scroll with J K, jump between completed replies with ⌥↑ ⌥↓ | **⌘1** | **Ctrl+1** |
+| Focus the messages, move with ↑ ↓, scroll with J K (**⌥↑ ⌥↓** jumps between completed replies on macOS) | **⌘1** | **Ctrl+1** |
 | Focus the message box; ⇧Enter adds a new line, Esc leaves it | **⌃&#96;** | **Ctrl+&#96;** |
 | Open the complete **Keyboard Shortcuts** reference | **⌘/** | **Ctrl+/** |
 

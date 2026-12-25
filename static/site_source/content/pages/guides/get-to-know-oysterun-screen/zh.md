@@ -49,7 +49,7 @@ updated: 2026-12-25
 | **Web** | Oysterun Websites（網站） |
 | **Host Preferences** | Host 的設定頁 |
 | **Terminal** | Host 的終端機 |
-| **Usage** | **Plan limit**（AI 方案額度）、**Token Usage Statistics**（Token 統計）、**Tunnel Traffic**（連線流量）與 **Machine**（電腦資源狀態） |
+| **Usage** | **Plan limit**（AI 方案額度）、**Token Usage Statistics**（AI 處理文字的計量單位 Token 用量統計）、**Tunnel Traffic**（連線流量）與 **Machine**（電腦資源狀態） |
 
 你選的工具會在主要區域打開，側邊欄仍會保留。
 
@@ -72,11 +72,11 @@ updated: 2026-12-25
 | 想做的事 | Mac | Windows/Linux |
 |---|---|---|
 | 切換 Session：輸入幾個字，再按 Enter | **⌘P** | **Ctrl+P** |
-| 聚焦 Session 清單，用 ↑ ↓ 移動（⌘↑ ⌘↓ 到第一個或最後一個），按 Enter 打開 | **⌘⇧E** | **Ctrl+Shift+E** |
+| 聚焦 Session 清單，用 ↑ ↓ 移動、按 Enter 打開（macOS 可用 **⌘↑ ⌘↓** 跳到第一或最後一項） | **⌘⇧E** | **Ctrl+Shift+E** |
 | 打開指令選單，再搜尋 **Open New Session**、**Open Host Preferences** 或 **Open Usage** 等操作 | **⌘⇧P** | **Ctrl+Shift+P** |
 | 打開 Full Text Search（全文搜尋） | **⌘⇧F** | **Ctrl+Shift+F** |
 | 顯示或隱藏 Session 清單 | **⌘B** | **Ctrl+B** |
-| 聚焦訊息，用 ↑ ↓ 移動、J K 捲動、⌥↑ ⌥↓ 在完成的回覆之間跳轉 | **⌘1** | **Ctrl+1** |
+| 聚焦訊息，用 ↑ ↓ 移動、J K 捲動（macOS 可用 **⌥↑ ⌥↓** 在完成的回覆之間跳轉） | **⌘1** | **Ctrl+1** |
 | 聚焦訊息框；⇧Enter 換行，Esc 離開 | **⌃&#96;** | **Ctrl+&#96;** |
 | 打開完整的 **Keyboard Shortcuts**（鍵盤快捷鍵）說明 | **⌘/** | **Ctrl+/** |
 

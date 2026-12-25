@@ -1,5 +1,5 @@
 <div data-oysterun-article-body lang="zh-Hant">
-  <p class="article-lead">需要從終端機檢查或操作 Oysterun 時，請使用本指南。你會找到受支援的產品模組、確認預定的 Host、分辨唯讀命令與會改變狀態的命令，並對受保護變更使用正確的 dry-run 與確認界線。</p>
+  <p class="article-lead">需要透過終端機指令工具（CLI）檢查或操作 Oysterun 時，請使用本指南（限終端機安裝版本，安裝方式見<a href="/getting-started/install/zh/index.html#install-oysterun-host">安裝 Oysterun</a>）。你會找到受支援的產品模組、確認預定的 Host、分辨唯讀命令與會改變狀態的命令，並對受保護變更使用正確的 dry-run（預覽不執行）與確認界線。</p>
 
   <aside class="tutorial-result">
     <strong>簡短原則：</strong>命令沒有 <strong>--confirm</strong>，不代表它是安全的。唯讀命令只檢查狀態；一般變更在必要輸入通過後立即執行；受保護變更若沒有單獨的 <strong>--confirm</strong> 就會拒絕。使用 <strong>--dry-run</strong> 預覽受保護變更，並加入 <strong>--json</strong> 以檢查預定請求。
@@ -46,10 +46,12 @@
       <figcaption>已遮蔽 Host 的唯讀命令回傳 <code>ok</code>、<code>sessions status</code>，並顯示預期的目標 Session。</figcaption>
     </figure>
 
-    <p>有多個 Host 可用時，請提供明確的 <strong>--host</strong>。先從唯讀操作開始：</p>
-    <pre><code>oysterun sessions list --host &lt;HOST_ORIGIN&gt; --json</code></pre>
-    <p>如果你使用先前已核准的 dashboard CLI 存取權，可以在不變更 Session 的情況下檢查：</p>
-    <pre><code>oysterun auth status --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <p>有多個 Host 可用時，請提供明確的 <strong>--host</strong>。Host 網址（<code>&lt;HOST_ORIGIN&gt;</code>）可從左側 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 複製，只保留協定、主機與埠號、<strong>不要加 <code>/app</code></strong>（例如 <code>http://localhost:8802</code> 或 <code>https://example-host.tunnel.oysterun.com</code>），並連同尖括號整組替換。先從唯讀操作開始：</p>
+    <pre><code>oysterun sessions list --host http://localhost:8802 --json</code></pre>
+    <p>如果你使用先前已核准的終端機登入存取權（若提示需要登入，可執行 <code>oysterun auth login</code> 或參考<a href="/getting-started/install/zh/index.html#browser-and-phone">登入說明</a>），可在不變更 Session 的情況下檢查登入狀態：</p>
+    <pre><code>oysterun auth status --host http://localhost:8802 --json</code></pre>
+    <p>從 <code>sessions list</code> 輸出複製目標的 <code>session_id</code>（連同尖括號整組替換 <code>&lt;SESSION_ID&gt;</code>，以下用合成範例 <code>sess-demo-01</code> 示範），再用唯讀命令核對該 Session 狀態（步驟 8 也會用這條命令再次確認）：</p>
+    <pre><code>oysterun sessions status --host http://localhost:8802 --session-id sess-demo-01 --json</code></pre>
     <ol>
       <li>閱讀目標與回傳狀態。</li>
       <li>確認列出的 Sessions 屬於預定 Host。</li>
@@ -79,7 +81,7 @@
         <tr><td data-label="模組">bug-report</td><td data-label="唯讀 action"><code>get</code></td><td data-label="結果">目前的問題回報草稿和附件</td></tr>
       </tbody>
     </table>
-    <p>需要結構化 envelope 時加入 <strong>--json</strong>。其中包含 <code>ok</code>、<code>command</code>、<code>contract</code>、<code>result</code> 與 <code>error</code>。</p>
+    <p>需要分欄列出結果的 JSON 格式時加入 <strong>--json</strong>。輸出會包含 <code>ok</code>（是否成功）、<code>command</code>（執行的指令）、<code>contract</code>、<code>result</code>（結果內容）與 <code>error</code>（錯誤資訊）。</p>
   </section>
 
   <section aria-labelledby="ordinary-mutations-zh">
@@ -125,16 +127,16 @@
         <tr><td data-label="範圍">Bug report</td><td data-label="操作"><code>bug-report clear</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
       </tbody>
     </table>
-    <p>先預覽確切操作。使用 <strong>--json</strong>，讓預定請求可見，而不是只看到簡短的人類可讀狀態：</p>
+    <p>先預覽確切操作（把 <code>&lt;HOST_ORIGIN&gt;</code> 與 <code>&lt;SESSION_ID&gt;</code> 連同尖括號整組換成步驟 2 查到的實際值，例如 <code>http://localhost:8802</code> 與 <code>sess-demo-01</code>）。加上 <strong>--json</strong> 可直接檢視預定送出的請求細節，而不只看到簡短文字：</p>
     <pre><code>oysterun sessions restart \
   --host &lt;HOST_ORIGIN&gt; \
   --session-id &lt;SESSION_ID&gt; \
   --dry-run \
   --json</code></pre>
     <ol>
-      <li>確認結果包含 <code>dry_run: true</code>。</li>
-      <li>重新確認你輸入的命令中所指定的 Host；在已遮蔽敏感資訊的計畫裡，檢查 request method、path 與確切目標識別碼。</li>
-      <li>任何內容錯誤或不清楚時，請停止。dry run 並未進行變更。</li>
+      <li>確認結果包含 <code>dry_run: true</code>（代表只預覽、未實際修改）。</li>
+      <li>重新確認你輸入的命令中所指定的 Host；在預覽結果中檢查請求方式與路徑（<code>method</code>／<code>path</code>）以及確切目標識別碼。</li>
+      <li>任何內容錯誤或不清楚——或者你只是在做安全練習——請在此停止，直接跳到步驟 8 做唯讀核對；dry run 不會產生任何變更。</li>
       <li>只有在變更已獲明確授權時，才以單獨的 <strong>--confirm</strong> 取代 <strong>--dry-run</strong>，重新執行同一條已檢查的命令。第二條命令會真正進行變更。</li>
     </ol>
     <aside class="tutorial-result"><strong>檢查點：</strong>如果兩種界線都沒有，CLI 會拒絕並顯示類似 <q>sessions restart requires --confirm. Use --dry-run to preview without mutation.</q> 的訊息。dry run 會回傳 <code>dry_run: true</code>；已確認的執行則是真正的狀態變更。</aside>
@@ -143,19 +145,19 @@
   <section aria-labelledby="read-output-zh">
     <h2 id="read-output-zh">6. 閱讀輸出但不暴露私人資料</h2>
     <ul class="checklist">
-      <li>預設為人類可讀輸出。需要確認確切 command/result envelope 或 dry-run 計畫時，請使用 <strong>--json</strong>。</li>
-      <li>一般輸出會遮蔽類似秘密的欄位，但 Host origin、Session 識別碼、訊息內容與檔名仍可能是私人資訊。</li>
-      <li>成功時確認 <code>ok</code>、<code>command</code> 與預期 result。失敗時，在修改命令前先閱讀 <code>error</code>。</li>
-      <li>只分享支援工作所需的最小遮蔽片段。絕對不要分享 auth option 或完整環境。</li>
+      <li>預設為人類可讀輸出。需要確認分欄列出的指令／結果格式或 dry-run 預覽計畫時，請加上 <strong>--json</strong>。</li>
+      <li>一般輸出會遮蔽類似秘密的欄位，但 Host 網址、Session 識別碼、訊息內容與檔名仍可能是私人資訊。</li>
+      <li>成功時確認 <code>ok</code>、<code>command</code> 與預期結果（<code>result</code>）。失敗時，在修改命令前先閱讀 <code>error</code>。</li>
+      <li>只分享支援工作所需的最小遮蔽片段。絕對不要分享登入參數或完整環境變數。</li>
     </ul>
   </section>
 
   <section aria-labelledby="recover-zh">
     <h2 id="recover-zh">7. 復原時不要把唯讀變成變更</h2>
     <ul class="checklist">
-      <li><strong>Unknown command 或 action：</strong>停止並回到 <code>oysterun --help</code>。不要嘗試相近的 action 名稱。</li>
-      <li><strong>Host origin is required 或錯誤的 Host 回應：</strong>停止、取得已核准的 Host origin，再使用明確的 <strong>--host</strong> 重跑唯讀操作。</li>
-      <li><strong>需要授權：</strong>使用該 Host 核准的登入途徑或目前的即時 Session 授權。不要把廣泛 token 當成捷徑貼入。</li>
+      <li><strong>Unknown command 或 action：</strong>停止並回到 <code>oysterun --help</code>。不要嘗試相近的指令名稱。</li>
+      <li><strong>Host origin is required 或錯誤的 Host 回應：</strong>停止、到 <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> 複製目標 Host 網址（不含 <code>/app</code>），再使用明確的 <strong>--host</strong> 重跑唯讀操作。</li>
+      <li><strong>需要授權：</strong>請以 <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> 或依<a href="/getting-started/install/zh/index.html#browser-and-phone">登入說明</a>完成該 Host 的授權（或使用目前的即時 Session 授權）。不要把廣泛權杖當成捷徑貼入。</li>
       <li><strong>CLI 要求 --confirm：</strong>不要立即加上它。對同一個受保護操作使用 <strong>--dry-run --json</strong>、檢查計畫；若尚未有明確授權，再提出授權要求。</li>
       <li><strong>目標名稱不明確：</strong>使用唯讀命令取得確切識別碼，再只重試預定操作。</li>
       <li><strong>dry-run 計畫沒有 <code>dry_run: true</code>：</strong>不要進入確認步驟。保留已遮蔽輸出並檢查目前的命令指南；切勿把未記載的 dry-run 當成安全測試。</li>
@@ -170,7 +172,7 @@
       <figcaption>最後一次唯讀 status 確認同一個確切 Session 在 dry run 後仍為 active、alive 且 ready。</figcaption>
     </figure>
 
-    <p><code>active</code>、<code>alive</code> 與 <code>ready</code> 是 lifecycle 與 readiness 欄位。這些欄位本身不能證明 provider 正在回應、輸入、被占用或產生有用進度。</p>
+    <p><code>active</code>、<code>alive</code> 與 <code>ready</code> 是表示是否執行中、是否就緒的狀態欄位。這些欄位本身不能證明 AI 工具正在回應、輸入、忙碌中或產生有用進度。</p>
 
     <ol>
       <li>最後再確認一次 Host 與確切目標。</li>

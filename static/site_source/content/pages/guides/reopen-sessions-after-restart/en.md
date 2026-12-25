@@ -26,7 +26,7 @@ Bring back the **Sessions**—working conversations in project folders—that we
 3. Turn **Restore previous Sessions after restart** (the automatic-restore switch) on or off.
 4. Save Host Preferences.
 
-![Narrated walkthrough: turn on automatic restore](media/restore-toggle-en-narrated.mp4 "Narrated walkthrough: turn on automatic restore")
+![Narrated walkthrough: turn on automatic restore](media/restore-toggle-en-narrated.mp4 "Narrated walkthrough showing the Automatic restore switch (the screenshot in Manual restore below shows the current manual restore controls).")
 
 When it is on, Oysterun starts restoring after the Host returns. You can still use the sidebar and open conversations while this happens. A row marked **Restoring…** is still starting; wait instead of starting a duplicate Session.
 
@@ -52,7 +52,7 @@ Success means the Session appears under **Running Sessions**.
 
 | Problem | Fix |
 |---|---|
-| Its project folder is missing | Put the folder back, or choose **New Session** under **OYSTERUN** to open **Session Setup**, then choose the folder again under **Start Folder**. The [first-Session steps](/getting-started/install/en/index.html#first-session) show this path. |
-| Its AI tool is missing or signed out | Follow [Install and sign in to one Provider](/getting-started/install/en/index.html#choose-provider) |
+| Its project folder is missing | **To keep the same conversation history:** restore the folder to its original path, then open the failed row's **⋯** menu and choose **Resume Chat**. **If the original folder cannot be brought back:** choose **New Session** under **OYSTERUN** to start a new Session in a different **Start Folder** (this starts a separate conversation history; see [first-Session steps](/getting-started/install/en/index.html#first-session)). |
+| Its AI tool is missing or signed out | Follow [Install and sign in to one Provider](/getting-started/install/en/index.html#choose-provider), then choose **Resume Chat** on the failed row |
 
 Do not create a replacement Session until you have checked the failed row, or you may split the conversation history.

@@ -26,7 +26,7 @@ updated: 2026-12-25
 3. 開啟或關閉 **Restore previous Sessions after restart**（自動恢復的開關）。
 4. 儲存 Host Preferences。
 
-![有旁白的示範影片：打開自動恢復](media/restore-toggle-zh-narrated.mp4 "有旁白的示範影片：打開自動恢復")
+![有旁白的示範影片：打開自動恢復](media/restore-toggle-zh-narrated.mp4 "影片示範如何開啟 Automatic restore 自動恢復開關；下方「手動恢復」截圖為現行手動恢復控制。")
 
 開啟時，Host 回來後 Oysterun 會開始恢復。這段時間仍可使用側邊欄和打開其他對話。標示 **Restoring…** 的列還在啟動，請等待，不要重複建立 Session。
 
@@ -52,7 +52,7 @@ updated: 2026-12-25
 
 | 問題 | 處理方式 |
 |---|---|
-| 專案資料夾不存在 | 把資料夾放回原位置；或從 **OYSTERUN** 選 **New Session** 打開 **Session Setup**（建立或恢復工作對話的設定畫面），再到 **Start Folder**（這個工作對話使用的專案資料夾）重新選擇。[建立第一個 Session](/getting-started/install/zh/index.html#first-session)有這條路徑。 |
-| AI 工具不存在或已登出 | 按[安裝並登入一個 Provider（讓 AI 工具執行工作的服務）](/getting-started/install/zh/index.html#choose-provider)的步驟處理 |
+| 專案資料夾不存在 | **想延續原本的對話紀錄：** 請把原資料夾放回原本路徑，再點失敗列的 **⋯** 選單選 **Resume Chat**。**若原資料夾無法復原：** 請改從 **OYSTERUN** 選 **New Session**，在其他 **Start Folder** 另開一個新對話（這會建立新的對話歷史，不接續原對話；步驟見[建立第一個 Session](/getting-started/install/zh/index.html#first-session)）。 |
+| AI 工具不存在或已登出 | 按[安裝並登入一個 Provider（讓 AI 工具執行工作的服務）](/getting-started/install/zh/index.html#choose-provider)的步驟處理，完成後再回失敗列點 **Resume Chat** |
 
 檢查失敗的列之前，不要建立替代 Session，否則對話紀錄可能分散在兩個地方。
