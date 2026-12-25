@@ -223,31 +223,65 @@ test('P532 a typed command path is saved and becomes the value', async (t) => {
   assert.equal(h.byId('host-codex-command').props.value, '/custom/codex');
 });
 
-// P759 (Owner Q2 = A): automatic detection follows the user's terminal PATH; a move to another
-// copy is shown under the command field as previous -> current, in automatic mode only.
-test('P759 an automatic command change is shown under the field until a path is typed', async (t) => {
+// P759 + A2 (Owner 2026-12-25): automatic detection follows the user's terminal PATH;
+// a move to another copy is shown inside the provider's OysterunInfoButton (i) popover
+// (NOT inline below the input box) in automatic mode only.
+test('P759 / A2: an automatic command change is moved into the provider info popover until a path is typed', async (t) => {
   codexAutoChange = { previous: '/old/oysterun-node/bin/codex', current: '/opt/tools/bin/codex', changed_at: '2026-12-06T08:00:00.000Z', source: 'user_path' };
   t.after(() => { codexAutoChange = null; });
   const h = await mount(); t.after(h.unmount);
+
+  // Not rendered inline when popover is closed; inline command status for installed and missing providers stays intact.
+  assert.equal(h.byId('host-codex-command-auto-change'), undefined, 'auto-change line must NOT render inline below input');
+  assert.equal(h.byId('host-codex-command').props.placeholder, '/opt/tools/bin/codex', 'the hint is the current copy');
+  assert.ok(h.byId('host-codex-command-status'), 'installed command status remains inline');
+  assert.ok(h.byId('host-agy-command-status'), 'missing/not-installed provider status remains inline');
+
+  // Open Codex Runtime Defaults info popover -> auto-change line is inside the popover.
+  const codexInfoBtn = h.renderer.root.findAll(
+    (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-preferences-provider-codex-section'
+  )[0];
+  assert.ok(codexInfoBtn, 'Codex info button must exist');
+  await act(async () => codexInfoBtn.props.onClick({ stopPropagation() {} }));
   const line = h.byId('host-codex-command-auto-change');
-  assert.ok(line, 'the change line is shown');
+  assert.ok(line, 'the change line must be inside the opened Codex info popover');
   assert.equal(line.props.children,
     'Automatic detection: changed from /old/oysterun-node/bin/codex to /opt/tools/bin/codex (the copy your terminal uses now).');
-  assert.equal(h.byId('host-codex-command').props.placeholder, '/opt/tools/bin/codex', 'the hint is the current copy');
+
+  // Claude has no change -> no auto-change line even when Claude popover is opened.
+  const claudeInfoBtn = h.renderer.root.findAll(
+    (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-preferences-provider-claude-section'
+  )[0];
+  await act(async () => claudeInfoBtn.props.onClick({ stopPropagation() {} }));
   assert.equal(h.byId('host-claude-command-auto-change'), undefined, 'no line without a change');
+
+  // Re-open Codex popover and type a custom path -> auto-change line disappears (no longer automatic).
+  await act(async () => codexInfoBtn.props.onClick({ stopPropagation() {} }));
+  assert.ok(h.byId('host-codex-command-auto-change'));
   await act(async () => h.byId('host-codex-command').props.onChange({ target: { value: '/custom/codex' } }));
   assert.equal(h.byId('host-codex-command-auto-change'), undefined, 'a typed path is not automatic');
 });
 
-test('P759 a copy from a fixed install location says where it was found; an older record has no claim', async (t) => {
+test('P759 / A2: fallback_location and older auto-change records render inside the provider info popover', async (t) => {
   t.after(() => { codexAutoChange = null; });
   codexAutoChange = { previous: '/old/codex', current: '/opt/homebrew/bin/codex', changed_at: '2026-12-06T08:00:00.000Z', source: 'fallback_location' };
   let h = await mount();
+  assert.equal(h.byId('host-codex-command-auto-change'), undefined, 'must not render inline when popover is closed');
+  let codexInfoBtn = h.renderer.root.findAll(
+    (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-preferences-provider-codex-section'
+  )[0];
+  await act(async () => codexInfoBtn.props.onClick({ stopPropagation() {} }));
   assert.equal(h.byId('host-codex-command-auto-change').props.children,
     'Automatic detection: changed from /old/codex to /opt/homebrew/bin/codex (found in /opt/homebrew/bin, not on your terminal PATH).');
   await h.unmount();
+
   codexAutoChange = { previous: '/old/codex', current: '/opt/homebrew/bin/codex', changed_at: '2026-12-06T08:00:00.000Z' };
   h = await mount(); t.after(h.unmount);
+  assert.equal(h.byId('host-codex-command-auto-change'), undefined, 'must not render inline when popover is closed');
+  codexInfoBtn = h.renderer.root.findAll(
+    (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-preferences-provider-codex-section'
+  )[0];
+  await act(async () => codexInfoBtn.props.onClick({ stopPropagation() {} }));
   assert.equal(h.byId('host-codex-command-auto-change').props.children,
     'Automatic detection: changed from /old/codex to /opt/homebrew/bin/codex.');
 });

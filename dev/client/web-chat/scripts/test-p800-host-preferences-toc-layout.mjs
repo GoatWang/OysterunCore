@@ -1045,3 +1045,91 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
     'Reopening with unsaved Off state must surface explicit P449 persistence failure notice'
   );
 });
+
+test('A1 (Owner 2026-12-25): Remote Access moves 3 non-error hints into OysterunInfoButton popover while keeping Suspended warnings inline', async (t) => {
+  const nonErrorCases = [
+    {
+      name: 'Off (Account not bound)',
+      prefs: {
+        managed_tunnel_enabled: false,
+        remote_runtime_enabled: false,
+        remote_state: 'local_only',
+        managed_tunnel_status: 'disabled',
+        account: { bound: false },
+      },
+      expectedLabel: 'Off (Account not bound)',
+      expectedPopover: 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.',
+    },
+    {
+      name: 'Off (Local only)',
+      prefs: {
+        managed_tunnel_enabled: false,
+        remote_runtime_enabled: false,
+        remote_state: 'local_only',
+        managed_tunnel_status: 'disabled',
+        account: { bound: true, bound_provider: 'google', bound_email_display: 'owner@example.test' },
+      },
+      expectedLabel: 'Off (Local only)',
+      expectedPopover: 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.',
+    },
+    {
+      name: 'Connecting…',
+      prefs: {
+        managed_tunnel_enabled: true,
+        remote_runtime_enabled: true,
+        remote_state: 'connecting',
+        managed_tunnel_status: 'pending',
+        managed_tunnel_status_detail: 'Managed Connector authority is unavailable. The Tunnel URL is not reachable while Oysterun retries.',
+        account: { bound: true, bound_provider: 'google', bound_email_display: 'owner@example.test' },
+      },
+      expectedLabel: 'Connecting…',
+      expectedPopover: 'Managed Connector authority is unavailable. The Tunnel URL is not reachable while Oysterun retries.',
+    },
+  ];
+
+  const textOf = (n) => (typeof n === 'string' ? n : (n?.children || []).map(textOf).join(''));
+
+  for (const c of nonErrorCases) {
+    const h = await mountSurface(c.prefs);
+    t.after(h.unmount);
+    assert.equal(h.byId('host-remote-access-status')[0].children.join(''), c.expectedLabel, `${c.name}: status label`);
+    assert.equal(h.byId('host-remote-access-hint').length, 0, `${c.name}: must NOT render inline helper below label`);
+    const infoBtn = h.renderer.root.findAll(
+      (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-remote-access-status'
+    )[0];
+    assert.ok(infoBtn, `${c.name}: must render OysterunInfoButton beside status label`);
+    await act(async () => infoBtn.props.onClick({ stopPropagation() {} }));
+    const pop = h.renderer.root.findAll(
+      (n) => n.type === 'div' && n.props?.['data-oysterun-info-popover'] === 'host-remote-access-status'
+    )[0];
+    assert.ok(pop, `${c.name}: popover must open on click`);
+    assert.equal(textOf(pop), c.expectedPopover, `${c.name}: popover text`);
+    await h.unmount();
+  }
+
+  for (const [reason, expectedMatch] of [
+    ['account_suspended', /account is suspended/i],
+    ['host_abuse_suspended', /suspended for this Host/i],
+    ['connectivity_route_suspended', /suspended for this Host/i],
+  ]) {
+    const h = await mountSurface({
+      managed_tunnel_enabled: false,
+      remote_runtime_enabled: false,
+      remote_state: 'local_only',
+      managed_tunnel_status: 'disabled',
+      managed_tunnel_status_reason: reason,
+      account: { bound: true, bound_provider: 'google', bound_email_display: 'owner@example.test' },
+    });
+    t.after(h.unmount);
+    assert.equal(h.byId('host-remote-access-status')[0].children.join(''), 'Suspended', `${reason}: status label`);
+    const inlineHints = h.byId('host-remote-access-hint');
+    assert.equal(inlineHints.length, 1, `${reason}: Suspended warning MUST stay directly visible inline`);
+    assert.match(String(inlineHints[0].props.className || ''), /\bfield-warning\b/, `${reason}: must keep red warning class`);
+    assert.match(inlineHints[0].children.join(''), expectedMatch, `${reason}: inline warning text`);
+    const infoBtns = h.renderer.root.findAll(
+      (n) => n.type === 'button' && n.props?.['data-oysterun-info-btn'] === 'host-remote-access-status'
+    );
+    assert.equal(infoBtns.length, 0, `${reason}: must not hide Suspended warning inside info popover`);
+    await h.unmount();
+  }
+});

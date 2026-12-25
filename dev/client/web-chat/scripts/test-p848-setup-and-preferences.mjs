@@ -19,6 +19,8 @@ assert.match(setupSrc, /setup-display-name/, "Step 1 must include Host name fiel
 assert.match(setupSrc, /setup-browse-root/, "Step 1 must include Default project browse root field");
 assert.match(setupSrc, /sectionId="setup-project-root"/, "Step 1 question 2 must include matching Project Root info button");
 assert.match(setupSrc, /first-level project folders directly under Project Root can use Oysterun[\s\S]*Website, Scheduler, and one-click Skills updates/, "Setup question 2 info must explain first-level Project Root requirement");
+assert.match(setupSrc, /sectionId="setup-project-root"[\s\S]*created automatically if needed[\s\S]*<\/OysterunInfoButton>/, "A3: Setup question 2 info popover must retain 'created automatically if needed'");
+assert.doesNotMatch(setupSrc, /Folder where Oysterun browses your projects \(created automatically if needed\)\./, "A3: duplicate inline helper line below setup-browse-root must be removed");
 assert.match(setupSrc, /setup-password/, "Step 1 must include Host password field");
 assert.match(setupSrc, /setup-telemetry-toggle/, "Step 1 must include Help improve Oysterun? toggle");
 assert.match(setupSrc, /setup-choose-localhost-btn/, "Step 2 must include localhost choice");
@@ -152,9 +154,6 @@ function buildSetupShellHtml({ pinnedSidebar = false, warmHostWrapper = false, f
             <div class="oysterun-setup-input-row">
               <input id="setup-browse-root" type="text" value="~/OysterunAgents" required />
               <button type="button" class="oysterun-setup-btn-secondary" id="setup-browse-picker-btn">${folderPickerOpen ? "Hide" : "Browse…"}</button>
-            </div>
-            <div class="oysterun-setup-hint">
-              Folder where Oysterun browses your projects (created automatically if needed).
             </div>
             ${folderPickerOpen ? `
               <div class="oysterun-setup-folder-picker" id="setup-folder-picker">

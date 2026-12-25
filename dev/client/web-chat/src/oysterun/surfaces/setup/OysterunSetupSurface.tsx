@@ -672,7 +672,7 @@ export function OysterunSetupSurface({
                   >
                     <p>
                       <strong>Default project browse root (Project Root):</strong> Top-level folder
-                      where your projects live on this Host.
+                      where your projects live on this Host (created automatically if needed).
                     </p>
                     <p>
                       Only first-level project folders directly under Project Root can use Oysterun
@@ -702,9 +702,6 @@ export function OysterunSetupSurface({
                   >
                     {pickerOpen ? 'Hide' : 'Browse…'}
                   </button>
-                </div>
-                <div className="oysterun-setup-hint">
-                  Folder where Oysterun browses your projects (created automatically if needed).
                 </div>
                 {pickerOpen ? (
                   <div className="oysterun-setup-folder-picker" id="setup-folder-picker">
