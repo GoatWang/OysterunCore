@@ -163,9 +163,9 @@ try {
   await page.getByRole("button", { name: "Open Oysterun" }).click();
   await expect(page.locator("#host-preferences-account-section")).toBeVisible();
 
-  // 1. All 17 sections (15 resident + 2 conditional) have exactly one P819 Option A 15px crisp info.circle SVG button (no 24px gray circle, no Unicode ⓘ).
+  // 1. All 18 info buttons (17 sections + A1 Remote Access status in Off (Local only)) have crisp P819 Option A 15px info.circle SVG buttons (no 24px gray circle, no Unicode ⓘ).
   const infoButtons = page.locator("[data-oysterun-info-btn]");
-  await expect(infoButtons).toHaveCount(17);
+  await expect(infoButtons).toHaveCount(18);
   const allIconMetrics = await infoButtons.evaluateAll((buttons) =>
     buttons.map((btn) => {
       const svg = btn.querySelector("svg.hp-info-icon");
@@ -197,7 +197,7 @@ try {
       };
     })
   );
-  assert.equal(allIconMetrics.length, 17);
+  assert.equal(allIconMetrics.length, 18);
   for (const m of allIconMetrics) {
     assert.equal(m.hasUnicodeInfo, false, `${m.sectionId}: must not render Unicode ⓘ`);
     assert.equal(m.hasSvg, true, `${m.sectionId}: must render svg.hp-info-icon`);
@@ -293,11 +293,13 @@ try {
   await expect(page.locator("#host-notification-summary")).toHaveCount(0);
   await expect(page.locator("#host-notification-state-pill")).toHaveCount(0);
 
-  // 2b. Verify ALL 17 sections' exact verbatim P820 ⓘ popover copy & external links.
+  // 2b. Verify ALL 17 sections' exact verbatim P820 ⓘ popover copy & external links, plus A1 Remote Access Off (Local only) ⓘ popover.
+  await expect(page.locator("#host-remote-access-hint")).toHaveCount(0);
   const expectedPopovers = [
     ["host-preferences-account-section", "Enables passwordless sign-in, website sharing, and multi-device Host access."],
     ["host-folder-access-card", "Optional. Enable if macOS blocks file access in Desktop, Documents, Downloads, or external disks."],
     ["host-preferences-connection-section", "Managed Relay Usage tracks Bootstrap and TURN egress for the current UTC billing month. More info\n\nRestart Host restarts only Oysterun, and all existing Sessions will be auto-restored."],
+    ["host-remote-access-status", "Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding."],
     ["host-preferences-voice-input-section", "Dictate in Chat using OpenAI transcription. Test & Save checks your API token on the sample clip and enables Voice Input if it passes.\n\nNeed a key? Create one at OpenAI API Keys (starts with sk-, e.g. sk-proj-...)."],
     ["host-preferences-update-section", "Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection & QR."],
     ["host-oysterun-skills-section", "Oysterun Skills teach AI agents how to use this Host. Updates only top-level project folders under Default Browse Root that already have Skills installed. More info"],
@@ -418,6 +420,17 @@ try {
   );
   await page.keyboard.press("Escape");
   await expect(unboundAccPop).toHaveCount(0);
+  // A1: Remote Access Off (Account not bound) moves its helper text into the status ⓘ popover (zero inline hint).
+  await expect(page.locator("#host-remote-access-status")).toHaveText("Off (Account not bound)");
+  await expect(page.locator("#host-remote-access-hint")).toHaveCount(0);
+  const unboundRemotePop = await assertPopoverInViewportAndNearTrigger("host-remote-access-status", 1280, 900);
+  assert.equal(
+    (await unboundRemotePop.innerText()).trim(),
+    "Bind an Apple or Google account in Account & Remote above to enable Remote Access."
+  );
+  await expect(page.locator("#host-remote-access-toggle")).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(unboundRemotePop).toHaveCount(0);
   await expect(page.locator("#host-notification-summary")).toHaveCount(0);
   await expect(page.locator("#host-notification-state-pill")).toHaveText("Blocked");
 

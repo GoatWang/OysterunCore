@@ -605,6 +605,20 @@ function autoChangeLine(change: { previous?: string; current?: string; source?: 
   return `Automatic detection: changed from ${change.previous} to ${change.current}${where}.`;
 }
 
+function providerCommandAutoChange(
+  command: string,
+  savedCommand: string,
+  provider: ProviderEntry | undefined
+): { previous?: string; current?: string; source?: string } | null {
+  const commandDirty = command !== savedCommand;
+  return !command.trim() &&
+    !commandDirty &&
+    clean(provider?.command_auto_change?.previous) &&
+    clean(provider?.command_auto_change?.current)
+    ? (provider?.command_auto_change ?? null)
+    : null;
+}
+
 function ProviderSection({ id, sectionId, title, copy, info, draft, savedCommand, catalog, controlsDisabled, policiesEditable, onPatch, updateRow, updateSubmitting = false, updateOutcomeNote = '', onUpdateProvider }: {
   id: ProviderId; sectionId?: string; title: string; copy: string; info?: React.ReactNode; draft: Draft; catalog: ProviderCatalog; controlsDisabled: boolean;
   savedCommand: string;
@@ -628,11 +642,6 @@ function ProviderSection({ id, sectionId, title, copy, info, draft, savedCommand
     && (installation.state === 'installed' || installation.state === 'update_required')
     ? clean(installation.command_path)
     : '';
-  // P759 (Owner Q2 = A): automatic detection follows the user's terminal PATH; when it
-  // moved to another copy, say so under the field (automatic mode only).
-  const autoChange = !command.trim() && !commandDirty && clean(provider?.command_auto_change?.previous) && clean(provider?.command_auto_change?.current)
-    ? provider?.command_auto_change
-    : null;
   const availability = commandDirty
     ? 'Save to check this path.'
     : !command.trim() && installation?.state === 'installed' && installation.source === 'automatic'
@@ -651,7 +660,6 @@ function ProviderSection({ id, sectionId, title, copy, info, draft, savedCommand
     <Field label={`${name} Command`}><div className="value-stack">
       <input id={`host-${id}-command`} type="text" value={command} disabled={controlsDisabled} placeholder={automaticCommandPath || `/path/to/${id === 'xai' ? 'grok' : id}`} onChange={(event) => onPatch({ [commandKey]: event.target.value } as Partial<Draft>)} />
       <div className="field-hint" id={`host-${id}-command-status`}>{availability}</div>
-      {autoChange ? <div className="field-hint" id={`host-${id}-command-auto-change`} data-oysterun-provider-command-auto-change={id} style={{ overflowWrap: 'anywhere' }}>{autoChangeLine(autoChange)}</div> : null}
       {(updateAvailable || updateInProgress) && updateRow?.latest ? (
         <div
           className="host-provider-update-row"
@@ -1981,8 +1989,19 @@ export function HostPreferencesSurface() {
           : managedStatus === 'pending'
             ? 'Connecting…'
             : 'Unavailable';
-  const remoteAccessStatusHint = !isAccountBound
+  // A1 (Owner 2026-12-25): keep Suspended and persistence/error warnings directly visible inline;
+  // move the three non-error helper descriptions (Off unbound, Off local-only, Connecting…) into an ⓘ popover.
+  const remoteAccessInfoHint = !isAccountBound
     ? 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.'
+    : isRemoteSuspended || hasRemoteOffPersistenceWarning
+      ? ''
+      : isLocalOnly
+        ? 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.'
+        : managedStatus === 'pending'
+          ? managedStatusHint || 'Connecting to Oysterun Managed Tunnel…'
+          : '';
+  const remoteAccessInlineHint = !isAccountBound
+    ? ''
     : isRemoteSuspended
       ? preferences?.managed_tunnel_status_detail ||
         (preferences?.managed_tunnel_status_reason === 'account_suspended'
@@ -1991,12 +2010,41 @@ export function HostPreferencesSurface() {
       : hasRemoteOffPersistenceWarning
         ? 'Remote access is off for this session, but the change could not be saved to Host configuration and may turn back on after restart. Your account binding stays linked and local access continues normally.'
         : isLocalOnly
-          ? 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.'
+          ? ''
           : managedStatus === 'ready'
             ? 'This Host is reachable remotely through its Managed Endpoint.'
             : managedStatus === 'pending'
-              ? managedStatusHint || 'Connecting to Oysterun Managed Tunnel…'
+              ? ''
               : managedStatusHint || 'Remote access is currently unavailable.';
+  const renderProviderInfo = (
+    id: ProviderId,
+    sectionId: string,
+    title: string,
+    baseContent: React.ReactNode
+  ) => {
+    const commandKey = `${id}Command` as keyof Draft;
+    const autoChange = providerCommandAutoChange(
+      String(draft[commandKey] || ''),
+      String(baselineRef.current?.[commandKey] || ''),
+      findProvider(catalog, id)
+    );
+    return renderInfo(
+      sectionId,
+      title,
+      <>
+        {baseContent}
+        {autoChange ? (
+          <p
+            id={`host-${id}-command-auto-change`}
+            data-oysterun-provider-command-auto-change={id}
+            style={{ overflowWrap: 'anywhere' }}
+          >
+            {autoChangeLine(autoChange)}
+          </p>
+        ) : null}
+      </>
+    );
+  };
   const tocUpdateSectionIds = new Set<string>();
   if (update?.update_available === true) {
     tocUpdateSectionIds.add(HOST_PREFERENCES_UPDATE_SECTION_ID);
@@ -2193,10 +2241,23 @@ export function HostPreferencesSurface() {
             <Field label="Local address (this computer)"><div className="settings-copy-url-control"><input id="host-preferences-local-url" type="url" readOnly disabled value={preferences?.local_url || ''} placeholder={preferences?.local_url ? '' : '--'} data-oysterun-p75-copyable-url-control="local-url" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-preferences-local-url-copy-btn" type="button" disabled={!preferences?.local_url} onClick={() => void copyValue(clean(preferences?.local_url), 'Local URL')}>Copy</button></div></Field>
             <Field label="Remote Access" valueClass="settings-checkbox-row-value">
               <div className="value-stack" data-oysterun-remote-access-row={isAccountBound ? (isLocalOnly ? 'bound-off' : 'bound-on') : 'unbound'}>
-                <label className="toggle-row">
+                <div className="toggle-row">
                   <span>
-                    <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
-                    <div className={`field-hint${isRemoteSuspended || hasRemoteOffPersistenceWarning ? ' field-warning' : ''}`} id="host-remote-access-hint">{remoteAccessStatusHint}</div>
+                    <span className="hp-title-with-info">
+                      <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
+                      {remoteAccessInfoHint
+                        ? renderInfo(
+                            'host-remote-access-status',
+                            `Remote Access (${remoteAccessStatusLabel})`,
+                            <p>{remoteAccessInfoHint}</p>
+                          )
+                        : null}
+                    </span>
+                    {remoteAccessInlineHint ? (
+                      <div className={`field-hint${isRemoteSuspended || hasRemoteOffPersistenceWarning ? ' field-warning' : ''}`} id="host-remote-access-hint">
+                        {remoteAccessInlineHint}
+                      </div>
+                    ) : null}
                   </span>
                   <OysterunSwitch
                     id="host-remote-access-toggle"
@@ -2205,7 +2266,7 @@ export function HostPreferencesSurface() {
                     disabled={disabled || remoteAccessSaving || !isAccountBound}
                     onChange={(event) => void toggleRemoteAccess(event.target.checked)}
                   />
-                </label>
+                </div>
               </div>
             </Field>
             {!isLocalOnly ? (
@@ -2497,11 +2558,11 @@ export function HostPreferencesSurface() {
             </div></Field>
             <Field label="Notifications"><label className="toggle-row" data-oysterun-p56postfix1-host-default-notifications="notifications.enabled"><span><strong>Enable complete message notifications</strong></span><OysterunSwitch id="host-default-notifications-enabled" checked={draft.defaultNotificationsEnabled} disabled={disabled} onChange={(event) => patch({ defaultNotificationsEnabled: event.target.checked })} /></label></Field>
           </Section>
-          <ProviderSection id="claude" sectionId="host-preferences-provider-claude-section" title="Claude Runtime Defaults" copy="Claude command path and update status for this Host." info={renderInfo('host-preferences-provider-claude-section', 'Claude Runtime Defaults', <p>Custom Claude CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.claudeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('claude')} updateSubmitting={Boolean(providerUpdateSubmitting.claude)} updateOutcomeNote={providerUpdateOutcome.claude || ''} onUpdateProvider={() => void triggerProviderUpdate('claude')} />
-          <ProviderSection id="codex" sectionId="host-preferences-provider-codex-section" title="Codex Runtime Defaults" copy="Codex command path and update status for this Host." info={renderInfo('host-preferences-provider-codex-section', 'Codex Runtime Defaults', <p>Custom Codex CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.codexCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('codex')} updateSubmitting={Boolean(providerUpdateSubmitting.codex)} updateOutcomeNote={providerUpdateOutcome.codex || ''} onUpdateProvider={() => void triggerProviderUpdate('codex')} />
-          <ProviderSection id="xai" sectionId="host-preferences-provider-xai-section" title="Grok Runtime Defaults" copy="Official Grok CLI command path and update status for this Host." info={renderInfo('host-preferences-provider-xai-section', 'Grok Runtime Defaults', <p>Custom Grok CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.xaiCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('xai')} updateSubmitting={Boolean(providerUpdateSubmitting.xai)} updateOutcomeNote={providerUpdateOutcome.xai || ''} onUpdateProvider={() => void triggerProviderUpdate('xai')} />
-          <ProviderSection id="agy" sectionId="host-preferences-provider-agy-section" title="Antigravity Runtime Defaults" copy="agy command path and status for this Host. Sign in by running agy in a terminal on this Host." info={renderInfo('host-preferences-provider-agy-section', 'Antigravity Runtime Defaults', <p>Custom agy CLI path (leave blank to auto-detect). Sign in by running <code>agy</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.agyCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('agy')} updateSubmitting={Boolean(providerUpdateSubmitting.agy)} updateOutcomeNote={providerUpdateOutcome.agy || ''} onUpdateProvider={() => void triggerProviderUpdate('agy')} />
-          <ProviderSection id="opencode" sectionId="host-preferences-provider-opencode-section" title="OpenCode Runtime Defaults" copy="OpenCode command path and status for this Host. Sign in by running opencode auth login in a terminal on this Host; models of the providers you signed in to are listed in New Session." info={renderInfo('host-preferences-provider-opencode-section', 'OpenCode Runtime Defaults', <p>Custom OpenCode CLI path (leave blank to auto-detect). Sign in with <code>opencode auth login</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.opencodeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('opencode')} updateSubmitting={Boolean(providerUpdateSubmitting.opencode)} updateOutcomeNote={providerUpdateOutcome.opencode || ''} onUpdateProvider={() => void triggerProviderUpdate('opencode')} />
+          <ProviderSection id="claude" sectionId="host-preferences-provider-claude-section" title="Claude Runtime Defaults" copy="Claude command path and update status for this Host." info={renderProviderInfo('claude', 'host-preferences-provider-claude-section', 'Claude Runtime Defaults', <p>Custom Claude CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.claudeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('claude')} updateSubmitting={Boolean(providerUpdateSubmitting.claude)} updateOutcomeNote={providerUpdateOutcome.claude || ''} onUpdateProvider={() => void triggerProviderUpdate('claude')} />
+          <ProviderSection id="codex" sectionId="host-preferences-provider-codex-section" title="Codex Runtime Defaults" copy="Codex command path and update status for this Host." info={renderProviderInfo('codex', 'host-preferences-provider-codex-section', 'Codex Runtime Defaults', <p>Custom Codex CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.codexCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('codex')} updateSubmitting={Boolean(providerUpdateSubmitting.codex)} updateOutcomeNote={providerUpdateOutcome.codex || ''} onUpdateProvider={() => void triggerProviderUpdate('codex')} />
+          <ProviderSection id="xai" sectionId="host-preferences-provider-xai-section" title="Grok Runtime Defaults" copy="Official Grok CLI command path and update status for this Host." info={renderProviderInfo('xai', 'host-preferences-provider-xai-section', 'Grok Runtime Defaults', <p>Custom Grok CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.xaiCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('xai')} updateSubmitting={Boolean(providerUpdateSubmitting.xai)} updateOutcomeNote={providerUpdateOutcome.xai || ''} onUpdateProvider={() => void triggerProviderUpdate('xai')} />
+          <ProviderSection id="agy" sectionId="host-preferences-provider-agy-section" title="Antigravity Runtime Defaults" copy="agy command path and status for this Host. Sign in by running agy in a terminal on this Host." info={renderProviderInfo('agy', 'host-preferences-provider-agy-section', 'Antigravity Runtime Defaults', <p>Custom agy CLI path (leave blank to auto-detect). Sign in by running <code>agy</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.agyCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('agy')} updateSubmitting={Boolean(providerUpdateSubmitting.agy)} updateOutcomeNote={providerUpdateOutcome.agy || ''} onUpdateProvider={() => void triggerProviderUpdate('agy')} />
+          <ProviderSection id="opencode" sectionId="host-preferences-provider-opencode-section" title="OpenCode Runtime Defaults" copy="OpenCode command path and status for this Host. Sign in by running opencode auth login in a terminal on this Host; models of the providers you signed in to are listed in New Session." info={renderProviderInfo('opencode', 'host-preferences-provider-opencode-section', 'OpenCode Runtime Defaults', <p>Custom OpenCode CLI path (leave blank to auto-detect). Sign in with <code>opencode auth login</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.opencodeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('opencode')} updateSubmitting={Boolean(providerUpdateSubmitting.opencode)} updateOutcomeNote={providerUpdateOutcome.opencode || ''} onUpdateProvider={() => void triggerProviderUpdate('opencode')} />
         </div>
         <section id="host-debug-options" className={`table-panel${debugOptionsVisible ? '' : ' hidden'}`} aria-label="Debug options">
           {debugOptionsVisible ? <>
