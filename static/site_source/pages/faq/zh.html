@@ -6,11 +6,11 @@
 <section class="faq-list">
   <article>
     <h2>什麼是 Oysterun Host？</h2>
-    <p>Host 與同一作業系統使用者所用的受支援 Agent 提供者一起執行，並保有 Clients 所連線的 Sessions、檔案與 runtime 狀態。<a href="/getting-started/how-oysterun-works/zh/index.html#architecture">查看架構。</a></p>
+    <p>Host 是在你電腦或伺服器上執行的 Oysterun 服務。它管理檔案和 Session（專案工作對話），並使用你安裝的 AI 工具。<a href="/getting-started/how-oysterun-works/zh/index.html#architecture">查看架構。</a></p>
   </article>
   <article>
     <h2>手機 App 和瀏覽器會建立不同的 Host 嗎？</h2>
-    <p>不會。當你開啟同一個目前 Host URL 時，它們是連到相同 Host 身分與 Session 狀態的兩個 Clients。<a href="/getting-started/how-oysterun-works/zh/index.html#how-it-works">了解 Oysterun 如何運作。</a></p>
+    <p>不會。只要連到同一台 Host，就能從手機 App 或瀏覽器繼續同一個對話。<a href="/getting-started/how-oysterun-works/zh/index.html#how-it-works">了解 Oysterun 如何運作。</a></p>
   </article>
   <article>
     <h2>應該從哪裡開始？</h2>
@@ -18,11 +18,20 @@
   </article>
   <article>
     <h2>設定前需要準備什麼？</h2>
-    <p>安裝與設定 Host 時，provider 與 Oysterun 帳號皆非必需——每台 Host 預設以 <strong>Local only</strong> 模式在本機 <code>http://localhost:8802/app/sessions</code>（或 SSH 埠轉發）啟動。建立第一個對話前，再為同一作業系統使用者安裝並登入任一支援的 provider（Codex、Claude Code、Grok、Antigravity 或 OpenCode）。請注意：Oysterun 使用獨立私有 Node.js 22 執行環境，絕不將 <code>node</code> 或 <code>npm</code> 加入終端機 <code>PATH</code> 或改寫 <code>~/.npmrc</code>，因此以 npm 安裝的 Codex／Grok 需要你在終端機自行安裝 Node.js 與 npm。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
+    <p>安裝與設定 Host 時，AI 工具 與 Oysterun 帳號皆非必需——新 Host 預設以 <strong>Local only</strong> 模式在本機 <code>http://localhost:8802/app/sessions</code>（或 SSH 埠轉發）啟動。建立第一個對話前，再為同一作業系統使用者安裝並登入任一支援的 AI 工具（Codex、Claude Code、Grok、Antigravity 或 OpenCode）。請注意：Oysterun 使用獨立私有 Node.js 22 執行環境，絕不將 <code>node</code> 或 <code>npm</code> 加入終端機 <code>PATH</code> 或改寫 <code>~/.npmrc</code>，因此以 npm 安裝的 Codex／Grok 需要你在終端機自行安裝 Node.js 與 npm。<a href="/getting-started/zh/index.html">查看完整的首次使用路徑。</a></p>
   </article>
   <article>
     <h2>使用遠端連線需要 Oysterun 帳號嗎？</h2>
-    <p>需要。純本機使用（<code>Local only</code>、區網或 SSH 埠轉發）完全不需要帳號；若要啟用 Managed 遠端連線（Managed Tunnel、TURN／WebRTC 或對外網站發布），則必須綁定已驗證的 Apple 或 Google 帳號，且沒有寬限期。解除綁定或刪除帳號時，外網遠端連線會立即停止，本機檔案、對話與 Host 密碼都會完整保留。<a href="/account-deletion/zh/index.html">查看解除綁定與刪除帳號的影響。</a></p>
+    <p>在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，須綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。 <a href="/account-deletion/zh/index.html">查看解除綁定與刪除帳號的影響。</a></p>
+    <p>在新 Host 上開啟 <strong>Host Preferences → Account &amp; Remote</strong>。選 <strong>Sign in to Enable Remote</strong> 用瀏覽器登入，或選 <strong>Enable Remote Access (Phone QR)</strong> 配對手機。</p>
+    <p>到 <strong>Connection &amp; QR</strong> 查看 <strong>Remote Access</strong>。若有 ⓘ，可點開查看說明。</p>
+    <ul>
+      <li><strong>Off (Account not bound)</strong> — 請先綁定帳號。</li>
+      <li><strong>Off (Local only)</strong> — 手動關閉會一併停止網站對外開放。重啟後開關仍維持關閉，帳號綁定也會保留，可直接重新開啟。</li>
+      <li><strong>Connecting…</strong> — 等到顯示 <strong>On (Ready)</strong> 再開啟遠端網址。</li>
+      <li><strong>Suspended</strong> — 帳號或 Host 遭停權時無法使用遠端連線，仍可在本機使用。</li>
+    </ul>
+    <p>每台 Host 的 <strong>Oysterun traffic</strong>（操作 Oysterun）與 <strong>Site traffic</strong>（瀏覽網站）每月各有 10 GB 中繼流量。只有用完額度的那一類會收到 HTTP 429，直到下個月 1 日世界協調時間（UTC）00:00 恢復。本機與區域網路直連不受影響。</p>
   </article>
   <article>
     <h2>顯示 Connected 或 Working，代表回應已完成嗎？</h2>
@@ -34,7 +43,7 @@
   </article>
   <article>
     <h2>所有提供者、Host 設定與未來功能都有保證嗎？</h2>
-    <p>沒有。Oysterun 是 Beta 軟體；可用介面取決於目前的提供者與 Host 設定，roadmap 日期也不是交付承諾。<a href="/getting-started/how-oysterun-works/zh/index.html#features">查看目前功能與成熟度。</a></p>
+    <p>沒有。Oysterun 是 Beta 軟體；可用介面取決於目前的提供者與 Host 設定，預計推出的日期也不是交付承諾。<a href="/getting-started/how-oysterun-works/zh/index.html#features">查看目前功能與成熟度。</a></p>
   </article>
   <article>
     <h2>Oysterun 哪些部分是開源的？</h2>
@@ -50,6 +59,6 @@
   </article>
   <article>
     <h2>如何刪除我的 Oysterun 帳號？</h2>
-    <p>你可以在 Oysterun App 內的「My Hosts → Delete account」刪除帳號，或直接在網頁版帳號刪除頁操作（即使已經移除 App 也能處理）。注意：Host Preferences → Account 只用來解除這台電腦的綁定（Unbind Account），不會刪除帳號。<a href="/account-deletion/zh/index.html">前往刪除帳號。</a></p>
+    <p>你可以在 Oysterun App 內的「My Hosts → Delete account」刪除帳號，或直接在網頁版帳號刪除頁操作（即使已經移除 App 也能處理）。注意：Host Preferences → Account &amp; Remote 的 Unbind Account 只會解除這台電腦的綁定，不會刪除帳號。<a href="/account-deletion/zh/index.html">前往刪除帳號。</a></p>
   </article>
 </section>

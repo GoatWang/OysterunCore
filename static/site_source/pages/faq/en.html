@@ -18,11 +18,20 @@
   </article>
   <article>
     <h2>What do I need before setup?</h2>
-    <p>A provider and an Oysterun account are both optional while installing and setting up the Host—every Host starts in <strong>Local only</strong> mode on <code>http://localhost:8802/app/sessions</code> (or over SSH port forwarding). Before creating a provider Session, install and authenticate one supported provider (Codex, Claude Code, Grok, Antigravity, or OpenCode) for the same operating-system user. Note that Oysterun keeps its own private Node.js 22 runtime and never puts <code>node</code> or <code>npm</code> on your terminal <code>PATH</code> or edits <code>~/.npmrc</code>, so npm-installed providers (Codex, Grok) require your own Node.js and npm in Terminal. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
+    <p>A provider and an Oysterun account are both optional while installing and setting up the Host—a new Host starts in <strong>Local only</strong> mode on <code>http://localhost:8802/app/sessions</code> (or over SSH port forwarding). Before creating a provider Session, install and authenticate one supported provider (Codex, Claude Code, Grok, Antigravity, or OpenCode) for the same operating-system user. Note that Oysterun keeps its own private Node.js 22 runtime and never puts <code>node</code> or <code>npm</code> on your terminal <code>PATH</code> or edits <code>~/.npmrc</code>, so npm-installed providers (Codex, Grok) require your own Node.js and npm in Terminal. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
   </article>
   <article>
     <h2>Do I need an Oysterun account to use Remote Access?</h2>
-    <p>Yes. Working locally on your computer (<code>Local only</code>, LAN, or SSH port forwarding) needs no account. Enabling Managed Remote Access (Managed Tunnel, TURN/WebRTC, or remote Website publishing) requires binding your Host to a verified Apple or Google account, with no grace period. Unbinding or deleting your account stops remote access immediately while keeping all local files, Sessions, and your Host password intact. <a href="/account-deletion/en/index.html">See what happens on Unbind or Delete.</a></p>
+    <p>Local use needs no Oysterun account. To enable remote access through the new setup flow, link a verified Apple or Google account. Existing Hosts can continue using previously enabled remote access without linking an account. <a href="/account-deletion/en/index.html">See what happens on Unbind or Delete.</a></p>
+    <p>On a new Host, open <strong>Host Preferences → Account &amp; Remote</strong>. Choose <strong>Sign in to Enable Remote</strong> in a browser or <strong>Enable Remote Access (Phone QR)</strong> to pair a phone.</p>
+    <p>Check <strong>Remote Access</strong> under <strong>Connection &amp; QR</strong>. Select ⓘ for details when available.</p>
+    <ul>
+      <li><strong>Off (Account not bound)</strong> — Link an account first.</li>
+      <li><strong>Off (Local only)</strong> — Turning off remote access also stops external website access. The switch stays off after a restart and your account stays linked. Turn the switch back on to reconnect.</li>
+      <li><strong>Connecting…</strong> — Wait for <strong>On (Ready)</strong> before opening the remote address.</li>
+      <li><strong>Suspended</strong> — An account or Host suspension blocks remote access. Local access remains available.</li>
+    </ul>
+    <p>Each Host has separate monthly relay allowances of 10 GB each for <strong>Oysterun traffic</strong> and <strong>Site traffic</strong>. If one runs out, only that traffic receives HTTP 429 until 00:00 UTC on the first of the next month. Local and direct LAN connections still work.</p>
   </article>
   <article>
     <h2>Does Connected or Working mean my response is complete?</h2>
@@ -50,6 +59,6 @@
   </article>
   <article>
     <h2>How do I delete my Oysterun account?</h2>
-    <p>You can delete your account in the Oysterun App under <strong>My Hosts → Delete account</strong>, or directly on our web Account Deletion page if you have already removed the app. Note: <strong>Host Preferences → Account</strong> only unbinds that Host (<strong>Unbind Account</strong>) and does not delete your account. <a href="/account-deletion/en/index.html">Account Deletion.</a></p>
+    <p>You can delete your account in the Oysterun App under <strong>My Hosts → Delete account</strong>, or directly on our web Account Deletion page if you have already removed the app. Note: <strong>Host Preferences → Account &amp; Remote</strong> lets you disconnect just that Host (<strong>Unbind Account</strong>) and does not delete your account. <a href="/account-deletion/en/index.html">Account Deletion.</a></p>
   </article>
 </section>

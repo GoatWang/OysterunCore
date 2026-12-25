@@ -14,6 +14,15 @@ features:
 sources:
   - static/site_source/downloads/install.sh
   - host-service/setup.mjs
+  - host-service/onboard.mjs
+  - host-service/cli-account-bind.mjs
+  - desktop/macos/OysterunHostApp/main.swift
+  - dev/client/web-chat/src/oysterun/surfaces/setup/OysterunSetupSurface.tsx
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostAccountSection.tsx
+  - dev/client/web-chat/capacitor-bootstrap/index.html
+  - host-service/setup-input-file.mjs
+  - host-service/host-login-bootstrap-tokens.mjs
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - host-service/linux-boot-autostart.mjs
   - host-service/host-telemetry.mjs
   - host-service/setup-provider-model-defaults.mjs
@@ -21,18 +30,21 @@ sources:
   - host-service/provider-registry.mjs
   - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx
   - dev/client/web-chat/src/oysterun/surfaces/mail/MailSurface.tsx
-  - dev/client/web-chat/src/oysterun/sharedHostMenu.ts
+  - dev/client/web-chat/src/oysterun/surfaces/shared/sharedHostMenu.ts
   - dev/client/web-chat/src/oysterun/OysterunSessionSwitcher.tsx
   - host-service/complete-cli-uninstall.mjs
   - skills/oysterun-mail/SKILL.md
 screens:
   - { screen: "Terminal", section: "Setup", heading: "host-setup" }
+  - { screen: "Host Preferences", section: "Host Identity & Folder", heading: "browser-and-phone" }
+  - { screen: "Host Preferences", section: "Account & Remote", heading: "browser-and-phone" }
+  - { screen: "Host Preferences", section: "Connection & QR", heading: "browser-and-phone" }
   - { screen: "Sidebar", section: "OYSTERUN", heading: "browser-and-phone" }
   - { screen: "Session Setup", section: "Agent Runtime", heading: "choose-provider" }
   - { screen: "Session Setup", section: "Start Folder", heading: "first-session" }
   - { screen: "Mail", section: "Inbox", heading: "first-mail-report" }
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
 這份指南帶你從新安裝的 Oysterun 走到第一個實用結果：第一段對話和第一份 Mail 報告。
@@ -45,7 +57,7 @@ updated: 2026-12-19
 | **Provider** | 執行 Agent 的工具，例如 Codex、Claude Code、Grok、Antigravity 或 OpenCode |
 | **Oysterun Mail** | 接收 Agent 報告的產品內信箱 |
 
-你需要一台 Mac 或 Ubuntu（一種 Linux 系統）電腦、一個瀏覽器和一台安裝 Oysterun App（手機應用程式）的 iPhone。開始時只要安裝一個 Provider。
+準備一台 Mac 或 Ubuntu 電腦和瀏覽器即可，手機可選用。第一次對話只需要一個 Provider。
 
 ## 確認系統需求 {#requirements}
 
@@ -59,7 +71,7 @@ updated: 2026-12-19
 | 磁碟 | 10 GB 磁碟空間，更新時至少保留 2 GiB 可用空間 | `df -h .` |
 | 網路 | 安裝、登入和使用 Managed connectivity（不用固定 IP，也能從外面連到你的 Host 的連線技術）時要能連網 | 開啟 `https://oysterun.com` |
 
-GB 和 GiB 都是容量單位。Oysterun 會在 `~/.local/share/oysterun/runtime` 自行下載並驗證專用的私有 Node.js 22 執行環境，因此安裝 Oysterun 不需要 Homebrew、不會改寫 `~/.npmrc` 或全域 npm 設定，也不會把 `node` 或 `npm` 放進你的終端機 `PATH`。
+GB 和 GiB 都是容量單位。Mac App 內含專用執行環境。終端機安裝程式會下載並驗證 Oysterun 專用的 Node.js 22，放在 `~/.local/share/oysterun/runtime`。兩種方式都不會修改 `~/.npmrc`，也不會把 `node` 或 `npm` 加入終端機的 `PATH`。
 
 <details>
 <summary>更多說明</summary>
@@ -98,14 +110,14 @@ swapon --show
 
 ## 安裝 Oysterun {#install-oysterun-host}
 
-1. **macOS 桌面 App：** 從 `oysterun.com/download` 下載輕量 macOS `.dmg`，把 **Oysterun** 拖進「應用程式」後開啟。首次開啟會在上方選單列加入 Oysterun 圖示，並在瀏覽器自動開啟 `/app/setup`。
-2. **macOS 終端機、Ubuntu 桌面或純 SSH 伺服器：** 用你登入這台電腦使用的帳號（不是 Oysterun 帳號；不要使用 `sudo npm install -g oysterun`）打開終端機執行：
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **終端機**（macOS 或 Ubuntu，也可透過 SSH）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
 curl -fsSL https://oysterun.com/install.sh | bash
 ```
 
-安裝程式會下載並驗證 Oysterun 私有 Node.js 22 執行環境、將 `oysterun` CLI 安裝至 `~/.local/share/oysterun/npm` 並在 `~/.local/bin/oysterun` 建立啟動指令（若要建立 `/usr/local/bin/oysterun` 會先清楚說明為何需要 `sudo`，略過或取消時會自動改用 `~/.local/bin/oysterun`）；若已安裝相同版本會略過重複重裝，並在尚未設定時開啟 Host Setup。
+終端機安裝程式會在 `~/.local/bin` 建立 `oysterun` 指令。你可以略過在 `/usr/local/bin` 建立啟動指令的選項。若安裝的是 Mac App，請使用選單列和 App 的更新提示。以下 `oysterun` 指令只適用於終端機安裝的版本。
 
 成功時套件會完成準備並開啟 Setup（設定引導流程）。
 
@@ -116,11 +128,11 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 ```terminal
   ✓ Oysterun release selected: [current version] ([release channel])
-  ✓ Package prepared: [current version]; running Host qualification follows onboarding.
+  ✓ Package verified: [current version]; continuing to Host setup.
 ```
 
 - **Oysterun release selected: … (release channel)**：已選好要安裝的版本和發布管道。
-- **Package prepared … running Host qualification follows onboarding**：套件已準備完成；接下來會在設定流程中檢查 Host。
+- **Package verified** 表示下載的套件已通過驗證。接著完成設定，才能開始使用 Host。
 
 | 問題 | 怎麼做 |
 |---|---|
@@ -132,28 +144,43 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 ## 完成 Host Setup {#host-setup}
 
-Setup 不需要先安裝 Provider。每台 Host 預設皆以 **Local only**（本機優先）啟動，不需 Oysterun 帳號或雲端通道即可在本機工作。無論在桌面瀏覽器的 `/app/setup` 或終端機（SSH/CLI），如果有 AI 程式助手在幫你安裝，答案請自己輸入，特別是不會顯示的密碼。終端機 Setup 共五個精簡步驟：
+新 Host（在你電腦或伺服器上執行的 Oysterun 服務）預設為 **Local only**，在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，請綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。
 
-1. **Host name** — **Name this Host** 預設為 `oysterun-<電腦名稱>`。建議直接按 Enter 接受；也可以輸入另一個容易辨識的名稱。
-2. **Project folders** — **Default Browse Root**（Oysterun 可以瀏覽的最上層資料夾，你的專案資料夾都放在它底下）預設為 `~/OysterunAgents`。建議直接按 Enter 接受，並把專案資料夾放在裡面。
-3. **Host password** — 在 **Create Host password** 輸入瀏覽器和 App 使用的密碼，再在 **Confirm Host password** 輸入一次。輸入時畫面不會顯示。
-4. **Help improve Oysterun?** — 預設為**開啟**（`Y/n`）。這項選用設定會在每個本地日結束後，直接送出一份匿名每日使用摘要至 Oysterun Cloud（不使用第三方分析服務），並以不關聯帳號與 Email 的本機隨機統計碼區分安裝。只包含功能使用次數與環境版本，不包含對話內容、檔案、路徑、終端機輸出、專案名稱或密碼；之後隨時可在 **Host Preferences**（Host 的設定頁）更改，關閉時會清除尚未送出的本機計數。
-5. **Phone app & Start Host** — 回答 **Enable remote access on your phone now? (y/N)**。輸入 `n`（預設）會立即以 **Local only** 模式啟動，終端機與日誌中**不會印出任何 QR code**。輸入 `y` 則引導你以已驗證的 Apple 或 Google 帳號綁定 Host 以啟用遠端連線。Ubuntu 還會顯示伺服器重開後 Host 是否會自動啟動。
+AI 工具可稍後再安裝。在瀏覽器輸入 Host 名稱、**Default project browse root**（專案根目錄）和密碼，再確認密碼。確認 **Help improve Oysterun?** 的選項後按 **Save & Start Oysterun**。若只在本機使用，選 **Use on this computer (localhost)**。
 
-看到 **Oysterun is ready** 且能開啟 `http://localhost:8802/app/sessions`（SSH 環境透過 `ssh -L 8802:localhost:8802 <user>@<server>`）才算成功。只安裝終端機指令不算成功。
+**使用終端機時**，依序回答以下問題。
 
-若要在沒有 TTY 的純 SSH 自動化環境進行免互動設定，建立權限為 `600` 的設定輸入檔再執行 `oysterun onboard --setup-input-file /path/to/setup.env`（會直接以 **Local only** 模式啟動且不印出 QR code）：
+1. **Host name**（電腦名稱）選一個在手機上容易認出的名稱。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
+3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
+4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
+
+看到 **Local access is ready** 後，開啟 **Open Oysterun** 下方的網址（通常是 `http://localhost:8802/app/sessions`）。若透過 SSH 連到伺服器，先在**你的本機電腦**執行畫面上的轉發指令，例如 `ssh -L 8802:127.0.0.1:8802 user@server`。請換成實際帳號和伺服器位址，並保持連線。
+
+接著看到 **Enable remote access on your phone now?** 時，按 Enter 略過配對，終端機就不會印出 QR code。輸入 `y` 可立即配對，也可日後執行 `oysterun bind`。用瀏覽器開啟綁定連結時，無須設定 SSH 轉發。安裝完成時會看到 **Oysterun is ready.**
+
+若要免互動設定，請以執行 Host 的使用者建立權限為 `600` 的私人檔案，使用不經符號連結的絕對路徑。以下 Bash 範例先在可信任的終端機隱藏輸入密碼，再用已安裝的命令列工具自動完成設定。全自動執行時，可用密碼管理工具提供相同的四個欄位。
 
 ```bash
-cat <<'EOF' > /tmp/oysterun-setup.env
-display_name=my-ubuntu-host
-default_browse_root=/home/<user>/OysterunAgents
-dashboard_password=choose-a-strong-password
-daily_telemetry_enabled=true
-EOF
-chmod 600 /tmp/oysterun-setup.env
-oysterun onboard --setup-input-file /tmp/oysterun-setup.env
+(
+  set -eu
+  set +x
+  umask 077
+  file=$(mktemp "$HOME/.oysterun-setup.XXXXXXXX")
+  trap 'rm -f "$file"' EXIT
+  unset password
+  IFS= read -rs -p 'Host password: ' password </dev/tty
+  printf '\n'
+  printf '%s\n' 'display_name=my-host' \
+    "default_browse_root=$HOME/OysterunAgents" \
+    "dashboard_password=$password" \
+    'daily_telemetry_enabled=true' > "$file"
+  unset password
+  oysterun onboard --setup-input-file "$file"
+)
 ```
+
+若不傳送每日統計，請改為 `daily_telemetry_enabled=false`。若尚未安裝命令列工具，請將 `oysterun onboard` 那一行換成 `curl -fsSL https://oysterun.com/install.sh | bash -s -- --setup-input-file "$file"`。
 
 Host 網址和 Host 密碼都要保密。QR code 可能包含暫時登入或綁定資訊，因此絕對不要把仍有效的 QR code 發佈到文件或聊天中，也不要保存它。
 
@@ -166,46 +193,27 @@ Ubuntu 只會顯示一種 **Start at boot**（伺服器重開後自動啟動）�
 | **not set up**（尚未設定） | 執行 `oysterun setup` 再跑一次 Setup，或使用 `--reinstall` 重新執行安裝程式，再依新的結果處理 |
 | **this system does not support it (no systemd)**（這個系統不支援） | 每次伺服器重開後，執行 `oysterun service:start` |
 
-如果看不到 **Oysterun is ready**，記下最後一個錯誤，再執行 `oysterun setup` 完成未成功的步驟。下載、權限或作業系統問題請回到安裝段落逐項檢查；其他錯誤可到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報，附上錯誤文字和系統版本，但絕對不要附密碼或 token（登入憑證）。
+如果看不到 **Local access is ready**，記下最後一個錯誤，再執行 `oysterun setup` 完成未成功的步驟。下載、權限或作業系統問題請回到安裝段落逐項檢查；其他錯誤可到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報，附上錯誤文字和系統版本，但絕對不要附密碼或登入憑證。
 
 <details>
 <summary>更多說明：Setup 會顯示什麼</summary>
 
-方括號裡的值來自你的電腦或選擇：
+首次透過 SSH 互動設定時，若使用預設連接埠，會依序看到以下重點。中間部分輸出已省略。
 
 ```terminal
 [1/5] Host name
-? Name this Host [oysterun-<computer name>]:
-
-[2/5] Project folders
-Default Browse Root [~/OysterunAgents]:
-
+[2/5] Default project folder
 [3/5] Host password
-? Create Host password:
-? Confirm Host password:
-
 [4/5] Help improve Oysterun?
-? Help improve Oysterun? (Y/n)
-
-[5/5] Phone app & Start Host
-? Enable remote access on your phone now? (y/N) n
-  ✓ Oysterun Host is running at http://localhost:8802/app/sessions
-
-Oysterun is ready.
-Mode: Local only
-Config: [Host config path]
-Open Oysterun: http://localhost:8802/app/sessions
-SSH: ssh -L 8802:localhost:8802 [user]@[server]
-
-[Ubuntu 接著只會顯示以下其中一種結果：]
-Start at boot: enabled. The Host starts by itself after this server restarts.
-
-Start at boot: not enabled yet. Run this once, then the Host starts by itself after a restart:
-  sudo loginctl enable-linger [你的 Ubuntu 帳號]
-
-Start at boot: not set up. Run Setup again (or the installer with --reinstall) to set it up.
-
-Start at boot: this system does not support it (no systemd). After a restart, run: oysterun service:start
+? Enable daily telemetry? (Y/n)
+  ✓ Oysterun Host is running
+  ✓ Local access is ready
+  Open Oysterun
+  http://localhost:8802/app/sessions
+  Accessing over SSH? Run this on your local computer:
+  ssh -L 8802:127.0.0.1:8802 user@<this-server-host>
+  Optional — Enable remote access on your phone
+? Enable remote access on your phone now? (y/N)
 ```
 
 隨時可執行 `oysterun service:status` 檢查目前的服務狀態、實際設定檔路徑與連線模式。
@@ -214,37 +222,44 @@ Start at boot: this system does not support it (no systemd). After a restart, ru
 
 ## 登入並配對手機 App {#browser-and-phone}
 
-1. 用一般瀏覽器開啟 `http://localhost:8802/app/sessions`（或在遠端 SSH 伺服器先執行 `ssh -L 8802:localhost:8802 <user>@<server>`），以 Host 密碼登入。
+1. 在自己的電腦開啟設定時顯示的本機網址。若出現登入畫面，輸入 Host 密碼。透過 SSH 使用時，請保持轉發連線。
 2. 電腦版在左邊欄 **OYSTERUN** 選 **Host Preferences**；手機版先按左上角 **>|** 開關打開側邊選單，再選 **Host Preferences**。
-3. 在 **Host Identity And Browse Root**（Host 識別資訊和瀏覽根目錄）下比較 **Host Display Name**（Host 顯示名稱）和 Setup 時輸入的名稱。
+3. 在 **Host Identity & Folder**（Host 識別資訊和瀏覽根目錄）下比較 **Host Display Name**（Host 顯示名稱）和 Setup 時輸入的名稱。
 
 還沒有任何 Session 時，這個畫面會顯示 **No sessions yet**。建立第一個 Session 後，登入會直接打開上次的對話。電腦版從側邊欄的 **Running Sessions** 找到所有 Session；手機版先按左上角 **>|** 打開同一個側邊選單。
 
 ![還沒有任何 Session 時顯示的畫面](media/sessions-ready.webp "還沒有任何 Session 時，No sessions yet 表示瀏覽器已連入新的 Host。OYSTERUN 功能磚裡有 New Session、Mail 和 Host Preferences。")
 
-啟用遠端連線並配對手機 App（**所有外網 Managed Tunnel 遠端連線均須綁定已驗證的 Apple 或 Google 帳號，沒有寬限期**）：
+iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](https://oysterun.com/login)，選擇這台 Host。
 
-1. 安裝 [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229)（iPhone 或 Android）。
-2. 在電腦上從 macOS 選單列點 **Enable Remote Access…**（或前往 **Host Preferences → Connection**／`/app/setup?step=phone`）。在第 2 步點 **Use on this computer (localhost)** 會直接進入 `/app/sessions` 且不產生 QR code；點 **Connect Phone / Enable Remote** 則會顯示 10 分鐘一次性 **Binding QR**（不含 Tunnel 網址或 Host 密碼）。
-3. 在 Oysterun App 點主要入口 **Scan QR Code**、以已驗證的 Apple 或 Google 帳號登入並確認電腦。Host 會原地動態啟用 Managed Tunnel 與 WebRTC，**無需重啟 Host**，也**不會再次要求輸入 Host 密碼**。
-4. 進入 `Remote Ready` 後，macOS 選單列會展開顯示 **Generate QR Code** 與 **Copy Remote URL**，你也可以從 **My Hosts**（`oysterun.com/login` 或 App）開啟，或在 **Host Preferences → Connection → Login QR code → Generate Login QR** 產生 15 分鐘登入 QR code。
+**若 App 有 Scan QR Code 按鈕**
 
-![在 Host Preferences 產生的登入 QR code](media/login-qr.webp "登入 QR code 會在 15 分鐘後失效（綁定 QR code 則為 10 分鐘）。絕對不要把仍有效的 QR code 分享給任何人。")
+1. 在桌面設定頁選 **Use on Phone App (Remote Access)**。若稍後才配對，可從 Mac 選單列選 **Enable Remote Access…**。
+2. **Download Oysterun App** 顯示的是下載碼，需要時可用手機相機掃描。回到電腦按 **I have the Oysterun App →**，才會顯示配對碼。
+3. 在 App 點 **Scan QR Code** 掃描第二個碼，用 Apple 或 Google 登入。在 **Pair this Host?** 核對名稱後，按 **Bind & Connect**。配對碼限用一次，10 分鐘內有效。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
 
-![iPhone 模擬器上的 Oysterun App 登入畫面](media/app-sign-in.webp "主要入口為 Scan QR Code，也可登入 Apple／Google 帳號，或於直接連線情境使用網址與密碼。"){.small}
+也可從 **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)** 開始配對。若 App 提示掃到下載碼，請在電腦切換到第二個碼。若提示不是 Oysterun 的配對碼或登入碼，請改掃 Oysterun 畫面上的碼。
 
-瀏覽器和手機是使用同一台 Host 和相同 Sessions 的兩種方式；配對手機不會建立另一台 Host。如果之後解除帳號綁定或刪除帳號，遠端 Managed Tunnel、TURN／WebRTC 與對外分享網站都會**立即停止**，Host 回到 **Local only** 模式，同時完整保留本機檔案、對話與 Host 密碼（解綁時同一帳號享 30 天 Custom Address 保留期；跨帳號改綁時原有公開／密碼網站一律維持 `owner_only` 不自動重新公開）。
+在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可掃描一次性配對碼，或在瀏覽器開啟私人連結。若已過期或取消配對，請重新執行 `oysterun bind`。
+
+連線成功後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入，可到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼。
+
+![Connection & QR 區塊的登入碼與到期時間](media/login-qr.webp "登入碼有效期為 15 分鐘，請勿分享。"){.small}
+
+![Oysterun App 的掃碼與 Apple、Google 登入選項](media/app-sign-in.webp "點 Scan QR Code 配對，或登入帳號從 My Hosts 找到已綁定的電腦。"){.small}
+
+關閉 **Remote Access** 會保留帳號綁定。**Unbind Account** 只解除這台 Host 的綁定。**Delete account** 會解除所有 Host 的綁定，並取消自訂網址的 30 天保留。本機檔案、對話與 Host 密碼都會保留。
 
 <details>
 <summary>更多說明</summary>
 
 | 問題 | 怎麼做 |
 |---|---|
-| 顯示不同的 Host 名稱或網址 | 關閉頁面，再從 `oysterun service:status` 或 **Host Preferences → Connection** 複製正確網址 |
-| 仍出現安全性警告 | 不要輸入密碼；到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報警告文字和系統版本，但不要附密碼、QR code 或 token |
+| 顯示不同的 Host 名稱或網址 | 關閉頁面，再從 `oysterun service:status` 或 **Host Preferences → Connection & QR** 複製正確網址 |
+| 仍出現安全性警告 | 不要輸入密碼；到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報警告文字和系統版本，但不要附密碼、QR code 或登入憑證 |
 | 密碼被拒絕 | 回到登入畫面，重新輸入 Setup 設定的 Host 密碼 |
-| 遠端連線提示必須綁定帳號 | 開啟 **Enable Remote Access…**（`/app/setup?step=phone`）並綁定已驗證的 Apple 或 Google 帳號；Managed 遠端連線採硬性帳號綁定，沒有寬限期 |
-| 網址無法開啟 | 先用 `oysterun service:status` 確認服務正在執行；Local only 模式請開啟 `http://localhost:8802/app/sessions`（或透過 `ssh -L 8802:localhost:8802 <user>@<server>`） |
+| 畫面要求綁定帳號 | 在 **Account & Remote** 選畫面顯示的 **Sign in to Enable Remote** 或 **Bind this Host** |
+| 網址無法開啟 | 先用 `oysterun service:status` 確認服務正在執行；Local only 模式請開啟 `http://localhost:8802/app/sessions`（或透過 `ssh -L 8802:127.0.0.1:8802 <user>@<server>`） |
 
 </details>
 
@@ -392,7 +407,7 @@ Model（模型）是 Provider 用來回答和工作的 AI 版本。Host 已在�
 | **Update required** | 先更新 |
 | 沒有 Model | 按 **Refresh provider models** |
 | 資料夾錯誤 | 選擇 Default Browse Root 裡的專案 |
-| 其他啟動錯誤 | 到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報錯誤文字和系統版本，但不要附密碼或 token |
+| 其他啟動錯誤 | 到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報錯誤文字和系統版本，但不要附密碼或登入憑證 |
 
 如果現有 Session 缺少產品 Skills，請開啟該 Session，macOS 按 **⌘⇧P**，Windows 或 Linux 按 **Ctrl+Shift+P**，再選擇 **Open Session Profile**。在 **Oysterun Skills** 選擇 **Install/Update Oysterun Skills**，再請 Agent 使用 Mail。
 
@@ -461,7 +476,7 @@ Oysterun Mail 不是寄到外部的電子郵件。
 
 ## 解除安裝 Oysterun {#uninstall-oysterun}
 
-請用你登入這台 Mac 或 Ubuntu 電腦時使用的帳號（不是 Oysterun 帳號），在終端機：
+以下指令只適用於終端機安裝的版本，請用原本安裝的電腦帳號執行。這些指令不會移除 Mac App。
 
 1. 先預覽確切的移除計畫：
 
@@ -487,6 +502,6 @@ Default Browse Root、Agent 資料夾、專案、Node.js、npm 和不相關的�
 <details>
 <summary>更多說明</summary>
 
-無法判斷時到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報，但不要附密碼或 token。
+無法判斷時到 [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) 回報，但不要附密碼或登入憑證。
 
 </details>
