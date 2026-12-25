@@ -5,6 +5,7 @@ import MarkdownIt from "markdown-it";
 import { imageSize } from "image-size";
 import { renderArticleLocationScript, renderArticleToc, renderDocsNavigator, renderDocsSearchScript, renderPromptBox, renderPromptCopyScript, renderShellDocument } from "./static_site_content_v2.mjs";
 import { GETTING_STARTED_PAGES, renderGettingStartedNav } from "./static_site_p132.mjs";
+import { readDownloadArtifactsManifest } from "./static_site_download.mjs";
 
 const SECTIONS = new Set(["getting-started", "guides", "tutorials", "reference"]);
 const BILINGUAL = new Set(["getting-started", "guides", "tutorials"]);
@@ -273,7 +274,12 @@ export async function loadMarkdownPages({ repoRoot, pagesRoot = null }) {
   const routes = new Set(pages.map((page) => routeFor(page, page.locale)));
   const pagesByRoute = new Map(pages.map((page) => [routeFor(page, page.locale), page]));
   invariant(routes.size === pages.length, "Markdown page routes must be unique");
-  const taxonomy = JSON.parse(await fs.readFile(path.join(repoRoot || path.resolve(root, "..", "..", "..", ".."), "static", "site_source", "manifests", "docs_taxonomy.json"), "utf8"));
+  const sourceRepo = repoRoot || path.resolve(root, "..", "..", "..", "..");
+  // The device download page is generated separately from the localized guides.
+  const download = await readDownloadArtifactsManifest({ repoRoot: sourceRepo });
+  routes.add(download.route);
+  routes.add(`${download.route}/index.html`);
+  const taxonomy = JSON.parse(await fs.readFile(path.join(sourceRepo, "static", "site_source", "manifests", "docs_taxonomy.json"), "utf8"));
   for (const locale of ["en", "zh"]) {
     for (const document of taxonomy.documents) routes.add(`/guides/${document.slug}/${locale}/index.html`);
     for (const page of GETTING_STARTED_PAGES) routes.add(page.route.replace(":locale", locale));
@@ -282,7 +288,7 @@ export async function loadMarkdownPages({ repoRoot, pagesRoot = null }) {
   // Home is a shell page: links to it may target its section ids.
   const shellAnchors = new Map();
   for (const locale of ["en", "zh"]) {
-    const homeSource = await fs.readFile(path.join(repoRoot || path.resolve(root, "..", "..", "..", ".."), "static", "site_source", "pages", "home", `${locale}.html`), "utf8");
+    const homeSource = await fs.readFile(path.join(sourceRepo, "static", "site_source", "pages", "home", `${locale}.html`), "utf8");
     routes.add(`/${locale}/index.html`);
     shellAnchors.set(`/${locale}/index.html`, new Set([...homeSource.matchAll(/\sid="([a-z][a-z0-9-]*)"/gu)].map((match) => match[1])));
   }

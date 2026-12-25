@@ -44,7 +44,7 @@ The Android app is in internal testing. Use your mobile browser on Android. On i
 **Pair with the app for the first time**
 
 1. In Setup, choose **Use on Phone App (Remote Access)**. After setup, use **Host Preferences → Account & Remote → Enable Remote Access (Phone QR)** or open `/app/setup?step=phone` on your Host.
-2. Scan the first QR with your phone camera to open the [download page](https://oysterun.com/download). After installing the app, choose **I have the Oysterun App →** on the computer.
+2. Scan the first QR with your phone camera to open the [download page](/download). After installing the app, choose **I have the Oysterun App →** on the computer.
 3. In the app, tap **Scan QR Code** and scan the second, single-use pairing QR within 10 minutes. Sign in with Apple or Google if prompted, check the Host name and confirm. Wait for **Remote Ready** on the computer.
 
 If the app identifies a download QR, go back to step 2. For an unrecognized code, scan the pairing QR shown by Oysterun. After expiry or cancellation, choose **Generate New QR Code**.

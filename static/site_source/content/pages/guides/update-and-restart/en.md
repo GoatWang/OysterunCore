@@ -21,7 +21,7 @@ updated: 2026-12-25
 
 Choose the update method for your installation.
 
-- **Mac app (.dmg)** — Click the **Oysterun Host.app** icon in the menu bar and choose **Update Available** when shown to open **Update**. If the app asks you to reinstall, [download the Mac app](https://oysterun.com/download) for Apple Silicon with macOS 13 or later.
+- **Mac app (.dmg)** — Click the **Oysterun Host.app** icon in the menu bar and choose **Update Available** when shown to open **Update**. If the app asks you to reinstall, [download the Mac app](/download) for Apple Silicon with macOS 13 or later.
 - **Terminal installation (CLI/npm)** — Use **Host Preferences → Update** to update the installed Host package. The terminal equivalent is `oysterun service:update --channel latest` for stable releases or `oysterun service:update --channel beta` for beta releases.
 
 ## Before an update {#before-update}
