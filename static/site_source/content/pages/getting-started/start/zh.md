@@ -13,13 +13,19 @@ features:
 sources:
   - static/site_source/downloads/install.sh
   - host-service/setup.mjs
+  - host-service/onboard.mjs
+  - host-service/cli-account-bind.mjs
+  - desktop/macos/OysterunHostApp/main.swift
+  - dev/client/web-chat/src/oysterun/surfaces/setup/OysterunSetupSurface.tsx
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostAccountSection.tsx
+  - dev/client/web-chat/capacitor-bootstrap/index.html
   - host-service/linux-boot-autostart.mjs
   - host-service/provider-registry.mjs
   - host-service/provider-command-detection.mjs
   - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunSessionSwitcher.tsx
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
 在自己的電腦安裝 Oysterun，立即在本機打開（或綁定 Apple／Google 帳號啟用手機遠端連線），再開始第一個對話。請照順序做完以下步驟。
@@ -34,8 +40,8 @@ updated: 2026-12-19
 
 選擇桌面 App 或終端機安裝方式：
 
-- **macOS 桌面 App：** 從 `oysterun.com/download` 下載輕量 macOS `.dmg`，把 **Oysterun** 拖進「應用程式」後開啟。首次開啟會在上方選單列加入 Oysterun 圖示，並在瀏覽器自動開啟本機設定引導（`/app/setup`）。
-- **macOS 終端機、Ubuntu 桌面或純 SSH 伺服器：** 打開終端機執行：
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **終端機**（macOS 或 Ubuntu，也可透過 SSH）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
 curl -fsSL https://oysterun.com/install.sh | bash
@@ -45,7 +51,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 ```terminal
   ✓ Oysterun release selected: [current version] ([release channel])
-  ✓ Package prepared: [current version]; running Host qualification follows onboarding.
+  ✓ Package verified: [current version]; continuing to Host setup.
 
 [1/5] Host name
 ```
@@ -54,34 +60,20 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 ## 2. 回答每一個 Setup 問題 {#host-setup}
 
-每台 Host 預設皆以 **Local only**（本機優先）啟動，不需帳號或雲端通道就能直接在本機使用。瀏覽器 `/app/setup` 與終端機 **Setup** 會詢問相同的核心問題（輸入密碼時畫面不會顯示）：
+新 Host（在你電腦或伺服器上執行的 Oysterun 服務）預設為 **Local only**，在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，請綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。
 
-```terminal
-[1/5] Host name
-? Name this Host [oysterun-<電腦名稱>]:  ← 這是這台電腦顯示的名稱。按 Enter 使用建議名稱。
+AI 工具可稍後再安裝。在瀏覽器輸入 Host 名稱、**Default project browse root**（專案根目錄）和密碼，再確認密碼。確認 **Help improve Oysterun?** 的選項後按 **Save & Start Oysterun**。若只在本機使用，選 **Use on this computer (localhost)**。
 
-[2/5] Project folders
-Default Browse Root [~/OysterunAgents]:  ← 這是 Oysterun 可以打開的主要資料夾。按 Enter，再把工作資料夾放在裡面。
+**使用終端機時**，依序回答以下問題。
 
-[3/5] Host password
-? Create Host password:  ← 選一個打開 Oysterun 時使用的密碼，並在這裡輸入（畫面不顯示）。
-? Confirm Host password:  ← 再輸入一次（畫面不顯示）。
+1. **Host name**（電腦名稱）選一個在手機上容易認出的名稱。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。只有放在這個 **Project Root**（專案根目錄）下第一層的專案資料夾，才能發布網站、使用 Scheduler（排程工作）和一鍵更新 Skill（Agent 的功能說明檔）。
+3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
+4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
 
-[4/5] Help improve Oysterun?
-? Help improve Oysterun? (Y/n)  Y  ← 預設為開啟。按 Enter（Y）傳送匿名每日功能計數至 Oysterun Cloud（無第三方分析、本機隨機碼不關聯帳號），或輸入 n 關閉。絕不傳送對話、檔案或密碼；之後隨時可在 Host Preferences 更改。
+看到 **Local access is ready** 後，開啟 **Open Oysterun** 下方的網址（通常是 `http://localhost:8802/app/sessions`）。若透過 SSH 連到伺服器，先在**你的本機電腦**執行畫面上的轉發指令，例如 `ssh -L 8802:127.0.0.1:8802 user@server`。請換成實際帳號和伺服器位址，並保持連線。
 
-[5/5] Phone app & Start Host
-? Enable remote access on your phone now? (y/N)  n  ← 輸入 n 立即以 Local only 模式啟動（不會印出任何 QR code）；輸入 y 則進入 Apple／Google 帳號綁定以啟用遠端連線。
-  ✓ Oysterun Host is running at http://localhost:8802/app/sessions
-
-Oysterun is ready.
-Mode: Local only
-Open Oysterun: http://localhost:8802/app/sessions
-```
-
-**你會看到**：**Oysterun is ready** 與本機入口網址（`http://localhost:8802/app/sessions`）。在 SSH 環境中還會印出完整的 `ssh -L 8802:localhost:8802 <user>@<server>` 埠轉發指令，讓你直接在本機瀏覽器開啟。若跳過手機設定（輸入 `n`），終端機歷史紀錄中**不會出現任何 QR code**。
-
-在桌面版 `/app/setup` 第 2 步，選 **Use on this computer (localhost)** 會直接進入 `/app/sessions`（完全不產生 QR code）；選 **Connect Phone / Enable Remote** 才會顯示手機配對步驟。macOS 上方選單列在 `Local only` 狀態只會顯示單一 **Enable Remote Access…** 項目（點按開啟 `/app/setup?step=phone`），啟用為 `Remote Ready` 後才展開顯示 **Generate QR Code** 與 **Copy Remote URL**。
+接著看到 **Enable remote access on your phone now?** 時，按 Enter 略過配對，終端機就不會印出 QR code。輸入 `y` 可立即配對，也可日後執行 `oysterun bind`。用瀏覽器開啟綁定連結時，無須設定 SSH 轉發。安裝完成時會看到 **Oysterun is ready.**
 
 Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）的結果；如果不是 **enabled**，請看[完整安裝指南的 Start at boot 說明](/getting-started/install/zh/index.html#host-setup)。
 
@@ -91,16 +83,19 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 ## 3. 打開 Oysterun {#open-oysterun}
 
-選一條路徑：
-
-| 瀏覽器（本機或遠端） | Oysterun App（遠端連線） |
-|---|---|
-| 1. **Local only：** 直接開啟 `http://localhost:8802/app/sessions`（若在遠端 SSH 伺服器，先執行 `ssh -L 8802:localhost:8802 <user>@<server>` 轉發埠號）並以 Host 密碼登入。 | 1. 安裝 [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229)（iPhone 或 Android）。 |
-| 2. **Remote Ready：** 啟用外網遠端連線（Managed Tunnel）必須綁定已驗證的 Apple 或 Google 帳號（沒有寬限期）。完成綁定後，可從 `oysterun.com/login` → **My Hosts** 或專屬遠端網址開啟。 | 2. 在電腦開啟 **Enable Remote Access…**（`/app/setup?step=phone`）顯示 10 分鐘一次性 **Binding QR**（不含 Tunnel 網址或 Host 密碼）。在 App 點 **Scan QR Code**、以 Apple 或 Google 登入並確認電腦，Host 就會原地啟用遠端連線——不重啟 Host，也不必再輸入第二次密碼。 |
+在本機開啟時，若出現登入畫面，請輸入 Host 密碼。若要用手機，請依下列步驟操作。
 
 ![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "輸入密碼，再按 Open Oysterun。"){.small}
 
-![Oysterun App 的連線控制](media/app-connect.webp "點 Scan QR Code 掃碼配對電腦，或登入 Apple／Google 帳號從 My Hosts 開啟。"){.small}
+iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](https://oysterun.com/login)，選擇這台 Host。
+
+**若 App 有 Scan QR Code 按鈕**
+
+1. 在桌面設定頁選 **Use on Phone App (Remote Access)**。若稍後才配對，可從 Mac 選單列選 **Enable Remote Access…**。
+2. **Download Oysterun App** 顯示的是下載碼，需要時可用手機相機掃描。回到電腦按 **I have the Oysterun App →**，才會顯示配對碼。
+3. 在 App 點 **Scan QR Code** 掃描第二個碼，用 Apple 或 Google 登入。在 **Pair this Host?** 核對名稱後，按 **Bind & Connect**。配對碼限用一次，10 分鐘內有效。若已過期或取消配對，按 **Generate New QR Code** 重新產生。
+
+![Oysterun 歡迎頁的掃碼與帳號登入選項](media/app-connect.webp "點 Scan QR Code 掃描配對碼，或登入帳號開啟已綁定的 Host。"){.small}
 
 **你會看到**：上方顯示 **Connected**。電腦版左邊欄有 **OYSTERUN** 功能磚和 **Running Sessions**（正在執行的對話）；手機版按左上角 **>|** 開關即可打開同一個側邊選單。
 
