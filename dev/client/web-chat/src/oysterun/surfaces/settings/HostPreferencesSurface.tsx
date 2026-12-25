@@ -645,7 +645,7 @@ function ProviderSection({ id, sectionId, title, copy, info, draft, savedCommand
   const availability = commandDirty
     ? 'Save to check this path.'
     : !command.trim() && installation?.state === 'installed' && installation.source === 'automatic'
-      ? `Installed: version ${installation.version || 'unknown'} · ${installation.command_path || 'resolved command'}`
+      ? `Installed: version ${installation.version || 'unknown'}`
       : describeAvailability(catalog, id);
   const policyControlDisabled = id === 'xai' ? false : controlsDisabled;
   const policyId = id === 'claude' ? 'host-claude-permission' : `host-${id}-approval`;

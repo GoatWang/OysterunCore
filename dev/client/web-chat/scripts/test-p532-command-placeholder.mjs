@@ -285,3 +285,36 @@ test('P759 / A2: fallback_location and older auto-change records render inside t
   assert.equal(h.byId('host-codex-command-auto-change').props.children,
     'Automatic detection: changed from /old/codex to /opt/homebrew/bin/codex.');
 });
+
+// Owner 2026-12-25 (provider_auto_path_dedup): auto-detected installed providers already display
+// their resolved path in the input placeholder, so the status line below shows version only without
+// repeating the path; configured ("set here"), not-installed, and dirty states remain unchanged.
+test('provider_auto_path_dedup: auto-detected status omits duplicate path while configured, not-installed, and dirty statuses stay intact', async (t) => {
+  const h = await mount(); t.after(h.unmount);
+
+  // (a) Auto-detected installed providers (claude, codex): placeholder holds path, status is version only (no path, no '·').
+  for (const [id, path] of [['claude', '/opt/tools/bin/claude'], ['codex', '/opt/tools/bin/codex']]) {
+    assert.equal(h.byId(`host-${id}-command`).props.placeholder, path, `${id}: placeholder displays detected path`);
+    const statusText = String(h.byId(`host-${id}-command-status`).props.children || '');
+    assert.equal(statusText, 'Installed: version 1.0.0', `${id}: auto-detected status must omit duplicate command path`);
+    assert.equal(statusText.includes('·'), false, `${id}: auto-detected status must not contain '·' separator`);
+    assert.equal(statusText.includes(path), false, `${id}: auto-detected status must not repeat detected path`);
+  }
+
+  // (b) Manually configured provider (xai / Grok): retains full '(set here)' status with resolved path.
+  assert.equal(
+    h.byId('host-xai-command-status').props.children,
+    'Installed: version 1.0.0 · /Users/me/bin/grok-custom (set here)',
+    'configured provider must keep resolved path and (set here)'
+  );
+
+  // (c) Not-installed providers and dirty input state remain unchanged.
+  assert.match(String(h.byId('host-agy-command-status').props.children || ''), /not installed|not found/i, 'agy keeps not-installed status');
+  assert.match(String(h.byId('host-opencode-command-status').props.children || ''), /not installed|not found/i, 'opencode keeps not-installed status');
+  await act(async () => h.byId('host-codex-command').props.onChange({ target: { value: '/custom/codex' } }));
+  assert.equal(
+    h.byId('host-codex-command-status').props.children,
+    'Save to check this path.',
+    'dirty command input must show Save to check this path.'
+  );
+});
