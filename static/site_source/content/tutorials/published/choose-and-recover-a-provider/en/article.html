@@ -88,14 +88,14 @@
     <p>If your provider is missing from the <strong>Agent Runtime</strong> dropdown or status fails to load, click <strong>Retry</strong> once. If it still does not appear, check its command path in <strong>Host Preferences</strong>.</p>
 
     <figure class="tutorial-screenshot" data-publication-screenshot="provider-command-unavailable">
-      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Host Preferences showing Unavailable on this Host next to the Codex command path." loading="lazy" decoding="async">
-      <figcaption>Host Preferences shows whether each provider command is Available or Unavailable on this Host.</figcaption>
+      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Codex Command field and installation status in Codex Runtime Defaults" loading="lazy" decoding="async">
+      <figcaption>Read the message under Codex Command to check whether Oysterun found the tool.</figcaption>
     </figure>
 
     <ol>
       <li>Under <strong>OYSTERUN</strong> in the sidebar, open <strong>Host Preferences</strong> (on a phone, open the top-left <strong>&gt;|</strong> drawer first).</li>
       <li>Find the matching <strong>Claude</strong>, <strong>Codex</strong>, <strong>Grok</strong>, <strong>Antigravity</strong>, or <strong>OpenCode Runtime Defaults</strong> section.</li>
-      <li>Check the command field: leave it blank for automatic detection—Oysterun finds the installed CLI on this Host automatically. A detected or valid path shows <strong>Available on this Host</strong>, while a missing binary shows <strong>Unavailable on this Host</strong>. Only enter a custom path if auto-detection cannot find the tool or you want a specific binary.</li>
+      <li>Leave the command field blank for automatic detection. When detection succeeds, you’ll see <strong>Installed: version</strong> followed by its version number. If you see <strong>Not installed.</strong>, check the installation and any path you entered.</li>
       <li>Install the provider CLI or update its executable path, click <strong>Save</strong>, and return to Session Setup.</li>
     </ol>
     <p>Only enter an executable name or file path here—never paste passwords, tokens, or login codes.</p>
@@ -112,7 +112,7 @@
 
     <ol>
       <li>Open your computer terminal (or click <strong>Open Terminal</strong> in the prompt).</li>
-      <li>Run the sign-in command: Claude uses <code>claude /login</code>; Codex uses <code>codex /login</code>; Grok uses <code>grok login</code>; Antigravity signs in by running <code>agy</code>; OpenCode uses <code>opencode auth login</code>.</li>
+      <li>Run the sign-in command: Claude uses <code>claude /login</code>; Codex uses <code>codex login</code>; Grok uses <code>grok login</code>; Antigravity signs in by running <code>agy</code>; OpenCode uses <code>opencode auth login</code>.</li>
       <li>Complete the login flow in your browser or terminal.</li>
       <li>Return to the Session and choose <strong>More Options</strong> (<code>⋮</code>) → <strong>Restart</strong>.</li>
       <li>Send a short message and confirm you receive a normal reply.</li>

@@ -1,5 +1,5 @@
 <div data-oysterun-article-body>
-  <p class="article-lead">為新 Session 選擇要使用的 agent runtime，分清楚 Oysterun dashboard 存取與提供者登入，再用實際回覆證明所選提供者現在可用；不要把「已安裝命令」或「已載入模型清單」當成就緒。</p>
+  <p class="article-lead">為新 Session（工作對話）選擇 Provider（執行 Agent 的 AI 工具），分清楚 Oysterun 和 AI 工具各自的登入方式，再送一則訊息確認能收到回覆。</p>
 
   <aside class="tutorial-result">
     <strong>成功結果：</strong><strong>Session Setup</strong> 顯示預期的 <strong>Agent Runtime</strong>、目前有效的 <strong>Model</strong> 與 <strong>Reasoning Effort</strong>；<strong>Start Session</strong> 進入 Chat；而一則簡短訊息收到該 Session 的回覆。開始重新整理、略過重新整理、命令不可用或出現登入提示，都不等於就緒。
@@ -9,7 +9,7 @@
     <h2 id="prepare-provider">1. 從正確的 Host 與資料夾開始</h2>
     <ul>
       <li>開啟預期的 Oysterun Host 並進入 <strong>Sessions</strong>。輸入 Host dashboard 密碼只會解鎖 Oysterun，不會替 Codex、Claude、Grok、Antigravity 或 OpenCode 登入。</li>
-      <li>確認預期的 Codex、Claude、Grok、Antigravity（<code>agy</code>）或 OpenCode（<code>opencode</code>）命令，可由「執行 Host 的同一個作業系統使用者」解析。若它只安裝給另一個使用者，不會讓這裡的 runtime 變成可用。</li>
+      <li>請用執行 Host 的使用者帳號開啟終端機，確認能執行所選的 AI 工具。若工具只安裝在另一個帳號下，Host 可能找不到它。</li>
       <li>先知道新 Session 應使用哪個 <strong>Start Folder</strong>。你要確認的是即將建立之 Session 的提供者狀態，不是另一個 Host 或資料夾。</li>
     </ul>
     <aside class="safety-note">
@@ -22,7 +22,7 @@
     <ol>
       <li>從 <strong>OYSTERUN</strong> 側欄選擇 <strong>New Session</strong>。</li>
       <li>先選擇 <strong>Start Folder</strong> 並填入不重複的 <strong>Session Name</strong>（選完資料夾後可用 <strong>Generate name</strong> 自動命名）。</li>
-      <li>在 <strong>Provider Runtime</strong> 的 <strong>Agent Runtime</strong> 下拉選單選擇 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode</strong>。Oysterun 只列出其已儲存命令目前可在此 Host 使用的 runtime。</li>
+      <li>在 <strong>Provider Runtime</strong> 的 <strong>Agent Runtime</strong> 下拉選單選擇 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode</strong>。Oysterun 只列出這台 Host 目前能執行的 AI 工具。</li>
       <li>繼續前，讀取畫面上的 <strong>Model</strong>、<strong>Reasoning Effort</strong>，以及該提供者專用的固定控制項；之後也可以在<a href="https://oysterun.com/guides/set-default-models/zh/">設定預設模型</a>調整預設值，或在對話頂部的模型膠囊直接切換模型。</li>
     </ol>
 
@@ -49,7 +49,7 @@
       </article>
     </div>
 
-    <p>若已儲存的預設 runtime 不可用，Oysterun 可以暫時為新 Session 選取另一個可用 runtime，並說明哪個已儲存提供者不可用、新 Sessions 會使用哪個提供者。請以 <strong>Agent Runtime</strong> 下拉選單目前顯示的項目為準，不要沿用舊預設的印象。切換提供者後，開始前要重新檢查 Model 與 Reasoning Effort。</p>
+    <p>如果預設的 AI 工具無法使用，Oysterun 可能暫時改選另一個工具，並在畫面說明。請確認 <strong>Agent Runtime</strong> 目前選取的工具，再檢查 <strong>Model</strong> 和 <strong>Reasoning Effort</strong>。</p>
   </section>
 
   <section aria-labelledby="refresh-catalog">
@@ -70,7 +70,7 @@
   </section>
 
   <section aria-labelledby="prove-ready">
-    <h2 id="prove-ready">4. 用一個 Session 證明 runtime 已就緒</h2>
+    <h2 id="prove-ready">4. 在 Session 確認 AI 工具可以回覆</h2>
     <ol>
       <li>依序確認預期的 <strong>Start Folder</strong>、不重複的 <strong>Session Name</strong>，以及所選的 <strong>Agent Runtime</strong>／<strong>Model</strong>。</li>
       <li>確認 <strong>Start Session</strong> 已啟用，並只選擇一次。</li>
@@ -88,14 +88,14 @@
     <p>如果 <strong>Agent Runtime</strong> 下拉選單裡沒有你想用的 AI 工具，或畫面提示無法讀取狀態，可以先點一次 <strong>Retry</strong> 重新檢查；若還是沒有出現，再到 <strong>Host Preferences</strong> 確認執行檔路徑設定。</p>
 
     <figure class="tutorial-screenshot" data-publication-screenshot="provider-command-unavailable">
-      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Host Preferences 顯示 Codex 指令路徑為 Unavailable on this Host。" loading="lazy" decoding="async">
-      <figcaption>在 Host Preferences 可以直接看到每個 Provider 的指令路徑是否可用（Available 或 Unavailable on this Host）。</figcaption>
+      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Codex Runtime Defaults 裡的 Codex Command 欄位與安裝狀態" loading="lazy" decoding="async">
+      <figcaption>查看 Codex Command 下方的訊息，確認 Oysterun 是否找到 Codex。</figcaption>
     </figure>
 
     <ol>
       <li>在左側 <strong>OYSTERUN</strong> 選單打開 <strong>Host Preferences</strong>（手機版先點左上角 <strong>&gt;|</strong>）。</li>
       <li>找到對應的 <strong>Claude</strong>、<strong>Codex</strong>、<strong>Grok</strong>、<strong>Antigravity</strong> 或 <strong>OpenCode Runtime Defaults</strong>。</li>
-      <li>確認指令欄位：一般留白即可，Oysterun 會自動尋找本機已安裝的執行檔；路徑正確或自動偵測成功會顯示 <strong>Available on this Host</strong>，找不到執行檔會顯示 <strong>Unavailable on this Host</strong>。只有找不到工具或想指定特定版本時，才需要手動填入路徑。</li>
+      <li>指令欄位留白時，Oysterun 會自動尋找工具。找到時會顯示 <strong>Installed: version</strong> 和版本號。看到 <strong>Not installed.</strong> 時，請檢查安裝狀態和你填入的路徑。</li>
       <li>在本機安裝好該工具或修正執行檔路徑後按 <strong>Save</strong>，再回到 Session Setup 重新選取即可。</li>
     </ol>
     <p>注意：指令欄位只填執行檔名稱或路徑，不要填入密碼、token 或登入碼。</p>
@@ -112,7 +112,7 @@
 
     <ol>
       <li>打開電腦的終端機（或直接點提示中的 <strong>Open Terminal</strong>）。</li>
-      <li>執行對應的登入指令：Claude 用 <code>claude /login</code>；Codex 用 <code>codex /login</code>；Grok 用 <code>grok login</code>；Antigravity 執行 <code>agy</code> 依提示登入；OpenCode 用 <code>opencode auth login</code>。</li>
+      <li>執行對應的登入指令：Claude 用 <code>claude /login</code>；Codex 用 <code>codex login</code>；Grok 用 <code>grok login</code>；Antigravity 執行 <code>agy</code> 依提示登入；OpenCode 用 <code>opencode auth login</code>。</li>
       <li>在瀏覽器或終端機完成登入。</li>
       <li>回到原本的對話，點右上角 <strong>More Options</strong>（<code>⋮</code>）→ <strong>Restart</strong> 重新啟動這個 Session。</li>
       <li>傳送一句簡短訊息，收到正常回覆就完成了。</li>

@@ -14,7 +14,7 @@ screens:
   - { screen: "Host Preferences", section: "Session Workspace Restore", heading: "manual-restore", order: 40 }
   - { screen: "Sidebar", section: "Stopped", heading: "restore-failed" }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
 Bring back the **Sessions**—working conversations in project folders—that were open when the **Host** stopped. Oysterun reopens their provider conversations without replaying prompts or commands.
@@ -36,7 +36,7 @@ When it is on, Oysterun starts restoring after the Host returns. You can still u
 2. Choose **Restore** on a single Session, or choose **Restore all** to restore every eligible Session at once.
 3. Check the status row for each Session's result.
 
-![The automatic restore setting and Restore previous Sessions control.](media/restore-controls.webp "Use the switch for future restarts or Restore previous Sessions for a manual retry.")
+![Previous Sessions expanded with Restore and Restore all](media/restore-controls.webp "Choose Restore for one Session or Restore all for every eligible Session."){.small}
 
 Success means the Session returns to **Running Sessions** with its conversation history. Work interrupted by the restart is not replayed; read the last completed reply before continuing.
 

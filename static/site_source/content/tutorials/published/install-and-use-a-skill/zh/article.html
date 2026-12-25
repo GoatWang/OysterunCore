@@ -7,7 +7,7 @@
 
   <section aria-labelledby="skills-video-walkthrough-zh">
     <h2 id="skills-video-walkthrough-zh">影音示範：5 個最常用的 Oysterun Skill 怎麼點、怎麼用</h2>
-    <p>在訊息框輸入 <code>/</code> 就能看到所有內建 Skill。點擊下方任一分頁或按「下一步」，直接看 <code>/oysterun_website_skill</code>、<code>/oysterun_session_chat_skill</code>、<code>/oysterun_scheduler_skill</code>、<code>/oysterun_mail_skill</code> 與 <code>/loop</code> 的實際操作（播完一段會自動接播下一段）。</p>
+    <p>在訊息框輸入 <code>/</code> 就能看到 7 個 Skill 快捷指令。點擊下方任一分頁或按「下一步」，直接看 <code>/oysterun_website_skill</code>、<code>/oysterun_session_chat_skill</code>、<code>/oysterun_scheduler_skill</code>、<code>/oysterun_mail_skill</code> 與 <code>/loop</code> 的實際操作（播完一段會自動接播下一段）。</p>
     <div class="step-player" data-step-player data-steps="[{&quot;label&quot;:&quot;① /sites 建站&quot;,&quot;video&quot;:&quot;../assets/skills-step1-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step1-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 1（輸入 /sites → 點選 website skill）：叫 Agent 把專案或分析直接做成可（自訂密碼）分享的網頁，並回傳專屬網址。&quot;},{&quot;label&quot;:&quot;② /session_chat&quot;,&quot;video&quot;:&quot;../assets/skills-step2-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step2-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 2（輸入 /session_chat → 點選 session chat skill）：把訊息或任務送給另一個 Session 協作，對方完成後自動回報結果。&quot;},{&quot;label&quot;:&quot;③ /scheduler 排程&quot;,&quot;video&quot;:&quot;../assets/skills-step3-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step3-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 3（輸入 /scheduler → 點選 scheduler skill）：一句話建立 Host 層級定時排程（例如每天早上 8 點跑報告），關掉瀏覽器依然自動執行。&quot;},{&quot;label&quot;:&quot;④ /mail 報告&quot;,&quot;video&quot;:&quot;../assets/skills-step4-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step4-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 4（輸入 /mail → 點選 mail skill）：Agent 整理好重點後直接寄進 Oysterun Mail 收件匣，電腦與手機都能清楚閱讀。&quot;},{&quot;label&quot;:&quot;⑤ /loop 重複&quot;,&quot;video&quot;:&quot;../assets/skills-step5-zh.mp4&quot;,&quot;poster&quot;:&quot;../assets/skills-step5-zh-poster.webp&quot;,&quot;caption&quot;:&quot;步驟 5（輸入 /loop 點選）：/loop 只在目前這個對話裡每隔幾分鐘重複跑同一個檢查；/scheduler 則是電腦常駐的定時排程。&quot;}]">
       <div class="step-player-head">
         <strong>互動步驟語音教學（播完自動接續下一段）</strong>
@@ -101,7 +101,7 @@
       <li>等待時間軸結果。透過輸入框完成更新時會顯示 <q>Oysterun skills updated for this agent folder. Provider delivery suppressed.</q></li>
       <li>不要因為選單關閉就再次選取。只有在時間軸結果出現後，才重新開啟 <strong>/</strong>。</li>
     </ol>
-    <aside class="boundary-note"><strong>全機一次更新（Host Preferences）：</strong>如果想一次檢查並更新這台 Host 所有資料夾與全部 5 家 provider 的受管理 Skill，請到 <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> 使用 <strong>Update all</strong>（或透過 CLI 執行 <code>oysterun skills status</code> 與 <code>oysterun skills update --all</code>）。若只想檢查單一 Session，也可開 <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> 閱讀 <strong>Provider Skill Set</strong>。</aside>
+    <aside class="boundary-note"><strong>一次更新已安裝的 Skill</strong> — 只有 <strong>Default Browse Root</strong>（Project Root，專案根目錄）下已安裝 Skill 的第一層專案資料夾支援一鍵更新。請到 <strong>OYSTERUN → Host Preferences → Oysterun Skills</strong> 使用 <strong>Update all</strong>（或透過 CLI 執行 <code>oysterun skills status</code> 與 <code>oysterun skills update --all</code>）。若只想檢查單一 Session，也可開 <strong>More Options &gt; Session Profile &gt; Oysterun Skills</strong> 閱讀 <strong>Provider Skill Set</strong>。</aside>
   </section>
 
   <section aria-labelledby="verify-installation-zh">
@@ -134,11 +134,10 @@
         <tr><td data-label="輔助項目"><code>/oysterun_notifications_skill</code></td><td data-label="用途">通知狀態，或已明確授權的傳送</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_website_skill</code></td><td data-label="用途">Website 狀態、設定、驗證、URL 或存取</td></tr>
         <tr><td data-label="輔助項目"><code>/oysterun_telegram_skill</code></td><td data-label="用途">Telegram 狀態或每個 Session 的 Telegram 設定</td></tr>
-        <tr><td data-label="輔助項目"><code>/oysterun_bug_report_skill</code></td><td data-label="用途">讀取或協作起草 App 內 Bug 回報、附上截圖或去敏日誌，並彈窗交由使用者審閱送出（永不自動送出）</td></tr>
         <tr><td data-label="輔助項目"><code>/loop</code>、<code>/search</code></td><td data-label="用途">在聊天輸入框快速建立循環任務（Loop）或搜尋訊息</td></tr>
       </tbody>
     </table>
-    <p>除了從 <strong>/</strong> 選單點選外，直接把 <code>/oysterun_*_skill</code> 貼進聊天輸入框也會自動展開為對應的 Skill 參照。<code>oysterun-usage</code> 與 <code>oysterun-bug-report</code> 模組皆會隨 Skill 組一併安裝。搭配 <code>oysterun-bug-report</code>，你可以先從側邊欄 Bug 圖示附截圖存草稿，再請 Agent 讀取草稿補上重現步驟與去敏日誌並彈窗讓你審閱送出（詳見<a href="/guides/report-a-bug/zh/index.html">在 Oysterun App 內回報 Bug</a>）。</p>
+    <p>除了從 <strong>/</strong> 選單點選外，直接把 <code>/oysterun_*_skill</code> 貼進聊天輸入框也會自動展開為對應的 Skill 參照。<code>oysterun-usage</code> 與 <code>oysterun-bug-report</code> 模組會隨 Skill 組一併安裝，可直接告訴 Agent 要使用哪個模組。搭配 <code>oysterun-bug-report</code>，你可以先從側邊欄 Bug 圖示附截圖存草稿，再請 Agent 讀取草稿補上重現步驟與去敏日誌並彈窗讓你審閱送出（詳見<a href="/guides/report-a-bug/zh/index.html">在 Oysterun App 內回報 Bug</a>）。</p>
     <aside class="safety-note"><strong>依使用者目標選擇。</strong>Host schedule 與 Session 內 Loop 是不同的儲存區。真實的空白 schedule 清單不能證明 Loop 不存在。</aside>
   </section>
 

@@ -14,7 +14,7 @@ screens:
   - { screen: "Host Preferences", section: "Session Workspace Restore", heading: "manual-restore", order: 40 }
   - { screen: "Sidebar", section: "Stopped", heading: "restore-failed" }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
 帶回 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）停止時仍開著的 **Session**（你和 AI（人工智慧）助手在某個專案資料夾裡的工作對話）。Oysterun 會重新打開 AI 工具裡的對話，但不會重做訊息或指令。
@@ -36,7 +36,7 @@ updated: 2026-11-17
 2. 可以針對單一對話按 **Restore**，或按 **Restore all** 一次恢復全部符合條件的對話。
 3. 確認清單上顯示的恢復狀態與結果。
 
-![自動恢復設定和 Restore previous Sessions 控制項。](media/restore-controls.webp "用開關控制之後的重新啟動；需要再試一次時，選 Restore previous Sessions。")
+![展開 Previous Sessions 後的 Restore 和 Restore all 按鈕](media/restore-controls.webp "按 Restore 恢復單一 Session，或按 Restore all 恢復所有可用的 Session。"){.small}
 
 成功時，Session 會回到 **Running Sessions**，並保留對話紀錄。重新啟動時中斷的工作不會重做；繼續前先看最後一則完整回覆。
 

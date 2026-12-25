@@ -17,14 +17,14 @@ screens:
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
   - { screen: "Keyboard Shortcuts", section: "Command palette", heading: "keyboard-shortcuts", order: 10 }
 product_version: 1.6.0-beta.55
-updated: 2026-12-12
+updated: 2026-12-25
 ---
 
 認識 Oysterun 畫面：側邊欄的工具、你的 **Session**（你和 AI（人工智慧）在專案資料夾裡的工作對話），以及鍵盤快捷鍵。
 
 登入後，Oysterun 會打開上次的 Session；還沒有任何 Session 時，則會顯示 **No sessions yet**。電腦版會一直顯示側邊欄；手機版按左上角 **>|** 開關，打開放有相同內容的側邊抽屜。側邊欄也能打開 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）的設定。
 
-![Oysterun 畫面和側邊欄](media/sessions-screen.webp "側邊欄包含 OYSTERUN 工具和 Running Sessions；中間會顯示你選的頁面或對話。")
+![Oysterun 側邊欄上方的回報問題、通知鈴鐺、重新整理和關閉圖示](media/sessions-screen.webp "在側邊欄的 Running Sessions 選擇 Session，右側就會顯示對話。")
 
 ## 使用側邊欄頂部工具列 {#sidebar-header-controls}
 

@@ -17,14 +17,14 @@ screens:
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
   - { screen: "Keyboard Shortcuts", section: "Command palette", heading: "keyboard-shortcuts", order: 10 }
 product_version: 1.6.0-beta.55
-updated: 2026-12-12
+updated: 2026-12-25
 ---
 
 Find your way around the Oysterun screen: the sidebar tools, your Sessions, and keyboard shortcuts.
 
 After sign-in, Oysterun opens your last conversation; before any Session exists, it shows **No sessions yet**. On a computer, the sidebar stays open. On a phone, the same sidebar is a drawer opened with the top-left **>|** toggle.
 
-![The Oysterun screen with its sidebar](media/sessions-screen.webp "The sidebar contains the OYSTERUN tools and Running Sessions; the center shows the selected page or conversation.")
+![Oysterun sidebar with Report a Bug, Notifications, Refresh and Close above Running Sessions](media/sessions-screen.webp "Choose a Session in the sidebar to open its conversation in the main panel.")
 
 ## Use the sidebar header controls {#sidebar-header-controls}
 

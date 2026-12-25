@@ -20,16 +20,23 @@
   <section aria-labelledby="find-commands">
     <h2 id="find-commands">1. Find the supported product modules</h2>
     <figure class="tutorial-screenshot" data-publication-screenshot="cli-supported-modules">
-      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Clean Host Terminal showing oysterun help, the command shape, and the current product-module list." loading="lazy" decoding="async">
-      <figcaption>Visible checkpoint: <code>oysterun --help</code> shows the command shape and the current supported modules in a clean terminal.</figcaption>
+      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Oysterun CLI help listing 11 product modules, ending with bug-report" loading="lazy" decoding="async">
+      <figcaption>Look under <strong>Product modules</strong> in <code>oysterun --help</code> for the modules you can use.</figcaption>
     </figure>
 
     <p>Run the top-level help command:</p>
     <pre><code>oysterun --help</code></pre>
     <p>Under <strong>Product modules</strong>, the current CLI lists:</p>
-    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills</code></pre>
+    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills, bug-report</code></pre>
     <aside class="tutorial-result"><strong>Checkpoint:</strong> the help output shows the command shape <code>oysterun &lt;module&gt; &lt;action&gt; [options]</code> and the product-module list above.</aside>
-    <aside class="boundary-note"><strong>Use only top-level help for discovery.</strong> Do not probe an unfamiliar action by running it: a valid action can execute immediately. Help also lists setup and service-maintenance commands; those are outside this product-operation tutorial and should be used only through the relevant Host maintenance guide.</aside>
+    <p>Host commands appear separately from the 11 modules. A new Host starts locally. Linking an account enables remote access.</p>
+    <ul>
+      <li><code>oysterun start</code> / <code>oysterun stop</code> — Start or stop the Host. Stopping interrupts active work.</li>
+      <li><code>oysterun bind</code> — Link a verified Apple or Google account using the QR or sign-in link, including over SSH without port forwarding.</li>
+      <li><code>oysterun show-qr</code> — Generate a login QR once remote access is ready. Keep it private.</li>
+      <li><code>oysterun onboard --setup-input-file &lt;path&gt;</code> — Set up a Host without interactive prompts. Create the input file with owner-only permissions before adding a password.</li>
+    </ul>
+    <aside class="boundary-note">Use <code>oysterun --help</code> to explore. Running a command can immediately change the Host.</aside>
   </section>
 
   <section aria-labelledby="target-host">
@@ -69,6 +76,7 @@
         <tr><td data-label="Module">telegram</td><td data-label="Read actions"><code>status</code>; <code>sessions telegram get</code></td><td data-label="Result">Telegram or per-Session Telegram state</td></tr>
         <tr><td data-label="Module">usage</td><td data-label="Read actions"><code>tokens</code>, <code>limits</code>, <code>tunnel</code></td><td data-label="Result">Token statistics, AI plan limits, or tunnel traffic (read-only)</td></tr>
         <tr><td data-label="Module">skills</td><td data-label="Read actions"><code>status</code></td><td data-label="Result">Managed Oysterun Skill status across folders and providers on this Host</td></tr>
+        <tr><td data-label="Module">bug-report</td><td data-label="Read actions"><code>get</code></td><td data-label="Result">Current bug report draft and attachments</td></tr>
       </tbody>
     </table>
     <p>Add <strong>--json</strong> when you need the structured envelope. It includes <code>ok</code>, <code>command</code>, <code>contract</code>, <code>result</code>, and <code>error</code>.</p>
@@ -90,6 +98,7 @@
         <tr><td data-label="Module">notifications</td><td data-label="Mutation actions"><code>send</code></td><td data-label="Effect">Notification delivery unless its documented dry run is used</td></tr>
         <tr><td data-label="Module">website</td><td data-label="Mutation actions"><code>init</code>, <code>enable</code></td><td data-label="Effect">Website files or enabled state unless the action's documented dry run is used</td></tr>
         <tr><td data-label="Module">skills</td><td data-label="Mutation actions"><code>update --all</code></td><td data-label="Effect">Updates eligible managed Oysterun Skill copies across the Host</td></tr>
+        <tr><td data-label="Module">bug-report</td><td data-label="Mutation actions"><code>upload</code>, <code>draft</code></td><td data-label="Effect">Stage a file or edit the draft. You review and submit it in Oysterun.</td></tr>
       </tbody>
     </table>
     <aside class="safety-note"><strong>--dry-run is not a universal switch.</strong> Do not add it to an arbitrary mutation and assume the command is harmless. Use it only for an action documented to support it. For example, <code>chat send</code>, <code>sessions start</code>, and <code>scheduler test-run</code> are real actions, not dry-run probes.</aside>
@@ -113,6 +122,7 @@
         <tr><td data-label="Area">Scheduler</td><td data-label="Operations"><code>scheduler disable</code>, <code>scheduler delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
         <tr><td data-label="Area">Mail</td><td data-label="Operations"><code>mail delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
         <tr><td data-label="Area">Website</td><td data-label="Operations"><code>website access set</code>, <code>website disable</code>, <code>website password set</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Bug report</td><td data-label="Operations"><code>bug-report clear</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
       </tbody>
     </table>
     <p>First preview the exact operation. Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>

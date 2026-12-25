@@ -9,9 +9,9 @@ sources:
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunLifecycleOverlay.tsx
 screens:
-  - { screen: "Host Preferences", section: "Connection", heading: "restart-host", order: 10 }
+  - { screen: "Host Preferences", section: "Connection & QR", heading: "restart-host", order: 10 }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
 再次啟動目前安裝的 Oysterun 版本。這裡的 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）會再次啟動。
@@ -20,12 +20,12 @@ updated: 2026-11-17
 
 ## 重新啟動 Host {#restart-host}
 
-1. 在 **OYSTERUN** 選 **Host Preferences**（Host 的設定頁）；手機版先用左上角 **>|** 打開側邊抽屜。再打開 **Connection**（連線資訊區段）。
+1. 在 **OYSTERUN** 選 **Host Preferences**（Host 的設定頁）；手機版先用左上角 **>|** 打開側邊抽屜。再打開 **Connection & QR**（連線資訊區段）。
 2. 先儲存尚未儲存的 Host Preferences 變更。
 3. 等目前工作可以中斷時，選 **Restart Host**。重新啟動會立即開始。
 4. 倒數時請保持頁面開啟。
 
-![Restart Host 控制項與恢復說明。](media/restart-host-control.webp "Restart Host 會保留目前版本，並在重新啟動後恢復原本開著的 Sessions。")
+![Connection & QR 裡的 Restart Host 按鈕](media/restart-host-control.webp "Restart Host 會重新啟動 Oysterun 並恢復 Session。點 Connection & QR 旁的 ⓘ 查看說明。"){.small}
 
 成功時，頁面會重新連線並顯示 Host 已連線。接著 Oysterun 會恢復原本開著的 Sessions；請看[重新啟動後，帶回原本的 Sessions](/guides/reopen-sessions-after-restart/zh/index.html)。
 
@@ -35,7 +35,7 @@ updated: 2026-11-17
 若沒有重新連線：
 
 1. 先等倒數結束。
-2. 重新載入 **Managed Endpoint**（Oysterun 分配給你的 Host 的專屬網址，在外面也能用它連回 Host）。這就是 Setup 最後顯示的 **Host URL**；也可到 **Host Preferences** → **Connection** → **Oysterun Managed Endpoint**，再選 **Copy** 取得。
+2. 在 Host 電腦上重新開啟 **Local address (this computer)**，預設為 `http://localhost:8802/app/sessions`。若從遠端連線，等 **Managed Tunnel Status** 顯示 **Ready** 再重新載入 **Oysterun Managed Endpoint**。啟用遠端連線後，可在 **Host Preferences → Connection & QR** 查看這兩個網址。
 3. 若畫面出現復原控制項，請使用 **Download diagnostic summary**。
 
 </details>

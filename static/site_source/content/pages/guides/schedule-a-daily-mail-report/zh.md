@@ -6,11 +6,12 @@ group: automation
 order: 13
 features: [scheduler, mail]
 sources:
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - skills/oysterun-scheduler/SKILL.md
 screens:
   - { screen: "Mail", section: "Inbox", heading: "steps" }
 product_version: 1.6.0-beta.42
-updated: 2026-12-13
+updated: 2026-12-25
 ---
 
 讓助手每天整理昨天的銷售，在手機的內建收件匣閱讀。
@@ -24,6 +25,8 @@ updated: 2026-12-13
 ## 完整操作步驟 {#steps}
 
 在家裡電腦[安裝 Oysterun](/getting-started/install/zh/index.html)、[安裝並登入一個 Provider](/getting-started/install/zh/index.html#choose-provider)，再[開啟第一個 Session](/getting-started/install/zh/index.html#first-session)。
+
+只有放在 **Project Root**（**Default Browse Root**，專案根目錄）底下第一層的資料夾能使用 Oysterun Website（網站）、Scheduler（排程）和一鍵更新 Skill。例如根目錄是 `Projects`，請選 `Projects/Sales`，再下一層的 `Projects/Sales/Reports` 就無法使用這三項功能。
 
 1. 在銷售資料夾開一個 Session。練習時可用空資料夾，放一份 CSV，內含同幣別的兩筆銷售，日期均為當地時區的昨天，金額分別是 `12` 和 `8`。讓 Host 保持開機。
 2. 確認資料夾與時區。將下列提示貼進 Oysterun Session 一次，建立每天的排程並試跑一次。若助手已完成建立與試跑，直接到第 3 步。

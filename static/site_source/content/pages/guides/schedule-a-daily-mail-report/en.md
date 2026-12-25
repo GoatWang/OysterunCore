@@ -6,11 +6,12 @@ group: automation
 order: 13
 features: [scheduler, mail]
 sources:
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - skills/oysterun-scheduler/SKILL.md
 screens:
   - { screen: "Mail", section: "Inbox", heading: "steps" }
 product_version: 1.6.0-beta.42
-updated: 2026-12-13
+updated: 2026-12-25
 ---
 
 Have your agent summarize yesterday's sales and deliver it to your phone inbox.
@@ -24,6 +25,8 @@ Open https://oysterun.com/guides/schedule-a-daily-mail-report/en/index.html and 
 ## Complete setup {#steps}
 
 On the home computer, [install Oysterun](/getting-started/install/en/index.html), [install and sign in to a provider](/getting-started/install/en/index.html#choose-provider), then [start your first Session](/getting-started/install/en/index.html#first-session).
+
+Only folders directly inside **Project Root** (**Default Browse Root**) support Oysterun Website, Scheduler and one-click Skill updates. For example, if the root is `Projects`, choose `Projects/Sales`. A deeper folder such as `Projects/Sales/Reports` lacks these features.
 
 1. Start a Session in your sales folder. For practice, use an empty folder with a CSV containing two sales in the same currency dated yesterday in your local time zone, with amounts `12` and `8`. Leave the Host awake.
 2. Confirm the folder and time zone. Paste the following into your Oysterun Session once. It asks for one daily schedule and one test run. If your agent already created and tested it, proceed to step 3.

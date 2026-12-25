@@ -20,16 +20,23 @@
   <section aria-labelledby="find-commands-zh">
     <h2 id="find-commands-zh">1. 找出受支援的產品模組</h2>
     <figure class="tutorial-screenshot" data-publication-screenshot="cli-supported-modules">
-      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="乾淨的 Host Terminal 顯示 oysterun 說明、命令格式與目前產品模組清單。" loading="lazy" decoding="async">
-      <figcaption><code>oysterun --help</code> 在乾淨終端機中顯示命令格式與目前受支援的模組。</figcaption>
+      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Oysterun CLI 說明列出 11 個產品模組，最後一個是 bug-report" loading="lazy" decoding="async">
+      <figcaption>執行 <code>oysterun --help</code>，在 <strong>Product modules</strong> 查看可用模組。</figcaption>
     </figure>
 
     <p>執行最上層說明命令：</p>
     <pre><code>oysterun --help</code></pre>
     <p>目前 CLI 會在 <strong>Product modules</strong> 下列出：</p>
-    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills</code></pre>
+    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills, bug-report</code></pre>
     <aside class="tutorial-result"><strong>檢查點：</strong>說明輸出顯示命令格式 <code>oysterun &lt;module&gt; &lt;action&gt; [options]</code>，以及上方的產品模組清單。</aside>
-    <aside class="boundary-note"><strong>只用最上層說明探索。</strong>不要為了測試而執行不熟悉的 action；有效的 action 可能會立即執行。說明也會列出 setup 與 service 維護命令；它們不在本產品操作指南的範圍內，只能依照相關 Host 維護指南使用。</aside>
+    <p>以下 Host 指令與 11 個模組分開列出。新 Host 預設只在本機執行，綁定帳號後可啟用遠端連線。</p>
+    <ul>
+      <li><code>oysterun start</code> / <code>oysterun stop</code> — 啟動或停止 Host。停止會中斷進行中的工作。</li>
+      <li><code>oysterun bind</code> — 掃碼或開啟登入連結，綁定已驗證的 Apple 或 Google 帳號。透過 SSH 操作也不必轉送連接埠。</li>
+      <li><code>oysterun show-qr</code> — 遠端連線就緒後產生登入碼，請勿分享。</li>
+      <li><code>oysterun onboard --setup-input-file &lt;path&gt;</code> — 使用設定檔自動完成設定。先建立只有自己能讀寫的檔案，再填入密碼。</li>
+    </ul>
+    <aside class="boundary-note">查詢用法請用 <code>oysterun --help</code>。直接執行指令可能會立即變更 Host。</aside>
   </section>
 
   <section aria-labelledby="target-host-zh">
@@ -69,6 +76,7 @@
         <tr><td data-label="模組">telegram</td><td data-label="唯讀 action"><code>status</code>；<code>sessions telegram get</code></td><td data-label="結果">Telegram 或每個 Session 的 Telegram 狀態</td></tr>
         <tr><td data-label="模組">usage</td><td data-label="唯讀 action"><code>tokens</code>、<code>limits</code>、<code>tunnel</code></td><td data-label="結果">Token 統計、AI 方案額度或連線流量（唯讀）</td></tr>
         <tr><td data-label="模組">skills</td><td data-label="唯讀 action"><code>status</code></td><td data-label="結果">Host 上各資料夾與 provider 的受管理 Skill 狀態</td></tr>
+        <tr><td data-label="模組">bug-report</td><td data-label="唯讀 action"><code>get</code></td><td data-label="結果">目前的問題回報草稿和附件</td></tr>
       </tbody>
     </table>
     <p>需要結構化 envelope 時加入 <strong>--json</strong>。其中包含 <code>ok</code>、<code>command</code>、<code>contract</code>、<code>result</code> 與 <code>error</code>。</p>
@@ -90,6 +98,7 @@
         <tr><td data-label="模組">notifications</td><td data-label="變更 action"><code>send</code></td><td data-label="影響">除非使用該 action 已記載的 dry run，否則會傳送通知</td></tr>
         <tr><td data-label="模組">website</td><td data-label="變更 action"><code>init</code>、<code>enable</code></td><td data-label="影響">除非使用該 action 已記載的 dry run，否則會改變 Website 檔案或啟用狀態</td></tr>
         <tr><td data-label="模組">skills</td><td data-label="變更 action"><code>update --all</code></td><td data-label="影響">更新 Host 上符合條件的受管理 Oysterun Skill 副本</td></tr>
+        <tr><td data-label="模組">bug-report</td><td data-label="變更 action"><code>upload</code>, <code>draft</code></td><td data-label="影響">上傳附件或編輯草稿，由你在 Oysterun 審閱後送出。</td></tr>
       </tbody>
     </table>
     <aside class="safety-note"><strong>--dry-run 不是通用開關。</strong>不要把它加入任意變更後，就假設命令不會產生影響。只有已記載支援的 action 才能使用。例如，<code>chat send</code>、<code>sessions start</code> 與 <code>scheduler test-run</code> 都是真正的操作，不是 dry-run 測試。</aside>
@@ -113,6 +122,7 @@
         <tr><td data-label="範圍">Scheduler</td><td data-label="操作"><code>scheduler disable</code>、<code>scheduler delete</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
         <tr><td data-label="範圍">Mail</td><td data-label="操作"><code>mail delete</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
         <tr><td data-label="範圍">Website</td><td data-label="操作"><code>website access set</code>、<code>website disable</code>、<code>website password set</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
+        <tr><td data-label="範圍">Bug report</td><td data-label="操作"><code>bug-report clear</code></td><td data-label="界線">單獨的 <code>--confirm</code> 或 <code>--dry-run</code></td></tr>
       </tbody>
     </table>
     <p>先預覽確切操作。使用 <strong>--json</strong>，讓預定請求可見，而不是只看到簡短的人類可讀狀態：</p>
