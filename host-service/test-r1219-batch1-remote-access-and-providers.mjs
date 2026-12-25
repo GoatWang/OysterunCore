@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { deriveManagedTunnelRuntimeStatus } from "./connectivity/managed-tunnel-runtime-status.mjs";
 import { getConfigPath, readConfig, writeAccountBindingSummary, writeCloudIdentity, writeConfig } from "./config.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
+import { DashboardSessionStore } from "./dashboard-session-store.mjs";
 import { ProviderModelRefreshRunner } from "./provider-model-refresh-runner.mjs";
 import { loadProviderModelCatalogState } from "./provider-model-params.mjs";
 import { initializeFirstSetupProviderModels } from "./setup-provider-model-defaults.mjs";
@@ -53,6 +54,12 @@ test("Item 1: deriveManagedTunnelRuntimeStatus distinguishes intentional Off, Co
     assert.equal(suspended.status, "disabled");
     assert.equal(suspended.reason, suspensionCode);
     assert.match(suspended.detail, /suspended/i);
+    if (suspensionCode === "account_suspended") {
+      assert.match(suspended.detail, /account is suspended/i);
+      assert.doesNotMatch(suspended.detail, /suspended for this Host/i);
+    } else {
+      assert.match(suspended.detail, /suspended for this Host/i);
+    }
   }
 
   const connecting = deriveManagedTunnelRuntimeStatus({
@@ -976,4 +983,283 @@ test("owner_todo #2 B2a/b: quoted/JSON secrets are redacted across all 5 provide
   assert.match(safeUpdatePass2, /https:\/\/oysterun\.com\/docs\/agy-update/);
   assert.match(safeUpdatePass2, /https:\/\/oysterun\.com\/pkg\/@oysterun\/cli/);
   assert.doesNotMatch(safeUpdatePass2, /https:<path_redacted>/);
+});
+
+test("B1-L1-03: account_suspended preserves truthful binding, revokes account sessions even when Off, handles recovery/unbind/host_abuse/old-partial Cloud responses safely", async (t) => {
+  const root = makeTempDir(t, "r1219-b1-l1-03-acct-susp-");
+  const tempHome = join(root, "home");
+  const configDir = join(root, "config");
+  const browseRoot = join(root, "projects");
+  const logPath = join(root, "host.log");
+  mkdirSync(tempHome, { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+
+  let cloudBinding = {
+    bound: true,
+    bound_provider: "google",
+    bound_email_display: "synth-owner@example.invalid",
+    bound_user_id: "usr-b1-l1-03",
+    claimed_at: "2026-12-24T00:00:00Z",
+    owner_changed_on_rebind: false,
+    remote_eligible: true,
+    remote_ineligible_reason: null,
+  };
+  let unbindCalls = 0;
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/v1/account/host-binding" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(cloudBinding));
+      return;
+    }
+    if (u.pathname === "/v1/account/unbind" && req.method === "POST") {
+      unbindCalls += 1;
+      cloudBinding = {
+        bound: false,
+        bound_provider: null,
+        bound_email_display: null,
+        bound_user_id: null,
+        claimed_at: null,
+        owner_changed_on_rebind: false,
+        remote_eligible: false,
+        remote_ineligible_reason: "account_required_for_managed_tunnel",
+      };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "unbound", host_id: "h-r1219susp001", was_bound: true }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  t.after(() => fakeCloud.close());
+
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const dash = `http://127.0.0.1:${port}`;
+  const DASH_PASS = "r1219-acct-susp-pass";
+  const pwToken = "pw_b1_l1_03_" + "1".repeat(32);
+  const acctToken = "acct_b1_l1_03_" + "2".repeat(32);
+
+  const prevConfigDir = process.env.OYSTERUN_CONFIG_DIR;
+  process.env.OYSTERUN_CONFIG_DIR = configDir;
+  try {
+    writeConfig({
+      port,
+      site_port: sitePort,
+      dashboard_user: "admin",
+      dashboard_password_hash: hashDashboardPassword(DASH_PASS),
+      default_browse_path: browseRoot,
+      managed_tunnel_enabled: false,
+      managed_tunnel_status: "disabled",
+      tunnel_provider: "none",
+    });
+    writeCloudIdentity({
+      backend_url: cloudUrl,
+      host_id: "h-r1219susp001",
+      device_id: "h-r1219susp001",
+      device_token: "synthetic-susp-tok",
+      host_credential: "synthetic-susp-tok",
+    });
+    writeAccountBindingSummary({
+      bound_provider: "google",
+      bound_email_display: "synth-owner@example.invalid",
+      bound_user_id: "usr-b1-l1-03",
+      claimed_at: "2026-12-24T00:00:00Z",
+    });
+    const store = new DashboardSessionStore({ configDir });
+    const now = Date.now();
+    store.set(pwToken, { issuedAtMs: now, source: "password" });
+    store.set(acctToken, { issuedAtMs: now, source: "account", userId: "usr-b1-l1-03" });
+  } finally {
+    if (prevConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+    else process.env.OYSTERUN_CONFIG_DIR = prevConfigDir;
+  }
+
+  let child = spawnLoopbackHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+  t.after(async () => stopLoopbackHost(child));
+  await waitForHealth(dash, child, logPath);
+
+  const pwHeaders = { Cookie: `oysterun_dashboard_token=${pwToken}`, Origin: dash, "Content-Type": "application/json" };
+  const acctHeaders = { Cookie: `oysterun_dashboard_token=${acctToken}`, Origin: dash };
+
+  // Pre-condition: Remote Access is Off (Local only), bound=true, both password and account sessions work.
+  assert.equal((await fetch(`${dash}/dev/preferences/account`, { headers: acctHeaders })).status, 200);
+  assert.equal((await fetch(`${dash}/dev/preferences/account`, { headers: pwHeaders })).status, 200);
+
+  // 1. Account suspended in Cloud (bound=true, remote_eligible=false, account_suspended) while Remote Access is Off!
+  cloudBinding = {
+    ...cloudBinding,
+    bound: true,
+    remote_eligible: false,
+    remote_ineligible_reason: "account_suspended",
+  };
+  const suspOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(suspOn.status, 403);
+  const suspBody = await suspOn.json();
+  assert.equal(suspBody.error_code, "account_suspended");
+  assert.match(suspBody.error, /account is suspended/i);
+  assert.equal(suspBody.account?.bound, true);
+  assert.equal(suspBody.remote_enabled, false);
+  assert.equal(suspBody.remote_state, "local_only");
+
+  // Account-sourced session MUST be revoked even though Remote Access was Off; local password session stays 200!
+  assert.equal((await fetch(`${dash}/dev/preferences/account`, { headers: acctHeaders })).status, 401);
+  const prefsSuspRes = await fetch(`${dash}/dev/preferences`, { headers: pwHeaders });
+  assert.equal(prefsSuspRes.status, 200);
+  const prefsSusp = await prefsSuspRes.json();
+  assert.equal(prefsSusp.account?.bound, true);
+  assert.equal(prefsSusp.account?.bound_provider, "google");
+  assert.equal(prefsSusp.account?.bound_email_display, "synth-owner@example.invalid");
+  assert.equal(prefsSusp.managed_tunnel_enabled, false);
+  assert.equal(prefsSusp.managed_tunnel_status_reason, "account_suspended");
+  assert.match(prefsSusp.managed_tunnel_status_detail, /account is suspended/i);
+
+  // 2. Host abuse suspension control keeps Host-specific wording and bound=true.
+  cloudBinding = {
+    ...cloudBinding,
+    bound: true,
+    remote_eligible: false,
+    remote_ineligible_reason: "host_abuse_suspended",
+  };
+  const hostSuspOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(hostSuspOn.status, 403);
+  assert.equal((await hostSuspOn.json()).error_code, "host_abuse_suspended");
+  const prefsHostSusp = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
+  assert.equal(prefsHostSusp.account?.bound, true);
+  assert.equal(prefsHostSusp.managed_tunnel_status_reason, "host_abuse_suspended");
+  assert.match(prefsHostSusp.managed_tunnel_status_detail, /suspended for this Host/i);
+
+  // 3. Recovery after lifting suspension clears Suspended state without re-binding.
+  cloudBinding = {
+    ...cloudBinding,
+    bound: true,
+    remote_eligible: true,
+    remote_ineligible_reason: null,
+  };
+  const syncRec = await fetch(`${dash}/dev/preferences/account?sync=1&require_eligibility=1`, {
+    headers: pwHeaders,
+  });
+  assert.equal(syncRec.status, 200);
+  const syncRecBody = await syncRec.json();
+  assert.equal(syncRecBody.account?.bound, true);
+  assert.equal(syncRecBody.remote_eligible, true);
+  const prefsRec = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
+  assert.equal(prefsRec.managed_tunnel_status_reason, "managed_tunnel_disabled");
+
+  // 4. Partial Cloud response omitting remote_eligible fails closed (never widens access).
+  cloudBinding = {
+    bound: true,
+    bound_provider: "google",
+    bound_email_display: "synth-owner@example.invalid",
+    bound_user_id: "usr-b1-l1-03",
+    claimed_at: "2026-12-24T00:00:00Z",
+    owner_changed_on_rebind: false,
+  };
+  const partialOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(partialOn.status, 503);
+  assert.equal((await partialOn.json()).error_code, "host_account_eligibility_unknown");
+
+  // 5. True unbind after suspension (local explicit Unbind Account clears both binding and Suspended).
+  cloudBinding = {
+    bound: true,
+    bound_provider: "google",
+    bound_email_display: "synth-owner@example.invalid",
+    bound_user_id: "usr-b1-l1-03",
+    claimed_at: "2026-12-24T00:00:00Z",
+    owner_changed_on_rebind: false,
+    remote_eligible: false,
+    remote_ineligible_reason: "account_suspended",
+  };
+  assert.equal(
+    (await fetch(`${dash}/dev/preferences/remote-access`, {
+      method: "POST",
+      headers: pwHeaders,
+      body: JSON.stringify({ enabled: true }),
+    })).status,
+    403
+  );
+  const unbindRes = await fetch(`${dash}/dev/preferences/account/unbind`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: "{}",
+  });
+  assert.equal(unbindRes.status, 200);
+  assert.equal(unbindCalls, 1);
+  const prefsUnbound = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
+  assert.equal(prefsUnbound.account?.bound, false);
+  assert.equal(prefsUnbound.managed_tunnel_status_reason, "managed_tunnel_disabled");
+  const afterUnbindOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(afterUnbindOn.status, 403);
+  assert.equal((await afterUnbindOn.json()).error_code, "account_required_for_managed_tunnel");
+
+  // 6. Old Cloud response (bound=false + account_suspended) NEVER invents ownership from cached summary,
+  //    still returns 403 account_suspended on that sync, and clears local binding cleanly.
+  await stopLoopbackHost(child);
+  process.env.OYSTERUN_CONFIG_DIR = configDir;
+  try {
+    writeAccountBindingSummary({
+      bound_provider: "google",
+      bound_email_display: "synth-owner@example.invalid",
+      bound_user_id: "usr-b1-l1-03",
+      claimed_at: "2026-12-24T00:00:00Z",
+    });
+  } finally {
+    if (prevConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+    else process.env.OYSTERUN_CONFIG_DIR = prevConfigDir;
+  }
+  cloudBinding = {
+    bound: true,
+    bound_provider: "google",
+    bound_email_display: "synth-owner@example.invalid",
+    bound_user_id: "usr-b1-l1-03",
+    claimed_at: "2026-12-24T00:00:00Z",
+    owner_changed_on_rebind: false,
+    remote_eligible: true,
+    remote_ineligible_reason: null,
+  };
+  child = spawnLoopbackHost({ tempHome, configDir, browseRoot, port, sitePort, backendUrl: cloudUrl, logPath });
+  await waitForHealth(dash, child, logPath);
+  await new Promise((r) => setTimeout(r, 250));
+
+  cloudBinding = {
+    bound: false,
+    bound_provider: null,
+    bound_email_display: null,
+    bound_user_id: null,
+    claimed_at: null,
+    owner_changed_on_rebind: false,
+    remote_eligible: false,
+    remote_ineligible_reason: "account_suspended",
+  };
+  const oldCloudOn = await fetch(`${dash}/dev/preferences/remote-access`, {
+    method: "POST",
+    headers: pwHeaders,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(oldCloudOn.status, 403);
+  const oldCloudBody = await oldCloudOn.json();
+  assert.equal(oldCloudBody.error_code, "account_suspended");
+  assert.equal(oldCloudBody.account?.bound, false, "Must never invent bound=true when Cloud reports bound=false");
+  const prefsAfterOld = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
+  assert.equal(prefsAfterOld.account?.bound, false);
+  assert.equal(prefsAfterOld.managed_tunnel_status_reason, "managed_tunnel_disabled");
 });

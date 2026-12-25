@@ -1984,7 +1984,10 @@ export function HostPreferencesSurface() {
   const remoteAccessStatusHint = !isAccountBound
     ? 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.'
     : isRemoteSuspended
-      ? preferences?.managed_tunnel_status_detail || 'Remote access is currently suspended for this Host. Local access remains available.'
+      ? preferences?.managed_tunnel_status_detail ||
+        (preferences?.managed_tunnel_status_reason === 'account_suspended'
+          ? 'This Oysterun account is suspended. Remote access is unavailable while local access remains available.'
+          : 'Remote access is currently suspended for this Host. Local access remains available.')
       : hasRemoteOffPersistenceWarning
         ? 'Remote access is off for this session, but the change could not be saved to Host configuration and may turn back on after restart. Your account binding stays linked and local access continues normally.'
         : isLocalOnly

@@ -891,6 +891,7 @@ export async function refreshHostAccountBinding({
     if (remoteIneligible) {
       onRemoteIneligible({
         account,
+        unbound,
         reason: detailed.remote_ineligible_reason,
         revoked_at: detailed.remote_revoked_at,
       });

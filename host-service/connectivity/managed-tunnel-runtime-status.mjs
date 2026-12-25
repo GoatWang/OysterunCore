@@ -22,6 +22,13 @@ const SUSPENDED_REMOTE_REASONS = new Set([
   "connectivity_route_suspended",
 ]);
 
+function describeSuspendedRemoteDetail(reasonCode) {
+  if (reasonCode === "account_suspended") {
+    return "This Oysterun account is suspended. Remote access is unavailable while local access remains available.";
+  }
+  return "Remote access is currently suspended for this Host. Local access remains available.";
+}
+
 export function deriveManagedTunnelRuntimeStatus({
   enabled,
   persistedStatus,
@@ -46,8 +53,7 @@ export function deriveManagedTunnelRuntimeStatus({
       return {
         status: "disabled",
         reason: suspensionCode,
-        detail:
-          "Remote access is currently suspended for this Host. Local access remains available.",
+        detail: describeSuspendedRemoteDetail(suspensionCode),
         endpoint: null,
         persisted_status: normalizedString(persistedStatus) || "disabled",
       };
@@ -68,12 +74,9 @@ export function deriveManagedTunnelRuntimeStatus({
     return {
       status: "disabled",
       reason: revokedCode,
-      detail:
-        revokedCode === "account_suspended" ||
-        revokedCode === "host_abuse_suspended" ||
-        revokedCode === "connectivity_route_suspended"
-          ? "Remote access is currently suspended for this Host. Local access remains available."
-          : "Remote access requires an active verified Apple or Google account binding. Host is running in Local only mode.",
+      detail: SUSPENDED_REMOTE_REASONS.has(revokedCode)
+        ? describeSuspendedRemoteDetail(revokedCode)
+        : "Remote access requires an active verified Apple or Google account binding. Host is running in Local only mode.",
       endpoint: null,
       persisted_status: "disabled",
     };

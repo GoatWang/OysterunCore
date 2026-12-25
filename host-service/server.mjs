@@ -1729,6 +1729,7 @@ function describeRemoteIneligibleReason(reason) {
 // deletion, suspension, or remote ineligibility immediately triggers Layer-3
 // teardown without interrupting local work; cross-account rebind pauses shared Websites.
 async function refreshHostAccountBindingAndApply({ requireEligibility = false } = {}) {
+  const previousRevocationReason = lastRemoteRevocationReason;
   const pendingTeardowns = [];
   const synced = await refreshHostAccountBinding({
     requireEligibility,
@@ -1747,8 +1748,35 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
       pauseSharedWebsitesOnOwnerChange();
       dashboardSessions.revokeBySource("account");
     },
-    onRemoteIneligible: ({ reason }) => {
+    onRemoteIneligible: ({ account, unbound, reason }) => {
+      if (unbound === true) {
+        return;
+      }
+      if (account?.bound !== true) {
+        lastRemoteRevocationReason = null;
+        try {
+          dashboardSessions.revokeBySource("account");
+        } catch {
+          // Ignore session revocation errors.
+        }
+        if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
+          pendingTeardowns.push(
+            teardownManagedTunnelRuntime({
+              reason: reason || "remote_ineligible",
+              downgradeConfig: true,
+              revokeAccountSessions: true,
+              clearBindingSummary: false,
+            })
+          );
+        }
+        return;
+      }
       lastRemoteRevocationReason = normalizeString(reason) || "remote_ineligible";
+      try {
+        dashboardSessions.revokeBySource("account");
+      } catch {
+        // Ignore session revocation errors.
+      }
       if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
         pendingTeardowns.push(
           teardownManagedTunnelRuntime({
@@ -1767,7 +1795,11 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
   if (pendingTeardowns.length > 0) {
     await Promise.all(pendingTeardowns);
   }
-  if (synced.unbound || synced.owner_changed_on_rebind) {
+  if (
+    synced.unbound ||
+    synced.owner_changed_on_rebind ||
+    lastRemoteRevocationReason !== previousRevocationReason
+  ) {
     notifyHostSettingsChanged("host_preferences");
   }
   return synced;
@@ -22929,6 +22961,24 @@ const server = createServer(async (req, res) => {
               error:
                 "Couldn't verify Remote Access eligibility with Oysterun Cloud. Check your connection and try again.",
               error_code: synced.sync_error.code || "cloud_sync_unavailable",
+              remote_enabled: MANAGED_TUNNEL_ENABLED,
+              persisted_remote_enabled: readPersistedRemoteEnabled(),
+              remote_state: readHostRemoteState(),
+            });
+          }
+          if (
+            synced.remote_eligible === false &&
+            synced.remote_ineligible_reason === "account_suspended"
+          ) {
+            const reasonCode = "account_suspended";
+            if (synced.account?.bound === true) {
+              lastRemoteRevocationReason = reasonCode;
+            }
+            return respond(res, 403, {
+              error: describeRemoteIneligibleReason(reasonCode),
+              error_code: reasonCode,
+              remote_ineligible_reason: reasonCode,
+              account: synced.account,
               remote_enabled: MANAGED_TUNNEL_ENABLED,
               persisted_remote_enabled: readPersistedRemoteEnabled(),
               remote_state: readHostRemoteState(),
