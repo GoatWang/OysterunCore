@@ -18,7 +18,7 @@ Rename this Host, or change the top-level folder Oysterun can browse.
 
 Both settings are in **Host Preferences** → **Host Identity & Folder**. On a computer, choose **Host Preferences** under **OYSTERUN**. On a phone, open the top-left **>|** drawer first.
 
-![Host Identity & Folder with Host Display Name and Default Browse Root](media/host-name-and-default-folder.webp "Choose ⓘ to see how the project folder affects your options."){.small}
+![Host Identity & Folder showing Host Display Name Studio Mac and Default Browse Root](media/host-name-and-default-folder.webp "Host Identity & Folder shows Host Display Name (for example, Studio Mac) and Default Browse Root. Choose ⓘ to see how the project folder affects your options."){.small}
 
 ## Change the Host name {#change-host-name}
 

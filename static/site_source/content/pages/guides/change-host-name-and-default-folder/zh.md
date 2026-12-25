@@ -18,7 +18,7 @@ updated: 2026-12-25
 
 兩項設定都在 **Host Preferences**（Host 的設定頁）→ **Host Identity & Folder**。電腦版在 **OYSTERUN** 選 **Host Preferences**；手機版先用左上角 **>|** 打開側邊抽屜。
 
-![Host Identity & Folder 的 Host Display Name 和 Default Browse Root 欄位](media/host-name-and-default-folder.webp "點 ⓘ 查看專案資料夾位置會影響哪些功能。"){.small}
+![Host Identity & Folder 顯示 Host Display Name（Studio Mac）與 Default Browse Root 欄位](media/host-name-and-default-folder.webp "Host Identity & Folder 顯示 Host Display Name（例如 Studio Mac）與 Default Browse Root。點 ⓘ 查看專案資料夾位置會影響哪些功能。"){.small}
 
 ## 更改 Host 名稱 {#change-host-name}
 
