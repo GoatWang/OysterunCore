@@ -1725,6 +1725,25 @@ function describeRemoteIneligibleReason(reason) {
   }
 }
 
+function applyBoundRemoteIneligibility({ reason } = {}) {
+  const normalizedReason = normalizeString(reason) || "remote_ineligible";
+  lastRemoteRevocationReason = normalizedReason;
+  try {
+    dashboardSessions.revokeBySource("account");
+  } catch {
+    // Ignore session revocation errors.
+  }
+  if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
+    return teardownManagedTunnelRuntime({
+      reason: normalizedReason,
+      downgradeConfig: true,
+      revokeAccountSessions: true,
+      clearBindingSummary: false,
+    });
+  }
+  return null;
+}
+
 // P699 D1 / P849: sync the Host's account binding with Cloud; unbind, account
 // deletion, suspension, or remote ineligibility immediately triggers Layer-3
 // teardown without interrupting local work; cross-account rebind pauses shared Websites.
@@ -1771,21 +1790,9 @@ async function refreshHostAccountBindingAndApply({ requireEligibility = false } 
         }
         return;
       }
-      lastRemoteRevocationReason = normalizeString(reason) || "remote_ineligible";
-      try {
-        dashboardSessions.revokeBySource("account");
-      } catch {
-        // Ignore session revocation errors.
-      }
-      if (MANAGED_TUNNEL_ENABLED || tunnelAgent || readConfig().managed_tunnel_enabled === true) {
-        pendingTeardowns.push(
-          teardownManagedTunnelRuntime({
-            reason: reason || "remote_ineligible",
-            downgradeConfig: true,
-            revokeAccountSessions: true,
-            clearBindingSummary: false,
-          })
-        );
+      const teardownPromise = applyBoundRemoteIneligibility({ reason });
+      if (teardownPromise) {
+        pendingTeardowns.push(teardownPromise);
       }
     },
   });
@@ -22855,6 +22862,7 @@ const server = createServer(async (req, res) => {
           const detailed = await syncHostAccountBindingDetailed();
           const account = detailed.account;
           if (!account.bound) {
+            lastRemoteRevocationReason = null;
             await teardownManagedTunnelRuntime({
               reason: "bind_complete_unbound",
               downgradeConfig: true,
@@ -22867,7 +22875,14 @@ const server = createServer(async (req, res) => {
               pauseSharedWebsitesOnOwnerChange();
               dashboardSessions.revokeBySource("account");
             }
-            if (detailed.remote_eligible !== false) {
+            if (detailed.remote_eligible === false) {
+              await applyBoundRemoteIneligibility({
+                reason: detailed.remote_ineligible_reason,
+              });
+            } else {
+              if (detailed.remote_eligible === true) {
+                lastRemoteRevocationReason = null;
+              }
               await activateManagedTunnelRuntime({ reason: "browser_bind" });
             }
           }

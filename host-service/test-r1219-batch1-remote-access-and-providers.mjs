@@ -1006,9 +1006,11 @@ test("B1-L1-03: account_suspended preserves truthful binding, revokes account se
     remote_ineligible_reason: null,
   };
   let unbindCalls = 0;
+  const hostBindingHeaders = [];
   const fakeCloud = createHttpServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");
     if (u.pathname === "/v1/account/host-binding" && req.method === "GET") {
+      hostBindingHeaders.push(req.headers["x-oysterun-binding-eligibility-aware"] || null);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(cloudBinding));
       return;
@@ -1262,4 +1264,104 @@ test("B1-L1-03: account_suspended preserves truthful binding, revokes account se
   const prefsAfterOld = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
   assert.equal(prefsAfterOld.account?.bound, false);
   assert.equal(prefsAfterOld.managed_tunnel_status_reason, "managed_tunnel_disabled");
+
+  // Verify every GET /v1/account/host-binding sent the explicit opt-in header.
+  assert.ok(hostBindingHeaders.length > 0, "Expected host-binding requests");
+  assert.ok(
+    hostBindingHeaders.every((v) => v === "1"),
+    `Expected X-Oysterun-Binding-Eligibility-Aware: 1 on all host-binding calls, got ${JSON.stringify(hostBindingHeaders)}`
+  );
+
+  // 7. POST /dev/preferences/account/bind-complete with suspended unchanged owner under BOTH Remote Access Off and Remote Access On:
+  //    MUST revoke "account" sessions (401), tear down active Managed Tunnel when On, preserve binding (bound=true, account_suspended), and keep local "password" session valid (200).
+  for (const remoteInitiallyOn of [false, true]) {
+    await stopLoopbackHost(child);
+    const bcAcctToken = `acct_bc_${remoteInitiallyOn ? "on" : "off"}_` + "3".repeat(32);
+    process.env.OYSTERUN_CONFIG_DIR = configDir;
+    try {
+      writeConfig({
+        managed_tunnel_enabled: remoteInitiallyOn,
+        managed_tunnel_status: remoteInitiallyOn ? "ready" : "disabled",
+      });
+      writeAccountBindingSummary({
+        bound_provider: "google",
+        bound_email_display: "synth-owner@example.invalid",
+        bound_user_id: "usr-b1-l1-03",
+        claimed_at: "2026-12-24T00:00:00Z",
+      });
+      const store = new DashboardSessionStore({ configDir });
+      const now = Date.now();
+      store.set(pwToken, { issuedAtMs: now, source: "password" });
+      store.set(bcAcctToken, { issuedAtMs: now, source: "account", userId: "usr-b1-l1-03" });
+    } finally {
+      if (prevConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+      else process.env.OYSTERUN_CONFIG_DIR = prevConfigDir;
+    }
+
+    cloudBinding = {
+      bound: true,
+      bound_provider: "google",
+      bound_email_display: "synth-owner@example.invalid",
+      bound_user_id: "usr-b1-l1-03",
+      claimed_at: "2026-12-24T00:00:00Z",
+      owner_changed_on_rebind: false,
+      remote_eligible: true,
+      remote_ineligible_reason: null,
+    };
+    child = spawnLoopbackHost({
+      tempHome,
+      configDir,
+      browseRoot,
+      port,
+      sitePort,
+      backendUrl: cloudUrl,
+      logPath,
+    });
+    await waitForHealth(dash, child, logPath);
+    await new Promise((r) => setTimeout(r, 250));
+
+    const bcAcctHeaders = { Cookie: `oysterun_dashboard_token=${bcAcctToken}`, Origin: dash };
+    assert.equal(
+      (await fetch(`${dash}/dev/preferences/account`, { headers: bcAcctHeaders })).status,
+      200,
+      `Pre-bind-complete account session must be valid (remoteInitiallyOn=${remoteInitiallyOn})`
+    );
+    const preBcPrefs = await (await fetch(`${dash}/dev/preferences`, { headers: pwHeaders })).json();
+    assert.equal(preBcPrefs.managed_tunnel_enabled, remoteInitiallyOn);
+    assert.equal(preBcPrefs.remote_runtime_enabled, remoteInitiallyOn);
+
+    // Owner suspended (unchanged owner_user_id) -> POST /dev/preferences/account/bind-complete
+    cloudBinding = {
+      ...cloudBinding,
+      bound: true,
+      remote_eligible: false,
+      remote_ineligible_reason: "account_suspended",
+    };
+    const bcRes = await fetch(`${dash}/dev/preferences/account/bind-complete`, {
+      method: "POST",
+      headers: pwHeaders,
+      body: "{}",
+    });
+    assert.equal(bcRes.status, 200);
+    const bcBody = await bcRes.json();
+    assert.equal(bcBody.status, "bound");
+    assert.equal(bcBody.account?.bound, true);
+    assert.equal(bcBody.remote_state, "local_only");
+
+    // Account session MUST be revoked (401), local password session MUST remain valid (200)!
+    assert.equal(
+      (await fetch(`${dash}/dev/preferences/account`, { headers: bcAcctHeaders })).status,
+      401,
+      `bind-complete must revoke account session (remoteInitiallyOn=${remoteInitiallyOn})`
+    );
+    const afterBcPrefsRes = await fetch(`${dash}/dev/preferences`, { headers: pwHeaders });
+    assert.equal(afterBcPrefsRes.status, 200);
+    const afterBcPrefs = await afterBcPrefsRes.json();
+    assert.equal(afterBcPrefs.account?.bound, true);
+    assert.equal(afterBcPrefs.managed_tunnel_enabled, false);
+    assert.equal(afterBcPrefs.remote_runtime_enabled, false);
+    assert.equal(afterBcPrefs.remote_state, "local_only");
+    assert.equal(afterBcPrefs.managed_tunnel_status_reason, "account_suspended");
+    assert.match(afterBcPrefs.managed_tunnel_status_detail, /account is suspended/i);
+  }
 });

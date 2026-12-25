@@ -467,6 +467,7 @@ export async function pollHostBindCodeStatus({
       method: "GET",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
+        [HOST_BINDING_ELIGIBILITY_AWARE_HEADER]: "1",
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -538,6 +539,9 @@ export async function pollHostBindCodeStatus({
 
 export const HOST_ACCOUNT_SYNC_TIMEOUT_MS = 10_000;
 
+export const HOST_BINDING_ELIGIBILITY_AWARE_HEADER =
+  "X-Oysterun-Binding-Eligibility-Aware";
+
 export async function syncHostAccountBindingDetailed({
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
@@ -564,6 +568,7 @@ export async function syncHostAccountBindingDetailed({
       method: "GET",
       headers: {
         Authorization: `Bearer ${ctx.deviceToken}`,
+        [HOST_BINDING_ELIGIBILITY_AWARE_HEADER]: "1",
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
