@@ -4,8 +4,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { imageSize } from "image-size";
+import {
+  assertNoForbiddenDownloadStrings,
+  readDownloadArtifactsManifest,
+  verifyMacosDmgFile
+} from "./static_site_download.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 const EXPECTED_LANGUAGES = ["en", "zh"];
 const PUBLIC_ORIGIN = "https://oysterun.com";
 const SECRET_PATTERNS = [
@@ -142,9 +148,11 @@ function exactOneH1(markdown, label) {
   invariant(markdown.split("\n").filter((line) => /^#\s/u.test(line)).length === 1, `${label} must contain exactly one H1`);
 }
 
-export async function verifyStaticSiteRelease({ siteRoot }) {
+export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REPO_ROOT, requireMacosDmg = false }) {
   const root = path.resolve(siteRoot);
-  for (const relative of ["assets/site.css", "assets/oysterun_logo_v5.PNG", "assets/oysterun-social-preview.png", "install.sh", "404/en/index.html", "404/zh/index.html", "blog/index.html", "blog/generated_manifest.json", "guides/generated_manifest.json", "docs/search-index.json", "llms.txt", "docs/llms.txt", "sitemap.xml", "robots.txt"]) await regularFile(path.join(root, ...relative.split("/")));
+  const downloadManifest = await readDownloadArtifactsManifest({ repoRoot });
+  const expectedMacosDmgRelPath = downloadManifest.macos_dmg.public_path.replace(/^\//u, "");
+  for (const relative of ["assets/site.css", "assets/oysterun_logo_v5.PNG", "assets/oysterun-social-preview.png", "install.sh", "download/index.html", "404/en/index.html", "404/zh/index.html", "blog/index.html", "blog/generated_manifest.json", "guides/generated_manifest.json", "docs/search-index.json", "llms.txt", "docs/llms.txt", "sitemap.xml", "robots.txt"]) await regularFile(path.join(root, ...relative.split("/")));
   const socialPreview = imageSize(await fs.readFile(path.join(root, "assets", "oysterun-social-preview.png")));
   invariant(socialPreview.width === 1200 && socialPreview.height === 630 && socialPreview.type === "png", "Social preview must be a 1200x630 PNG");
 
@@ -159,6 +167,11 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
     invariant(!/(?:posthog|phc_[A-Za-z0-9]+|us\.i\.posthog\.com)/iu.test(text), `Static release contains forbidden legacy analytics string in ${file}`);
     invariant(!SECRET_PATTERNS.some((pattern) => pattern.test(text)), `Static release contains a secret-like value in ${file}`);
   }
+  const stagedMacosDmgPath = path.join(root, ...expectedMacosDmgRelPath.split("/"));
+  const macosDmgPresent = fileSet.has(expectedMacosDmgRelPath);
+  if (requireMacosDmg || macosDmgPresent) {
+    await verifyMacosDmgFile({ filePath: stagedMacosDmgPath, manifest: downloadManifest, label: "Staged macOS DMG" });
+  }
   for (const file of files.filter((item) => item.endsWith(".html"))) {
     const html = await fs.readFile(path.join(root, ...file.split("/")), "utf8");
     for (const match of html.matchAll(/\bhref="([^"]+)"/gu)) {
@@ -172,9 +185,18 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
       } else pathname = new URL(href, `${PUBLIC_ORIGIN}/${file}`).pathname;
       let target = pathname.replace(/^\//u, "");
       if (!target || target.endsWith("/")) target += "index.html";
+      if (!requireMacosDmg && target === expectedMacosDmgRelPath) continue;
       invariant(fileSet.has(target), `Built internal link target is missing: ${file} -> ${href}`);
     }
   }
+
+  const downloadHtml = await fs.readFile(path.join(root, "download", "index.html"), "utf8");
+  assertNoForbiddenDownloadStrings(downloadHtml, "download/index.html");
+  invariant(downloadHtml.includes(downloadManifest.app_store_url), "download/index.html is missing canonical App Store URL");
+  invariant(downloadHtml.includes(downloadManifest.macos_dmg.public_path), "download/index.html is missing versioned macOS DMG path");
+  invariant(downloadHtml.includes(downloadManifest.macos_dmg.sha256), "download/index.html is missing macOS DMG SHA-256");
+  invariant(downloadHtml.includes(downloadManifest.terminal_installer.path), "download/index.html is missing /install.sh link");
+  invariant((downloadHtml.match(/<h1\b/gu) || []).length === 1, "download/index.html must contain exactly one H1");
 
   const blog = await verifyPublishedCollection({ root, folder: "blog", schema: "oysterun.static_blog_manifest.v3" });
   const docs = await verifyPublishedCollection({ root, folder: "guides", schema: "oysterun.static_docs_manifest.v1", indexes: false });
@@ -256,6 +278,16 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
     published: { blog_articles: blog.manifest.generated_articles.length, docs_articles: docs.manifest.generated_articles.length },
     published_page_pairs: localizedRoutes.length / 2,
     verified_routes: localizedRoutes,
+    download_route: "/download/index.html",
+    macos_dmg: {
+      public_path: downloadManifest.macos_dmg.public_path,
+      filename: downloadManifest.macos_dmg.filename,
+      expected_sha256: downloadManifest.macos_dmg.sha256,
+      expected_size_bytes: downloadManifest.macos_dmg.size_bytes,
+      source_commit: downloadManifest.macos_dmg.source_commit,
+      staged: macosDmgPresent,
+      verified: requireMacosDmg || macosDmgPresent
+    },
     markdown_pages: markdownFiles.length,
     search_entries: search.entries.length,
     tutorial_routes: 0,
@@ -263,11 +295,35 @@ export async function verifyStaticSiteRelease({ siteRoot }) {
   };
 }
 
+function parseArgs(argv) {
+  const options = { requireMacosDmg: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--site-root") {
+      if (index + 1 >= argv.length || !argv[index + 1] || argv[index + 1].startsWith("--")) {
+        throw new Error("--site-root requires a directory path");
+      }
+      options.siteRoot = argv[++index];
+    } else if (arg === "--repo-root") {
+      if (index + 1 >= argv.length || !argv[index + 1] || argv[index + 1].startsWith("--")) {
+        throw new Error("--repo-root requires a directory path");
+      }
+      options.repoRoot = argv[++index];
+    } else if (arg === "--require-macos-dmg") {
+      options.requireMacosDmg = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  if (!options.siteRoot) {
+    throw new Error("Usage: verify_static_site_release.mjs --site-root <static-site-root> [--repo-root <dir>] [--require-macos-dmg]");
+  }
+  return options;
+}
+
 async function main() {
-  const args = process.argv.slice(2);
-  const index = args.indexOf("--site-root");
-  if (index < 0 || !args[index + 1] || args.length !== 2) throw new Error("Usage: verify_static_site_release.mjs --site-root <static-site-root>");
-  console.log(JSON.stringify(await verifyStaticSiteRelease({ siteRoot: args[index + 1] }), null, 2));
+  const options = parseArgs(process.argv.slice(2));
+  console.log(JSON.stringify(await verifyStaticSiteRelease(options), null, 2));
 }
 
 if (process.argv[1] === SCRIPT_PATH) main().catch((error) => {

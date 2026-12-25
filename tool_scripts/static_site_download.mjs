@@ -1,0 +1,675 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import path from "node:path";
+
+export const DOWNLOAD_ARTIFACTS_SCHEMA = "oysterun.public_download_artifacts.v1";
+export const FORBIDDEN_DOWNLOAD_STRINGS = Object.freeze([
+  "internaltest",
+  "/apps/internaltest/",
+  "play.google.com/apps/internaltest"
+]);
+export const FORBIDDEN_DOWNLOAD_PATTERNS = Object.freeze([
+  /\/apps\/internaltest\/\d+/iu
+]);
+
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+export function assertNoForbiddenDownloadStrings(text, label = "download output") {
+  const value = String(text || "");
+  const lowered = value.toLowerCase();
+  for (const forbidden of FORBIDDEN_DOWNLOAD_STRINGS) {
+    invariant(!lowered.includes(forbidden), `Forbidden private test string in ${label}: ${forbidden}`);
+  }
+  for (const pattern of FORBIDDEN_DOWNLOAD_PATTERNS) {
+    invariant(!pattern.test(value), `Forbidden private test URL pattern in ${label}: ${pattern}`);
+  }
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatMegabytes(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function sha256File(filePath) {
+  return await new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("error", reject);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+export async function readDownloadArtifactsManifest({ repoRoot, hostInstallManifest = null }) {
+  const manifestPath = path.join(repoRoot, "static", "site_source", "manifests", "download_artifacts.json");
+  let manifest;
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  } catch (error) {
+    throw new Error(`Invalid download artifacts manifest ${manifestPath}: ${error.message}`);
+  }
+  invariant(manifest && typeof manifest === "object" && !Array.isArray(manifest), "download_artifacts.json must be an object");
+  invariant(manifest.schema === DOWNLOAD_ARTIFACTS_SCHEMA, `Unexpected download artifacts schema: ${manifest.schema}`);
+  invariant(manifest.route === "/download", `Unexpected download route: ${manifest.route}`);
+  invariant(
+    typeof manifest.app_store_url === "string" && manifest.app_store_url.startsWith("https://apps.apple.com/"),
+    `Invalid app_store_url in ${manifestPath}`
+  );
+  if (hostInstallManifest) {
+    invariant(
+      manifest.app_store_url === hostInstallManifest.app_store_url,
+      `download_artifacts.json app_store_url differs from host_install.json`
+    );
+    invariant(
+      manifest.terminal_installer?.url === hostInstallManifest.universal_installer_url,
+      `download_artifacts.json terminal_installer.url differs from host_install.json`
+    );
+  }
+
+  const android = manifest.android_distribution;
+  invariant(android && typeof android === "object", "android_distribution is required");
+  invariant(android.public_store_available === false, "Android public_store_available must remain false until publicly listed");
+  invariant(android.status === "internal_testing_only", "Android status must be internal_testing_only");
+  invariant(typeof android.summary_en === "string" && android.summary_en.trim(), "android_distribution.summary_en is required");
+  invariant(typeof android.summary_zh === "string" && android.summary_zh.trim(), "android_distribution.summary_zh is required");
+
+  const installer = manifest.terminal_installer;
+  invariant(installer && typeof installer === "object", "terminal_installer is required");
+  invariant(installer.url === "https://oysterun.com/install.sh", "Unexpected terminal_installer.url");
+  invariant(installer.path === "/install.sh", "Unexpected terminal_installer.path");
+  invariant(installer.command === "curl -fsSL https://oysterun.com/install.sh | bash", "Unexpected terminal_installer.command");
+
+  const dmg = manifest.macos_dmg;
+  invariant(dmg && typeof dmg === "object", "macos_dmg is required");
+  invariant(typeof dmg.version === "string" && dmg.version.trim().length > 0, "macos_dmg.version is required");
+  invariant(
+    typeof dmg.filename === "string" && /^[A-Za-z0-9._-]+\.dmg$/u.test(dmg.filename),
+    `Unsafe macos_dmg.filename: ${dmg.filename}`
+  );
+  invariant(
+    dmg.public_path === `/downloads/${dmg.filename}`,
+    `macos_dmg.public_path must equal /downloads/${dmg.filename}`
+  );
+  invariant(
+    typeof dmg.sha256 === "string" && /^[a-f0-9]{64}$/u.test(dmg.sha256),
+    `Invalid macos_dmg.sha256: ${dmg.sha256}`
+  );
+  invariant(
+    Number.isInteger(dmg.size_bytes) && dmg.size_bytes > 0,
+    `Invalid macos_dmg.size_bytes: ${dmg.size_bytes}`
+  );
+  invariant(dmg.arch === "arm64", `Unexpected macos_dmg.arch: ${dmg.arch}`);
+  invariant(typeof dmg.platform_label === "string" && dmg.platform_label.trim(), "macos_dmg.platform_label is required");
+  invariant(
+    typeof dmg.source_commit === "string" && /^[a-f0-9]{40}$/u.test(dmg.source_commit),
+    `Invalid macos_dmg.source_commit: ${dmg.source_commit}`
+  );
+
+  const serialized = JSON.stringify(manifest);
+  assertNoForbiddenDownloadStrings(serialized, "download manifest");
+
+  return manifest;
+}
+
+export async function verifyMacosDmgFile({ filePath, manifest, label = "macOS DMG" }) {
+  let stat;
+  try {
+    stat = await fs.lstat(filePath);
+  } catch (error) {
+    throw new Error(`${label} is missing: ${filePath}: ${error.message}`);
+  }
+  invariant(stat.isFile() && !stat.isSymbolicLink(), `${label} must be a regular non-symlink file: ${filePath}`);
+  invariant(
+    stat.size === manifest.macos_dmg.size_bytes,
+    `${label} size mismatch for ${filePath}: expected ${manifest.macos_dmg.size_bytes} bytes, got ${stat.size} bytes`
+  );
+  const actualSha256 = await sha256File(filePath);
+  invariant(
+    actualSha256 === manifest.macos_dmg.sha256,
+    `${label} SHA-256 mismatch for ${filePath}: expected ${manifest.macos_dmg.sha256}, got ${actualSha256}`
+  );
+  return {
+    file_path: filePath,
+    size_bytes: stat.size,
+    sha256: actualSha256
+  };
+}
+
+export async function stageMacosDmg({ sourcePath, siteRoot, manifest }) {
+  invariant(typeof sourcePath === "string" && sourcePath.trim().length > 0, "--macos-dmg requires a file path");
+  const resolvedSource = path.resolve(sourcePath);
+  await verifyMacosDmgFile({ filePath: resolvedSource, manifest, label: "Source macOS DMG" });
+
+  const relativeTarget = manifest.macos_dmg.public_path.replace(/^\//u, "");
+  const targetPath = path.join(siteRoot, ...relativeTarget.split("/"));
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  try {
+    await fs.copyFile(resolvedSource, targetPath);
+    await fs.chmod(targetPath, 0o644);
+    const verified = await verifyMacosDmgFile({ filePath: targetPath, manifest, label: "Staged macOS DMG" });
+    return {
+      staged: true,
+      public_path: manifest.macos_dmg.public_path,
+      filename: manifest.macos_dmg.filename,
+      target_path: targetPath,
+      size_bytes: verified.size_bytes,
+      sha256: verified.sha256
+    };
+  } catch (error) {
+    await fs.rm(targetPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export function renderDownloadPageHtml({ manifest, publicOrigin = "https://oysterun.com" }) {
+  const dmg = manifest.macos_dmg;
+  const android = manifest.android_distribution;
+  const installer = manifest.terminal_installer;
+  const sizeLabel = `${formatMegabytes(dmg.size_bytes)} (${dmg.size_bytes.toLocaleString("en-US")} bytes)`;
+  const canonicalUrl = `${publicOrigin}/download/`;
+  const clientConfigJson = JSON.stringify({
+    appStoreUrl: manifest.app_store_url,
+    macosDmgPath: dmg.public_path,
+    macosVersion: dmg.version,
+    macosPlatformLabel: dmg.platform_label,
+    installCommand: installer.command,
+    androidPublicStoreAvailable: android.public_store_available
+  }).replaceAll("<", "\\u003c");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Download Oysterun — macOS, Linux, iPhone &amp; Android</title>
+  <meta name="description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Linux/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
+  <meta name="robots" content="noindex" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Download Oysterun" />
+  <meta property="og:description" content="Download Oysterun Host for macOS (Apple Silicon, macOS 13+), Linux/Intel Mac terminal installer, or Oysterun for iPhone and iPad." />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:image" content="${escapeHtml(publicOrigin)}/assets/oysterun-social-preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" href="/assets/oysterun_logo_v5.PNG" />
+  <link rel="stylesheet" href="/assets/site.css" />
+  <style>
+    .dl-wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 36px clamp(18px, 4vw, 32px) 64px;
+    }
+    .dl-hero {
+      margin-bottom: 24px;
+    }
+    .dl-hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(28px, 4vw, 40px);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+    .dl-hero p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 16px;
+      max-width: 66ch;
+    }
+    .dl-banner {
+      display: none;
+      margin: 0 0 24px;
+      padding: 18px 20px;
+      border-radius: 16px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      box-shadow: 0 8px 24px rgba(17, 19, 21, 0.06);
+    }
+    .dl-banner[data-visible="true"] {
+      display: block;
+    }
+    .dl-banner[data-tone="info"] {
+      border-color: rgba(37, 99, 235, 0.35);
+      background: #f4f8ff;
+    }
+    .dl-banner[data-tone="notice"] {
+      border-color: rgba(180, 83, 9, 0.38);
+      background: #fffaf0;
+    }
+    .dl-banner-title {
+      margin: 0 0 6px;
+      font-size: 17px;
+      font-weight: 750;
+      color: var(--ink);
+    }
+    .dl-banner-body {
+      margin: 0;
+      font-size: 15px;
+      color: var(--muted);
+    }
+    .dl-banner-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+    }
+    .dl-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 22px;
+      border-radius: 18px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+    }
+    .dl-card[data-recommended="true"] {
+      border-color: var(--blue);
+      box-shadow: 0 12px 32px rgba(37, 99, 235, 0.12);
+    }
+    .dl-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .dl-card h2 {
+      margin: 0;
+      font-size: 19px;
+      line-height: 1.25;
+    }
+    .dl-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--soft);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .dl-badge-rec {
+      display: none;
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+    .dl-card[data-recommended="true"] .dl-badge-rec {
+      display: inline-flex;
+    }
+    .dl-badge-amber {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .dl-desc {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .dl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .dl-btn-primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+    }
+    .dl-btn-primary:hover {
+      opacity: 0.92;
+    }
+    .dl-btn-secondary:hover {
+      background: var(--soft);
+    }
+    .dl-meta {
+      margin: 0;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--soft);
+      font-size: 12.5px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .dl-meta div + div {
+      margin-top: 4px;
+    }
+    .dl-meta code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--ink);
+      font-size: 12px;
+    }
+    .dl-cmd {
+      margin: 0;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #111315;
+      color: #f8fafc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .dl-footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-top: 28px;
+      padding-top: 20px;
+      border-top: 1px solid var(--line);
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .dl-footer-links a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  </style>
+</head>
+<body data-oysterun-download-page="true" data-detected-platform="fallback">
+  <div class="site-shell">
+    <header class="topbar">
+      <a class="brand" href="/en/index.html">
+        <img src="/assets/oysterun_logo_v5.PNG" alt="Oysterun" width="40" height="40" />
+        <span>Oysterun</span>
+      </a>
+      <nav class="nav" aria-label="Download navigation">
+        <a href="/en/index.html">Home</a>
+        <a href="/getting-started/install/en/index.html">Install Guide</a>
+        <a href="/download/" aria-current="page">Download</a>
+      </nav>
+    </header>
+
+    <main class="dl-wrap">
+      <section class="dl-hero">
+        <h1>Download Oysterun</h1>
+        <p>Choose your device below to install Oysterun Host on your computer or connect from your phone.</p>
+      </section>
+
+      <section id="dl-smart-banner" class="dl-banner" data-visible="false" data-tone="info" aria-live="polite">
+        <p id="dl-smart-title" class="dl-banner-title"></p>
+        <p id="dl-smart-body" class="dl-banner-body"></p>
+        <div id="dl-smart-actions" class="dl-banner-actions"></div>
+      </section>
+
+      <div class="dl-grid">
+        <article class="dl-card" id="dl-card-macos" data-platform-card="macos" data-recommended="false">
+          <div class="dl-card-header">
+            <h2>macOS Host App</h2>
+            <span class="dl-badge dl-badge-rec">Recommended for this device</span>
+          </div>
+          <p class="dl-desc">Apple Silicon (M1–M4), macOS 13 or later. Signed and Apple-notarized installer image.</p>
+          <a
+            id="dl-link-macos-dmg"
+            class="dl-btn dl-btn-primary"
+            href="${escapeHtml(dmg.public_path)}"
+            download="${escapeHtml(dmg.filename)}"
+          >Download for macOS (.dmg)</a>
+          <div class="dl-meta">
+            <div><strong>Version:</strong> <code>${escapeHtml(dmg.version)}</code></div>
+            <div><strong>Platform:</strong> ${escapeHtml(dmg.platform_label)}</div>
+            <div><strong>Size:</strong> ${escapeHtml(sizeLabel)}</div>
+            <div><strong>SHA-256:</strong> <code id="dl-macos-sha256">${escapeHtml(dmg.sha256)}</code></div>
+          </div>
+        </article>
+
+        <article class="dl-card" id="dl-card-ios" data-platform-card="ios" data-recommended="false">
+          <div class="dl-card-header">
+            <h2>iPhone &amp; iPad</h2>
+            <span class="dl-badge dl-badge-rec">Recommended for this device</span>
+          </div>
+          <p class="dl-desc">Install the official Oysterun app from the Apple App Store to pair with your Host and manage Sessions on the go.</p>
+          <a
+            id="dl-link-ios-appstore"
+            class="dl-btn dl-btn-primary"
+            href="${escapeHtml(manifest.app_store_url)}"
+            rel="noopener noreferrer"
+          >Open on the App Store</a>
+          <div class="dl-meta">
+            <div><strong>Platform:</strong> iOS / iPadOS</div>
+            <div><strong>Store:</strong> Official Apple App Store</div>
+          </div>
+        </article>
+
+        <article class="dl-card" id="dl-card-linux" data-platform-card="linux" data-recommended="false">
+          <div class="dl-card-header">
+            <h2>Linux &amp; Intel Mac (Terminal)</h2>
+            <span class="dl-badge dl-badge-rec">Recommended for this device</span>
+          </div>
+          <p class="dl-desc">Install Oysterun Host from the terminal on Linux or Intel-based Macs using the official install script.</p>
+          <pre class="dl-cmd" id="dl-linux-install-cmd">${escapeHtml(installer.command)}</pre>
+          <div class="dl-banner-actions">
+            <button type="button" id="dl-copy-install-btn" class="dl-btn dl-btn-primary">Copy command</button>
+            <a id="dl-link-install-sh" class="dl-btn dl-btn-secondary" href="${escapeHtml(installer.path)}">View install.sh</a>
+          </div>
+        </article>
+
+        <article class="dl-card" id="dl-card-android" data-platform-card="android" data-recommended="false">
+          <div class="dl-card-header">
+            <h2>Android</h2>
+            <span class="dl-badge dl-badge-amber">Internal testing only</span>
+          </div>
+          <p class="dl-desc" id="dl-android-status-en">${escapeHtml(android.summary_en)}</p>
+          <p class="dl-desc" id="dl-android-status-zh" lang="zh-Hant">${escapeHtml(android.summary_zh)}</p>
+          <div class="dl-meta">
+            <div><strong>Status:</strong> Google Play internal testing only (public Google Play listing pending).</div>
+            <div>You can also use Oysterun in a mobile browser once your Host is set up.</div>
+          </div>
+        </article>
+      </div>
+
+      <div class="dl-footer-links">
+        <a href="/getting-started/install/en/index.html">Full Installation Guide (EN)</a>
+        <a href="/getting-started/install/zh/index.html">完整安裝指南（繁中）</a>
+        <a href="/en/index.html">Back to Oysterun Home</a>
+      </div>
+    </main>
+  </div>
+
+  <script id="oysterun-download-config" type="application/json">${clientConfigJson}</script>
+  <script>
+    (function () {
+      var configEl = document.getElementById("oysterun-download-config");
+      if (!configEl) return;
+      var config = JSON.parse(configEl.textContent || "{}");
+
+      function classifyPlatform(ua, platform, maxTouchPoints) {
+        var agent = String(ua || "");
+        var plat = String(platform || "");
+        var touches = Number(maxTouchPoints || 0);
+        if (/Android/i.test(agent)) return "android";
+        if (/iPhone|iPad|iPod/i.test(agent)) return "ios";
+        if (/Macintosh/i.test(agent) && touches > 1) return "ios";
+        if (/Linux|X11/i.test(agent)) return "linux";
+        if (/Macintosh|Mac OS X/i.test(agent)) return "macos";
+        if (/Windows/i.test(agent)) return "other";
+        if (/MacIntel/i.test(plat) && touches > 1) return "ios";
+        if (/Mac/i.test(plat)) return "macos";
+        if (/Linux/i.test(plat)) return "linux";
+        return "other";
+      }
+
+      var params = new URLSearchParams(window.location.search || "");
+      var detected = classifyPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+      document.body.setAttribute("data-detected-platform", detected);
+
+      var banner = document.getElementById("dl-smart-banner");
+      var bannerTitle = document.getElementById("dl-smart-title");
+      var bannerBody = document.getElementById("dl-smart-body");
+      var bannerActions = document.getElementById("dl-smart-actions");
+      var redirectTimer = null;
+
+      function cancelAutoRedirect() {
+        if (redirectTimer !== null) {
+          window.clearTimeout(redirectTimer);
+          redirectTimer = null;
+        }
+        document.body.setAttribute("data-ios-redirect-cancelled", "true");
+      }
+
+      function markRecommended(cardId) {
+        var card = document.getElementById(cardId);
+        if (card) card.setAttribute("data-recommended", "true");
+      }
+
+      function setBanner(tone, title, body, actions) {
+        banner.setAttribute("data-tone", tone);
+        banner.setAttribute("data-visible", "true");
+        bannerTitle.textContent = title;
+        bannerBody.textContent = body;
+        bannerActions.innerHTML = "";
+        for (var i = 0; i < actions.length; i++) {
+          bannerActions.appendChild(actions[i]);
+        }
+      }
+
+      if (detected === "ios") {
+        markRecommended("dl-card-ios");
+        var stayOnPage = params.get("choose") === "1" || params.get("stay") === "1" || params.get("no_redirect") === "1";
+        var openStoreLink = document.createElement("a");
+        openStoreLink.className = "dl-btn dl-btn-primary";
+        openStoreLink.href = config.appStoreUrl;
+        openStoreLink.rel = "noopener noreferrer";
+        openStoreLink.textContent = "Open Apple App Store now";
+
+        var cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.id = "dl-cancel-redirect-btn";
+        cancelBtn.className = "dl-btn dl-btn-secondary";
+        cancelBtn.textContent = "Stay here & view all platforms";
+        cancelBtn.addEventListener("click", function () {
+          cancelAutoRedirect();
+          bannerBody.textContent = "Automatic App Store redirect cancelled. Use the App Store button or choose another platform below.";
+          cancelBtn.disabled = true;
+        });
+
+        if (stayOnPage) {
+          document.body.setAttribute("data-ios-redirect-scheduled", "false");
+          setBanner(
+            "info",
+            "iPhone / iPad detected — Oysterun is on the Apple App Store",
+            "Tap below to open the official Apple App Store, or choose another platform below.",
+            [openStoreLink]
+          );
+        } else {
+          document.body.setAttribute("data-ios-redirect-scheduled", "true");
+          setBanner(
+            "info",
+            "iPhone / iPad detected — Opening the Apple App Store…",
+            "Redirecting to the official Oysterun App Store page. You can cancel below to choose another platform.",
+            [openStoreLink, cancelBtn]
+          );
+          redirectTimer = window.setTimeout(function () {
+            redirectTimer = null;
+            window.location.assign(config.appStoreUrl);
+          }, 1200);
+        }
+
+        document.addEventListener("click", function (event) {
+          var target = event.target;
+          if (target && target.closest && target.closest("a, button") && target !== openStoreLink) {
+            cancelAutoRedirect();
+          }
+        }, true);
+      } else if (detected === "android") {
+        markRecommended("dl-card-android");
+        document.body.setAttribute("data-ios-redirect-scheduled", "false");
+        setBanner(
+          "notice",
+          "Android detected — Google Play internal testing only",
+          "The Oysterun Android app is currently in Google Play internal testing and is not yet publicly listed on Google Play. You will not be redirected to the Apple App Store. Other platforms are listed below.",
+          []
+        );
+      } else if (detected === "macos") {
+        markRecommended("dl-card-macos");
+        var macBtn = document.createElement("a");
+        macBtn.id = "dl-banner-macos-btn";
+        macBtn.className = "dl-btn dl-btn-primary";
+        macBtn.href = config.macosDmgPath;
+        macBtn.setAttribute("download", "");
+        macBtn.textContent = "Download Oysterun Host " + config.macosVersion + " (.dmg)";
+        setBanner(
+          "info",
+          "macOS detected — Oysterun Host (" + config.macosPlatformLabel + ")",
+          "Use the signed and notarized .dmg installer for Apple Silicon Macs (macOS 13+). Intel Mac users can use the terminal installer below.",
+          [macBtn]
+        );
+      } else if (detected === "linux") {
+        markRecommended("dl-card-linux");
+        var shLink = document.createElement("a");
+        shLink.className = "dl-btn dl-btn-secondary";
+        shLink.href = "/install.sh";
+        shLink.textContent = "Inspect install.sh";
+        setBanner(
+          "info",
+          "Linux detected — Install Oysterun Host via terminal",
+          "Run " + config.installCommand + " in your terminal, or choose another platform below.",
+          [shLink]
+        );
+      }
+
+      var copyBtn = document.getElementById("dl-copy-install-btn");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(config.installCommand).then(function () {
+              copyBtn.textContent = "Copied";
+              window.setTimeout(function () { copyBtn.textContent = "Copy command"; }, 1800);
+            }).catch(function () {});
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
+`;
+}
+
+export async function writeDownloadPage({ repoRoot, siteRoot, hostInstallManifest = null, publicOrigin = "https://oysterun.com", macosDmgPath = "" }) {
+  const manifest = await readDownloadArtifactsManifest({ repoRoot, hostInstallManifest });
+  const html = renderDownloadPageHtml({ manifest, publicOrigin });
+  const target = path.join(siteRoot, "download", "index.html");
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, html, "utf8");
+
+  let dmgResult = {
+    staged: false,
+    public_path: manifest.macos_dmg.public_path,
+    filename: manifest.macos_dmg.filename,
+    size_bytes: manifest.macos_dmg.size_bytes,
+    sha256: manifest.macos_dmg.sha256
+  };
+  if (macosDmgPath && String(macosDmgPath).trim()) {
+    dmgResult = await stageMacosDmg({ sourcePath: macosDmgPath, siteRoot, manifest });
+  }
+  return {
+    manifest,
+    page_path: target,
+    macos_dmg: dmgResult
+  };
+}
