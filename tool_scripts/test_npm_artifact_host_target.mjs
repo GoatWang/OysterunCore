@@ -338,16 +338,22 @@ try {
     spawnFn: () => makeFakeChild(),
     fetchImpl: async (url, options = {}) => {
       if (url === `http://127.0.0.1:${v2BaseConfig.port}/health`) {
+        const healthBody = {
+          status: 'ok',
+          device_id: v2Identity.host_id,
+          remote_state: 'local_only',
+          remote_ready: false,
+          tunnel: null,
+          extra_health_marker: 'do-not-dump-health-body',
+          ...healthOverride,
+        };
+        if (Object.prototype.hasOwnProperty.call(healthOverride, 'remote_state') && healthOverride.remote_state === undefined) {
+          delete healthBody.remote_state;
+        }
         return {
           ok: true,
           status: 200,
-          json: async () => ({
-            status: 'ok',
-            device_id: v2Identity.host_id,
-            remote_ready: false,
-            tunnel: null,
-            ...healthOverride,
-          }),
+          json: async () => healthBody,
         };
       }
       if (url === `http://127.0.0.1:${v2BaseConfig.port}/auth/login`) {
@@ -385,16 +391,44 @@ try {
   assert.equal(coldStartPortChecks, 2);
   assert.deepEqual(loginUsernames, ['v2admin', 'v2admin']);
 
-  // Local-only cold start must fail closed if /health erroneously claims remote_ready or managed tunnel
+  // Local-only cold start must fail closed before login if /health lacks remote_state="local_only",
+  // claims remote_ready, or enables managed tunnel — and must never dump extraneous /health fields.
+  const assertNoHealthDump = (pattern) => (err) => {
+    assert.match(err.message, pattern);
+    assert.ok(!err.message.includes('do-not-dump-health-body'), `unexpected /health dump: ${err.message}`);
+    return true;
+  };
+  const loginsBeforeNegatives = loginUsernames.length;
+  for (const badHealth of [
+    { remote_state: undefined },
+    { remote_state: 'connecting' },
+    { remote_state: 'error' },
+  ]) {
+    await assert.rejects(
+      verifyInstalledHostColdStart(coldStartDeps(badHealth)),
+      assertNoHealthDump(/remote_state="local_only"/)
+    );
+  }
   await assert.rejects(
     verifyInstalledHostColdStart(coldStartDeps({ remote_ready: true })),
-    /local-only Host must not claim remote_ready/
+    assertNoHealthDump(/local-only Host must not claim remote_ready/)
   );
   await assert.rejects(
     verifyInstalledHostColdStart(coldStartDeps({ tunnel: { managed: true } })),
-    /local-only Host must not enable managed tunnel/
+    assertNoHealthDump(/local-only Host must not enable managed tunnel/)
   );
-  assert.equal(coldStartPreflightReads, 4);
+  assert.equal(loginUsernames.length, loginsBeforeNegatives, 'rejected /health must fail before /auth/login');
+
+  // Second-start drift: first cold start reports local_only (pass), second cold start drifts to connecting (reject before login).
+  const driftFirst = await verifyInstalledHostColdStart(coldStartDeps({ remote_state: 'local_only' }));
+  assert.equal(driftFirst.connectivity_mode, 'local_only');
+  const loginsAfterDriftFirst = loginUsernames.length;
+  await assert.rejects(
+    verifyInstalledHostColdStart(coldStartDeps({ remote_state: 'connecting' })),
+    assertNoHealthDump(/remote_state="local_only"/)
+  );
+  assert.equal(loginUsernames.length, loginsAfterDriftFirst, 'second-start drift must fail before /auth/login');
+  assert.equal(coldStartPreflightReads, 9);
   for (const [index, filePath] of v2ProtectedFiles.entries()) {
     assert.deepEqual(readFileSync(filePath), v2Before[index]);
   }
@@ -406,8 +440,9 @@ try {
   console.log(JSON.stringify({
     status:'passed',
     managed_cases:17,
-    local_only_and_v2_cases:25,
+    local_only_and_v2_cases:29,
     two_cold_start_readback_verified:true,
+    local_only_remote_state_and_second_start_drift_verified:true,
     v2_dashboard_json_login_verified:true,
     official_service_boundaries:'stubbed',
     no_Host_Cloud_account_provider_operations:true,

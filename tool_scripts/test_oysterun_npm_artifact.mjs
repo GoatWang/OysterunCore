@@ -200,19 +200,24 @@ export async function verifyInstalledHostColdStart({
       }
       if (response?.ok) {
         const body = await response.json();
-        assert(body.status === "ok", `unexpected Host health: ${JSON.stringify(body)}`);
+        assert(body.status === "ok", `unexpected Host health status: ${JSON.stringify(body.status ?? null)}`);
         // P296 retired connection_mode and the Direct URL; P848 allows registered
         // Local only Hosts without a managed route. preflightArtifactHostTarget
         // already validated Managed vs Local only and same-Host Cloud identity.
         assert(body.device_id === device, "fresh-installed Host must retain registered identity");
         if (connectivityMode === "local_only") {
+          const localHealthSummary = `remote_state=${JSON.stringify(body.remote_state ?? null)}, remote_ready=${JSON.stringify(body.remote_ready ?? null)}, tunnel.managed=${JSON.stringify(body.tunnel?.managed ?? null)}`;
+          assert(
+            body.remote_state === "local_only",
+            `fresh-installed local-only Host must report remote_state="local_only" (${localHealthSummary})`
+          );
           assert(
             body.remote_ready === false,
-            `fresh-installed local-only Host must not claim remote_ready: ${JSON.stringify(body)}`
+            `fresh-installed local-only Host must not claim remote_ready (${localHealthSummary})`
           );
           assert(
             body.tunnel?.managed !== true,
-            `fresh-installed local-only Host must not enable managed tunnel: ${JSON.stringify(body)}`
+            `fresh-installed local-only Host must not enable managed tunnel (${localHealthSummary})`
           );
         }
         const loginResponse = await fetchImpl(`http://127.0.0.1:${port}/auth/login`, {
