@@ -456,6 +456,19 @@ try {
     .filter((line) => !line.trim().startsWith("#"))
     .join("\n");
   assert.doesNotMatch(macBuildCode, /npm config set|~\/\.npmrc/, "build_macos_desktop_app.sh must never mutate user npm config");
+  const nodeEntitlementsPath = join(repoRoot, "desktop/macos/OysterunHostApp/node-runtime.entitlements.plist");
+  assert.equal(existsSync(nodeEntitlementsPath), true, "node-runtime.entitlements.plist must exist for Hardened Runtime Node");
+  const nodeEntitlementsSrc = readFileSync(nodeEntitlementsPath, "utf8");
+  assert.match(nodeEntitlementsSrc, /com\.apple\.security\.cs\.allow-jit/);
+  assert.match(nodeEntitlementsSrc, /com\.apple\.security\.cs\.allow-unsigned-executable-memory/);
+  assert.doesNotMatch(nodeEntitlementsSrc, /com\.apple\.security\.get-task-allow/, "Notarized Node entitlements must never include get-task-allow");
+  assert.match(macBuildSrc, /--entitlements "\$\{entitlements\}"/, "build_macos_desktop_app.sh must apply minimal V8 JIT entitlements to Developer ID signed bundled node");
+  const notarizeSrc = readFileSync(join(repoRoot, "tool_scripts/sign_and_notarize_macos_dmg.sh"), "utf8");
+  assert.match(notarizeSrc, /OYSTERUN_MACOS_SIGN_IDENTITY="\$\{DEVELOPER_ID_IDENTITY\}"/, "sign_and_notarize_macos_dmg.sh must pass Developer ID identity to build_macos_desktop_app.sh");
+  assert.doesNotMatch(notarizeSrc, /OYSTERUN_MACOS_SIGN_IDENTITY="-"/, "sign_and_notarize_macos_dmg.sh must not leave nested runtime Mach-O files ad-hoc signed");
+  assert.match(notarizeSrc, /Authority=Developer ID Application:/, "sign_and_notarize_macos_dmg.sh must verify Developer ID signature on nested runtime Mach-O files");
+  assert.match(notarizeSrc, /xcrun stapler staple "\$\{APP_BUNDLE\}"/, "sign_and_notarize_macos_dmg.sh must staple .app before DMG packaging for offline Gatekeeper");
+  assert.match(notarizeSrc, /xcrun stapler staple "\$\{DMG_PATH\}"/, "sign_and_notarize_macos_dmg.sh must staple .dmg");
 
   // 13c. S1 B2: install_linux_desktop_entry.sh skips headless/SSH and installs desktop entry with --force-desktop.
   const linuxDesktopHome = join(tmp, "linux-desktop-home");

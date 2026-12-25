@@ -15,6 +15,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_SRC_DIR="${REPO_ROOT}/desktop/macos/OysterunHostApp"
+NODE_RUNTIME_ENTITLEMENTS="${APP_SRC_DIR}/node-runtime.entitlements.plist"
 OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${REPO_ROOT}/host-service/package.json")"
 
@@ -31,6 +32,7 @@ fi
 for required in \
   "${APP_SRC_DIR}/main.swift" \
   "${APP_SRC_DIR}/Info.plist" \
+  "${NODE_RUNTIME_ENTITLEMENTS}" \
   "${MENU_SVG}" \
   "${LOGO_PNG}" \
   "${REPO_ROOT}/bin/oysterun.mjs" \
@@ -418,10 +420,15 @@ fi
 
 sign_macho_file() {
   local target="$1"
+  local entitlements="${2:-}"
   if [[ "${SIGN_IDENTITY}" == "-" ]]; then
     codesign --force --sign - "${target}"
   elif [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
-    codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+    if [[ -n "${entitlements}" ]]; then
+      codesign --force --options runtime --timestamp --entitlements "${entitlements}" --sign "${SIGN_IDENTITY}" "${target}"
+    else
+      codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+    fi
   else
     codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${target}"
   fi
@@ -430,7 +437,11 @@ sign_macho_file() {
 SIGNED_MACHO_COUNT=0
 while IFS= read -r -d '' candidate; do
   if file -b "${candidate}" | grep -q "Mach-O"; then
-    sign_macho_file "${candidate}"
+    if [[ "${candidate}" == "${RUNTIME_DIR}/bin/node" ]]; then
+      sign_macho_file "${candidate}" "${NODE_RUNTIME_ENTITLEMENTS}"
+    else
+      sign_macho_file "${candidate}"
+    fi
     SIGNED_MACHO_COUNT=$((SIGNED_MACHO_COUNT + 1))
   fi
 done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)

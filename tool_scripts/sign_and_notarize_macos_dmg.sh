@@ -30,30 +30,70 @@ if [[ -z "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
   fi
 fi
 
-# 1. Build fresh .app bundle first (ad-hoc before hardened Developer ID re-sign).
-OYSTERUN_MACOS_SIGN_IDENTITY="-" bash "${SCRIPT_DIR}/build_macos_desktop_app.sh" "${OUT_DIR}"
+# 1. Build fresh .app bundle & .dmg with Developer ID signing, Hardened Runtime,
+#    secure timestamps, and minimal V8 JIT entitlements on bundled Node across ALL
+#    nested Mach-O binaries inside Contents/Resources/runtime/.
+OYSTERUN_MACOS_SIGN_IDENTITY="${DEVELOPER_ID_IDENTITY}" bash "${SCRIPT_DIR}/build_macos_desktop_app.sh" "${OUT_DIR}"
 
 APP_BUNDLE="${OUT_DIR}/Oysterun Host.app"
 DMG_PATH="${OUT_DIR}/Oysterun-Host-${VERSION}.dmg"
+RUNTIME_DIR="${APP_BUNDLE}/Contents/Resources/runtime"
 
-echo "[Notarize 1/5] Signing .app with hardened runtime + secure timestamp..."
-codesign --force --deep --options runtime --timestamp --sign "${DEVELOPER_ID_IDENTITY}" "${APP_BUNDLE}"
+echo "[Notarize 1/6] Verifying Developer ID + Hardened Runtime + timestamp on .app and all nested runtime Mach-O binaries..."
+VERIFIED_MACHO_COUNT=0
+while IFS= read -r -d '' candidate; do
+  if file -b "${candidate}" | grep -q "Mach-O"; then
+    SIG_INFO="$(codesign -dvv "${candidate}" 2>&1)"
+    if ! printf '%s\n' "${SIG_INFO}" | grep -q "Authority=Developer ID Application:"; then
+      echo "ERROR: Nested Mach-O missing Developer ID signature: ${candidate}" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "${SIG_INFO}" | grep -q "flags=.*runtime"; then
+      echo "ERROR: Nested Mach-O missing Hardened Runtime flag: ${candidate}" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "${SIG_INFO}" | grep -q "Timestamp="; then
+      echo "ERROR: Nested Mach-O missing secure timestamp: ${candidate}" >&2
+      exit 1
+    fi
+    VERIFIED_MACHO_COUNT=$((VERIFIED_MACHO_COUNT + 1))
+  fi
+done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
+if [[ "${VERIFIED_MACHO_COUNT}" -lt 1 ]]; then
+  echo "ERROR: No nested Mach-O binaries verified inside ${RUNTIME_DIR}." >&2
+  exit 1
+fi
+echo "Verified ${VERIFIED_MACHO_COUNT} Developer ID Hardened Runtime nested Mach-O binary file(s) inside runtime/."
 codesign --verify --deep --strict --verbose=4 "${APP_BUNDLE}"
 
-echo "[Notarize 2/5] Repackaging signed .app into .dmg..."
+echo "[Notarize 2/6] Notarizing and stapling .app (so copied .app passes offline Gatekeeper)..."
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/oysterun-notarize.XXXXXX")"
 trap 'rm -rf "${WORK_TMP}"' EXIT
+APP_ZIP="${WORK_TMP}/Oysterun-Host-app.zip"
+ditto -c -k --keepParent "${APP_BUNDLE}" "${APP_ZIP}"
+if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+  xcrun notarytool submit "${APP_ZIP}" --keychain-profile "${NOTARY_KEYCHAIN_PROFILE}" --wait
+else
+  xcrun notarytool submit "${APP_ZIP}" \
+    --apple-id "${APPLE_ID}" \
+    --team-id "${APPLE_TEAM_ID}" \
+    --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
+    --wait
+fi
+xcrun stapler staple "${APP_BUNDLE}"
+xcrun stapler validate "${APP_BUNDLE}"
+codesign --verify --deep --strict --verbose=4 "${APP_BUNDLE}"
+
+echo "[Notarize 3/6] Repackaging stapled .app into .dmg and signing .dmg..."
 mkdir -p "${WORK_TMP}/stage"
-cp -R "${APP_BUNDLE}" "${WORK_TMP}/stage/Oysterun Host.app"
+ditto "${APP_BUNDLE}" "${WORK_TMP}/stage/Oysterun Host.app"
 ln -s /Applications "${WORK_TMP}/stage/Applications"
 rm -f "${DMG_PATH}"
 hdiutil create -volname "Oysterun Host" -srcfolder "${WORK_TMP}/stage" -ov -format UDZO "${DMG_PATH}" >/dev/null
-
-echo "[Notarize 3/5] Signing .dmg..."
 codesign --force --timestamp --sign "${DEVELOPER_ID_IDENTITY}" "${DMG_PATH}"
 codesign --verify --verbose=2 "${DMG_PATH}"
 
-echo "[Notarize 4/5] Submitting .dmg to Apple notarization service..."
+echo "[Notarize 4/6] Submitting .dmg to Apple notarization service..."
 if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
   xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${NOTARY_KEYCHAIN_PROFILE}" --wait
 else
@@ -64,9 +104,12 @@ else
     --wait
 fi
 
-echo "[Notarize 5/5] Stapling ticket and verifying Gatekeeper assessment..."
+echo "[Notarize 5/6] Stapling notarization ticket to .dmg and validating..."
 xcrun stapler staple "${DMG_PATH}"
 xcrun stapler validate "${DMG_PATH}"
+
+echo "[Notarize 6/6] Verifying Gatekeeper assessment on .app and .dmg..."
 spctl --assess --type execute --verbose=4 "${APP_BUNDLE}"
+spctl --assess --type open --context context:primary-signature --verbose=4 "${DMG_PATH}"
 
 echo "NOTARIZED_DMG=${DMG_PATH}"
