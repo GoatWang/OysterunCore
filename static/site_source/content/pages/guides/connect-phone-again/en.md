@@ -39,7 +39,7 @@ New Hosts start in **Local only** mode. To enable remote access during setup, li
 The Android app is in internal testing. Use your mobile browser on Android. On iPhone, you can also get [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). If your app lacks the pairing options below, use the browser.
 
 1. For a new Host, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. If already linked, turn on **Remote Access** in **Connection & QR**.
-2. Once **Managed Tunnel Status** shows **Ready**, sign in at [My Hosts](https://oysterun.com/login) with the linked account and select your Host. Or choose **Copy** beside **Oysterun Managed Endpoint**, open that address privately on your phone and sign in with the Host password.
+2. Once **Managed Tunnel Status** shows **Ready**, sign in at [My Hosts](/login/) with the linked account and select your Host. Or choose **Copy** beside **Oysterun Managed Endpoint**, open that address privately on your phone and sign in with the Host password.
 
 **Pair with the app for the first time**
 

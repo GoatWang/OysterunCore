@@ -231,7 +231,7 @@ Before any Session exists, this screen shows **No sessions yet**. After your fir
 
 ![The screen shown before any Session exists](media/sessions-ready.webp "Before any Session exists, No sessions yet proves the browser reached the new Host. New Session, Mail, and Host Preferences are under OYSTERUN.")
 
-On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](https://oysterun.com/login) in your phone browser.
+On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](/login/) in your phone browser.
 
 **If your app has Scan QR Code**
 

@@ -279,6 +279,7 @@ export async function loadMarkdownPages({ repoRoot, pagesRoot = null }) {
   const download = await readDownloadArtifactsManifest({ repoRoot: sourceRepo });
   routes.add(download.route);
   routes.add(`${download.route}/index.html`);
+  routes.add("/login/index.html");
   const taxonomy = JSON.parse(await fs.readFile(path.join(sourceRepo, "static", "site_source", "manifests", "docs_taxonomy.json"), "utf8"));
   for (const locale of ["en", "zh"]) {
     for (const document of taxonomy.documents) routes.add(`/guides/${document.slug}/${locale}/index.html`);

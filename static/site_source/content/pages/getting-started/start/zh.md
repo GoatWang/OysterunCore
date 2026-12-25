@@ -87,7 +87,7 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 ![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "輸入密碼，再按 Open Oysterun。"){.small}
 
-iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](https://oysterun.com/login)，選擇這台 Host。
+iPhone 可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。Android App 目前僅供內部測試。若使用 Android，或 App 尚未顯示 **Scan QR Code**，請在電腦上選 **Host Preferences → Account & Remote → Sign in to Enable Remote**，再用手機瀏覽器以同一帳號登入 [My Hosts](/login/)，選擇這台 Host。
 
 **若 App 有 Scan QR Code 按鈕**
 

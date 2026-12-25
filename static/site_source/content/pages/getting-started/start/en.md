@@ -87,7 +87,7 @@ For local use, sign in with your Host password if prompted. To use your phone, f
 
 ![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Enter your password, then press Open Oysterun."){.small}
 
-On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](https://oysterun.com/login) in your phone browser.
+On iPhone, see [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). The Android app is in internal testing only. On Android, or if your app lacks **Scan QR Code**, choose **Host Preferences → Account & Remote → Sign in to Enable Remote** on the computer. Then sign in with the same account at [My Hosts](/login/) in your phone browser.
 
 **If your app has Scan QR Code**
 

@@ -39,7 +39,7 @@ updated: 2026-12-25
 Android App 目前僅供內部測試，請用手機瀏覽器。iPhone 也可從 [App Store](https://apps.apple.com/tw/app/oysterun/id6762069229) 下載 Oysterun。若你的 App 尚未顯示下方配對選項，可先用瀏覽器。
 
 1. 新 Host 請在電腦選 **Host Preferences → Account & Remote → Sign in to Enable Remote**。若已綁定，到 **Connection & QR** 開啟 **Remote Access**。
-2. 等 **Managed Tunnel Status** 顯示 **Ready**，在手機用綁定的帳號登入 [My Hosts](https://oysterun.com/login)，選擇這台 Host。也可以在 **Oysterun Managed Endpoint** 旁按 **Copy**，私下將網址傳到手機，開啟後輸入 Host 密碼。
+2. 等 **Managed Tunnel Status** 顯示 **Ready**，在手機用綁定的帳號登入 [My Hosts](/login/)，選擇這台 Host。也可以在 **Oysterun Managed Endpoint** 旁按 **Copy**，私下將網址傳到手機，開啟後輸入 Host 密碼。
 
 **第一次用 App 配對**
 
