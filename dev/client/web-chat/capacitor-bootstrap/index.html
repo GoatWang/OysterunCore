@@ -4992,17 +4992,49 @@
           };
         }
 
+        const OYSTERUN_DOWNLOAD_QR_NOTICE =
+          'This is the Oysterun App download QR code, not a pairing or login code. On your computer, click "I have the Oysterun App" to show the pairing QR code.';
+        const NON_OYSTERUN_QR_NOTICE =
+          "This QR code isn't an Oysterun pairing or login code.";
+
+        function isOysterunDownloadQrUrl(raw) {
+          let parsedUrl;
+          try {
+            parsedUrl = new URL(raw);
+          } catch {
+            return false;
+          }
+          if (parsedUrl.protocol !== 'https:' || !/^https:\/\//i.test(raw)) return false;
+          if (parsedUrl.username || parsedUrl.password || parsedUrl.port) return false;
+          const hostname = parsedUrl.hostname.toLowerCase();
+          if (hostname !== 'oysterun.com' && hostname !== 'www.oysterun.com') return false;
+          if (parsedUrl.pathname !== '/download' && parsedUrl.pathname !== '/download/') return false;
+          const afterScheme = raw.slice('https://'.length);
+          const pathStart = afterScheme.indexOf('/');
+          if (pathStart < 0) return false;
+          const rawPath = afterScheme.slice(pathStart).split(/[?#]/, 1)[0];
+          return rawPath === '/download' || rawPath === '/download/';
+        }
+
         function parseQrPayload(value) {
           const raw = String(value || '').trim();
           if (!raw) throw new Error('QR payload is required.');
+          if (isOysterunDownloadQrUrl(raw)) {
+            throw new Error(OYSTERUN_DOWNLOAD_QR_NOTICE);
+          }
           let parsed;
           try {
             parsed = JSON.parse(raw);
           } catch {
-            throw new Error('QR payload must be JSON.');
+            throw new Error(NON_OYSTERUN_QR_NOTICE);
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error(NON_OYSTERUN_QR_NOTICE);
           }
           const payload =
-            parsed && typeof parsed === 'object' && parsed.qr_payload ? parsed.qr_payload : parsed;
+            parsed.qr_payload && typeof parsed.qr_payload === 'object' && !Array.isArray(parsed.qr_payload)
+              ? parsed.qr_payload
+              : parsed;
           const host = payload.u || payload.direct_host_url || payload.host_url || payload.url;
           const bootstrapToken = payload.b || payload.bootstrap_token;
           if (!host || !bootstrapToken) {
@@ -5387,10 +5419,10 @@
 
         async function connectWithQrPayload(value) {
           setBusy(true);
-          setStatus('Connecting with setup QR...');
           let origin = '';
           try {
             const payload = parseQrPayload(value);
+            setStatus('Connecting with setup QR...');
             origin = payload.origin;
             hostInput.value = payload.origin;
             updateHostGuidance();
