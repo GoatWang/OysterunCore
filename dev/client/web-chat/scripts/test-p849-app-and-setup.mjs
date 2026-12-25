@@ -6268,3 +6268,572 @@ test("c-10 Signed-out Scan-to-Pair: dedicated Pair your Host view, Back/Android 
     }
   });
 });
+
+test("P849 c-24-03: Oysterun App download QR and non-Oysterun QRs show plain P449 notices with zero network calls and preserved state across all scan entry points", async (t) => {
+  const DOWNLOAD_QR_NOTICE =
+    'This is the Oysterun App download QR code, not a pairing or login code. On your computer, click "I have the Oysterun App" to show the pairing QR code.';
+  const NON_OYSTERUN_QR_NOTICE = "This QR code isn't an Oysterun pairing or login code.";
+
+  function wireScanner(app, getQr) {
+    let emitted = false;
+    let rafId = 0;
+    const cancelled = new Set();
+    app.w.navigator.mediaDevices = {
+      getUserMedia: async () => {
+        emitted = false;
+        return { getTracks: () => [{ stop() {} }] };
+      },
+    };
+    app.w.HTMLVideoElement.prototype.play = async () => {};
+    app.w.requestAnimationFrame = (cb) => {
+      const id = ++rafId;
+      if (emitted) return id;
+      Promise.resolve().then(() => {
+        if (!cancelled.has(id)) void cb();
+      });
+      return id;
+    };
+    app.w.cancelAnimationFrame = (id) => {
+      cancelled.add(id);
+    };
+    app.w.BarcodeDetector = class {
+      async detect() {
+        if (emitted) return [];
+        emitted = true;
+        const raw = getQr();
+        return raw ? [{ rawValue: raw }] : [];
+      }
+    };
+  }
+
+  function wirePhotoDecode(app, getPhotoQr) {
+    const revokedUrls = [];
+    app.w.URL.createObjectURL = () => "blob:synthetic-qr-photo";
+    app.w.URL.revokeObjectURL = (u) => {
+      revokedUrls.push(u);
+    };
+    app.w.Image = class FakeImage {
+      constructor() {
+        this.src = "";
+        this.naturalWidth = 256;
+        this.naturalHeight = 256;
+      }
+      async decode() {}
+    };
+    // Photo mode uses camera failure fallback so scanning stays open for photo selection without auto-emitting from video
+    app.w.navigator.mediaDevices = {
+      getUserMedia: async () => {
+        throw new Error("camera unavailable in photo test");
+      },
+    };
+    app.w.BarcodeDetector = class {
+      async detect(source) {
+        if (source && source.src === "blob:synthetic-qr-photo") {
+          const raw = getPhotoQr();
+          return raw ? [{ rawValue: raw }] : [];
+        }
+        return [];
+      }
+    };
+    return { revokedUrls };
+  }
+
+  function assertP449ErrorNotice(app, expectedText) {
+    assert.equal(app.el("qr-scanner-view").classList.contains("open"), false, "scanner closes after scan");
+    assert.equal(app.el("p449-notice-slot").hidden, false, "P449 notice slot must be visible");
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true, "P449 notice must use error style");
+    assert.equal(app.el("p449-notice-box").getAttribute("role"), "alert", "P449 error notice must have role=alert");
+    assert.equal(app.el("status").textContent, expectedText);
+    assert.equal(
+      app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 4000).length,
+      0,
+      "P449 error notice must stay until dismissed (no 4000ms auto-hide timer)"
+    );
+  }
+
+  await t.test("(1) Signed-out Welcome & Manual entry points: download QR variants + non-Oysterun/spoofed/non-object JSON QRs + dismiss & re-scan valid pairing QR", async () => {
+    const app = mountBootstrap({ session: null });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let nextQr = "";
+    wireScanner(app, () => nextQr);
+
+    const downloadVariants = [
+      "https://oysterun.com/download",
+      "https://oysterun.com/download/",
+      "https://www.oysterun.com/download",
+      "https://www.oysterun.com/download/",
+      "https://oysterun.com/download?utm_source=setup#ios",
+      "https://OYSTERUN.COM/download/?ref=qr#top",
+      "  https://oysterun.com/download  ",
+    ];
+
+    for (const payload of downloadVariants) {
+      nextQr = payload;
+      app.el("welcome-scan-qr-btn").click();
+      await flush(30);
+      assertP449ErrorNotice(app, DOWNLOAD_QR_NOTICE);
+      assert.equal(app.fetches.length, 0, `download QR must trigger 0 network fetches (${payload})`);
+      assert.equal(app.getOpenedBrowserUrls().length, 0, `download QR must NOT open Browser/App Store (${payload})`);
+      assert.equal(app.navigationErrors.length, 0, `download QR must NOT navigate (${payload})`);
+      assert.equal(app.w.localStorage.getItem(ACCOUNT_PENDING_BIND_KEY), null);
+      assert.equal(app.el("account-entry-card").hidden, false, "Welcome screen stays intact");
+
+      // Dismiss notice -> scanner button immediately re-enabled and re-openable
+      app.el("p449-notice-close").click();
+      await flush(10);
+      assert.equal(app.el("p449-notice-slot").hidden, true);
+      assert.equal(app.el("welcome-scan-qr-btn").disabled, false);
+    }
+
+    const nonOysterunPayloads = [
+      "https://example.com/hello",
+      "https://oysterun.com/docs",
+      "https://oysterun.com/",
+      "https://oysterun.com/download/mac",
+      "https://oysterun.com/foo/../download",
+      "https://oysterun.com.evil.example/download",
+      "https://sub.oysterun.com/download",
+      "https://oysterun.com@evil.example/download",
+      "https://user:pass@oysterun.com/download",
+      "https://oysterun.com:8443/download",
+      "http://oysterun.com/download",
+      "https:\\\\oysterun.com/download",
+      "WIFI:S:OfficeNet;T:WPA;P:pass123;;",
+      "not json at all",
+      "null",
+      "12345",
+      "true",
+      '["array","not","object"]',
+      '"https://oysterun.com/download"',
+    ];
+
+    // Also verify Manual screen Scan QR button preserves existing host input
+    app.el("welcome-use-password-btn").click();
+    await flush(15);
+    app.el("host-url").value = "https://existing-manual.example";
+    for (const payload of nonOysterunPayloads) {
+      nextQr = payload;
+      app.el("scan-qr-button").click();
+      await flush(30);
+      assertP449ErrorNotice(app, NON_OYSTERUN_QR_NOTICE);
+      assert.equal(app.fetches.length, 0, `non-Oysterun QR must trigger 0 network fetches (${payload})`);
+      assert.equal(app.getOpenedBrowserUrls().length, 0);
+      assert.equal(app.navigationErrors.length, 0);
+      assert.equal(app.el("host-url").value, "https://existing-manual.example", "manual host input untouched");
+      app.el("p449-notice-close").click();
+      await flush(10);
+      assert.equal(app.el("p449-notice-slot").hidden, true);
+      assert.equal(app.el("scan-qr-button").disabled, false);
+    }
+
+    // Reopen scanner immediately after dismissing notice and scan valid signed-out pairing QR -> Pair your Host opens
+    app.el("manual-back-button").click();
+    await flush(15);
+    nextQr = JSON.stringify({
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-after-download-qr",
+      host_id: "h-c2403pair00001",
+      host_display_name: "C2403 Mac",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assert.equal(app.el("pair-signin-section").hidden, false);
+    assert.equal(app.el("pair-signin-host-name").textContent, "C2403 Mac");
+    assert.equal(app.fetches.length, 0);
+  });
+
+  await t.test("(2) Signed-in My Hosts (populated & empty): download QR & non-Oysterun QR preserve account/My Hosts/tokens with zero network calls, then dismiss & re-scan valid pairing QR", async () => {
+    const session = {
+      session_token: "sess-c2403-keep",
+      user_id: "usr-c2403",
+      provider: "apple",
+      email_display: "owner@example.com",
+    };
+    let bindPairCalls = 0;
+    let hostsResponse = [
+      {
+        host_id: "h-existing000001",
+        display_name: "Existing Studio Mac",
+        permanent_url: "https://h-existing000001.tunnel.oysterun.com",
+        online: true,
+        bound: true,
+        remote_eligible: true,
+      },
+    ];
+    let previewCalledCode = null;
+    const app = mountBootstrap({
+      session,
+      savedTargets: null,
+      dashboardTokens: { "https://h-existing000001.tunnel.oysterun.com": "tok-existing-dash" },
+      bindPairImpl: async () => {
+        bindPairCalls += 1;
+        return { bound: true };
+      },
+      responder: (url, init) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ hosts: hostsResponse, bound_hosts_count: hostsResponse.length, max_hosts_per_account: 5 }),
+          };
+        }
+        if (url.pathname === "/v1/account/bind/preview") {
+          previewCalledCode = JSON.parse(init?.body || "{}").bind_code;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: "h-c2403new000002",
+              host_display_name: "New Studio Mac",
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 1,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    assert.equal(app.el("my-hosts-section").hidden, false);
+    assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+
+    let nextQr = "";
+    wireScanner(app, () => nextQr);
+
+    const fetchesBefore = app.fetches.length;
+    const tokenSavesBefore = app.getTokenSaveCalls().length;
+    const tokenClearsBefore = app.getTokenClearCalls().length;
+
+    // Populated My Hosts Scan QR button -> download QR
+    nextQr = "https://oysterun.com/download";
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, DOWNLOAD_QR_NOTICE);
+    assert.equal(app.fetches.length, fetchesBefore, "0 network requests on signed-in download QR");
+    assert.equal(bindPairCalls, 0);
+    assert.equal(app.getOpenedBrowserUrls().length, 0);
+    assert.equal(app.getTokenSaveCalls().length, tokenSavesBefore);
+    assert.equal(app.getTokenClearCalls().length, tokenClearsBefore);
+    assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-c2403-keep");
+    assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+    assert.equal(app.getDashboardTokens()["https://h-existing000001.tunnel.oysterun.com"], "tok-existing-dash");
+
+    // Dismiss -> immediately reopen & scan non-Oysterun QR
+    app.el("p449-notice-close").click();
+    await flush(10);
+    assert.equal(app.el("p449-notice-slot").hidden, true);
+    assert.equal(app.el("my-hosts-scan-qr-btn").disabled, false);
+
+    nextQr = "https://example.org/not-oysterun";
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, NON_OYSTERUN_QR_NOTICE);
+    assert.equal(app.fetches.length, fetchesBefore, "0 network requests on signed-in non-Oysterun QR");
+    assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-c2403-keep");
+    assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+
+    // Dismiss -> immediately reopen & scan valid pairing QR -> preview overlay opens
+    app.el("p449-notice-close").click();
+    await flush(10);
+    nextQr = JSON.stringify({
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "bind-signedin-continue",
+      host_id: "h-c2403new000002",
+      host_display_name: "New Studio Mac",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(30);
+    assert.equal(previewCalledCode, "bind-signedin-continue");
+    assert.equal(app.el("account-bind-confirm-overlay").hidden, false);
+    assert.equal(app.el("account-bind-host-name").textContent, "New Studio Mac");
+
+    // Empty My Hosts entry point (#empty-scan-qr-btn) also handles download QR with zero fetches
+    app.el("account-bind-confirm-overlay").hidden = true;
+    hostsResponse = [];
+    app.el("my-hosts-refresh-btn").click();
+    await flush(30);
+    assert.equal(app.el("my-hosts-empty").hidden, false);
+    const fetchesAtEmpty = app.fetches.length;
+    nextQr = "https://www.oysterun.com/download/?from=empty#qr";
+    app.el("empty-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, DOWNLOAD_QR_NOTICE);
+    assert.equal(app.fetches.length, fetchesAtEmpty, "0 network requests from empty My Hosts scan");
+  });
+
+  await t.test("(3) Photo Library QR path: download QR & non-Oysterun QR show exact P449 notices, zero network calls, dismiss & reopen works", async () => {
+    const app = mountBootstrap({ session: null });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let photoQr = "";
+    const { revokedUrls } = wirePhotoDecode(app, () => photoQr);
+
+    function triggerPhotoUpload(payload) {
+      photoQr = payload;
+      const input = app.el("qr-photo-input");
+      Object.defineProperty(input, "files", {
+        configurable: true,
+        value: [{ name: "qr.png", type: "image/png" }],
+      });
+      input.dispatchEvent(new app.w.Event("change", { bubbles: true }));
+    }
+
+    // Open scanner -> select photo containing download QR
+    app.el("welcome-scan-qr-btn").click();
+    await flush(20);
+    assert.equal(app.el("qr-scanner-view").classList.contains("open"), true);
+    triggerPhotoUpload("https://oysterun.com/download");
+    await flush(40);
+    assertP449ErrorNotice(app, DOWNLOAD_QR_NOTICE);
+    assert.equal(app.fetches.length, 0);
+    assert.equal(app.getOpenedBrowserUrls().length, 0);
+    assert.equal(revokedUrls.length, 1);
+
+    // Dismiss -> reopen scanner -> select photo containing unrelated QR
+    app.el("p449-notice-close").click();
+    await flush(10);
+    app.el("welcome-scan-qr-btn").click();
+    await flush(20);
+    assert.equal(app.el("qr-scanner-view").classList.contains("open"), true);
+    triggerPhotoUpload("https://example.com/random-qr");
+    await flush(40);
+    assertP449ErrorNotice(app, NON_OYSTERUN_QR_NOTICE);
+    assert.equal(app.fetches.length, 0);
+    assert.equal(revokedUrls.length, 2);
+  });
+
+  await t.test("(4) Existing setup/login QR and invalid/expired Oysterun JSON payloads preserve existing behavior", async () => {
+    const setupOrigin = "https://h-c2403setup0001.tunnel.oysterun.com";
+    const app = mountBootstrap({
+      session: null,
+      responder: (url) => {
+        if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ host_id: "h-c2403setup0001", origin: setupOrigin }),
+          };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/login") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-setup-tok" }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/dev/preferences") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ preferences: { display_name: "Setup Mac" } }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/app-handoff") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: "setup-handoff-code", target_path: "/app/setup" }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    let nextQr = "";
+    wireScanner(app, () => nextQr);
+
+    // Invalid Oysterun JSON object missing Host URL / bootstrap token -> existing message preserved
+    nextQr = JSON.stringify({ foo: "bar" });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, "QR payload is missing Host URL or login token.");
+    assert.equal(app.fetches.length, 0);
+
+    // Unsupported pairing QR version -> existing message preserved
+    nextQr = JSON.stringify({ type: "oysterun_account_bind", version: 2, bind_code: "b", host_id: "h-1" });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, "Unsupported pairing QR code version. Update the Oysterun app and try again.");
+    assert.equal(app.fetches.length, 0);
+
+    // Missing required Host info in pairing QR -> existing message preserved
+    nextQr = JSON.stringify({ type: "oysterun_account_bind", version: 1, bind_code: "", host_id: "h-1" });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, "Pairing QR code is missing required Host information.");
+    assert.equal(app.fetches.length, 0);
+
+    // Expired pairing QR -> existing message preserved
+    nextQr = JSON.stringify({
+      type: "oysterun_account_bind",
+      version: 1,
+      bind_code: "b-exp",
+      host_id: "h-1",
+      host_display_name: "Old Mac",
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(
+      app,
+      "This pairing QR code has expired. Generate a new QR code on your computer and scan again."
+    );
+    assert.equal(app.fetches.length, 0);
+
+    // Valid setup/login QR -> proceeds through bootstrap login & app-handoff identically
+    nextQr = JSON.stringify({ u: setupOrigin, b: "boot-tok-valid", h: "h-c2403setup0001" });
+    app.el("welcome-scan-qr-btn").click();
+    await flush(80);
+    assert.ok(
+      app.fetches.some(
+        (f) =>
+          f.url === `${setupOrigin}/auth/login` &&
+          f.method === "POST" &&
+          JSON.parse(f.body || "{}").bootstrap_token === "boot-tok-valid"
+      ),
+      "valid setup/login QR must POST bootstrap_token to /auth/login"
+    );
+    assert.ok(
+      app.fetches.some((f) => f.url === `${setupOrigin}/auth/app-handoff` && f.method === "POST"),
+      "valid setup/login QR must call /auth/app-handoff"
+    );
+  });
+
+  await t.test("(5) Malformed nested qr_payload with outer u/b login fields never falls back to outer object (0 network requests, preserved signed-in/My Hosts state); valid nested qr_payload still works", async () => {
+    const setupOrigin = "https://h-c2403nested001.tunnel.oysterun.com";
+    const session = {
+      session_token: "sess-c2403-nested-keep",
+      user_id: "usr-c2403-nested",
+      provider: "apple",
+      email_display: "owner@example.com",
+    };
+    const hostsResponse = [
+      {
+        host_id: "h-existing000009",
+        display_name: "Kept Host",
+        permanent_url: "https://h-existing000009.tunnel.oysterun.com",
+        online: true,
+        bound: true,
+        remote_eligible: true,
+      },
+    ];
+    let loginCalls = 0;
+    const app = mountBootstrap({
+      session,
+      savedTargets: null,
+      dashboardTokens: { "https://h-existing000009.tunnel.oysterun.com": "tok-kept-dash" },
+      responder: (url) => {
+        if (url.pathname === "/v1/account/hosts") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ hosts: hostsResponse, bound_hosts_count: hostsResponse.length, max_hosts_per_account: 5 }),
+          };
+        }
+        if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ host_id: "h-c2403nested001", origin: setupOrigin }),
+          };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/login") {
+          loginCalls += 1;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: "dash-nested-tok" }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/dev/preferences") {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ preferences: { display_name: "Nested Mac" } }) };
+        }
+        if (url.origin === setupOrigin && url.pathname === "/auth/app-handoff") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: "nested-handoff-code", target_path: "/app/setup" }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await app.finishColdStartPushReplay();
+
+    assert.equal(app.el("my-hosts-section").hidden, false);
+    assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+
+    let nextQr = "";
+    wireScanner(app, () => nextQr);
+
+    const fetchesBefore = app.fetches.length;
+    const malformedNestedValues = ["bad-string", "", ["nested", "array"], 12345, 0, true, false, null];
+
+    for (const badNested of malformedNestedValues) {
+      nextQr = JSON.stringify({
+        qr_payload: badNested,
+        u: setupOrigin,
+        b: "outer-should-never-be-used",
+        h: "h-c2403nested001",
+      });
+      app.el("my-hosts-scan-qr-btn").click();
+      await flush(30);
+      assertP449ErrorNotice(app, NON_OYSTERUN_QR_NOTICE);
+      assert.equal(app.fetches.length, fetchesBefore, `malformed qr_payload=${JSON.stringify(badNested)} must trigger 0 network fetches`);
+      assert.equal(loginCalls, 0, `malformed qr_payload=${JSON.stringify(badNested)} must never reach /auth/login`);
+      assert.equal(JSON.parse(app.w.localStorage.getItem(ACCOUNT_SESSION_KEY)).session_token, "sess-c2403-nested-keep");
+      assert.equal(app.el("my-hosts-list").querySelectorAll(".my-host-card").length, 1);
+      assert.equal(app.getDashboardTokens()["https://h-existing000009.tunnel.oysterun.com"], "tok-kept-dash");
+      app.el("p449-notice-close").click();
+      await flush(10);
+      assert.equal(app.el("p449-notice-slot").hidden, true);
+      assert.equal(app.el("my-hosts-scan-qr-btn").disabled, false);
+    }
+
+    // Empty nested qr_payload object with outer u/b also never falls back to outer fields
+    nextQr = JSON.stringify({
+      qr_payload: {},
+      u: setupOrigin,
+      b: "outer-should-never-be-used",
+      h: "h-c2403nested001",
+    });
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(30);
+    assertP449ErrorNotice(app, "QR payload is missing Host URL or login token.");
+    assert.equal(app.fetches.length, fetchesBefore);
+    assert.equal(loginCalls, 0);
+    app.el("p449-notice-close").click();
+    await flush(10);
+
+    // Valid nested qr_payload object continues to work cleanly
+    nextQr = JSON.stringify({
+      qr_payload: {
+        u: setupOrigin,
+        b: "boot-tok-valid-nested",
+        h: "h-c2403nested001",
+      },
+    });
+    app.el("my-hosts-scan-qr-btn").click();
+    await flush(80);
+    assert.equal(loginCalls, 1, "valid nested qr_payload object must still reach /auth/login");
+    assert.ok(
+      app.fetches.some(
+        (f) =>
+          f.url === `${setupOrigin}/auth/login` &&
+          f.method === "POST" &&
+          JSON.parse(f.body || "{}").bootstrap_token === "boot-tok-valid-nested"
+      ),
+      "valid nested qr_payload object must POST its nested bootstrap_token"
+    );
+  });
+});
