@@ -112,8 +112,47 @@ test('unchanged: no page hook outside the App; nothing moves outside a text fiel
 
 // W6D (ROUND_20261117 Owner walk): Cmd+Left outside a text field goes back one in-app page, as in a desktop browser.
 // React Router keeps the entry position in history.state.idx; the native side already forwards every Cmd+Arrow here.
-async function afterTraversal(win) {
-  await new Promise((resolveWait) => win.setTimeout(resolveWait, 20));
+// JSDOM's history.back() chains nested macrotasks before updating location and firing popstate; wait deterministically
+// for popstate instead of a fixed 20ms sleep so positive assertions do not race under CPU load.
+async function triggerAndWaitForBackNavigation(win, trigger, expectedPathname, timeoutMs = 2000) {
+  let timer;
+  let onPopState;
+  const navigated = new Promise((resolveNav, rejectNav) => {
+    onPopState = () => {
+      win.clearTimeout(timer);
+      resolveNav(win.location.pathname);
+    };
+    win.addEventListener('popstate', onPopState, { once: true });
+    timer = win.setTimeout(() => {
+      win.removeEventListener('popstate', onPopState);
+      rejectNav(new Error(`Timed out after ${timeoutMs}ms waiting for popstate to ${expectedPathname} (current: ${win.location.pathname})`));
+    }, timeoutMs);
+  });
+  let handled;
+  try {
+    handled = trigger();
+    assert.equal(handled, true);
+  } catch (err) {
+    win.clearTimeout(timer);
+    win.removeEventListener('popstate', onPopState);
+    throw err;
+  }
+  const actualPathname = await navigated;
+  assert.equal(actualPathname, expectedPathname);
+}
+async function assertNoNavigation(win, trigger, settleMs = 50) {
+  let popstateCount = 0;
+  const onPopState = () => { popstateCount += 1; };
+  win.addEventListener('popstate', onPopState);
+  try {
+    const startPathname = win.location.pathname;
+    trigger();
+    await new Promise((resolveWait) => win.setTimeout(resolveWait, settleMs));
+    assert.equal(popstateCount, 0, 'unexpected popstate navigation');
+    assert.equal(win.location.pathname, startPathname);
+  } finally {
+    win.removeEventListener('popstate', onPopState);
+  }
 }
 function withPages(p, count) {
   for (let idx = 1; idx < count; idx += 1) p.win.history.pushState({ idx, key: `k${idx}` }, '', `/app/page-${idx}`);
@@ -124,22 +163,19 @@ test('W6D App: Cmd+Left with no text field focused goes back one in-app page', a
   p.win.history.replaceState({ idx: 0, key: 'k0' }, '', '/app/sessions');
   withPages(p, 3);
   assert.equal(p.win.location.pathname, '/app/page-2');
-  assert.equal(p.press('b', 'ArrowLeft'), true);
-  await afterTraversal(p.win);
-  assert.equal(p.win.location.pathname, '/app/page-1');
-  assert.equal(p.press('b', 'ArrowLeft'), true);
-  await afterTraversal(p.win);
-  assert.equal(p.win.location.pathname, '/app/sessions');
+  await triggerAndWaitForBackNavigation(p.win, () => p.press('b', 'ArrowLeft'), '/app/page-1');
+  await triggerAndWaitForBackNavigation(p.win, () => p.press('b', 'ArrowLeft'), '/app/sessions');
   assert.equal(p.modifies.length, 0);
 });
 
 test('W6D App: on the first in-app page Cmd+Left does nothing (never leaves the App pages)', async () => {
   const p = load();
   p.win.history.replaceState({ idx: 0, key: 'k0' }, '', '/app/sessions');
-  assert.equal(p.press('b', 'ArrowLeft'), false);
-  p.win.history.replaceState(null, '', '/app/sessions');
-  assert.equal(p.press('b', 'ArrowLeft'), false, 'no router position recorded');
-  await afterTraversal(p.win);
+  await assertNoNavigation(p.win, () => {
+    assert.equal(p.press('b', 'ArrowLeft'), false);
+    p.win.history.replaceState(null, '', '/app/sessions');
+    assert.equal(p.press('b', 'ArrowLeft'), false, 'no router position recorded');
+  });
   assert.equal(p.win.location.pathname, '/app/sessions');
 });
 
@@ -150,10 +186,11 @@ test('W6D App: in a text field Cmd+Left still moves the caret and never goes bac
   const ta = p.win.document.getElementById('ta');
   ta.value = 'one\ntwo words';
   ta.setSelectionRange(8, 8);
-  assert.equal(p.press('ta', 'ArrowLeft'), true);
-  assert.equal(ta.selectionStart, 4);
-  assert.equal(p.press('ce', 'ArrowLeft'), true);
-  await afterTraversal(p.win);
+  await assertNoNavigation(p.win, () => {
+    assert.equal(p.press('ta', 'ArrowLeft'), true);
+    assert.equal(ta.selectionStart, 4);
+    assert.equal(p.press('ce', 'ArrowLeft'), true);
+  });
   assert.equal(p.win.location.pathname, '/app/page-1', 'no navigation from a text field');
 });
 
@@ -161,8 +198,9 @@ test('W6D App: only plain Cmd+Left goes back; Shift+Cmd+Left and the other Cmd+A
   const p = load();
   p.win.history.replaceState({ idx: 0, key: 'k0' }, '', '/app/sessions');
   withPages(p, 2);
-  assert.equal(p.press('b', 'ArrowLeft', true), false);
-  for (const key of ['ArrowRight', 'ArrowUp', 'ArrowDown']) assert.equal(p.press('b', key), false, key);
-  await afterTraversal(p.win);
+  await assertNoNavigation(p.win, () => {
+    assert.equal(p.press('b', 'ArrowLeft', true), false);
+    for (const key of ['ArrowRight', 'ArrowUp', 'ArrowDown']) assert.equal(p.press('b', key), false, key);
+  });
   assert.equal(p.win.location.pathname, '/app/page-1');
 });
