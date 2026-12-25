@@ -59,13 +59,13 @@
       "placements": {
         "zh": {
           "after_heading": "recover-command",
-          "alt": "Host Preferences 顯示 Codex 指令路徑為 Unavailable on this Host。",
-          "caption": "在 Host Preferences 可以直接看到每個 Provider 的指令路徑是否可用（Available 或 Unavailable on this Host）。"
+          "alt": "Codex Runtime Defaults 裡的 Codex Command 欄位與安裝狀態",
+          "caption": "查看 Codex Command 下方的訊息，確認 Oysterun 是否找到 Codex。"
         },
         "en": {
           "after_heading": "recover-command",
-          "alt": "Host Preferences showing Unavailable on this Host next to the Codex command path.",
-          "caption": "Host Preferences shows whether each provider command is Available or Unavailable on this Host."
+          "alt": "Codex Command field and installation status in Codex Runtime Defaults",
+          "caption": "Read the message under Codex Command to check whether Oysterun found the tool."
         }
       }
     },

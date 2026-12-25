@@ -15,27 +15,27 @@
       "path": "assets/publication/cli-supported-modules.webp",
       "width": 1280,
       "height": 800,
-      "sha256": "8a3a4255e0b24d2ba85c90984ae9d6fd8f8d7e8e023b4b9bde92e8b3a054867f",
+      "sha256": "2263cc39070b85c468855ba4159221dd6b3ae46d1fada7857777a6329a90f642",
       "source_step": "C-P04-S01 / find-commands",
       "checkpoints": [
         "cli-supported-modules"
       ],
       "source_evidence": {
-        "commit": "a11cdab6c04eb24acd9030aad8578c92c462e4aa",
-        "path": "static/site_source/content/tutorials/published/use-the-oysterun-cli-safely/assets/publication/cli-supported-modules.jpg"
+        "commit": "3eb4ee341dc892445cb08fc2f4abc3803c7211c2",
+        "path": "static/site_source/content/tutorials/published/use-the-oysterun-cli-safely/assets/publication/cli-supported-modules.webp"
       },
       "privacy_review": "pass",
       "current_ui_review": "pass",
       "placements": {
         "zh": {
           "after_heading": "find-commands-zh",
-          "alt": "乾淨的 Host Terminal 顯示 oysterun 說明、命令格式與目前產品模組清單。",
-          "caption": "oysterun --help 在乾淨終端機中顯示命令格式與目前受支援的模組。"
+          "alt": "Oysterun CLI 說明列出 11 個產品模組，最後一個是 bug-report",
+          "caption": "執行 oysterun --help，在 Product modules 查看可用模組。"
         },
         "en": {
           "after_heading": "find-commands",
-          "alt": "Clean Host Terminal showing oysterun help, the command shape, and the current product-module list.",
-          "caption": "Visible checkpoint: oysterun --help shows the command shape and the current supported modules in a clean terminal."
+          "alt": "Oysterun CLI help listing 11 product modules, ending with bug-report",
+          "caption": "Look under Product modules in oysterun --help for the modules you can use."
         }
       }
     },

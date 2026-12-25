@@ -156,7 +156,7 @@ You can install your AI tools later. In the browser, enter the Host name, **Defa
 3. **Host password** — Enter it twice yourself. Use it for local and direct password sign-in. Apple or Google sign-in is separate.
 4. **Help improve Oysterun?** — Daily usage statistics are on by default. At **Enable daily telemetry?**, type `n` to opt out. You can also turn them off in **Host Preferences**. Reports exclude conversations, files, and passwords.
 
-When **Local access is ready** appears, open the address under **Open Oysterun** (usually `http://localhost:8802/app/sessions`). Over SSH, first run the forwarding command on **your own computer**, replacing the user and server in `ssh -L 8802:127.0.0.1:8802 user@server`. Keep that connection open.
+When **Local access is ready** appears, open the address under **Open Oysterun** (usually `http://localhost:8802/app/sessions`). Over SSH, first run the forwarding command on **your own computer**, replacing the user and server in `ssh -L 8802:localhost:8802 user@server`. Keep that connection open.
 
 At **Enable remote access on your phone now?**, press Enter to skip pairing without printing a QR code. Type `y` to pair now, or run `oysterun bind` later. The binding link opens in a browser without SSH forwarding. When the installer finishes, look for **Oysterun is ready.**
 
@@ -212,7 +212,7 @@ Key lines from a first interactive SSH setup using the default port, with other 
   Open Oysterun
   http://localhost:8802/app/sessions
   Accessing over SSH? Run this on your local computer:
-  ssh -L 8802:127.0.0.1:8802 user@<this-server-host>
+  ssh -L 8802:localhost:8802 user@<this-server-host>
   Optional — Enable remote access on your phone
 ? Enable remote access on your phone now? (y/N)
 ```
@@ -260,7 +260,7 @@ Turning off **Remote Access** keeps your account linked. **Unbind Account** disc
 | A security warning remains | Do not enter the password; report the warning text and system version directly in [Oysterun Issues](https://github.com/GoatWang/OysterunCore/issues) |
 | The password is rejected | Return to sign-in and enter the Host password set in Setup |
 | Binding is required | Under **Account & Remote**, choose **Sign in to Enable Remote** or **Bind this Host**, whichever appears |
-| The URL is unreachable | Confirm the Host is running with `oysterun service:status`; for local-only Hosts, open `http://localhost:8802/app/sessions` (or via `ssh -L 8802:127.0.0.1:8802 <user>@<server>`) |
+| The URL is unreachable | Confirm the Host is running with `oysterun service:status`; for local-only Hosts, open `http://localhost:8802/app/sessions` (or via `ssh -L 8802:localhost:8802 <user>@<server>`) |
 
 Find the macOS version in **Apple menu → About This Mac**, the Ubuntu version with `lsb_release -a`, or the iOS version in **Settings → General → About**. Never include a password, QR code, or token.
 
