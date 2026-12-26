@@ -14,13 +14,13 @@
     "command": "curl -fsSL https://oysterun.com/install.sh | bash"
   },
   "macos_dmg": {
-    "version": "1.6.0-beta.61",
-    "filename": "Oysterun-Host-1.6.0-beta.61-e95e8c7f-arm64.dmg",
-    "public_path": "/downloads/Oysterun-Host-1.6.0-beta.61-e95e8c7f-arm64.dmg",
-    "sha256": "e95e8c7f9c2fa84efaab8b8e73fa591ad895fafb89b985bb542ba9050998b126",
-    "size_bytes": 131756526,
+    "version": "1.6.0-beta.62",
+    "filename": "Oysterun-Host-1.6.0-beta.62-f434cb7f-arm64.dmg",
+    "public_path": "/downloads/Oysterun-Host-1.6.0-beta.62-f434cb7f-arm64.dmg",
+    "sha256": "f434cb7ff0c3ffb1dd986d6706e35250bfc6ebcb59e746980d51662a8755d9ac",
+    "size_bytes": 130912102,
     "arch": "arm64",
     "platform_label": "macOS (Apple Silicon, macOS 13+)",
-    "source_commit": "251b03e6d86a2791fa2a803e48708a0f7af814e9"
+    "source_commit": "af18499e0255bee8ee0e7fdd641663fc3c3fc497"
   }
 }
