@@ -205,7 +205,7 @@ async function verifyCanonicalDraftsAndMigration() {
     const voiceEvidence = evidence.bundles.find((item) => item.slug === "voice-input-model-experiment");
     assert.equal(evidence.bundles.find((item) => item.slug === "20260718-24hr-agent-team").v2_content_sha256, migratedBlog.contentSha256);
     assert.equal(voiceEvidence.v2_content_sha256, "3f12c261032d2af68098060994486bccbe7b532e5774927f62fef041cb3a08ce");
-    assert.equal(voice.contentSha256, "c35023b8ffb5c016ef2097b6d87d4640d9509fcc4bb3810bdec52b7be25fcf11");
+    assert.equal(voice.contentSha256, "d993a44e63a49cc17ed25a8224e2c1efc9bfeb0983f87a0ab2cd2ebc1fe84926");
     assert.equal(evidence.bundles.find((item) => item.slug === "getting-started").v2_content_sha256, "e516ac4bed6abc62696d20648406aba4be353b1825d032c3d077de459fccba87");
     assert.equal(voiceEvidence.semantic.en.svg_count, 8);
     assert.equal(voiceEvidence.semantic.zh.audio_count, 6);
@@ -214,7 +214,7 @@ async function verifyCanonicalDraftsAndMigration() {
     assert.equal(voiceEvidence.semantic.en.reference_count, 18);
     assert(voiceEvidence.copied_assets.every((asset) => /^[a-f0-9]{64}$/u.test(asset.sha256)));
   } else {
-    assert.equal(voice.contentSha256, "c35023b8ffb5c016ef2097b6d87d4640d9509fcc4bb3810bdec52b7be25fcf11");
+    assert.equal(voice.contentSha256, "d993a44e63a49cc17ed25a8224e2c1efc9bfeb0983f87a0ab2cd2ebc1fe84926");
   }
   for (const fragment of voice.fragments.values()) {
     assert(!/\bP0(?:38|40)\b|dev_tools/iu.test(fragment.html), "voice-input-model-experiment must not expose internal P038/P040 IDs or dev_tools paths");
