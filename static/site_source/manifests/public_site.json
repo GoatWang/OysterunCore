@@ -60,12 +60,12 @@
       "kind": "page",
       "route": "/:locale/index.html",
       "titles": {
-        "en": "Oysterun — Open in any browser. Crafted for mobile.",
-        "zh": "Oysterun — 開瀏覽器就能用，為手機體驗細心打磨"
+        "en": "Oysterun — Turn your computer into a personal AI host.",
+        "zh": "Oysterun — 把你的電腦，變成個人 AI 主機"
       },
       "descriptions": {
-        "en": "Open-source, self-hosted personal AI host for macOS and Linux. Use Codex, Claude, Antigravity, Grok, and OpenCode from any browser or phone—no VPN or Tailscale.",
-        "zh": "開源、自架在 Mac／Linux 的個人 AI 主機，支援 Codex、Claude、Antigravity、Grok、OpenCode。免 VPN 與 Tailscale，從任何瀏覽器或手機順手接手。"
+        "en": "Use your existing Claude, Codex, Grok, Antigravity, or OpenCode subscriptions on your own Mac or Linux—get daily Mail reports, publish password-protected websites, and work from any phone or browser with no VPN or Tailscale.",
+        "zh": "沿用現有的 Claude、Codex、Grok、Antigravity、OpenCode 訂閱，跑在自己的 Mac 或 Linux，免 VPN、免 Tailscale，用手機或任何瀏覽器派工、收每日 Mail 報告與分享密碼網站。"
       }
     },
     {
