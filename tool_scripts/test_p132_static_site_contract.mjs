@@ -367,12 +367,26 @@ async function verifyCanonicalBuildMigration() {
       assert.deepEqual(clips.sort(), expected);
       for (const name of clips) assert(page.includes(`poster="/assets/home/${name}-poster-result.`), name);
     }
-    const skillCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/oysterun_bug_report_skill", "/loop", "/search"];
-    for (const page of [home, homeZh]) {
+    const skillAndCommandEntries = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "oysterun-bug-report", "/loop", "/search"];
+    const slashCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/loop", "/search"];
+    const namedSkills = ["oysterun-bug-report"];
+    for (const [page, expectedHeader, expectedBugLink] of [
+      [home, "<th>Skill or command</th>", '<a href="/guides/report-a-bug/en/index.html">Ask your Agent to use the oysterun-bug-report Skill to draft a report. Review and submit it in Report a Bug.</a>'],
+      [homeZh, "<th>Skill 或指令</th>", '<a href="/guides/report-a-bug/zh/index.html">請 Agent 用 oysterun-bug-report Skill 起草回報，再到 Report a Bug 視窗確認並送出。</a>'],
+    ]) {
       const skills = page.split('<details data-phone-skills')[1].split('</details>')[0];
-      // Commands break only at underscores on narrow screens (<wbr> after each "_").
-      assert.deepEqual([...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].map((match) => match[1].replaceAll("<wbr>", "")), skillCommands);
-      assert(![...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].some((match) => /_(?!<wbr>)/u.test(match[1])));
+      assert(!page.includes("/oysterun_bug_report_skill"));
+      assert(skills.includes(expectedHeader));
+      assert(skills.includes(expectedBugLink));
+      const rawCodes = [...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].map((match) => match[1]);
+      const normalizedCodes = rawCodes.map((code) => code.replaceAll("<wbr>", ""));
+      // Keep 10 rows total, separating composer slash commands from named Skills (like oysterun-bug-report).
+      assert.equal(normalizedCodes.length, 10);
+      assert.deepEqual(normalizedCodes, skillAndCommandEntries);
+      assert.deepEqual(normalizedCodes.filter((code) => code.startsWith("/")), slashCommands);
+      assert.deepEqual(normalizedCodes.filter((code) => !code.startsWith("/")), namedSkills);
+      // Narrow-screen break hygiene: <wbr> after each "_" in slash commands and each "-" in named Skills.
+      assert(!rawCodes.some((code) => /[_-](?!<wbr>)/u.test(code)));
     }
     const localized = await fs.readFile(path.join(root, "getting-started", "how-oysterun-works", "zh", "index.html"), "utf8");
     assert.match(localized, /data-locale-choice="en"/u);
