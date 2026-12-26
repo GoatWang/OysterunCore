@@ -15,7 +15,7 @@ screens:
   - { screen: "Report a Bug", section: "Attachments", heading: "attach-and-preview", order: 30 }
   - { screen: "Report a Bug", section: "Sanitized diagnostics", heading: "sanitized-diagnostics", order: 40 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
 Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screenshots, recordings, or logs, or let an Agent prepare a draft for you to review and submit.
@@ -54,10 +54,10 @@ It never includes chat messages, prompts, local file paths, source code, credent
 
 ## Draft together with an Agent {#draft-with-an-agent}
 
-Typing or pasting `/oysterun_bug_report_skill` into any Session composer activates the `oysterun-bug-report` skill automatically. For example, attach a screenshot in the form first, close it to keep your draft, and paste this prompt into your Session:
+Attach a screenshot in the form, then close it to keep the draft. Paste this request into a Session to have your Agent use the `oysterun-bug-report` Skill.
 
 ```prompt
-/oysterun_bug_report_skill Help me file a bug report for the issue we just hit. Read my current bug report draft first so you keep any screenshot I attached, add clear reproduction steps, expected behavior, and sanitized logs, then open the Report a Bug dialog so I can review and submit it. Full guide: https://oysterun.com/guides/report-a-bug/en/index.html
+Use the oysterun-bug-report Skill to help me file a bug report for the issue we just hit. Read my current bug report draft first so you keep any screenshot I attached, add clear reproduction steps, expected behavior, and sanitized logs, then open the Report a Bug dialog so I can review and submit it. Full guide: https://oysterun.com/guides/report-a-bug/en/index.html
 ```
 
 The Agent reads your single draft, preserves your existing screenshot, appends its evidence (labeled **Agent**), and opens the dialog in an active browser tab (or lights the sidebar Bug dot if no browser tab is open). Agents can never auto-submit a bug report.

@@ -12,10 +12,10 @@ screens:
   - { screen: "Sidebar", section: "Account menu", heading: "change-password" }
   - { screen: "Sidebar", section: "Account menu", heading: "sign-out" }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
-更改 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）密碼，或讓這個瀏覽器或手機應用程式（**App**）登出。Host 密碼保護你在瀏覽器和 App 裡的 Oysterun。
+Host 密碼用於在本機、直連或遠端連線時以密碼登入。更改 Host 密碼不會更動你用來登入 Oysterun 帳號的 Apple 或 Google 密碼。
 
 ## 更改密碼 {#change-password}
 
@@ -32,7 +32,7 @@ updated: 2026-11-17
 
 ![Change Password 表單。](media/change-password-form.webp "輸入目前密碼，再輸入並確認新密碼。")
 
-成功時會出現登入畫面。接著在每個瀏覽器和 App 用新密碼重新登入。
+看到登入畫面後，使用 Host 密碼登入的裝置請改用新密碼。若使用帳號登入，請沿用原本的 Apple 或 Google 帳號，在 **My Hosts** 選擇已綁定的 Host。
 
 絕對不要分享密碼，也不要把密碼放進截圖、訊息或診斷檔案。
 
@@ -51,4 +51,4 @@ updated: 2026-11-17
 1. 打開側邊欄上方的 **☰** 帳號選單。手機版先用 **>|** 打開側邊抽屜。
 2. 選 **Logout**（登出）。
 
-這只會讓目前這個瀏覽器或 App 登出；不會停止 Host，也不會停止其他 **Sessions**（工作對話）。成功時會出現登入畫面。之後可用 Host 網址和密碼再次登入。
+這只會讓目前這個瀏覽器或 App 登出；不會停止 Host，也不會停止其他 **Sessions**（工作對話）。成功時會出現登入畫面。之後可用原本的方式再次登入。

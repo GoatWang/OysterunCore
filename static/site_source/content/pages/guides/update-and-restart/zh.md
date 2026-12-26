@@ -1,11 +1,13 @@
 ---
-title: Oysterun 更新與重啟 到最新版本
+title: 更新並重新啟動 Oysterun
 description: 如何檢查並安裝 Oysterun 更新，以及在更新失敗時復原？
 section: guides
 group: your-host
 order: 7
 features: [host-update, update-recovery]
 sources:
+  - desktop/macos/OysterunHostApp/main.swift
+  - bin/oysterun.mjs
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunLifecycleOverlay.tsx
   - host-service/update-memory-preflight.mjs
@@ -14,10 +16,13 @@ screens:
   - { screen: "Host Preferences", section: "Update", heading: "before-update", order: 30 }
   - { screen: "Host Preferences", section: "Update", heading: "update-restart", order: 30 }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
-安裝較新的 Oysterun 套件。更新會安裝新套件，再重新啟動 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）。
+請依安裝方式選擇更新途徑。
+
+- **Mac 應用程式（.dmg）** — 在 **Oysterun Host.app** 的選單列看到 **Update Available** 時，點選它開啟 **Update**。若應用程式提示重新安裝，請[下載 Mac 版](/download/zh/)（Apple Silicon，macOS 13 以上）。
+- **終端機安裝（CLI/npm）** — 到 **Host Preferences → Update** 更新 Host 套件。也可以在終端機執行 `oysterun service:update --channel latest` 更新正式版，或用 `oysterun service:update --channel beta` 更新測試版。
 
 ## 更新前先檢查 {#before-update}
 

@@ -43,29 +43,29 @@
     {
       "id": "provider-command-unavailable",
       "path": "assets/publication/provider-command-unavailable.webp",
-      "width": 1280,
-      "height": 800,
-      "sha256": "fabb178d5277f8e1e36a38d6867eb7e0fba3881be4f99266ef10382c9782da48",
+      "width": 1360,
+      "height": 850,
+      "sha256": "09dba1dbed0c4113b7e539d97b8a246f66694c2f805fa34556287b4bbaa70b63",
       "source_step": "choose-and-recover-a-provider / recover-command",
       "checkpoints": [
         "provider-command-unavailable"
       ],
       "source_evidence": {
-        "commit": "cff26731d6814563d489dbb97c8af228524cec5b",
-        "path": "docs/routec/dev/evidence/p131_official_docpost_screenshot_contract_20260830/engineer_a/a_p06/construction/run_20260830_001/originals/A-P06-S02-provider-command-unavailable.png"
+        "commit": "c5b9a41c4f32c8ae10689cc071c0a2db65cfa799",
+        "path": "static/site_source/content/tutorials/published/choose-and-recover-a-provider/assets/publication/provider-command-unavailable.webp"
       },
       "privacy_review": "pass",
       "current_ui_review": "pass",
       "placements": {
         "zh": {
           "after_heading": "recover-command",
-          "alt": "Host Preferences 顯示 Codex 指令路徑為 Unavailable on this Host。",
-          "caption": "在 Host Preferences 可以直接看到每個 Provider 的指令路徑是否可用（Available 或 Unavailable on this Host）。"
+          "alt": "Host Preferences 顯示 Codex、Grok、Antigravity 與 OpenCode Runtime Defaults 的指令欄位與 Not installed. 狀態",
+          "caption": "查看各工具指令欄位下方的狀態（例如 Codex Command 下方的 Not installed.），確認 Oysterun 是否找到該工具。"
         },
         "en": {
           "after_heading": "recover-command",
-          "alt": "Host Preferences showing Unavailable on this Host next to the Codex command path.",
-          "caption": "Host Preferences shows whether each provider command is Available or Unavailable on this Host."
+          "alt": "Host Preferences showing Codex, Grok, Antigravity, and OpenCode Runtime Defaults with Command fields and Not installed. status",
+          "caption": "Read the status under each Command field—for example, Not installed. under Codex Command—to check whether Oysterun found the tool."
         }
       }
     },

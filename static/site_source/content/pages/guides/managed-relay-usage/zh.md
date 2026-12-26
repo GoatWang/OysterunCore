@@ -6,24 +6,27 @@ group: remote-access
 order: 6
 features: [managed-connectivity, managed-relay-usage]
 sources:
+  - dev/client/web-chat/src/oysterun/oysterunTrafficLimit.ts
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - dev/client/web-chat/src/oysterun/surfaces/settings/managedRelayUsageText.ts
 screens:
-  - { screen: "Host Preferences", section: "Connection", heading: "how-usage-is-counted", order: 12 }
+  - { screen: "Host Preferences", section: "Connection & QR", heading: "how-usage-is-counted", order: 12 }
   - { screen: "Usage", section: "Tunnel Traffic", heading: "how-usage-is-counted", order: 21 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
-Oysterun 預設以 **Local only** 模式啟動，只有在將 Host 綁定到已驗證的 Apple 或 Google 帳號後才會啟用 Managed 遠端中繼連線（沒有寬限期）；解除綁定或刪除帳號時，Managed Tunnel 與 TURN／WebRTC 會立即停止，本機存取不受影響。這裡說明三條遠端連線路徑如何自動切換，以及哪些流量會計入每月的 Managed Relay 額度。
+新設定的 Host（在你電腦上執行的 Oysterun 服務）預設為 **Local only**（僅限本機）。設定時要啟用遠端連線，須綁定已驗證的 Apple 或 Google 帳號。先前已啟用遠端連線的 Host，即使尚未綁定，仍可沿用原有連線。
+
+在 **Host Preferences → Connection & QR** 關閉 **Remote Access** 會保留帳號綁定。連不上時，先[檢查連線狀態](/guides/check-connection/zh/index.html#check-status)。
 
 ![手機／瀏覽器與 Oysterun Host 之間的 Bootstrap、STUN Direct 與 TURN 三條路徑示意圖](media/paths-zh.webp "Oysterun 會優先從 Bootstrap 升級到加密的 STUN Direct 點對點直連，僅在嚴格防火牆阻擋時改走 TURN 中繼。")
 
 ## 三條連線路徑白話說明 {#three-paths}
 
-1. **Bootstrap（計入中繼流量額度）：** 打開 `*.tunnel.oysterun.com` 時的第一道入口，負責載入初始網頁並協助手機與電腦交換 WebRTC 握手資訊；只要 WebRTC 建立成功，日常對話與傳檔就會立刻升級離開 Bootstrap。
+1. **Bootstrap（初次載入，計入中繼流量）：** 打開 `*.tunnel.oysterun.com` 時的第一道入口，負責載入初始網頁並協助手機與電腦交換 WebRTC 握手資訊；只要 WebRTC 建立成功，日常對話與傳檔就會立刻升級離開 Bootstrap。
 2. **STUN Direct（不扣中繼流量）：** 最優先採用的路徑。透過極輕量的 STUN 查詢，讓手機與你的電腦直接點對點加密連線（DTLS／WebRTC）。資料不經過 Oysterun 中繼伺服器，完全不計入每月中繼流量額度。
-3. **TURN（計入中繼流量額度）：** 自動備援安全網。部分公司 Wi-Fi 或嚴格行動網路會阻擋點對點直連；此時 Oysterun 會自動改走加密的 TURN 中繼通道，確保連線不中斷。
+3. **TURN（計入中繼流量額度）：** 自動備援安全網。部分公司 Wi-Fi 或嚴格行動網路會阻擋點對點直連；此時 Oysterun 會自動改走加密的 TURN 中繼通道，協助維持連線。
 
 ## 中繼流量（Managed Relay Usage）怎麼計算 {#how-usage-is-counted}
 
@@ -34,7 +37,13 @@ Oysterun 預設以 **Local only** 模式啟動，只有在將 Host 綁定到已�
 | **Bootstrap** | 是（計算中繼伺服器出站流量） | 是 |
 | **TURN** | 是（計算中繼伺服器出站流量） | 是 |
 
-Managed Relay Usage 依 **UTC 自然月**計算 **Bootstrap ＋ TURN 出站流量**（每月 1 日 00:00 UTC 自動歸零）。你的 Oysterun App／聊天流量與對外分享網站流量各自擁有獨立額度，隨時可在 **Usage → Tunnel Traffic** 查看。
+在 **Host Preferences → Connection & QR** 查看 **Managed Relay Usage**（中繼流量）。**Oysterun traffic** 計算主控台和聊天流量，**Site traffic** 計算分享出去的網站流量。兩者也可在 **Usage → Tunnel Traffic** 查看。
+
+你透過 Tailscale 直接連到自己的電腦時，這段連線不占用 Oysterun 中繼額度。其他人打開你分享的公開網站時，若流量經過 Oysterun 中繼，仍會計入網站流量。
+
+兩項額度都在每月 1 日 UTC 00:00 重設。若只有 **Site traffic** 用完，透過中繼開啟的網站會暫停服務，主控台仍可使用。
+
+看到 **Oysterun traffic limit reached**（HTTP 429），表示這台 Host 本月的 Oysterun 中繼流量已用完。可在 Host 上開啟本機網址，或在同一區域網路使用直連網址。下個月額度重設後，再開啟遠端網址。
 
 ## 隱私與安全 {#privacy-and-security}
 

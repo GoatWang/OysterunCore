@@ -160,15 +160,15 @@ function commandBlock(commands) {
 
 function renderInstallSummary(install, locale) {
   const labels = locale === "zh"
-    ? { title: "macOS 或 Linux Host", body: "同一份安裝程式會選擇正確平台流程並開啟引導設定。", link: "查看完整安裝與連線步驟" }
-    : { title: "macOS or Linux Host", body: "The same installer selects the correct platform path and opens guided setup.", link: "Open the complete install and connection steps" };
+    ? { title: "macOS 或 Ubuntu 22.04 以上 Host", body: "同一份安裝程式會選擇正確平台流程並開啟引導設定。", link: "查看完整安裝與連線步驟" }
+    : { title: "macOS or Ubuntu 22.04+ Host", body: "The same installer selects the correct platform path and opens guided setup.", link: "Open the complete install and connection steps" };
   return `<div class="install-summary-grid">
   <article class="install-summary-card"><h3>${labels.title}</h3>${commandBlock(install.universal_installer_command.split("\n"))}</article>
 </div><p>${labels.body}</p><p><a class="button secondary" href="${htmlEscape(install.getting_started_routes[locale])}">${labels.link}</a></p>`;
 }
 
 function renderHomeLinuxInstaller(install, locale) {
-  const title = locale === "zh" ? "macOS 或 Linux：一行安裝" : "macOS or Linux: install in one line";
+  const title = locale === "zh" ? "macOS 或 Ubuntu 22.04 以上：一行安裝" : "macOS or Ubuntu 22.04+: install in one line";
   return `<strong>${title}</strong>${commandBlock(install.universal_installer_command.split("\n"))}`;
 }
 

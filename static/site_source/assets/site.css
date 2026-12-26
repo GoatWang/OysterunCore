@@ -2970,10 +2970,21 @@ a.home-capability:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.article-table-wrap {
+  max-width: 100%;
+  margin: 1rem 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .article-body-column table {
   width: 100%;
   margin: 1rem 0;
   border-collapse: collapse;
+}
+
+.article-table-wrap > table {
+  margin: 0;
 }
 
 .article-body-column :is(th, td) {
@@ -3418,6 +3429,13 @@ a.home-capability:focus-visible {
   .article-body-column table code {
     font-size: 0.78rem;
     white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .article-body-column table :is(th, td) {
+    padding: 0.5rem 0.55rem;
+    overflow-wrap: break-word;
   }
 }
 

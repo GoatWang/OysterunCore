@@ -13,16 +13,22 @@ features:
 sources:
   - static/site_source/downloads/install.sh
   - host-service/setup.mjs
+  - host-service/onboard.mjs
+  - host-service/cli-account-bind.mjs
+  - desktop/macos/OysterunHostApp/main.swift
+  - dev/client/web-chat/src/oysterun/surfaces/setup/OysterunSetupSurface.tsx
+  - dev/client/web-chat/src/oysterun/surfaces/settings/HostAccountSection.tsx
+  - dev/client/web-chat/capacitor-bootstrap/index.html
   - host-service/linux-boot-autostart.mjs
   - host-service/provider-registry.mjs
   - host-service/provider-command-detection.mjs
   - dev/client/web-chat/src/oysterun/surfaces/sessions/SessionSetupSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunSessionSwitcher.tsx
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
-在自己的電腦安裝 Oysterun，立即在本機打開（或綁定 Apple／Google 帳號啟用手機遠端連線），再開始第一個對話。請照順序做完以下步驟。
+在自己的電腦安裝 Oysterun，立即在本機打開（或綁定 Apple／Google 帳號啟用手機遠端連線），再開始第一個 **Session**（你和 AI 助手在專案資料夾裡的工作對話）。文中的 **Setup** 是初次設定引導，**Agent** 是會在指定資料夾替你工作的 AI 助手。請照順序做完以下步驟。
 
 已經在用 Claude Code 或 Codex？把這段貼給它，讓它帶你完成安裝：
 
@@ -34,54 +40,40 @@ updated: 2026-12-19
 
 選擇桌面 App 或終端機安裝方式：
 
-- **macOS 桌面 App：** 從 `oysterun.com/download` 下載輕量 macOS `.dmg`，把 **Oysterun** 拖進「應用程式」後開啟。首次開啟會在上方選單列加入 Oysterun 圖示，並在瀏覽器自動開啟本機設定引導（`/app/setup`）。
-- **macOS 終端機、Ubuntu 桌面或純 SSH 伺服器：** 打開終端機執行：
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/zh/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **終端機**（macOS 或 Ubuntu 22.04 以上，也可透過 SSH 遠端登入伺服器操作；在 Mac 可由 Spotlight 搜尋「終端機」開啟）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
 curl -fsSL https://oysterun.com/install.sh | bash
 ```
 
-安裝程式會自行下載並驗證專用的 Node.js 22 執行環境於 `~/.local/share/oysterun/runtime`（不會修改 `~/.npmrc`、全域 npm 設定或你的終端機 `node`／`npm`）。過程會清楚回報進度；若選擇建立 `/usr/local/bin/oysterun` 會先說明為何需要 `sudo`，略過或取消時會自動改用 `~/.local/bin/oysterun`，接著進入 Setup：
+安裝程式會自行下載並驗證專用的 Node.js 22 執行環境於 `~/.local/share/oysterun/runtime`（不會修改 `~/.npmrc`、全域 npm 套件安裝工具設定或你的終端機 `node`／`npm`）。過程會清楚回報進度；若選擇建立 `/usr/local/bin/oysterun` 會先說明為何需要 `sudo`（暫時取得系統管理員權限），略過或取消時會自動改用 `~/.local/bin/oysterun`，接著進入 Setup（初次設定引導）：
 
 ```terminal
   ✓ Oysterun release selected: [current version] ([release channel])
-  ✓ Package prepared: [current version]; running Host qualification follows onboarding.
+  ✓ Package verified: [current version]; continuing to Host setup.
 
 [1/5] Host name
 ```
 
-**你會看到**：桌面 App 會在瀏覽器打開 `/app/setup`，終端機安裝則會在同一個視窗開始 **Setup**。若在沒有互動終端機（TTY）的純 SSH 自動化腳本中安裝，請使用 `--setup-input-file <path>`（詳見[完整安裝指南](/getting-started/install/zh/index.html#host-setup)）。
+**你會看到**：桌面 App 會在瀏覽器打開 `/app/setup`，終端機安裝則會在同一個視窗開始 **Setup**。以下伺服器／Ubuntu 與非互動 SSH（遠端登入）設定段落，一般單機 Mac 使用者可直接略過；若在沒有互動終端機（TTY）的純 SSH 自動化腳本中安裝，請使用 `--setup-input-file <path>`（詳見[完整安裝指南](/getting-started/install/zh/index.html#host-setup)）。
 
 ## 2. 回答每一個 Setup 問題 {#host-setup}
 
-每台 Host 預設皆以 **Local only**（本機優先）啟動，不需帳號或雲端通道就能直接在本機使用。瀏覽器 `/app/setup` 與終端機 **Setup** 會詢問相同的核心問題（輸入密碼時畫面不會顯示）：
+新 Host（在你電腦或伺服器上執行的 Oysterun 服務）預設為 **Local only**，在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，請綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。
 
-```terminal
-[1/5] Host name
-? Name this Host [oysterun-<電腦名稱>]:  ← 這是這台電腦顯示的名稱。按 Enter 使用建議名稱。
+設定時不必先安裝 AI 工具。在瀏覽器輸入 Host 名稱、**Default project browse root**（專案根目錄）和密碼，再確認密碼。確認 **Help improve Oysterun?** 的選項後按 **Save & Start Oysterun**。若只在本機使用，選 **Use on this computer (localhost)**。
 
-[2/5] Project folders
-Default Browse Root [~/OysterunAgents]:  ← 這是 Oysterun 可以打開的主要資料夾。按 Enter，再把工作資料夾放在裡面。
+**使用終端機時**，依序回答以下問題。
 
-[3/5] Host password
-? Create Host password:  ← 選一個打開 Oysterun 時使用的密碼，並在這裡輸入（畫面不顯示）。
-? Confirm Host password:  ← 再輸入一次（畫面不顯示）。
+1. 看到 **Name this Host** 時，選一個在手機上容易認出的名稱。
+2. **Default project folder**（預設專案資料夾）可沿用 `~/OysterunAgents` 或自行指定。設定完成時，**Default Browse Root** 會顯示你選的路徑。請優先把專案資料夾放在這個 **Project Root**（專案根目錄）的第一層：**Oysterun Website**（網站）與 **Scheduler**（排程工作）須使用 **Default Browse Root** 下第一層的專案資料夾（**Scheduler** 另外要求該資料夾內已有 `.oysterun` 目錄）；**Oysterun Skills** 的 **Update all** 則會掃描該根目錄下第一層資料夾以及其下的執行中與歷史 Session 資料夾（包含較深層的 Session 目錄），但只會更新已安裝、可辨識、未自行修改且過期的 Oysterun Skill 副本。
+3. **Host password**（Host 密碼）請親自輸入兩次，供本機或直接連線時使用。這與 Apple 或 Google 帳號登入分開。
+4. **Help improve Oysterun?**（協助改善 Oysterun）預設開啟每日使用統計。看到 **Enable daily telemetry?** 時可輸入 `n` 關閉，日後也可在 **Host Preferences**（Host 設定頁）更改。統計不含對話、檔案或密碼。
 
-[4/5] Help improve Oysterun?
-? Help improve Oysterun? (Y/n)  Y  ← 預設為開啟。按 Enter（Y）傳送匿名每日功能計數至 Oysterun Cloud（無第三方分析、本機隨機碼不關聯帳號），或輸入 n 關閉。絕不傳送對話、檔案或密碼；之後隨時可在 Host Preferences 更改。
+看到 **Local access is ready** 後，開啟 **Open Oysterun** 下方的網址（通常是 `http://localhost:8802/app/sessions`）。若透過 SSH 連到伺服器，先在**你的本機電腦**執行畫面上的轉發指令，例如 `ssh -L 8802:localhost:8802 user@server`。請換成實際帳號和伺服器位址，並保持連線。
 
-[5/5] Phone app & Start Host
-? Enable remote access on your phone now? (y/N)  n  ← 輸入 n 立即以 Local only 模式啟動（不會印出任何 QR code）；輸入 y 則進入 Apple／Google 帳號綁定以啟用遠端連線。
-  ✓ Oysterun Host is running at http://localhost:8802/app/sessions
-
-Oysterun is ready.
-Mode: Local only
-Open Oysterun: http://localhost:8802/app/sessions
-```
-
-**你會看到**：**Oysterun is ready** 與本機入口網址（`http://localhost:8802/app/sessions`）。在 SSH 環境中還會印出完整的 `ssh -L 8802:localhost:8802 <user>@<server>` 埠轉發指令，讓你直接在本機瀏覽器開啟。若跳過手機設定（輸入 `n`），終端機歷史紀錄中**不會出現任何 QR code**。
-
-在桌面版 `/app/setup` 第 2 步，選 **Use on this computer (localhost)** 會直接進入 `/app/sessions`（完全不產生 QR code）；選 **Connect Phone / Enable Remote** 才會顯示手機配對步驟。macOS 上方選單列在 `Local only` 狀態只會顯示單一 **Enable Remote Access…** 項目（點按開啟 `/app/setup?step=phone`），啟用為 `Remote Ready` 後才展開顯示 **Generate QR Code** 與 **Copy Remote URL**。
+接著看到 **Enable remote access on your phone now?** 時，按 Enter 略過配對，終端機就不會印出 QR code。輸入 `y` 可立即配對，也可日後執行 `oysterun bind`。用瀏覽器開啟綁定連結時，無須設定 SSH 轉發。安裝完成時會看到 **Oysterun is ready.**
 
 Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）的結果；如果不是 **enabled**，請看[完整安裝指南的 Start at boot 說明](/getting-started/install/zh/index.html#host-setup)。
 
@@ -91,20 +83,36 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 ## 3. 打開 Oysterun {#open-oysterun}
 
-選一條路徑：
-
-| 瀏覽器（本機或遠端） | Oysterun App（遠端連線） |
-|---|---|
-| 1. **Local only：** 直接開啟 `http://localhost:8802/app/sessions`（若在遠端 SSH 伺服器，先執行 `ssh -L 8802:localhost:8802 <user>@<server>` 轉發埠號）並以 Host 密碼登入。 | 1. 安裝 [Oysterun App](https://apps.apple.com/tw/app/oysterun/id6762069229)（iPhone 或 Android）。 |
-| 2. **Remote Ready：** 啟用外網遠端連線（Managed Tunnel）必須綁定已驗證的 Apple 或 Google 帳號（沒有寬限期）。完成綁定後，可從 `oysterun.com/login` → **My Hosts** 或專屬遠端網址開啟。 | 2. 在電腦開啟 **Enable Remote Access…**（`/app/setup?step=phone`）顯示 10 分鐘一次性 **Binding QR**（不含 Tunnel 網址或 Host 密碼）。在 App 點 **Scan QR Code**、以 Apple 或 Google 登入並確認電腦，Host 就會原地啟用遠端連線——不重啟 Host，也不必再輸入第二次密碼。 |
+在本機開啟時，若出現登入畫面，請輸入 Host 密碼。若要用手機，請依下列步驟操作。
 
 ![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "輸入密碼，再按 Open Oysterun。"){.small}
 
-![Oysterun App 的連線控制](media/app-connect.webp "點 Scan QR Code 掃碼配對電腦，或登入 Apple／Google 帳號從 My Hosts 開啟。"){.small}
+**用手機瀏覽器連線（iPhone 與 Android 皆適用）**
+
+1. 在電腦登入 Oysterun 後，點左側 **OYSTERUN → Host Preferences**（主機設定；手機版先按左上角 **>|** 打開側邊選單），打開 **Account & Remote** 並選 **Sign in to Enable Remote** 完成帳號登入（若這台 Host 已綁定，改到 **Connection & QR** 開啟 **Remote Access**）。
+2. 在 **Connection & QR** 等 **Remote Access** 顯示 **On (Ready)**（且 **Managed Tunnel Status** 顯示 **Ready**）。若手機連不上，請先回到電腦本機頁檢查這項狀態。
+3. 在手機瀏覽器開啟 [My Hosts](/login/)（`https://oysterun.com/login/`），用同一個 Apple 或 Google 帳號登入並點選這台 Host。
+
+Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。iPhone 也可到 [App Store 查看 Oysterun](https://apps.apple.com/tw/app/oysterun/id6762069229)。請注意：舊版 App 雖已有 **Scan QR code** 按鈕，但該舊掃碼器僅支援 Host URL（主機網址）與 bootstrap token（一次性登入憑證），不支援新版帳號綁定配對碼。
+
+**兩階段 QR 配對（僅限 App 歡迎頁明示「pair and enable Remote Access」的版本）**
+
+1. 只有 App 歡迎頁明示 *「Scan the QR code on your computer to pair and enable Remote Access」* 的版本，才走以下兩階段掃碼；否則請直接使用上方「電腦登入＋手機瀏覽器」方式。
+2. 在桌面設定頁選 **Use on Phone App (Remote Access)**（日後也可從 Mac 選單列選 **Enable Remote Access…**，或在電腦登入後點左側 **OYSTERUN → Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**）。
+3. **Download Oysterun App** 顯示的是第一張下載碼（只開啟下載頁），需要時可用手機相機掃描；回到電腦按 **I have the Oysterun App →**，才會顯示第二張一次性配對碼（10 分鐘內有效）。
+4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，用 Apple 或 Google 登入，在 **Pair this Host?**（首次配對）或 **Reconnect this Host?**（同帳號重新連線）核對 Host 名稱後按 **Bind & Connect**。若畫面顯示明確錯誤（例如登入過期、配對碼過期或網路失敗），請依提示重新登入、按 **Generate New QR Code** 換碼或檢查網路。
+
+若舊掃碼器要求輸入 Host URL（主機網址）或 bootstrap token（一次性登入憑證），或仍無法確認配對，請勿反覆重掃，改按電腦上的 **Sign in on this computer instead**（或左側 **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。
+
+![電腦端 Step 2A：Download Oysterun App 下載碼與 I have the Oysterun App 按鈕](media/setup-step2a-download-qr.png "電腦端 Step 2A：第一張碼只開啟 https://oysterun.com/download 下載頁；按下 I have the Oysterun App → 才會顯示第二張配對碼。")
+
+![電腦端 Step 2B：10 分鐘一次性配對碼畫面（圖中 QR 碼已安全遮蔽為不可掃描範例）](media/setup-step2b-pairing-qr.png "電腦端 Step 2B：在 Oysterun App 內掃描這張 10 分鐘一次性配對碼（範例圖已遮蔽為不可掃描）。")
+
+![支援 QR 配對與帳號登入的 Oysterun 歡迎頁](media/app-connect.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
 
 **你會看到**：上方顯示 **Connected**。電腦版左邊欄有 **OYSTERUN** 功能磚和 **Running Sessions**（正在執行的對話）；手機版按左上角 **>|** 開關即可打開同一個側邊選單。
 
-還沒有任何 Session（你和 AI 在某個專案資料夾裡的工作對話）時，畫面會顯示 **No sessions yet**（還沒有工作對話）、**Start from an existing project folder.**（從現有專案資料夾開始）、**New Session** 和 **Open Explorer**。按畫面中間的 **New Session**，或 **OYSTERUN** 裡的 **New Session** 功能磚；兩者都會開始第 5 步。
+還沒有任何 Session（你和 AI 在某個專案資料夾裡的工作對話）時，畫面會顯示 **No sessions yet**（還沒有工作對話）、**Start from an existing project folder.**（從現有專案資料夾開始）、**New Session** 和 **Open Explorer**。如果還沒安裝並登入 AI 工具，請先完成第 4 步；工具就緒後，按畫面中間或左側 **OYSTERUN** 裡的 **New Session** 即可開始第 5 步。
 
 ![還沒有任何 Session 時顯示的畫面](media/sessions-ready.webp "還沒有任何 Session 時，畫面會顯示 No sessions yet 和 New Session 按鈕。"){.small}
 
@@ -114,7 +122,7 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 選一個 Agent（會在你電腦上讀檔、改檔、執行指令的 AI（人工智慧）助手），點它的分頁。在終端機執行安裝指令，完成登入流程，再確認登入。版本號碼只能確認安裝，不能證明已登入。
 
-> **安裝 Codex 或 Grok（`npm install -g`）前注意：** Oysterun 使用獨立的私有 Node.js 22 執行環境，絕不會把 `node` 或 `npm` 放進你的終端機 `PATH` 或修改 `~/.npmrc`。如果終端機顯示 `npm: command not found`，請先自行安裝 Node.js 與 npm（例如透過 `nodejs.org`、`nvm` 或 Homebrew），或改選不需要 npm 的 **Claude Code**、**Antigravity** 或 **OpenCode**。
+> **安裝 Codex 或 Grok（`npm install -g`）前注意：** `npm` 是 Node.js 的套件安裝工具。Oysterun 使用獨立的私有 Node.js 22 執行環境，絕不會把 `node` 或 `npm` 放進你的終端機 `PATH`（終端機尋找指令的位置）或修改 `~/.npmrc`。如果終端機顯示 `npm: command not found`，請先自行安裝 Node.js 與 npm（例如透過 `nodejs.org`、`nvm` 或 Homebrew），或改選不需要 npm 的 **Claude Code**、**Antigravity** 或 **OpenCode**。
 
 <!-- tabs -->
 
@@ -186,7 +194,7 @@ grok
 curl -fsSL https://antigravity.google/cli/install.sh | bash
 ```
 
-2. 登入。瀏覽器會打開。依照 [Google 登入指南](https://antigravity.google/docs/install?tab=cli)，個人 Google 帳號選 Google OAuth，組織帳號則選組織使用的 Google Cloud 方式。完成瀏覽器流程後回到終端機：
+2. 登入。瀏覽器會打開。依照 [Google 登入指南](https://antigravity.google/docs/install?tab=cli)，個人 Google 帳號選 Google OAuth（由瀏覽器授權的 Google 登入），組織帳號則選組織使用的 Google Cloud 方式。完成瀏覽器流程後回到終端機：
 
 ```bash
 agy
@@ -222,18 +230,19 @@ opencode auth list
 ## 5. 開始第一個對話 {#first-session}
 
 1. 電腦版從左邊欄選 **OYSTERUN** 裡的 **New Session** 功能磚；手機版先按左上角 **>|** 開關打開側邊選單，再選 **New Session**。Mac 也可以按 **⌘⇧P** 打開指令選單，再選 **Open New Session**。
-2. 在 **Session Setup** 的 **Agent Runtime** 選擇剛才安裝的 Agent：**Codex**、**Claude**、**Grok**、**Antigravity** 或 **OpenCode**。如果沒有出現模型，按 **Model** 下方的 ↻ 按鈕（**Refresh provider models**）。
+2. 在 **Start Folder** 選擇先前設定的 **Default Browse Root**（預設為 `~/OysterunAgents`）裡的一個專案資料夾。如果裡面是空的，打開 **Start Folder**，按名稱為 **Add folder here** 的資料夾加號按鈕，在 **Folder Name** 輸入 `my-first-project`，按 **Create Folder**，點進剛建立的 `my-first-project` 資料夾，再按上方路徑旁的三角形 **Use this folder** 按鈕確認選用。
 
-![在 Session Setup 選擇 Codex，並看到重新整理模型的控制](media/session-provider-neutral.webp "你的畫面會顯示你自己電腦上的安裝位置；截圖裡的路徑和括號中的文字可能和你看到的略有不同，照同樣的欄位名稱操作即可。"){.small}
-
-3. 在 **Start Folder** 選擇 `~/OysterunAgents` 裡的一個資料夾。如果裡面是空的，打開 **Start Folder**，按名稱為 **Add folder here** 的資料夾加號控制，在 **Folder Name** 輸入 `my-first-project`，再按 **Create Folder**。
-
-![在資料夾選擇器建立 my-first-project](media/session-folder-neutral.webp "在資料夾選擇器顯示的資料夾裡建立 my-first-project，再把它選為 Start Folder。"){.small}
+![在資料夾選擇器建立 my-first-project](media/session-folder-neutral.webp "在資料夾選擇器裡建立並進入 my-first-project，再按路徑旁的三角形 Use this folder 確認選為 Start Folder。"){.small}
 
 截圖裡的資料夾路徑可能和你電腦上的路徑不同。
 
-4. 按 **Start Session**。
-5. 送出這個要求：
+3. 檢查必填且不可重複的 **Session Name**——確認已帶入的名稱、自行修改，或選完資料夾後按 **Generate name** 自動產生。
+4. 在 **Agent Runtime** 選擇第 4 步已安裝並登入的 Agent：**Codex**、**Claude**、**Grok**、**Antigravity** 或 **OpenCode**，並確認已選好 **Model**（模型）。如果沒有出現模型，按 **Model** 下方的 **↻** 按鈕（**Refresh provider models**）。
+
+![在 Session Setup 選擇 Codex，並看到重新整理模型的控制](media/session-provider-neutral.webp "你的畫面會顯示你自己電腦上的安裝位置；截圖裡的路徑和括號中的文字可能和你看到的略有不同，照同樣的欄位名稱操作即可。"){.small}
+
+5. 按 **Start Session**。如果 **Start Session** 呈現灰色無法點擊，請先檢查這三欄：**Start Folder** 已按三角形 **Use this folder** 確認、**Session Name** 已填寫且不重複、已選取有可用 **Model** 的已安裝且已登入 **Agent Runtime**。
+6. 送出這個要求：
 
 ```prompt
 請告訴我這個資料夾裡有什麼。

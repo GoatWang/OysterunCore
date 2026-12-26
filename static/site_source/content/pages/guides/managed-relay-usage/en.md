@@ -6,16 +6,19 @@ group: remote-access
 order: 6
 features: [managed-connectivity, managed-relay-usage]
 sources:
+  - dev/client/web-chat/src/oysterun/oysterunTrafficLimit.ts
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - dev/client/web-chat/src/oysterun/surfaces/settings/managedRelayUsageText.ts
 screens:
-  - { screen: "Host Preferences", section: "Connection", heading: "how-usage-is-counted", order: 12 }
+  - { screen: "Host Preferences", section: "Connection & QR", heading: "how-usage-is-counted", order: 12 }
   - { screen: "Usage", section: "Tunnel Traffic", heading: "how-usage-is-counted", order: 21 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-19
+updated: 2026-12-25
 ---
 
-Oysterun starts **Local only** by default and activates Managed Relay (Bootstrap, STUN Direct, and TURN) only when you bind your Host to a verified Apple or Google account (no grace period). Unbinding or deleting your account stops Managed Tunnel and TURN/WebRTC immediately while leaving local access intact. Here is how the three remote paths work and which ones count toward your monthly Managed Relay Usage.
+New Hosts start in **Local only** mode. To enable remote access during setup, link a verified Apple or Google account. Existing Hosts can still use previously enabled remote connections without linking an account.
+
+In **Host Preferences → Connection & QR**, turning off **Remote Access** keeps your account linked. Check the [connection status](/guides/check-connection/en/index.html#check-status) before troubleshooting traffic.
 
 ![Bootstrap, STUN Direct, and TURN paths between Phone/Browser and Host](media/paths-en.webp "Oysterun automatically upgrades from Bootstrap to encrypted peer-to-peer STUN Direct, falling back to TURN only when strict firewalls block direct traffic.")
 
@@ -34,7 +37,13 @@ Oysterun starts **Local only** by default and activates Managed Relay (Bootstrap
 | **Bootstrap** | Yes (outbound egress from Relay) | Yes |
 | **TURN** | Yes (outbound egress from Relay) | Yes |
 
-Managed Relay Usage tracks **Bootstrap and TURN egress** for the current **UTC calendar month** (resetting on the 1st of each month at 00:00 UTC). Your Host's Oysterun App/Chat traffic and your published Websites each have their own separate monthly allowance—check **Usage → Tunnel Traffic** anytime.
+In **Host Preferences → Connection & QR**, check **Managed Relay Usage**. **Oysterun traffic** covers the dashboard and chat. **Site traffic** covers published websites. You can also see both in **Usage → Tunnel Traffic**.
+
+When you connect directly to your own computer over Tailscale, that connection does not use your Oysterun Managed Relay quota. When others open a public website you share, traffic that passes through the Oysterun Managed Relay still counts toward site traffic.
+
+Each allowance resets on the first day of the month at 00:00 UTC. If only **Site traffic** runs out, shared sites pause through the relay while the dashboard remains available.
+
+If you see **Oysterun traffic limit reached** (HTTP 429), the Host has used its monthly Oysterun allowance. Use the local address on the Host or its Direct URL on the same network. Retry the managed address after the next reset.
 
 ## Privacy and security {#privacy-and-security}
 

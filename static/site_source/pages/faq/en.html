@@ -6,7 +6,7 @@
 <section class="faq-list">
   <article>
     <h2>What is an Oysterun Host?</h2>
-    <p>The Host runs beside a supported agent provider for the same operating-system user and owns the Sessions, files, and runtime state that your Clients reach. <a href="/getting-started/how-oysterun-works/en/index.html#architecture">Review the architecture.</a></p>
+    <p>An Oysterun Host runs on your own computer or server to manage your project conversations (Sessions), files, and AI tools, so your phone app and any browser can continue the same work. <a href="/getting-started/how-oysterun-works/en/index.html#architecture">Review the architecture.</a></p>
   </article>
   <article>
     <h2>Do the phone app and browser create different Hosts?</h2>
@@ -18,11 +18,21 @@
   </article>
   <article>
     <h2>What do I need before setup?</h2>
-    <p>A provider and an Oysterun account are both optional while installing and setting up the Host—every Host starts in <strong>Local only</strong> mode on <code>http://localhost:8802/app/sessions</code> (or over SSH port forwarding). Before creating a provider Session, install and authenticate one supported provider (Codex, Claude Code, Grok, Antigravity, or OpenCode) for the same operating-system user. Note that Oysterun keeps its own private Node.js 22 runtime and never puts <code>node</code> or <code>npm</code> on your terminal <code>PATH</code> or edits <code>~/.npmrc</code>, so npm-installed providers (Codex, Grok) require your own Node.js and npm in Terminal. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
+    <p>A provider and an Oysterun account are both optional while installing and setting up the Host—a new Host starts in <strong>Local only</strong> mode on <code>http://localhost:8802/app/sessions</code> (or over SSH port forwarding). Before creating a provider Session, install and authenticate one supported provider (Codex, Claude Code, Grok, Antigravity, or OpenCode) for the same operating-system user. Note that Oysterun keeps its own private Node.js 22 runtime and never puts <code>node</code> or <code>npm</code> on your terminal <code>PATH</code> or edits <code>~/.npmrc</code>, so npm-installed providers (Codex, Grok) require your own Node.js and npm in Terminal. <a href="/getting-started/en/index.html">Check the complete first-time path.</a></p>
   </article>
   <article>
     <h2>Do I need an Oysterun account to use Remote Access?</h2>
-    <p>Yes. Working locally on your computer (<code>Local only</code>, LAN, or SSH port forwarding) needs no account. Enabling Managed Remote Access (Managed Tunnel, TURN/WebRTC, or remote Website publishing) requires binding your Host to a verified Apple or Google account, with no grace period. Unbinding or deleting your account stops remote access immediately while keeping all local files, Sessions, and your Host password intact. <a href="/account-deletion/en/index.html">See what happens on Unbind or Delete.</a></p>
+    <p>Local use needs no Oysterun account. To enable remote access through the new setup flow, link a verified Apple or Google account. Existing Hosts can continue using previously enabled remote access without linking an account. <a href="/account-deletion/en/index.html">See what happens on Unbind or Delete.</a></p>
+    <p>On a new Host, sign in on your computer and open left sidebar <strong>OYSTERUN → Host Preferences</strong> (on a phone, tap top-left <strong>&gt;|</strong> first), then open <strong>Account &amp; Remote</strong>. Choose <strong>Sign in to Enable Remote</strong> in a browser (then open <a href="/login/">My Hosts (/login/)</a> on your phone), or choose <strong>Enable Remote Access (Phone QR)</strong> if your App welcome screen explicitly shows the QR pairing prompt (older App builds have a <strong>Scan QR code</strong> button that only accepts a Host URL and login token—use <a href="/login/">My Hosts</a> in your mobile browser instead).</p>
+    <p>Check <strong>Remote Access</strong> under <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong> (if your phone cannot reach the Host, open the local page on the Host computer first). Select ⓘ for details when available.</p>
+    <ul>
+      <li><strong>Off (Account not bound)</strong> — Link an account first.</li>
+      <li><strong>Off (Local only)</strong> — Turning off remote access also stops external website access. The switch stays off after a restart and your account stays linked. Turn the switch back on to reconnect.</li>
+      <li><strong>Connecting…</strong> — Wait for <strong>On (Ready)</strong> before opening the remote address.</li>
+      <li><strong>On (Ready)</strong> — Remote access is ready. Copy the address next to <strong>Oysterun Managed Endpoint</strong> or open your bound Host from <strong>My Hosts</strong>.</li>
+      <li><strong>Suspended</strong> — An account or Host suspension blocks remote access. Local access remains available.</li>
+    </ul>
+    <p>By default, each Host starts with separate monthly relay allowances of 10 GB each for <strong>Oysterun traffic</strong> and <strong>Site traffic</strong> (check <strong>Usage</strong> or <strong>Host Preferences</strong> for your current allowance). If one runs out, only that traffic receives HTTP 429 until 00:00 UTC on the first of the next month. Local and direct LAN connections still work.</p>
   </article>
   <article>
     <h2>Does Connected or Working mean my response is complete?</h2>
@@ -42,7 +52,7 @@
   </article>
   <article>
     <h2>How can I contribute or report a bug?</h2>
-    <p>The best way to contribute is <strong>not writing code</strong>—it is opening a <a href="https://github.com/GoatWang/OysterunCore/issues" target="_blank" rel="noopener">GitHub Issue</a> with <strong>screenshots or short screen recordings</strong> and a detailed description of your bug or feature idea (what happened vs. what you expected, OS/browser/device, and reproduction steps). Small, focused bug-fix or documentation PRs targeting <code>beta</code> are welcome; please discuss larger changes in an Issue first.</p>
+    <p>The best way to contribute is <strong>not writing code</strong>—it is opening a <a href="https://github.com/GoatWang/OysterunCore/issues" target="_blank" rel="noopener">GitHub Issue</a> with <strong>screenshots or short screen recordings</strong> (mask private Host URLs, passwords, login codes, and personal info before sharing publicly) and a detailed description of your bug or feature idea (what happened vs. what you expected, OS/browser/device, and reproduction steps). Small, focused bug-fix or documentation PRs targeting <code>beta</code> are welcome; please discuss larger changes in an Issue first.</p>
   </article>
   <article>
     <h2>How do I report abuse on a tunnel.oysterun.com website?</h2>
@@ -50,6 +60,6 @@
   </article>
   <article>
     <h2>How do I delete my Oysterun account?</h2>
-    <p>You can delete your account in the Oysterun App under <strong>My Hosts → Delete account</strong>, or directly on our web Account Deletion page if you have already removed the app. Note: <strong>Host Preferences → Account</strong> only unbinds that Host (<strong>Unbind Account</strong>) and does not delete your account. <a href="/account-deletion/en/index.html">Account Deletion.</a></p>
+    <p>You can delete your account in the Oysterun App under <strong>My Hosts → Delete account</strong>, or directly on our web Account Deletion page if you have already removed the app. Note: <strong>Host Preferences → Account &amp; Remote</strong> lets you disconnect just that Host (<strong>Unbind Account</strong>) and does not delete your account. <a href="/account-deletion/en/index.html">Account Deletion.</a></p>
   </article>
 </section>

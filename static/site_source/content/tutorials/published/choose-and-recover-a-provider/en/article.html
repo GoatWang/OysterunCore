@@ -29,11 +29,11 @@
     <div class="provider-grid">
       <article class="provider-card claude-card">
         <h3 id="claude-controls">Claude</h3>
-        <p>Labeled <strong>Claude</strong> in the UI, it uses <strong>Permission Mode</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> A grey fixed control is not an availability failure. Claude reasoning choices may include <code>auto</code>, which leaves the effort at the provider default.</p>
+        <p>Labeled <strong>Claude</strong> in the UI, it uses <strong>Permission Mode</strong>. In normal Oysterun Sessions, <strong>Permission Mode</strong> is disabled and shows <strong>Approve everything</strong> (older screenshots also showed an extra hint line that current builds omit). A grey fixed control is not an availability failure and does not mean Claude is blocked from editing files or running commands: Oysterun locks this mode to non-interactive approval so the Agent can read/edit files and run commands without pausing for an interactive confirmation at every step. Confirm your <strong>Start Folder</strong> before starting. Claude reasoning choices may include <code>auto</code>, which leaves the effort at the provider default.</p>
       </article>
       <article class="provider-card codex-card">
         <h3 id="codex-controls">Codex</h3>
-        <p>Codex uses <strong>Approval Style</strong>. In normal Oysterun Sessions it is disabled intentionally and says <strong>Fixed for Oysterun Sessions.</strong> Codex has no <code>auto</code> reasoning choice. Oysterun displays the product label <code>max</code> when the selected Codex model supports native <code>xhigh</code>.</p>
+        <p>Codex uses <strong>Approval Style</strong>. In normal Oysterun Sessions, <strong>Approval Style</strong> is disabled and shows <strong>never</strong>. A grey fixed control means you cannot change the approval style here—not that Codex is read-only or blocked: Oysterun locks this setting to non-interactive execution so Codex can read/edit files and run commands directly without stopping for per-step approval prompts. Confirm your <strong>Start Folder</strong> before starting. Codex has no <code>auto</code> reasoning choice. Oysterun displays the product label <code>max</code> when the selected Codex model supports native <code>xhigh</code>.</p>
       </article>
       <article class="provider-card grok-card">
         <h3 id="grok-controls">Grok</h3>
@@ -88,15 +88,15 @@
     <p>If your provider is missing from the <strong>Agent Runtime</strong> dropdown or status fails to load, click <strong>Retry</strong> once. If it still does not appear, check its command path in <strong>Host Preferences</strong>.</p>
 
     <figure class="tutorial-screenshot" data-publication-screenshot="provider-command-unavailable">
-      <img src="../assets/publication/provider-command-unavailable.webp" width="1280" height="800" alt="Host Preferences showing Unavailable on this Host next to the Codex command path." loading="lazy" decoding="async">
-      <figcaption>Host Preferences shows whether each provider command is Available or Unavailable on this Host.</figcaption>
+      <img src="../assets/publication/provider-command-unavailable.webp" width="1360" height="850" alt="Host Preferences showing Codex, Grok, Antigravity, and OpenCode Runtime Defaults with Command fields and Not installed. status" loading="lazy" decoding="async">
+      <figcaption>Read the status under each Command field—for example, Not installed. under Codex Command—to check whether Oysterun found the tool.</figcaption>
     </figure>
 
     <ol>
       <li>Under <strong>OYSTERUN</strong> in the sidebar, open <strong>Host Preferences</strong> (on a phone, open the top-left <strong>&gt;|</strong> drawer first).</li>
       <li>Find the matching <strong>Claude</strong>, <strong>Codex</strong>, <strong>Grok</strong>, <strong>Antigravity</strong>, or <strong>OpenCode Runtime Defaults</strong> section.</li>
-      <li>Check the command field: leave it blank for automatic detection—Oysterun finds the installed CLI on this Host automatically. A detected or valid path shows <strong>Available on this Host</strong>, while a missing binary shows <strong>Unavailable on this Host</strong>. Only enter a custom path if auto-detection cannot find the tool or you want a specific binary.</li>
-      <li>Install the provider CLI or update its executable path, click <strong>Save</strong>, and return to Session Setup.</li>
+      <li>Leave the command field blank for automatic detection. When detection succeeds, you’ll see <strong>Installed: version</strong> followed by its version number. If you see <strong>Not installed.</strong>, check the installation and any path you entered.</li>
+      <li><a href="/getting-started/install/en/index.html#choose-provider">Install the provider CLI</a> or update its executable path, click <strong>Save</strong>, and return to Session Setup.</li>
     </ol>
     <p>Only enter an executable name or file path here—never paste passwords, tokens, or login codes.</p>
   </section>
@@ -112,7 +112,7 @@
 
     <ol>
       <li>Open your computer terminal (or click <strong>Open Terminal</strong> in the prompt).</li>
-      <li>Run the sign-in command: Claude uses <code>claude /login</code>; Codex uses <code>codex /login</code>; Grok uses <code>grok login</code>; Antigravity signs in by running <code>agy</code>; OpenCode uses <code>opencode auth login</code>.</li>
+      <li>Run the sign-in command in your computer terminal: Claude uses <code>claude auth login</code> (or <code>/login</code> inside interactive Claude Code); Codex uses <code>codex login</code> (or <code>/login</code> inside interactive Codex); Grok uses <code>grok login</code>; Antigravity signs in by running <code>agy</code>; OpenCode uses <code>opencode auth login</code>.</li>
       <li>Complete the login flow in your browser or terminal.</li>
       <li>Return to the Session and choose <strong>More Options</strong> (<code>⋮</code>) → <strong>Restart</strong>.</li>
       <li>Send a short message and confirm you receive a normal reply.</li>

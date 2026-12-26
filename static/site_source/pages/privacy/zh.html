@@ -1,52 +1,54 @@
 <section class="p132-hero">
   <p class="eyebrow">隱私權</p>
   <h1>Oysterun 隱私權政策。</h1>
-  <p class="lead">Oysterun 以本機控制為核心；Agent 對話、檔案與 Host runtime 通常留在你自己的電腦。</p>
-  <p class="supporting">最後更新：2026 年 12 月 19 日</p>
+  <p class="lead">Host 是在你電腦或伺服器上執行的 Oysterun 服務。AI 助手的對話、檔案和工作狀態通常都留在這台電腦上。</p>
+  <p class="supporting">最後更新：2026 年 12 月 25 日</p>
 </section>
 <section>
   <h2>Oysterun 包含哪些部分</h2>
-  <p>Oysterun 包含本機 Host 服務、手機 App 與瀏覽器等 Clients、你選用的第三方 Agent 提供者與工具，以及範圍受限的 Oysterun Cloud 服務。某項功能所使用的路徑，會決定由哪一方處理其資料。官網輕量計數、可選的 Host 每日使用統計，與獨立的 Oysterun 帳號、Cloud 營運資料及外部語音轉錄各自區隔、互不混淆。</p>
+  <p>Oysterun 包含本機 Host 服務、手機 App 與瀏覽器、你選用的第三方 AI 服務與工具，以及範圍受限的 Oysterun Cloud 服務。某項功能所使用的路徑，會決定由哪一方處理其資料。官網輕量計數、可選的 Host 每日使用統計，與獨立的 Oysterun 帳號、Cloud 營運資料及外部語音轉錄各自區隔、互不混淆。</p>
 </section>
 <section>
   <h2>本機 Host 上的資料</h2>
-  <p>你的本機 Host 通常會儲存 Session 與對話歷史、Agent Folder 與允許路徑設定、workspace 設定、本機網站檔案，以及繼續或管理 Sessions 所需的 runtime metadata。在這項核心 Host 流程中，Oysterun Cloud 不會代管一般本機對話或 workspace 檔案。</p>
+  <p>本機 Host 通常會儲存 Session（專案工作對話）紀錄、工作資料夾和允許存取的路徑、工作區設定、本機網站檔案，以及繼續或管理對話所需的資料。Oysterun Cloud 不會在一般使用流程中代管本機對話或工作區檔案。</p>
 </section>
 <section>
   <h2 id="website-analytics">官網首頁輕量分析（oysterun.com 首頁）</h2>
   <p>公開的 <code>oysterun.com</code> 中英文首頁會直接傳送輕量的第一方事件計數至 Oysterun Cloud（不使用第三方分析服務），用來了解頁面瀏覽、區塊瀏覽、主要安裝按鈕點擊與外連點擊。</p>
-  <p>官網首頁分析不使用 Cookie、不建立訪客識別碼、不夾帶帳號憑證，也不傳送完整目的網址、查詢字串（query）或 <code>#hash</code>。Oysterun Cloud 僅儲存每日聚合計數，並保留 <strong>45 天</strong>。你可以透過瀏覽器的 Do Not Track 設定，或在首頁網址加上 <code>?analytics=off</code> 退出。非首頁的文件與條款頁面不會傳送官網分析事件。</p>
+  <p>官網首頁分析不使用 Cookie、不建立訪客識別碼、不夾帶帳號憑證，也不傳送完整目的網址、查詢字串（query）或網址井字號（<code>#hash</code>）後的內容。Oysterun Cloud 僅儲存每日聚合計數，並保留 <strong>45 天</strong>。你可以開啟瀏覽器的「請勿追蹤」（Do Not Track）設定，或直接以 <code>https://oysterun.com/zh/?analytics=off</code> 開啟繁中首頁來停用（此參數僅適用於首頁）。非首頁的文件與條款頁面不會傳送官網分析事件。</p>
 </section>
 <section>
   <h2 id="host-telemetry">可選的 Host 每日使用統計</h2>
-  <p>如果你在 Setup 或 <strong>Host Preferences</strong> 啟用每日使用統計，你的 Host 會在每個本地日結束後，直接送出一份每日彙總統計至 Oysterun Cloud（不使用第三方分析服務）；離線期間最多補送最近 <strong>30 個已結束日</strong>。</p>
+  <p>首次設定時，每日使用統計<strong>預設開啟</strong>。你可在設定時於 <strong>Help improve Oysterun?</strong> 關閉，也可日後登入 Oysterun 後點左側 <strong>OYSTERUN → Host Preferences</strong>（主機設定；手機版先按左上角 <strong>&gt;|</strong>）→ <strong>Help improve Oysterun?</strong> 關閉開關、按 <strong>Save</strong>（儲存）並確認已維持關閉。開啟期間，Host 每天在當地時間一天結束後，直接傳送一份統計至 Oysterun Cloud，不使用第三方分析服務。離線後最多補送最近 <strong>30 個完整日</strong>的統計。</p>
   <p>每份每日統計包含一份可跨日辨識同一份安裝的本機隨機統計碼（<code>telemetry_id</code>，不關聯你的 Oysterun 帳號、Email 或 Host 身分）、Oysterun 版本、作業系統、CPU 架構、Node.js 主版本、當日運行狀態與各功能使用彙總次數。絕不傳送對話、提示詞、檔案內容或路徑、終端機輸出、專案名稱或任何密碼／憑證。</p>
   <p>在 HTTPS 傳輸過程中，網路層可見你的出口 IP 位址；Oysterun Cloud 僅在記憶體中將其用於短期頻率限制，絕不寫入統計資料表或請求日誌。Host 每日報告在 Oysterun Cloud 保留 <strong>45 天</strong>。在 Host Preferences 關閉開關後，會立即停止後續上報並清除尚未送出的本機計數；已送出的彙總報告仍依 45 天保留期限處理，且已在傳輸途中的請求仍可能完成（Oysterun 不宣稱遠端刪除已送出的彙總紀錄）。</p>
 </section>
 <section>
   <h2>範圍受限的 Oysterun Cloud 營運資料</h2>
-  <p>與產品使用統計分開，Oysterun Cloud 會在 App identity、Host 與 App 配對、Managed connectivity、通知註冊與傳送、營運安全及疑難排解需要時，處理範圍受限的技術資料。通知資料限於路由與傳送 Oysterun 提醒所需內容；這些支援路徑與一般 Client 直接連到 Host 的產品流量不同。</p>
+  <p>Oysterun Cloud 會處理識別 App、配對 Host 與 App、遠端連線、註冊與傳送通知、維護安全和排解問題所需的技術資料。通知資料只包含傳送提醒所需的資訊。這些資料與產品使用統計、App 或瀏覽器直接連到 Host 的流量分開處理。</p>
 </section>
 <section>
   <h2 id="accounts">Oysterun 帳號</h2>
-  <p>Oysterun 在 <strong>Local only</strong> 模式下不需要帳號即可使用。只有啟用 Managed 遠端連線（Managed Tunnel、TURN／WebRTC 或對外網站發布）時，才必須綁定已驗證的 Apple 或 Google Oysterun 帳號（沒有寬限期）。Oysterun 帳號與產品使用統計獨立，且不保存帳號密碼。Oysterun Cloud 會儲存你的帳號 ID、登入方式與其識別碼、它分享的 Email、綁定到帳號的 Host，以及目前的帳號登入。在已綁定且具備 Email 的 Host 上開啟 <strong>Report a Bug</strong> 時，介面會提供預設開啟的聯絡 Email 勾選項目（供後續回覆使用），你可隨時取消以匿名送出，或改填其他 Email；未綁定／本機模式則維持空白選填欄位，且 AI Agent 絕無法讀取或代填你的帳號 Email。登入完成後不會保留 Apple 與 Google 登入權杖。</p>
-  <p>你可以隨時解除 Host 綁定，或在 <a href="/account-deletion/zh/index.html">oysterun.com/account-deletion</a> 刪除帳號。刪除帳號會立即移除帳號紀錄與 Email、撤銷 Apple／Google 連結與帳號登入，並解除所有 Host 的綁定——同時立即停止 Managed Tunnel、TURN／WebRTC 與對外分享網站，而你的 Host、本機檔案、對話與 Host 密碼都會完整留在你的電腦上。</p>
+  <p>在本機使用不需要 Oysterun 帳號。透過新版設定流程啟用遠端連線時，須綁定已驗證的 Apple 或 Google 帳號。既有 Host 即使尚未綁定，仍可沿用原本已啟用的遠端連線。</p>
+  <p>Oysterun 帳號與產品使用統計獨立，且不保存帳號密碼。Oysterun Cloud 會儲存你的帳號 ID、登入方式與其識別碼、它分享的 Email、綁定到帳號的 Host，以及目前的帳號登入。在已綁定且具備 Email 的 Host 上開啟 <strong>Report a Bug</strong> 時，介面會提供預設開啟的聯絡 Email 勾選項目（供後續回覆使用），你可隨時取消以匿名送出，或改填其他 Email；未綁定的 Host 則維持空白選填欄位，且 Oysterun 絕不會透過 Agent 的 Bug 回報草稿介面揭露或自動帶入你綁定的帳號 Email（你在回報中手動提供的聯絡資訊除外）。登入完成後不會保留 Apple 與 Google 登入權杖。</p>
+  <p>在 <strong>Host Preferences → Account &amp; Remote</strong> 選 <strong>Unbind Account</strong>，只會解除這台 Host 的綁定。遠端連線和網站對外分享會立即停止，自訂網址會為同一帳號保留 30 天。</p>
+  <p><a href="/account-deletion/zh/index.html">刪除 Oysterun 帳號</a>會移除帳號紀錄與電子郵件地址、撤銷 Apple 或 Google 連結與登入，並取消網址保留。所有 Host 會立即解除綁定，停止遠端連線和網站對外分享。本機檔案、對話與 Host 密碼都會保留。</p>
 </section>
 <section>
   <h2>第三方提供者、語音轉錄與工具</h2>
-  <p>你選用的 Agent 提供者與其他工具，可能會處理你透過它們傳送的 prompts、檔案、messages 或 tool data。如果你啟用 Voice Input（語音輸入），你的 Host 會將語音音訊送往你設定的外部語音轉錄服務（語音轉錄並非全程離線）。各自的隱私權政策與條款仍然適用；Oysterun 的本機控制設計不會取代這些第三方條款。</p>
+  <p>你選用的 AI 服務與其他工具，可能會處理你透過它們傳送的 提示詞、檔案、訊息或工具資料。如果你啟用 Voice Input（語音輸入），你的 Host 會將語音音訊送往你設定的外部語音轉錄服務（語音轉錄並非全程離線）。各自的隱私權政策與條款仍然適用；Oysterun 的本機控制設計不會取代這些第三方條款。</p>
 </section>
 <section>
   <h2>分享與出售</h2>
-  <p>Oysterun 不會出售你的資料。在一般產品流程中，Oysterun 不會分享本機 Host 檔案、對話、prompts 或 workspace 內容。範圍受限的 Cloud 營運資料與第一方使用統計只用於本政策所述的產品目的。</p>
+  <p>Oysterun 不會出售你的資料。在一般產品流程中，Oysterun 不會分享本機 Host 檔案、對話、提示詞或工作區 內容。範圍受限的 Cloud 營運資料與第一方使用統計只用於本政策所述的產品目的。</p>
 </section>
 <section>
   <h2>保留與安全</h2>
-  <p>本機資料由你的 Host 與作業系統控制。官網每日聚合計數與可選的 Host 每日報告在 Oysterun Cloud 保留 45 天；其他 Oysterun Cloud 營運紀錄只在配對、通知傳送、安全、疑難排解或適用義務需要期間保留。Oysterun 使用驗證、範圍受限的 tokens 與平台通知機制，但沒有任何安全系統是完美的；請讓電腦、手機、Node.js、提供者與 Oysterun 安裝保持最新。</p>
+  <p>本機資料由你的 Host 與作業系統控制。官網每日聚合計數與可選的 Host 每日報告在 Oysterun Cloud 保留 45 天；其他 Oysterun Cloud 營運紀錄只在配對、通知傳送、安全、疑難排解或適用義務需要期間保留。Oysterun 使用驗證、範圍受限的權杖 與平台通知機制，但沒有任何安全系統是完美的；請讓電腦、手機、Node.js、提供者與 Oysterun 安裝保持最新。</p>
 </section>
 <section>
   <h2>你的選擇</h2>
-  <p>你可以選擇使用哪個 Host、Agents 可存取哪些本機資料夾、哪些第三方提供者與工具會收到資料、是否啟用通知、是否開啟可選的 Host 每日使用統計，以及透過 Do Not Track 或 <code>?analytics=off</code> 退出官網首頁計數。你可以透過自己的電腦控制移除本機 Host 資料，並停止使用選用的 Cloud 配對或通知功能。</p>
+  <p>你可以選擇使用哪個 Host、為每個對話選擇起始工作資料夾（注意：選好起始資料夾只代表工作起點，並非作業系統層級的強制隔離，實際檔案存取仍須依各 AI 工具的權限提示確認）、哪些第三方提供者與工具會收到資料、是否啟用通知、是否開啟可選的 Host 每日使用統計，以及透過瀏覽器的「請勿追蹤」（Do Not Track）或 <code>https://oysterun.com/zh/?analytics=off</code> 停用官網首頁計數。你可以透過自己的電腦控制移除本機 Host 資料、停止使用選用的 Cloud 配對或通知功能，或前往<a href="/account-deletion/zh/index.html">刪除 Oysterun 帳號</a>。</p>
 </section>
 <section>
   <h2>聯絡方式</h2>

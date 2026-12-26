@@ -1,0 +1,26 @@
+{
+  "schema": "oysterun.public_download_artifacts.v1",
+  "route": "/download",
+  "app_store_url": "https://apps.apple.com/tw/app/oysterun/id6762069229",
+  "android_distribution": {
+    "public_store_available": false,
+    "status": "internal_testing_only",
+    "summary_en": "Android is currently in Google Play internal testing (not yet publicly listed on Google Play).",
+    "summary_zh": "Android 目前僅開放 Google Play 內部測試（尚待公開上架）。"
+  },
+  "terminal_installer": {
+    "url": "https://oysterun.com/install.sh",
+    "path": "/install.sh",
+    "command": "curl -fsSL https://oysterun.com/install.sh | bash"
+  },
+  "macos_dmg": {
+    "version": "1.6.0-beta.62",
+    "filename": "Oysterun-Host-1.6.0-beta.62-f434cb7f-arm64.dmg",
+    "public_path": "/downloads/Oysterun-Host-1.6.0-beta.62-f434cb7f-arm64.dmg",
+    "sha256": "f434cb7ff0c3ffb1dd986d6706e35250bfc6ebcb59e746980d51662a8755d9ac",
+    "size_bytes": 130912102,
+    "arch": "arm64",
+    "platform_label": "macOS (Apple Silicon, macOS 13+)",
+    "source_commit": "af18499e0255bee8ee0e7fdd641663fc3c3fc497"
+  }
+}

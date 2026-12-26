@@ -12,10 +12,10 @@ screens:
   - { screen: "Sidebar", section: "Account menu", heading: "change-password" }
   - { screen: "Sidebar", section: "Account menu", heading: "sign-out" }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
-Change your Host password, or sign out of this browser or App. The password protects Oysterun in browsers and the phone App.
+Your Host password protects password sign-in on this computer and over direct or remote connections. Changing it leaves your Apple or Google sign-in unchanged.
 
 ## Change the password {#change-password}
 
@@ -32,7 +32,7 @@ Changing it signs out existing browser and App connections, so have the new pass
 
 ![The Change Password form.](media/change-password-form.webp "Enter the current password, then enter and confirm the new password.")
 
-Success means the sign-in screen appears. Sign in again with the new password on each browser and App.
+When the sign-in screen appears, use the new password wherever you sign in with a Host password. For account sign-in, use the same Apple or Google account and select your linked Host in **My Hosts**.
 
 Never share the password or include it in a screenshot, message, or diagnostic file.
 
@@ -51,4 +51,4 @@ Never share the password or include it in a screenshot, message, or diagnostic f
 1. Open the sidebar's top **☰** account menu. On a phone, open the **>|** drawer first.
 2. Choose **Logout**.
 
-This signs out only this browser or App; it does not stop the Host or other Sessions. The sign-in screen appears when it succeeds. Use the Host address and password to sign in again.
+This signs out only this browser or App; it does not stop the Host or other Sessions. The sign-in screen appears when it succeeds. Sign in again using your usual method.

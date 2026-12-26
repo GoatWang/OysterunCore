@@ -17,14 +17,14 @@ screens:
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
   - { screen: "Keyboard Shortcuts", section: "Command palette", heading: "keyboard-shortcuts", order: 10 }
 product_version: 1.6.0-beta.55
-updated: 2026-12-12
+updated: 2026-12-25
 ---
 
 Find your way around the Oysterun screen: the sidebar tools, your Sessions, and keyboard shortcuts.
 
 After sign-in, Oysterun opens your last conversation; before any Session exists, it shows **No sessions yet**. On a computer, the sidebar stays open. On a phone, the same sidebar is a drawer opened with the top-left **>|** toggle.
 
-![The Oysterun screen with its sidebar](media/sessions-screen.webp "The sidebar contains the OYSTERUN tools and Running Sessions; the center shows the selected page or conversation.")
+![Oysterun sidebar with Report a Bug, Notifications, Refresh and Close above Running Sessions](media/sessions-screen.webp "Choose a Session in the sidebar to open its conversation in the main panel.")
 
 ## Use the sidebar header controls {#sidebar-header-controls}
 
@@ -72,11 +72,11 @@ The selected tool opens in the main area without hiding the sidebar.
 | What you want | Mac | Windows/Linux |
 |---|---|---|
 | Switch Session: type a few letters, Enter | **⌘P** | **Ctrl+P** |
-| Focus the Session list, move with ↑ ↓ (⌘↑ ⌘↓ first or last), open with Enter | **⌘⇧E** | **Ctrl+Shift+E** |
+| Focus the Session list, move with ↑ ↓, open with Enter (**⌘↑ ⌘↓** jumps to first/last on macOS) | **⌘⇧E** | **Ctrl+Shift+E** |
 | Open the command palette and search for an action, such as **Open New Session**, **Open Host Preferences**, or **Open Usage** | **⌘⇧P** | **Ctrl+Shift+P** |
 | Open Full Text Search | **⌘⇧F** | **Ctrl+Shift+F** |
 | Show or hide the Session list | **⌘B** | **Ctrl+B** |
-| Focus the messages, move with ↑ ↓, scroll with J K, jump between completed replies with ⌥↑ ⌥↓ | **⌘1** | **Ctrl+1** |
+| Focus the messages, move with ↑ ↓, scroll with J K (**⌥↑ ⌥↓** jumps between completed replies on macOS) | **⌘1** | **Ctrl+1** |
 | Focus the message box; ⇧Enter adds a new line, Esc leaves it | **⌃&#96;** | **Ctrl+&#96;** |
 | Open the complete **Keyboard Shortcuts** reference | **⌘/** | **Ctrl+/** |
 

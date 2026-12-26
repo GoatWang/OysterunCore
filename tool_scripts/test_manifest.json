@@ -3752,6 +3752,10 @@
     {
       "path": "tool_scripts/test_static_site_content.mjs",
       "tier": "landing"
+    },
+    {
+      "path": "tool_scripts/test_static_site_download.mjs",
+      "tier": "landing"
     }
   ]
 }

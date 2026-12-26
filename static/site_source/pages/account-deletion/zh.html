@@ -1,7 +1,8 @@
 <section class="p132-hero">
   <p class="eyebrow">帳號</p>
   <h1>刪除你的 Oysterun 帳號</h1>
-  <p class="lead">你可以在 Oysterun App（My Hosts → Delete account）或直接在下方網頁刪除帳號。若只是想把某台電腦從帳號移除、保留帳號本身，請在該電腦的 Host Preferences → Account 選「Unbind Account」。</p>
+  <p class="lead">在 App 選 <strong>My Hosts → Delete account</strong>，或用下方按鈕在網頁刪除帳號。</p>
+  <p>若只想停止遠端連線和網站對外開放，並保留帳號綁定，請在 Host（執行 Oysterun 的電腦）關閉 <strong>Host Preferences → Connection &amp; QR → Remote Access</strong>。若要解除這台 Host 的綁定並停止遠端連線，請選 <strong>Host Preferences → Account &amp; Remote → Unbind Account</strong>。</p>
   <p><a class="button primary" href="https://api.oysterun.com/account/login?intent=delete">登入以刪除帳號</a></p>
   <p class="supporting">為了確認是你本人，請用同一個 Apple 或 Google 帳號重新登入，再確認刪除。</p>
 </section>
@@ -10,16 +11,16 @@
   <ul>
     <li>你的 Oysterun Cloud 帳號紀錄，以及帳號上顯示的 Email。</li>
     <li>與 Apple 或 Google 登入的連結，以及目前所有帳號登入。使用 Sign in with Apple 時，Oysterun 也會撤銷它的 Apple 權杖。</li>
-    <li>帳號名下綁定的所有 Host 會立即解除綁定（沒有寬限期）：外網遠端存取、Managed Tunnel、TURN／WebRTC 中繼憑證與遠端分享網站會同步在 Cloud、Relay、Host 與 App 四層立即停止。</li>
+    <li>刪除帳號會立即解除名下所有 Host 的綁定，並停止每台 Host 的遠端連線和網站對外分享。</li>
     <li>若只是單獨解除某台 Host 的綁定並保留帳號，該 Host 的自訂網址（Custom Address）會為同一帳號保留 <strong>30 天</strong>；刪除帳號則會釋放該保留。</li>
   </ul>
 </section>
 <section>
   <h2 id="kept">留在你的電腦上</h2>
   <ul>
-    <li>你的 Host、本機檔案、進行中與過去的 Sessions、Scheduler、Loops、Telegram 橋接、本機網站預覽與 Host 密碼都會完整保留在你的電腦上。</li>
+    <li>Host、本機檔案、目前與過往的對話、排程、定時重複的要求、Telegram 連線設定、本機網站預覽和 Host 密碼都留在電腦上。</li>
     <li>解除綁定的 Host 會立即回到 <strong>Local only</strong> 模式，可繼續用 Host 密碼從本機（<code>http://localhost:8802/app/sessions</code>）、區網或 SSH 埠轉發照常使用。</li>
-    <li>若這台 Host 日後改綁到另一個 Oysterun 帳號，原本設為公開或密碼保護的網站一律保持為本機 <code>owner_only</code>，絕不會在未經新擁有者明確同意前自動重新公開。</li>
+    <li>日後若改綁其他帳號，原本公開或受密碼保護的網站只限擁有者查看，須重新分享才會對外開放。</li>
   </ul>
 </section>
 <section>

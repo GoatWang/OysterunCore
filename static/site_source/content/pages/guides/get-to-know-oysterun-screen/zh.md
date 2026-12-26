@@ -17,14 +17,14 @@ screens:
   - { screen: "Phone drawer", section: "OYSTERUN", heading: "phone-drawer", order: 10 }
   - { screen: "Keyboard Shortcuts", section: "Command palette", heading: "keyboard-shortcuts", order: 10 }
 product_version: 1.6.0-beta.55
-updated: 2026-12-12
+updated: 2026-12-25
 ---
 
 認識 Oysterun 畫面：側邊欄的工具、你的 **Session**（你和 AI（人工智慧）在專案資料夾裡的工作對話），以及鍵盤快捷鍵。
 
 登入後，Oysterun 會打開上次的 Session；還沒有任何 Session 時，則會顯示 **No sessions yet**。電腦版會一直顯示側邊欄；手機版按左上角 **>|** 開關，打開放有相同內容的側邊抽屜。側邊欄也能打開 **Host**（你自己電腦或伺服器上執行的 Oysterun 服務）的設定。
 
-![Oysterun 畫面和側邊欄](media/sessions-screen.webp "側邊欄包含 OYSTERUN 工具和 Running Sessions；中間會顯示你選的頁面或對話。")
+![Oysterun 側邊欄上方的回報問題、通知鈴鐺、重新整理和關閉圖示](media/sessions-screen.webp "在側邊欄的 Running Sessions 選擇 Session，右側就會顯示對話。")
 
 ## 使用側邊欄頂部工具列 {#sidebar-header-controls}
 
@@ -49,7 +49,7 @@ updated: 2026-12-12
 | **Web** | Oysterun Websites（網站） |
 | **Host Preferences** | Host 的設定頁 |
 | **Terminal** | Host 的終端機 |
-| **Usage** | **Plan limit**（AI 方案額度）、**Token Usage Statistics**（Token 統計）、**Tunnel Traffic**（連線流量）與 **Machine**（電腦資源狀態） |
+| **Usage** | **Plan limit**（AI 方案額度）、**Token Usage Statistics**（AI 處理文字的計量單位 Token 用量統計）、**Tunnel Traffic**（連線流量）與 **Machine**（電腦資源狀態） |
 
 你選的工具會在主要區域打開，側邊欄仍會保留。
 
@@ -72,11 +72,11 @@ updated: 2026-12-12
 | 想做的事 | Mac | Windows/Linux |
 |---|---|---|
 | 切換 Session：輸入幾個字，再按 Enter | **⌘P** | **Ctrl+P** |
-| 聚焦 Session 清單，用 ↑ ↓ 移動（⌘↑ ⌘↓ 到第一個或最後一個），按 Enter 打開 | **⌘⇧E** | **Ctrl+Shift+E** |
+| 聚焦 Session 清單，用 ↑ ↓ 移動、按 Enter 打開（macOS 可用 **⌘↑ ⌘↓** 跳到第一或最後一項） | **⌘⇧E** | **Ctrl+Shift+E** |
 | 打開指令選單，再搜尋 **Open New Session**、**Open Host Preferences** 或 **Open Usage** 等操作 | **⌘⇧P** | **Ctrl+Shift+P** |
 | 打開 Full Text Search（全文搜尋） | **⌘⇧F** | **Ctrl+Shift+F** |
 | 顯示或隱藏 Session 清單 | **⌘B** | **Ctrl+B** |
-| 聚焦訊息，用 ↑ ↓ 移動、J K 捲動、⌥↑ ⌥↓ 在完成的回覆之間跳轉 | **⌘1** | **Ctrl+1** |
+| 聚焦訊息，用 ↑ ↓ 移動、J K 捲動（macOS 可用 **⌥↑ ⌥↓** 在完成的回覆之間跳轉） | **⌘1** | **Ctrl+1** |
 | 聚焦訊息框；⇧Enter 換行，Esc 離開 | **⌃&#96;** | **Ctrl+&#96;** |
 | 打開完整的 **Keyboard Shortcuts**（鍵盤快捷鍵）說明 | **⌘/** | **Ctrl+/** |
 

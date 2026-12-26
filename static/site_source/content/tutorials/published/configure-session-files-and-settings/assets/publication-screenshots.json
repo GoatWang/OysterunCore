@@ -57,8 +57,8 @@
       "placements": {
         "zh": {
           "after_heading": "picker-save-cancel",
-          "alt": "Folder Picker 聚焦在空的任務資料夾，並顯示完整 breadcrumb、Go back 控制項與三角形 Use this folder 動作。",
-          "caption": "完整 breadcrumb 指出目前的任務資料夾；Go back 會取消，而三角形 Use this folder 動作會確認畫面上的資料夾。"
+          "alt": "Folder Picker 聚焦在空的任務資料夾，並顯示完整資料夾路徑、Go back 返回按鈕與三角形 Use this folder 確認按鈕。",
+          "caption": "上方路徑列顯示目前資料夾的完整路徑。按左上返回箭頭取消，按路徑旁的三角形確認。"
         },
         "en": {
           "after_heading": "picker-save-cancel",

@@ -6,6 +6,8 @@ group: your-host
 order: 7
 features: [host-update, update-recovery]
 sources:
+  - desktop/macos/OysterunHostApp/main.swift
+  - bin/oysterun.mjs
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
   - dev/client/web-chat/src/oysterun/OysterunLifecycleOverlay.tsx
   - host-service/update-memory-preflight.mjs
@@ -14,10 +16,13 @@ screens:
   - { screen: "Host Preferences", section: "Update", heading: "before-update", order: 30 }
   - { screen: "Host Preferences", section: "Update", heading: "update-restart", order: 30 }
 product_version: 1.6.0-beta.42
-updated: 2026-11-17
+updated: 2026-12-25
 ---
 
-Install a newer Oysterun package. An update installs the new package and restarts the **Host**, the Oysterun service on your computer.
+Choose the update method for your installation.
+
+- **Mac app (.dmg)** — Click the **Oysterun Host.app** icon in the menu bar and choose **Update Available** when shown to open **Update**. If the app asks you to reinstall, [download the Mac app](/download/) for Apple Silicon with macOS 13 or later.
+- **Terminal installation (CLI/npm)** — Use **Host Preferences → Update** to update the installed Host package. The terminal equivalent is `oysterun service:update --channel latest` for stable releases or `oysterun service:update --channel beta` for beta releases.
 
 ## Before an update {#before-update}
 

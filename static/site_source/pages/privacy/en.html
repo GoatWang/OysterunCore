@@ -2,7 +2,7 @@
   <p class="eyebrow">Privacy</p>
   <h1>Oysterun Privacy Policy.</h1>
   <p class="lead">Oysterun is designed around local control. Agent conversations, files, and Host runtime normally remain on your own computer.</p>
-  <p class="supporting">Last updated: December 19, 2026</p>
+  <p class="supporting">Last updated: December 25, 2026</p>
 </section>
 <section>
   <h2>What Oysterun includes</h2>
@@ -19,7 +19,7 @@
 </section>
 <section>
   <h2 id="host-telemetry">Optional Host daily usage statistics</h2>
-  <p>If you choose to enable daily telemetry during Setup or in <strong>Host Preferences</strong>, your Host sends one daily aggregate summary directly to Oysterun Cloud (no third-party analytics) after each completed local day, with up to <strong>30 completed days</strong> of offline catchup.</p>
+  <p>Daily statistics are <strong>on by default</strong> in Setup. You can turn them off at <strong>Help improve Oysterun?</strong> during Setup or later in left sidebar <strong>OYSTERUN → Host Preferences → Help improve Oysterun?</strong> (on a phone, tap top-left <strong>&gt;|</strong> first; toggle it off, click <strong>Save</strong>, and confirm it remains off). While enabled, your Host sends one daily summary directly to Oysterun Cloud after each local day ends. No third-party analytics service is involved. After time offline, the Host can send up to <strong>30 completed days</strong> of summaries.</p>
   <p>Each daily summary contains a random local telemetry ID (<code>telemetry_id</code>, which persists across days on that installation to count active installations and is not linked to your Oysterun account, email, or Host identity), Oysterun version, operating system, CPU architecture, Node.js major version, a daily active flag, and aggregate feature-usage counts. It never sends chats, prompts, files, file paths, terminal output, project names, or credentials/secrets.</p>
   <p>During HTTPS transmission, the network layer sees your egress IP address; Oysterun Cloud uses it only in memory for short-term rate limiting and never writes it to telemetry tables or request logs. Daily Host reports are retained on Oysterun Cloud for <strong>45 days</strong>. Turning daily telemetry off in Host Preferences immediately stops future reports and clears unsent local counts; reports already submitted remain subject to the 45-day retention window, and requests already in flight to the server may still complete (Oysterun does not claim remote deletion of already submitted aggregates).</p>
 </section>
@@ -29,8 +29,10 @@
 </section>
 <section>
   <h2 id="accounts">Oysterun accounts</h2>
-  <p>Oysterun works <strong>Local only</strong> without an account. A verified Apple or Google Oysterun account is required only when you enable Managed Remote Access (Managed Tunnel, TURN/WebRTC, or remote Website publishing), with no grace period. Your account is separate from product usage statistics; Oysterun does not keep a password for it. Oysterun Cloud stores your account ID, which sign-in you used and its identifier, the email it shares, which Hosts are bound to the account, and your active account sign-ins. When you open <strong>Report a Bug</strong> on a bound Host whose account has an email, Oysterun offers an opt-out toggle (default on) to include that email for follow-up, or you can uncheck it to submit anonymously or enter a different email; unbound/local-only Hosts keep a blank optional contact-email field, and AI Agents can never read or auto-fill your account email. Apple and Google sign-in tokens are not kept after sign-in.</p>
-  <p>You can unbind a Host or delete your account at any time on <a href="/account-deletion/en/index.html">oysterun.com/account-deletion</a>. Deleting your account immediately removes the account record and email, revokes Apple/Google links and account sign-ins, and unbinds every Host—immediately stopping Managed Tunnel, TURN/WebRTC, and remote Websites while keeping your Host, local files, Sessions, and Host password intact on your computer.</p>
+  <p>Local use needs no Oysterun account. To enable remote access through the new setup flow, link a verified Apple or Google account. Existing Hosts can continue using previously enabled remote access without linking an account.</p>
+  <p>Your account is separate from product usage statistics; Oysterun does not keep a password for it. Oysterun Cloud stores your account ID, which sign-in you used and its identifier, the email it shares, which Hosts are bound to the account, and your active account sign-ins. When you open <strong>Report a Bug</strong> on a bound Host whose account has an email, Oysterun offers an opt-out toggle (default on) to include that email for follow-up, or you can uncheck it to submit anonymously or enter a different email; unbound Hosts keep a blank optional contact-email field, and Oysterun never exposes or auto-fills your bound account email through the Agent's bug-report draft interface (any contact information you manually provide in a report is separate). Apple and Google sign-in tokens are not kept after sign-in.</p>
+  <p>Choose <strong>Host Preferences → Account &amp; Remote → Unbind Account</strong> to disconnect one Host. Remote access and external website sharing stop immediately. Your Custom Address is reserved for the same account for 30 days.</p>
+  <p>When you <a href="/account-deletion/en/index.html">delete your Oysterun account</a>, Oysterun removes the account record and email, revokes Apple or Google links and active sign-ins, and releases address reservations. All your Hosts are immediately unlinked and stop remote access and external website sharing. Your local files, Sessions, and Host passwords stay on your computers.</p>
 </section>
 <section>
   <h2>Third-party providers, voice transcription, and tools</h2>
@@ -46,7 +48,7 @@
 </section>
 <section>
   <h2>Your choices</h2>
-  <p>You choose which Host to use, which local folders Agents may access, which third-party providers and tools receive data, whether notifications are enabled, whether optional Host daily statistics are enabled, and whether to opt out of homepage counts via Do Not Track or <code>?analytics=off</code>. You can remove local Host data using your own machine's controls and stop using optional Cloud pairing or notification features.</p>
+  <p>You choose which Host to use, which <strong>Start Folder</strong> each Session starts in (note: the Start Folder sets the starting workspace and is not a provider-independent OS sandbox—always review provider file-permission prompts), which third-party providers and tools receive data, whether notifications are enabled, whether optional Host daily statistics are enabled, and whether to opt out of homepage counts via Do Not Track or <code>https://oysterun.com/en/?analytics=off</code>. You can remove local Host data using your own machine's controls, stop using optional Cloud pairing or notification features, or <a href="/account-deletion/en/index.html">delete your Oysterun account</a>.</p>
 </section>
 <section>
   <h2>Contact</h2>

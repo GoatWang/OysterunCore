@@ -8,9 +8,9 @@
   <section aria-labelledby="before-you-start">
     <h2 id="before-you-start">Before you start</h2>
     <ul class="checklist">
-      <li>Oysterun is installed on the machine where you will run the command.</li>
+      <li>These terminal CLI commands apply to terminal installations of Oysterun (see <a href="/getting-started/install/en/index.html#install-oysterun-host">Install Oysterun</a>; if you use the Mac app, use the menu bar and browser UI instead).</li>
       <li>You know which Oysterun Host the command is meant to reach.</li>
-      <li>You already have approved access for that Host, either from an authenticated operator terminal or the current live Session environment.</li>
+      <li>You already have terminal authorization for that Host—either running inside an active Oysterun Session (which inherits that Session's authority) or from a standalone terminal that has completed CLI authorization for that Host (browser sign-in does not populate CLI credentials).</li>
       <li>You have the exact Session, schedule, Loop, Mail, Website, or Agent identifier needed by the operation.</li>
     </ul>
     <p><strong>Starting screen:</strong> open a terminal on the machine that owns or can reach the intended Host. Do not begin by guessing an action name.</p>
@@ -20,16 +20,23 @@
   <section aria-labelledby="find-commands">
     <h2 id="find-commands">1. Find the supported product modules</h2>
     <figure class="tutorial-screenshot" data-publication-screenshot="cli-supported-modules">
-      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Clean Host Terminal showing oysterun help, the command shape, and the current product-module list." loading="lazy" decoding="async">
-      <figcaption>Visible checkpoint: <code>oysterun --help</code> shows the command shape and the current supported modules in a clean terminal.</figcaption>
+      <img src="../assets/publication/cli-supported-modules.webp" width="1280" height="800" alt="Oysterun CLI help listing 11 product modules, ending with bug-report" loading="lazy" decoding="async">
+      <figcaption>Look under <strong>Product modules</strong> in <code>oysterun --help</code> for the modules you can use.</figcaption>
     </figure>
 
     <p>Run the top-level help command:</p>
     <pre><code>oysterun --help</code></pre>
     <p>Under <strong>Product modules</strong>, the current CLI lists:</p>
-    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills</code></pre>
+    <pre><code>auth, sessions, chat, scheduler, mail, notifications, website, telegram, usage, skills, bug-report</code></pre>
     <aside class="tutorial-result"><strong>Checkpoint:</strong> the help output shows the command shape <code>oysterun &lt;module&gt; &lt;action&gt; [options]</code> and the product-module list above.</aside>
-    <aside class="boundary-note"><strong>Use only top-level help for discovery.</strong> Do not probe an unfamiliar action by running it: a valid action can execute immediately. Help also lists setup and service-maintenance commands; those are outside this product-operation tutorial and should be used only through the relevant Host maintenance guide.</aside>
+    <p>Host commands appear separately from the 11 modules. A new Host starts locally. Linking an account enables remote access.</p>
+    <ul>
+      <li><code>oysterun start</code> / <code>oysterun stop</code> — Start or stop the Host. Stopping interrupts active work.</li>
+      <li><code>oysterun bind</code> — Link a verified Apple or Google account using the QR or sign-in link, including over SSH without port forwarding.</li>
+      <li><code>oysterun show-qr</code> — Generate a login QR once remote access is ready. Keep it private.</li>
+      <li><code>oysterun onboard --setup-input-file &lt;path&gt;</code> — Set up a Host without interactive prompts. Create the input file with owner-only permissions before adding a password.</li>
+    </ul>
+    <aside class="boundary-note">Use <code>oysterun --help</code> to explore. Running a command can immediately change the Host.</aside>
   </section>
 
   <section aria-labelledby="target-host">
@@ -39,10 +46,12 @@
       <figcaption>Visible checkpoint: the redacted Host read returns <code>ok</code>, <code>sessions status</code>, and the intended exact Session in the result envelope.</figcaption>
     </figure>
 
-    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Start with a read:</p>
-    <pre><code>oysterun sessions list --host &lt;HOST_ORIGIN&gt; --json</code></pre>
-    <p>If you are using previously approved dashboard CLI access, you can check it without changing a Session:</p>
-    <pre><code>oysterun auth status --host &lt;HOST_ORIGIN&gt; --json</code></pre>
+    <p>When more than one Host is available, pass an explicit <strong>--host</strong> value. Copy your Host origin (protocol + host + port only, <strong>without</strong> <code>/app</code>—for example <code>http://localhost:8802</code> or <code>https://example-host.tunnel.oysterun.com</code>) from left sidebar <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>. Replace <code>http://localhost:8802</code> in all three examples below with your own Host origin, and in the third command replace <code>sess-demo-01</code> with a real <code>session_id</code> from your <code>sessions list</code> output. Start with a read:</p>
+    <pre><code>oysterun sessions list --host http://localhost:8802 --json</code></pre>
+    <p>If you are using a previously authorized standalone terminal (running inside an active Oysterun Session automatically inherits Session authority), check CLI sign-in status without changing a Session:</p>
+    <pre><code>oysterun auth status --host http://localhost:8802 --json</code></pre>
+    <p>Confirm one exact Session with a read-only status check (you will reuse this check in step 8):</p>
+    <pre><code>oysterun sessions status --host http://localhost:8802 --session-id sess-demo-01 --json</code></pre>
     <ol>
       <li>Read the target and returned status.</li>
       <li>Confirm that the listed Sessions belong to the intended Host.</li>
@@ -69,6 +78,7 @@
         <tr><td data-label="Module">telegram</td><td data-label="Read actions"><code>status</code>; <code>sessions telegram get</code></td><td data-label="Result">Telegram or per-Session Telegram state</td></tr>
         <tr><td data-label="Module">usage</td><td data-label="Read actions"><code>tokens</code>, <code>limits</code>, <code>tunnel</code></td><td data-label="Result">Token statistics, AI plan limits, or tunnel traffic (read-only)</td></tr>
         <tr><td data-label="Module">skills</td><td data-label="Read actions"><code>status</code></td><td data-label="Result">Managed Oysterun Skill status across folders and providers on this Host</td></tr>
+        <tr><td data-label="Module">bug-report</td><td data-label="Read actions"><code>get</code></td><td data-label="Result">Current bug report draft and attachments</td></tr>
       </tbody>
     </table>
     <p>Add <strong>--json</strong> when you need the structured envelope. It includes <code>ok</code>, <code>command</code>, <code>contract</code>, <code>result</code>, and <code>error</code>.</p>
@@ -90,6 +100,7 @@
         <tr><td data-label="Module">notifications</td><td data-label="Mutation actions"><code>send</code></td><td data-label="Effect">Notification delivery unless its documented dry run is used</td></tr>
         <tr><td data-label="Module">website</td><td data-label="Mutation actions"><code>init</code>, <code>enable</code></td><td data-label="Effect">Website files or enabled state unless the action's documented dry run is used</td></tr>
         <tr><td data-label="Module">skills</td><td data-label="Mutation actions"><code>update --all</code></td><td data-label="Effect">Updates eligible managed Oysterun Skill copies across the Host</td></tr>
+        <tr><td data-label="Module">bug-report</td><td data-label="Mutation actions"><code>upload</code>, <code>draft</code></td><td data-label="Effect">Stage a file or edit the draft. You review and submit it in Oysterun.</td></tr>
       </tbody>
     </table>
     <aside class="safety-note"><strong>--dry-run is not a universal switch.</strong> Do not add it to an arbitrary mutation and assume the command is harmless. Use it only for an action documented to support it. For example, <code>chat send</code>, <code>sessions start</code>, and <code>scheduler test-run</code> are real actions, not dry-run probes.</aside>
@@ -113,9 +124,10 @@
         <tr><td data-label="Area">Scheduler</td><td data-label="Operations"><code>scheduler disable</code>, <code>scheduler delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
         <tr><td data-label="Area">Mail</td><td data-label="Operations"><code>mail delete</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
         <tr><td data-label="Area">Website</td><td data-label="Operations"><code>website access set</code>, <code>website disable</code>, <code>website password set</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
+        <tr><td data-label="Area">Bug report</td><td data-label="Operations"><code>bug-report clear</code></td><td data-label="Boundary">Bare <code>--confirm</code> or <code>--dry-run</code></td></tr>
       </tbody>
     </table>
-    <p>First preview the exact operation. Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>
+    <p>First preview the exact operation (replace <code>&lt;HOST_ORIGIN&gt;</code> and <code>&lt;SESSION_ID&gt;</code> including angle brackets with the exact values from step 2, e.g. <code>http://localhost:8802</code> and <code>sess-demo-01</code>). Use <strong>--json</strong> so the planned request is visible instead of only a short human-readable status:</p>
     <pre><code>oysterun sessions restart \
   --host &lt;HOST_ORIGIN&gt; \
   --session-id &lt;SESSION_ID&gt; \
@@ -124,7 +136,7 @@
     <ol>
       <li>Confirm that the result contains <code>dry_run: true</code>.</li>
       <li>Recheck the explicit Host in the command you typed. In the redacted plan, verify the request method and path plus the exact target identifier.</li>
-      <li>If anything is wrong or unclear, stop. The dry run made no mutation.</li>
+      <li>If anything is wrong or unclear—or if you are only practicing—stop here and skip straight to step 8's read-only check. The dry run made no mutation.</li>
       <li>Only when the mutation is explicitly authorized, rerun the same reviewed command with the bare <strong>--confirm</strong> flag instead of <strong>--dry-run</strong>. That second command performs the mutation.</li>
     </ol>
     <aside class="tutorial-result"><strong>Checkpoint:</strong> without either boundary, the CLI refuses with a message such as <q>sessions restart requires --confirm. Use --dry-run to preview without mutation.</q> A dry run returns <code>dry_run: true</code>; a confirmed run is a real state change.</aside>
@@ -144,8 +156,8 @@
     <h2 id="recover">7. Recover without turning a read into a mutation</h2>
     <ul class="checklist">
       <li><strong>Unknown command or action:</strong> stop and return to <code>oysterun --help</code>. Do not try nearby action names.</li>
-      <li><strong>Host origin is required or the wrong Host responds:</strong> stop, obtain the approved Host origin, and rerun a read with explicit <strong>--host</strong>.</li>
-      <li><strong>Authorization is required:</strong> use the approved sign-in path for that Host or the current live Session authority. Do not paste a broad token as a shortcut.</li>
+      <li><strong>Host origin is required or the wrong Host responds:</strong> stop, copy the approved Host origin (without <code>/app</code>) from <strong>OYSTERUN → Host Preferences → Connection &amp; QR</strong>, and rerun a read with explicit <strong>--host</strong>.</li>
+      <li><strong>Authorization is required:</strong> running inside an active Oysterun Session uses that Session's authority automatically. In a standalone terminal, browser sign-in does not write CLI credentials and <code>oysterun auth login</code> has no interactive password prompt—authorize the CLI for that Host using <code>oysterun auth login --host &lt;HOST_ORIGIN&gt;</code> with <code>--bootstrap-token</code> or <code>--password</code> supplied from a protected environment (never write real passwords or tokens into docs, chats, or shared shell history).</li>
       <li><strong>The CLI requires --confirm:</strong> do not append it immediately. Run the same protected operation with <strong>--dry-run --json</strong>, review the plan, then request authorization if it is not already explicit.</li>
       <li><strong>A target name is ambiguous:</strong> use a read command to obtain the exact identifier, then retry only the intended operation.</li>
       <li><strong>A dry-run plan lacks <code>dry_run: true</code>:</strong> do not proceed to confirmation. Preserve the redacted output and check the current command guidance; never use an undocumented dry-run as a safety test.</li>
