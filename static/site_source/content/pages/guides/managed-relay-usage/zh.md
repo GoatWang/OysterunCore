@@ -39,6 +39,8 @@ updated: 2026-12-25
 
 在 **Host Preferences → Connection & QR** 查看 **Managed Relay Usage**（中繼流量）。**Oysterun traffic** 計算主控台和聊天流量，**Site traffic** 計算分享出去的網站流量。兩者也可在 **Usage → Tunnel Traffic** 查看。
 
+你透過 Tailscale 直接連到自己的電腦時，這段連線不占用 Oysterun 中繼額度。其他人打開你分享的公開網站時，若流量經過 Oysterun 中繼，仍會計入網站流量。
+
 兩項額度都在每月 1 日 UTC 00:00 重設。若只有 **Site traffic** 用完，透過中繼開啟的網站會暫停服務，主控台仍可使用。
 
 看到 **Oysterun traffic limit reached**（HTTP 429），表示這台 Host 本月的 Oysterun 中繼流量已用完。可在 Host 上開啟本機網址，或在同一區域網路使用直連網址。下個月額度重設後，再開啟遠端網址。

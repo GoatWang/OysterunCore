@@ -196,6 +196,7 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
       expectedLang: "en",
       peerHref: 'href="/download/zh/"',
       requiredText: "Download Oysterun",
+      requiredMacLabel: "Apple Silicon · macOS 13+",
       forbiddenText: "請依裝置選擇安裝方式"
     },
     {
@@ -203,6 +204,7 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
       expectedLang: "zh-Hant",
       peerHref: 'href="/download/"',
       requiredText: "下載 Oysterun",
+      requiredMacLabel: "Apple Silicon · macOS 13 以上",
       forbiddenText: "Choose your device below to install Oysterun Host"
     }
   ];
@@ -212,7 +214,13 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
     invariant(html.includes(`<html lang="${check.expectedLang}">`), `Wrong or missing HTML language in ${check.relPath}`);
     invariant(html.includes(check.peerHref), `${check.relPath} is missing language switcher link ${check.peerHref}`);
     invariant(html.includes(check.requiredText), `${check.relPath} is missing localized heading/copy (${check.requiredText})`);
+    invariant(html.includes(check.requiredMacLabel), `${check.relPath} Mac DMG primary button is missing explicit Apple Silicon · macOS 13+ label`);
+    invariant(html.includes('id="dl-link-intel-terminal"') && html.includes('href="#dl-card-linux"'), `${check.relPath} is missing parallel Intel Mac Terminal installer entry`);
+    invariant(html.includes('id="dl-copy-status"'), `${check.relPath} is missing copy-command failure notice container`);
     invariant(!html.includes(check.forbiddenText), `${check.relPath} contains mixed/wrong-language copy (${check.forbiddenText})`);
+    invariant(!html.includes("window.location.assign(config.appStoreUrl)"), `${check.relPath} must not auto-redirect iOS to App Store`);
+    invariant(!html.includes("dl-cancel-redirect-btn") && !html.includes("data-ios-redirect-scheduled"), `${check.relPath} must not include obsolete iOS auto-redirect countdown/cancel controls`);
+    invariant(!html.includes("stayOnPage") && !html.includes("已主動選擇留在下載頁") && !html.includes("stay on this download page"), `${check.relPath} must not include obsolete stay=1 auto-redirect copy or preservation logic`);
     invariant(html.includes(downloadManifest.app_store_url), `${check.relPath} is missing canonical App Store URL`);
     invariant(html.includes(downloadManifest.macos_dmg.public_path), `${check.relPath} is missing versioned macOS DMG path`);
     invariant(html.includes(downloadManifest.macos_dmg.sha256), `${check.relPath} is missing macOS DMG SHA-256`);

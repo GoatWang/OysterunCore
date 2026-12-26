@@ -39,6 +39,8 @@ In **Host Preferences → Connection & QR**, turning off **Remote Access** keeps
 
 In **Host Preferences → Connection & QR**, check **Managed Relay Usage**. **Oysterun traffic** covers the dashboard and chat. **Site traffic** covers published websites. You can also see both in **Usage → Tunnel Traffic**.
 
+When you connect directly to your own computer over Tailscale, that connection does not use your Oysterun Managed Relay quota. When others open a public website you share, traffic that passes through the Oysterun Managed Relay still counts toward site traffic.
+
 Each allowance resets on the first day of the month at 00:00 UTC. If only **Site traffic** runs out, shared sites pause through the relay while the dashboard remains available.
 
 If you see **Oysterun traffic limit reached** (HTTP 429), the Host has used its monthly Oysterun allowance. Use the local address on the Host or its Direct URL on the same network. Retry the managed address after the next reset.

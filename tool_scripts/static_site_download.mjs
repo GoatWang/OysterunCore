@@ -188,7 +188,8 @@ const DOWNLOAD_COPY = Object.freeze({
     recommendedBadge: "Recommended for this device",
     macosHeading: "macOS Host App",
     macosDesc: "Apple Silicon, macOS 13 or later. Signed and Apple-notarized installer image. Check Apple menu → About This Mac if you are unsure whether your Mac is Apple Silicon or Intel.",
-    macosButton: "Download for macOS (.dmg)",
+    macosButton: "Download for Apple Silicon · macOS 13+ (.dmg)",
+    intelTerminalButton: "Intel Mac? Use Terminal installer",
     metaVersion: "Version:",
     metaPlatform: "Platform:",
     metaSize: "Size:",
@@ -203,6 +204,7 @@ const DOWNLOAD_COPY = Object.freeze({
     linuxDesc: "Install Oysterun Host from the terminal on Ubuntu 22.04+ (x86_64 or arm64) or Intel-based Macs using the official install script. Other Linux distributions are not supported by install.sh.",
     copyButton: "Copy command",
     copiedButton: "Copied",
+    copyFailedNotice: "Could not copy automatically. Select the command above and copy it manually.",
     viewInstallSh: "View install.sh",
     androidHeading: "Android",
     androidBadge: "Internal testing only",
@@ -210,20 +212,17 @@ const DOWNLOAD_COPY = Object.freeze({
     androidStatusValue: "Google Play internal testing only (public Google Play listing pending).",
     androidBrowserFallback: "You can also use Oysterun in a mobile browser once your Host is set up.",
     banner: Object.freeze({
-      iosOpenStore: "Open Apple App Store now",
-      iosCancel: "Stay here & view all platforms",
-      iosCancelledBody: "Automatic App Store redirect cancelled. Use the App Store button or choose another platform below.",
-      iosStayTitle: "iPhone / iPad detected — Oysterun is on the Apple App Store",
-      iosStayBody: "Tap below to open the official Apple App Store, or choose another platform below.",
-      iosRedirectTitle: "iPhone / iPad detected — Opening the Apple App Store…",
-      iosRedirectBody: "Redirecting to the official Oysterun App Store page. You can cancel below to choose another platform.",
+      iosOpenStore: "Download on the Apple App Store",
+      iosTitle: "iPhone / iPad detected — Get Oysterun on the Apple App Store",
+      iosBody: "Tap the button below to open the official Apple App Store, or choose another platform below.",
       androidTitle: "Android detected — Google Play internal testing only",
-      androidBody: "The Oysterun Android app is currently in Google Play internal testing and is not yet publicly listed on Google Play. You will not be redirected to the Apple App Store. Other platforms are listed below.",
-      macosBtnPrefix: "Download Oysterun Host ",
-      macosBtnSuffix: " (.dmg)",
+      androidBody: "The Oysterun Android app is currently in Google Play internal testing and is not yet publicly listed on Google Play. Other platforms are listed below.",
+      macosBtnPrefix: "Download Apple Silicon · macOS 13+ (",
+      macosBtnSuffix: ", .dmg)",
+      macosIntelBtn: "Intel Mac? Use Terminal installer",
       macosTitlePrefix: "macOS detected — Oysterun Host (",
       macosTitleSuffix: ")",
-      macosBody: "Use the signed and notarized .dmg installer for Apple Silicon Macs (macOS 13+). Intel Mac users can use the terminal installer below.",
+      macosBody: "Use the signed and notarized .dmg installer for Apple Silicon Macs (macOS 13+). Intel Mac users can use the terminal installer alongside or below.",
       linuxInspect: "Inspect install.sh",
       linuxTitle: "Linux detected — Terminal installer supports Ubuntu 22.04+ only",
       linuxBodyPrefix: "Run ",
@@ -243,8 +242,9 @@ const DOWNLOAD_COPY = Object.freeze({
     homeFooterLabel: "返回 Oysterun 首頁",
     recommendedBadge: "適用此裝置",
     macosHeading: "macOS Host 應用程式",
-    macosDesc: "適用 Apple Silicon 晶片、macOS 13 以上（已簽章並通過 Apple 公證）。不確定晶片或版本時，點左上角「蘋果選單 → 關於這台 Mac」查看；若為 Intel Mac，請改用下方終端機指令。",
-    macosButton: "下載 macOS 版（.dmg）",
+    macosDesc: "適用 Apple Silicon 晶片、macOS 13 以上（已簽章並通過 Apple 公證）。不確定晶片或版本時，點左上角「蘋果選單 → 關於這台 Mac」查看；若為 Intel Mac，請改用旁邊的終端機安裝入口。",
+    macosButton: "下載 Apple Silicon · macOS 13 以上（.dmg）",
+    intelTerminalButton: "Intel Mac 請用終端機安裝",
     metaVersion: "版本：",
     metaPlatform: "支援平台：",
     metaSize: "檔案大小：",
@@ -259,6 +259,7 @@ const DOWNLOAD_COPY = Object.freeze({
     linuxDesc: "在 Ubuntu 22.04 以上（x86_64／arm64）或 Intel Mac 打開「終端機」貼上以下官方安裝指令；其他 Linux 發行版不支援 install.sh。",
     copyButton: "複製指令",
     copiedButton: "已複製",
+    copyFailedNotice: "無法自動複製。請選取上方指令後手動複製。",
     viewInstallSh: "檢視 install.sh",
     androidHeading: "Android",
     androidBadge: "目前僅內部測試",
@@ -266,20 +267,17 @@ const DOWNLOAD_COPY = Object.freeze({
     androidStatusValue: "目前僅開放 Google Play 內部測試（尚待公開上架）。",
     androidBrowserFallback: "完成 Host 設定後，也可以直接使用手機瀏覽器連線操作 Oysterun。",
     banner: Object.freeze({
-      iosOpenStore: "立即開啟 Apple App Store",
-      iosCancel: "留在此頁查看其他平台",
-      iosCancelledBody: "已取消自動前往 App Store。你仍可按下方按鈕開啟商店，或改選其他平台。",
-      iosStayTitle: "偵測到 iPhone / iPad — 可至 Apple App Store 下載 Oysterun",
-      iosStayBody: "點下方按鈕前往官方 Apple App Store，或在下方選擇其他平台。",
-      iosRedirectTitle: "偵測到 iPhone / iPad — 正在前往 Apple App Store…",
-      iosRedirectBody: "即將前往官方 Oysterun App Store 頁面。你可點下方按鈕取消並選擇其他平台。",
+      iosOpenStore: "前往 Apple App Store 下載",
+      iosTitle: "偵測到 iPhone / iPad — 可前往 Apple App Store 下載 Oysterun",
+      iosBody: "點下方按鈕前往官方 Apple App Store，或在下方選擇其他平台。",
       androidTitle: "偵測到 Android — 目前僅開放 Google Play 內部測試",
-      androidBody: "Oysterun Android App 目前仍在 Google Play 內部測試階段，尚未公開上架，因此不會自動跳轉至 Apple App Store。其他平台請見下方。",
-      macosBtnPrefix: "下載 Oysterun Host ",
-      macosBtnSuffix: "（.dmg）",
+      androidBody: "Oysterun Android App 目前仍在 Google Play 內部測試階段，尚未公開上架。其他平台請見下方。",
+      macosBtnPrefix: "下載 Apple Silicon · macOS 13 以上（",
+      macosBtnSuffix: "，.dmg）",
+      macosIntelBtn: "Intel Mac 請用終端機安裝",
       macosTitlePrefix: "偵測到 macOS — Oysterun Host（",
       macosTitleSuffix: "）",
-      macosBody: "Apple Silicon Mac（macOS 13 以上）請直接使用已簽章並通過 Apple 公證的 .dmg 安裝檔；Intel Mac 請使用下方終端機安裝指令。",
+      macosBody: "Apple Silicon Mac（macOS 13 以上）請直接使用已簽章並通過 Apple 公證的 .dmg 安裝檔；Intel Mac 請改用旁邊或下方的終端機安裝入口。",
       linuxInspect: "檢視 install.sh",
       linuxTitle: "偵測到 Linux — 終端機安裝程式僅支援 Ubuntu 22.04+",
       linuxBodyPrefix: "請在 Ubuntu 22.04+（x86_64 或 arm64）終端機執行 ",
@@ -307,6 +305,7 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
     androidPublicStoreAvailable: android.public_store_available,
     copyButton: copy.copyButton,
     copiedButton: copy.copiedButton,
+    copyFailedNotice: copy.copyFailedNotice,
     banner: copy.banner
   }).replaceAll("<", "\\u003c");
 
@@ -374,6 +373,11 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
         flex-wrap: wrap;
         gap: 10px;
         margin-top: 14px;
+      }
+      .dl-card-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
       }
       .dl-grid {
         display: grid;
@@ -464,6 +468,16 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
       .dl-btn-secondary:hover {
         background: var(--soft);
       }
+      .dl-copy-status {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(180, 83, 9, 0.35);
+        background: #fffaf0;
+        color: #92400e;
+        font-size: 13.5px;
+        line-height: 1.45;
+      }
       .dl-meta {
         margin: 0;
         padding: 12px 14px;
@@ -544,12 +558,19 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
             <span class="dl-badge dl-badge-rec">${escapeHtml(copy.recommendedBadge)}</span>
           </div>
           <p class="dl-desc">${escapeHtml(copy.macosDesc)}</p>
-          <a
-            id="dl-link-macos-dmg"
-            class="dl-btn dl-btn-primary"
-            href="${escapeHtml(dmg.public_path)}"
-            download="${escapeHtml(dmg.filename)}"
-          >${escapeHtml(copy.macosButton)}</a>
+          <div class="dl-card-actions">
+            <a
+              id="dl-link-macos-dmg"
+              class="dl-btn dl-btn-primary"
+              href="${escapeHtml(dmg.public_path)}"
+              download="${escapeHtml(dmg.filename)}"
+            >${escapeHtml(copy.macosButton)}</a>
+            <a
+              id="dl-link-intel-terminal"
+              class="dl-btn dl-btn-secondary"
+              href="#dl-card-linux"
+            >${escapeHtml(copy.intelTerminalButton)}</a>
+          </div>
           <div class="dl-meta">
             <div><strong>${escapeHtml(copy.metaVersion)}</strong> <code>${escapeHtml(dmg.version)}</code></div>
             <div><strong>${escapeHtml(copy.metaPlatform)}</strong> ${escapeHtml(dmg.platform_label)}</div>
@@ -587,6 +608,7 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
             <button type="button" id="dl-copy-install-btn" class="dl-btn dl-btn-primary">${escapeHtml(copy.copyButton)}</button>
             <a id="dl-link-install-sh" class="dl-btn dl-btn-secondary" href="${escapeHtml(installer.path)}">${escapeHtml(copy.viewInstallSh)}</a>
           </div>
+          <p id="dl-copy-status" class="dl-copy-status" role="status" aria-live="polite" hidden></p>
         </article>
 
         <article class="dl-card" id="dl-card-android" data-platform-card="android" data-recommended="false">
@@ -634,7 +656,6 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
         return "other";
       }
 
-      var params = new URLSearchParams(window.location.search || "");
       var detected = classifyPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
       document.body.setAttribute("data-detected-platform", detected);
 
@@ -642,15 +663,6 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
       var bannerTitle = document.getElementById("dl-smart-title");
       var bannerBody = document.getElementById("dl-smart-body");
       var bannerActions = document.getElementById("dl-smart-actions");
-      var redirectTimer = null;
-
-      function cancelAutoRedirect() {
-        if (redirectTimer !== null) {
-          window.clearTimeout(redirectTimer);
-          redirectTimer = null;
-        }
-        document.body.setAttribute("data-ios-redirect-cancelled", "true");
-      }
 
       function markRecommended(cardId) {
         var card = document.getElementById(cardId);
@@ -670,55 +682,20 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
 
       if (detected === "ios") {
         markRecommended("dl-card-ios");
-        var stayOnPage = params.get("choose") === "1" || params.get("stay") === "1" || params.get("no_redirect") === "1";
         var openStoreLink = document.createElement("a");
+        openStoreLink.id = "dl-banner-ios-btn";
         openStoreLink.className = "dl-btn dl-btn-primary";
         openStoreLink.href = config.appStoreUrl;
         openStoreLink.rel = "noopener noreferrer";
-        openStoreLink.textContent = text.iosOpenStore || "Open Apple App Store now";
-
-        var cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.id = "dl-cancel-redirect-btn";
-        cancelBtn.className = "dl-btn dl-btn-secondary";
-        cancelBtn.textContent = text.iosCancel || "Stay here & view all platforms";
-        cancelBtn.addEventListener("click", function () {
-          cancelAutoRedirect();
-          bannerBody.textContent = text.iosCancelledBody || "Automatic App Store redirect cancelled.";
-          cancelBtn.disabled = true;
-        });
-
-        if (stayOnPage) {
-          document.body.setAttribute("data-ios-redirect-scheduled", "false");
-          setBanner(
-            "info",
-            text.iosStayTitle || "",
-            text.iosStayBody || "",
-            [openStoreLink]
-          );
-        } else {
-          document.body.setAttribute("data-ios-redirect-scheduled", "true");
-          setBanner(
-            "info",
-            text.iosRedirectTitle || "",
-            text.iosRedirectBody || "",
-            [openStoreLink, cancelBtn]
-          );
-          redirectTimer = window.setTimeout(function () {
-            redirectTimer = null;
-            window.location.assign(config.appStoreUrl);
-          }, 1200);
-        }
-
-        document.addEventListener("click", function (event) {
-          var target = event.target;
-          if (target && target.closest && target.closest("a, button") && target !== openStoreLink) {
-            cancelAutoRedirect();
-          }
-        }, true);
+        openStoreLink.textContent = text.iosOpenStore || "Download on the Apple App Store";
+        setBanner(
+          "info",
+          text.iosTitle || "",
+          text.iosBody || "",
+          [openStoreLink]
+        );
       } else if (detected === "android") {
         markRecommended("dl-card-android");
-        document.body.setAttribute("data-ios-redirect-scheduled", "false");
         setBanner(
           "notice",
           text.androidTitle || "",
@@ -733,11 +710,16 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
         macBtn.href = config.macosDmgPath;
         macBtn.setAttribute("download", "");
         macBtn.textContent = (text.macosBtnPrefix || "") + config.macosVersion + (text.macosBtnSuffix || "");
+        var intelLink = document.createElement("a");
+        intelLink.id = "dl-banner-intel-btn";
+        intelLink.className = "dl-btn dl-btn-secondary";
+        intelLink.href = "#dl-card-linux";
+        intelLink.textContent = text.macosIntelBtn || "Intel Mac? Use Terminal installer";
         setBanner(
           "info",
           (text.macosTitlePrefix || "") + config.macosPlatformLabel + (text.macosTitleSuffix || ""),
           text.macosBody || "",
-          [macBtn]
+          [macBtn, intelLink]
         );
       } else if (detected === "linux") {
         markRecommended("dl-card-linux");
@@ -754,14 +736,67 @@ export function renderDownloadPageHtml({ manifest, language = "en", publicOrigin
       }
 
       var copyBtn = document.getElementById("dl-copy-install-btn");
+      var copyCmdEl = document.getElementById("dl-linux-install-cmd");
+      var copyStatusEl = document.getElementById("dl-copy-status");
+      var copyResetTimer = null;
+
+      function selectInstallCommand() {
+        if (!copyCmdEl || !window.getSelection || !document.createRange) return;
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(copyCmdEl);
+          var selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } catch (err) {
+          // Ignore selection errors in restricted webviews.
+        }
+      }
+
+      function showCopySuccess() {
+        if (copyStatusEl) {
+          copyStatusEl.hidden = true;
+          copyStatusEl.textContent = "";
+        }
+        copyBtn.textContent = config.copiedButton || "Copied";
+        if (copyResetTimer !== null) window.clearTimeout(copyResetTimer);
+        copyResetTimer = window.setTimeout(function () {
+          copyBtn.textContent = config.copyButton || "Copy command";
+          copyResetTimer = null;
+        }, 1800);
+      }
+
+      function showCopyFailure() {
+        selectInstallCommand();
+        copyBtn.textContent = config.copyButton || "Copy command";
+        if (copyStatusEl) {
+          copyStatusEl.textContent = config.copyFailedNotice || "Could not copy automatically. Select the command above and copy it manually.";
+          copyStatusEl.hidden = false;
+        }
+      }
+
+      function tryExecCommandCopy() {
+        try {
+          selectInstallCommand();
+          return Boolean(typeof document.execCommand === "function" && document.execCommand("copy"));
+        } catch (err) {
+          return false;
+        }
+      }
+
       if (copyBtn) {
         copyBtn.addEventListener("click", function () {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(config.installCommand).then(function () {
-              copyBtn.textContent = config.copiedButton || "Copied";
-              window.setTimeout(function () { copyBtn.textContent = config.copyButton || "Copy command"; }, 1800);
-            }).catch(function () {});
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(config.installCommand).then(showCopySuccess, function () {
+              if (tryExecCommandCopy()) showCopySuccess();
+              else showCopyFailure();
+            });
+            return;
           }
+          if (tryExecCommandCopy()) showCopySuccess();
+          else showCopyFailure();
         });
       }
     })();

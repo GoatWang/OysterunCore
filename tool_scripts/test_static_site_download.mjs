@@ -89,13 +89,17 @@ async function main() {
     assert(html.includes("Ubuntu 22.04+"), `${label} must specify Ubuntu 22.04+ for the Linux terminal installer`);
     assert(html.includes("/login/"), `${label} must include /login/ mobile browser fallback guidance`);
     assert(!html.includes("to pair with your Host and manage Sessions on the go"), `${label} must not over-promise immediate App Store QR pairing`);
+    assert(!html.includes("window.location.assign(config.appStoreUrl)"), `${label} must not auto-redirect iOS to App Store`);
+    assert(!html.includes("dl-cancel-redirect-btn") && !html.includes("stayOnPage"), `${label} must not include obsolete countdown/cancel/stay logic`);
   }
   assert(downloadEnHtml.includes('<html lang="en">'), "download/index.html must declare lang=en");
   assert(downloadEnHtml.includes('href="/download/zh/"'), "download/index.html must link to /download/zh/");
+  assert(downloadEnHtml.includes("Apple Silicon · macOS 13+"), "download/index.html Mac DMG button must explicitly state Apple Silicon · macOS 13+");
   assert(!downloadEnHtml.includes("請依裝置選擇安裝方式"), "download/index.html must not contain mixed Chinese copy");
   assert(downloadZhHtml.includes('<html lang="zh-Hant">'), "download/zh/index.html must declare lang=zh-Hant");
   assert(downloadZhHtml.includes('href="/download/"'), "download/zh/index.html must link to /download/");
   assert(downloadZhHtml.includes("下載 Oysterun"), "download/zh/index.html must contain Traditional Chinese heading");
+  assert(downloadZhHtml.includes("Apple Silicon · macOS 13 以上"), "download/zh/index.html Mac DMG button must explicitly state Apple Silicon · macOS 13 以上");
   assert(!downloadZhHtml.includes("Choose your device below to install Oysterun Host"), "download/zh/index.html must not contain mixed English hero copy");
 
   // Negative guard check using synthetic fake invite ID (never real private IDs).
@@ -112,7 +116,7 @@ async function main() {
   assert.equal(verifyWithoutDmg.macos_dmg.public_path, manifest.macos_dmg.public_path);
   assert.equal(verifyWithoutDmg.macos_dmg.expected_sha256, manifest.macos_dmg.sha256);
 
-  // 2. Verify Caddy-style try_files HTTP 200 on /download, /download/, /download/zh, /download/zh/, /install.sh AND real Chromium 4-UA routing + EN/ZH switch.
+  // 2. Verify Caddy-style try_files HTTP 200 on /download, /download/, /download/zh, /download/zh/, /install.sh AND real Chromium 4-UA routing + EN/ZH switch + copy failure notice.
   const srv = await startCaddyLikeLoopbackServer(SITE_ROOT);
   const browser = await chromium.launch({ headless: true });
   try {
@@ -121,11 +125,23 @@ async function main() {
       assert.equal(resp.status, 200, `GET ${pathname} must return HTTP 200`);
     }
 
-    // 2a. iPhone UA: schedules App Store redirect AND allows cancel without trapping user (both EN and ZH).
-    {
-      const ctx = await browser.newContext({
+    // 2a. iPhone & iPad UAs: ZERO automatic redirect across /download, /download/, /download/zh/, ?stay=1 URLs, reloads, and language switching.
+    // Prioritizes App Store button and navigates ONLY when explicitly clicked.
+    for (const iosProfile of [
+      {
+        name: "iPhone",
         userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
-        viewport: { width: 390, height: 844 }
+        viewport: { width: 375, height: 812 }
+      },
+      {
+        name: "iPad",
+        userAgent: "Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+        viewport: { width: 768, height: 1024 }
+      }
+    ]) {
+      const ctx = await browser.newContext({
+        userAgent: iosProfile.userAgent,
+        viewport: iosProfile.viewport
       });
       const redirectedUrls = [];
       await ctx.route("https://apps.apple.com/**", (route) => {
@@ -133,39 +149,36 @@ async function main() {
         return route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>App Store Stub</body></html>" });
       });
       const page = await ctx.newPage();
-      await page.goto(`${srv.baseUrl}/download`, { waitUntil: "domcontentloaded" });
-      assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "ios");
-      assert.equal(await page.locator("body").getAttribute("data-ios-redirect-scheduled"), "true");
-      assert.equal(await page.locator("#dl-card-ios").getAttribute("data-recommended"), "true");
-      // Cancel works and keeps user on /download with all other platforms accessible.
-      await page.locator("#dl-cancel-redirect-btn").click();
-      await page.waitForTimeout(1400);
-      assert.equal(redirectedUrls.length, 0, "iPhone redirect must not fire after user clicks Cancel");
-      assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
+      const pageErrors = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      // Mobile 375x812 layout regression guard on both /download/ and /download/zh/: zero horizontal overflow.
-      await page.setViewportSize({ width: 375, height: 812 });
-      const mobileLayoutEn = await page.evaluate(() => ({
-        viewportWidth: window.innerWidth,
-        docScrollWidth: document.documentElement.scrollWidth
-      }));
-      assert(mobileLayoutEn.docScrollWidth <= mobileLayoutEn.viewportWidth + 0.5, `EN download page overflows 375px viewport: ${JSON.stringify(mobileLayoutEn)}`);
+      for (const testPath of ["/download", "/download/", "/download/?stay=1", "/download?stay=1", "/download/zh/", "/download/zh/?stay=1"]) {
+        await page.goto(`${srv.baseUrl}${testPath}`, { waitUntil: "domcontentloaded" });
+        await page.waitForTimeout(1500);
+        assert.equal(redirectedUrls.length, 0, `${iosProfile.name} must NEVER auto-redirect on ${testPath}`);
+        assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "ios");
+        assert.equal(await page.locator("#dl-card-ios").getAttribute("data-recommended"), "true");
+        assert.equal(await page.locator("#dl-cancel-redirect-btn").count(), 0, "Obsolete cancel-redirect button must not exist");
+        assert.equal(await page.locator("#dl-banner-ios-btn").getAttribute("href"), manifest.app_store_url);
+        assert.equal(await page.locator("#dl-banner-ios-btn").isVisible(), true);
+        const layout = await page.evaluate(() => ({
+          viewportWidth: window.innerWidth,
+          docScrollWidth: document.documentElement.scrollWidth
+        }));
+        assert(layout.docScrollWidth <= layout.viewportWidth + 0.5, `${iosProfile.name} overflows on ${testPath}: ${JSON.stringify(layout)}`);
+      }
 
-      // Switch to ZH via top-right switcher with stay=1 check.
-      await page.goto(`${srv.baseUrl}/download/zh/?stay=1`, { waitUntil: "domcontentloaded" });
-      assert.equal(await page.locator("html").getAttribute("lang"), "zh-Hant");
-      assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "ios");
-      assert.equal(await page.locator("body").getAttribute("data-ios-redirect-scheduled"), "false");
-      const mobileLayoutZh = await page.evaluate(() => ({
-        viewportWidth: window.innerWidth,
-        docScrollWidth: document.documentElement.scrollWidth
-      }));
-      assert(mobileLayoutZh.docScrollWidth <= mobileLayoutZh.viewportWidth + 0.5, `ZH download page overflows 375px viewport: ${JSON.stringify(mobileLayoutZh)}`);
+      // Switching language on iOS stays on page with zero redirect.
+      await page.goto(`${srv.baseUrl}/download/`, { waitUntil: "domcontentloaded" });
+      await page.locator('.language-toggle a[data-locale-choice="zh"]').click();
+      await page.waitForURL((u) => u.pathname === "/download/zh/", { timeout: 3000 });
+      await page.waitForTimeout(1500);
+      assert.equal(redirectedUrls.length, 0, `${iosProfile.name} must not auto-redirect after switching language`);
+      assert.equal(pageErrors.length, 0, `${iosProfile.name} produced page errors: ${pageErrors.join("; ")}`);
 
-      // Without clicking cancel, smart redirect lands on canonical App Store URL.
-      const page2 = await ctx.newPage();
-      await page2.goto(`${srv.baseUrl}/download`, { waitUntil: "domcontentloaded" });
-      await page2.waitForURL((u) => u.href === manifest.app_store_url, { timeout: 4000 });
+      // Explicit click on prioritized App Store button navigates to canonical App Store URL.
+      await page.locator("#dl-banner-ios-btn").click();
+      await page.waitForURL((u) => u.href === manifest.app_store_url, { timeout: 4000 });
       assert.deepEqual(redirectedUrls, [manifest.app_store_url]);
       await ctx.close();
     }
@@ -187,7 +200,6 @@ async function main() {
       assert.equal(page.url(), `${srv.baseUrl}/download`, "Android UA must never auto-redirect away from /download");
       assert.equal(externalRequests.length, 0, "Android UA must never request Apple App Store");
       assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "android");
-      assert.equal(await page.locator("body").getAttribute("data-ios-redirect-scheduled"), "false");
       assert.equal(await page.locator("#dl-card-android").getAttribute("data-recommended"), "true");
       const visibleText = await page.locator("body").innerText();
       assert.match(visibleText, /internal testing/i);
@@ -197,7 +209,7 @@ async function main() {
       await ctx.close();
     }
 
-    // 2c. macOS UA: recommends versioned DMG, verifies EN -> ZH switcher -> EN switcher.
+    // 2c. macOS UA: Apple Silicon · macOS 13+ primary DMG button + parallel Intel Mac Terminal entry + EN/ZH switcher.
     {
       const ctx = await browser.newContext({
         userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
@@ -208,16 +220,24 @@ async function main() {
       assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "macos");
       assert.equal(await page.locator("#dl-card-macos").getAttribute("data-recommended"), "true");
       assert.equal(await page.locator("#dl-banner-macos-btn").getAttribute("href"), manifest.macos_dmg.public_path);
+      assert.match(await page.locator("#dl-banner-macos-btn").innerText(), /Apple Silicon · macOS 13\+/);
+      assert.equal(await page.locator("#dl-banner-intel-btn").getAttribute("href"), "#dl-card-linux");
+      assert.match(await page.locator("#dl-banner-intel-btn").innerText(), /Intel Mac.*Terminal/i);
       assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
+      assert.match(await page.locator("#dl-link-macos-dmg").innerText(), /Apple Silicon · macOS 13\+/);
+      assert.equal(await page.locator("#dl-link-intel-terminal").getAttribute("href"), "#dl-card-linux");
       assert.equal((await page.locator("#dl-macos-sha256").innerText()).trim(), manifest.macos_dmg.sha256);
-      assert.match(await page.locator("body").innerText(), /Apple Silicon/i);
       assert.match(await page.locator("#dl-linux-install-cmd").innerText(), /curl -fsSL https:\/\/oysterun\.com\/install\.sh \| bash/);
 
-      // Click top-right 繁中 switcher and verify pure ZH page + identical DMG link/SHA-256.
+      // Click top-right 繁中 switcher and verify pure ZH page + Apple Silicon · macOS 13 以上 + Intel entry + DMG SHA-256.
       await page.locator('.language-toggle a[data-locale-choice="zh"]').click();
       await page.waitForURL((u) => u.pathname === "/download/zh/", { timeout: 3000 });
       assert.equal(await page.locator("html").getAttribute("lang"), "zh-Hant");
       assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
+      assert.match(await page.locator("#dl-link-macos-dmg").innerText(), /Apple Silicon · macOS 13 以上/);
+      assert.match(await page.locator("#dl-banner-macos-btn").innerText(), /Apple Silicon · macOS 13 以上/);
+      assert.equal(await page.locator("#dl-link-intel-terminal").getAttribute("href"), "#dl-card-linux");
+      assert.equal(await page.locator("#dl-banner-intel-btn").getAttribute("href"), "#dl-card-linux");
       assert.equal((await page.locator("#dl-macos-sha256").innerText()).trim(), manifest.macos_dmg.sha256);
       assert.match(await page.locator("h1").innerText(), /下載 Oysterun/);
 
@@ -229,14 +249,23 @@ async function main() {
       await ctx.close();
     }
 
-    // 2d. Linux UA: recommends terminal install.sh for Ubuntu 22.04+ only and preserves all other platform options.
+    // 2d. Linux UA: recommends terminal install.sh for Ubuntu 22.04+ only AND verifies Item ④ copy-failure notice (EN & ZH).
     {
       const ctx = await browser.newContext({
         userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         viewport: { width: 1280, height: 860 }
       });
+      await ctx.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: () => Promise.reject(new Error("Clipboard permission denied"))
+          }
+        });
+        document.execCommand = () => false;
+      });
       const page = await ctx.newPage();
-      await page.goto(`${srv.baseUrl}/download`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${srv.baseUrl}/download/`, { waitUntil: "domcontentloaded" });
       assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "linux");
       assert.equal(await page.locator("#dl-card-linux").getAttribute("data-recommended"), "true");
       assert.equal(await page.locator("#dl-link-install-sh").getAttribute("href"), "/install.sh");
@@ -245,6 +274,19 @@ async function main() {
       assert.match(bannerTitle, /Ubuntu 22\.04\+/);
       assert.match(bannerBody, /Ubuntu 22\.04\+/);
       assert.match(bannerBody, /Other Linux distributions are not supported/i);
+
+      // Copy failure notice on EN page: button stays "Copy command", status box shows manual-copy guidance.
+      await page.locator("#dl-copy-install-btn").click();
+      await page.locator("#dl-copy-status").waitFor({ state: "visible", timeout: 2000 });
+      assert.equal((await page.locator("#dl-copy-install-btn").innerText()).trim(), "Copy command");
+      assert.match(await page.locator("#dl-copy-status").innerText(), /Could not copy automatically.*manually/i);
+
+      // Copy failure notice on ZH page: button stays "複製指令", status box shows ZH manual-copy guidance.
+      await page.goto(`${srv.baseUrl}/download/zh/`, { waitUntil: "domcontentloaded" });
+      await page.locator("#dl-copy-install-btn").click();
+      await page.locator("#dl-copy-status").waitFor({ state: "visible", timeout: 2000 });
+      assert.equal((await page.locator("#dl-copy-install-btn").innerText()).trim(), "複製指令");
+      assert.match(await page.locator("#dl-copy-status").innerText(), /無法自動複製.*手動複製/);
       await ctx.close();
     }
   } finally {
@@ -252,7 +294,7 @@ async function main() {
     await srv.close();
   }
 
-  // 3. Fail-closed DMG staging, missing /download/zh/, and wrong-language verification checks in an isolated temp directory.
+  // 3. Fail-closed DMG staging, missing /download/zh/, wrong-language, and obsolete iOS auto-redirect verification checks.
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "oysterun-site-download-test-"));
   try {
     const stageRoot = path.join(tmpDir, "site");
@@ -299,9 +341,16 @@ async function main() {
       () => verifyStaticSiteRelease({ siteRoot: stageRoot, repoRoot: REPO_ROOT, requireMacosDmg: false }),
       /mixed\/wrong-language copy/u
     );
+
+    // 3f. Fail-closed: reintroducing iOS auto-redirect in download/index.html must fail release verification.
+    await fs.writeFile(enPath, `${enOriginal}\n<!-- window.location.assign(config.appStoreUrl) -->`, "utf8");
+    await assert.rejects(
+      () => verifyStaticSiteRelease({ siteRoot: stageRoot, repoRoot: REPO_ROOT, requireMacosDmg: false }),
+      /must not auto-redirect iOS to App Store/u
+    );
     await fs.writeFile(enPath, enOriginal, "utf8");
 
-    // 3f. Synthetic exact-match DMG fixture stages cleanly and fails closed on 1-byte tamper.
+    // 3g. Synthetic exact-match DMG fixture stages cleanly and fails closed on 1-byte tamper.
     const synthBytes = Buffer.from("synthetic-dmg-payload-for-offline-contract-test-20261225");
     const synthSha = crypto.createHash("sha256").update(synthBytes).digest("hex");
     const synthFile = path.join(tmpDir, "synth.dmg");
@@ -333,7 +382,7 @@ async function main() {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 
-  console.log("Static site /download + /download/zh/ dual-page, 4-UA routing, language switch, and fail-closed checks passed.");
+  console.log("Static site /download + /download/zh/ dual-page, iOS no-auto-redirect, Apple Silicon+Intel entry, copy-failure notice, and fail-closed checks passed.");
 }
 
 main().catch((error) => {
