@@ -169,9 +169,13 @@ function renderInstallSummary(install, locale) {
 
 function renderHomeLinuxInstaller(install, locale) {
   const title = locale === "zh" ? "macOS 或 Linux：一行安裝" : "macOS or Linux: install in one line";
+  return `<strong>${title}</strong>${commandBlock(install.universal_installer_command.split("\n"))}`;
+}
+
+function renderHomeActions(install, locale) {
   const start = locale === "zh" ? "開始使用" : "Get started";
-  const tutorials = locale === "zh" ? "看教學" : "See tutorials";
-  return `<div class="home-linux-installer" data-p230-home-linux-installer><strong>${title}</strong>${commandBlock(install.universal_installer_command.split("\n"))}<div class="home-hero-buttons"><a class="button primary" href="${htmlEscape(install.getting_started_routes[locale])}" data-landing-cta="install_host_hero" data-landing-cta-position="hero" data-landing-nav="getting-started" data-landing-install-intent="host_install">${start}</a><a class="button secondary" href="/tutorials/${locale}/index.html" data-landing-cta="tutorials_hero" data-landing-cta-position="hero" data-landing-nav="tutorials">${tutorials}</a></div></div>`;
+  const tutorials = locale === "zh" ? "查看教學" : "See tutorials";
+  return `<div class="home-linux-installer" data-p230-home-linux-installer><div class="home-hero-buttons"><a class="button primary" href="${htmlEscape(install.getting_started_routes[locale])}" data-landing-cta="install_host_hero" data-landing-cta-position="hero" data-landing-nav="getting-started" data-landing-install-intent="host_install">${start}</a><a class="button secondary" href="/tutorials/${locale}/index.html" data-landing-cta="tutorials_hero" data-landing-cta-position="hero" data-landing-nav="tutorials">${tutorials}</a></div></div>`;
 }
 
 // The three pages of the Getting Started section (Owner 2026-11-24, site map option A).
@@ -204,7 +208,8 @@ function renderInstallGuide(install, locale) {
 
 function expandInstallPlaceholders(html, install, locale, sourcePath) {
   const replacements = new Map([
-    ["<div data-p228-home-install-entry></div>", renderHomeLinuxInstaller(install, locale)],
+    ["<div data-p228-home-install-entry></div>", renderHomeActions(install, locale)],
+    ["<div data-p228-home-install-command></div>", renderHomeLinuxInstaller(install, locale)],
     ["<div data-p228-overview-install></div>", renderInstallSummary(install, locale)],
     ["<div data-p228-getting-started-install></div>", renderInstallGuide(install, locale)],
     ["<div data-getting-started-nav-how></div>", renderGettingStartedNav(locale, "how-oysterun-works")]

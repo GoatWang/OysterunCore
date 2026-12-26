@@ -308,49 +308,32 @@ async function verifyCanonicalBuildMigration() {
     assert.match(neutral, /navigator\.languages/u);
     const home = await fs.readFile(path.join(root, "en", "index.html"), "utf8");
     const homeZh = await fs.readFile(path.join(root, "zh", "index.html"), "utf8");
-    // Owner 2026-12-14: 1-minute narrated overview reel + 2x5 compact 10-card highlight grid (9 looping clips + 1 image).
-    assert.equal((home.match(/<video muted loop playsinline preload="none"/gu) || []).length, 9);
-    assert.equal((home.match(/data-poster="\/assets\/home\/[^"]+-poster-result\.(?:webp|jpg)"/gu) || []).length, 9);
-    assert.equal((home.match(/<video controls playsinline preload="metadata" poster="\/assets\/home\/oysterun-overview-en-poster\.jpg"/gu) || []).length, 1);
-    assert.equal((homeZh.match(/<video controls playsinline preload="metadata" poster="\/assets\/home\/oysterun-overview-zh-poster\.jpg"/gu) || []).length, 1);
-    // Looping clip posters load only near the viewport; muted loop videos carry data-poster, not poster.
-    assert(!/<video muted[^>]* poster="/u.test(home));
-    assert(!/assets\/home\/[^"]+\.png"/u.test(home));
-    assert.equal((home.match(/class="home-clip-card home-clip-card--portrait"/gu) || []).length, 0);
-    assert.match(home, /IntersectionObserver/u);
-    assert.match(home, /prefers-reduced-motion: reduce/u);
-    assert.match(home, /requestFullscreen/u);
-    assert(!home.includes("clip02"));
-    // Owner 2026-12-14: 10 compact 2x5 highlight cards, no --flip, no prompt copy boxes on Home.
-    for (const [page, first, last] of [[home, "01. Phone &amp; computer sync", "10. Usage &amp; Token dashboard"], [homeZh, "01. 手機電腦無縫銜接", "10. Usage 額度與 Token 儀表板"]]) {
-      const titles = [...page.matchAll(/<article class="home-clip-card[^"]*"[^>]*>[\s\S]*?<h3[^>]*>([^<]+)<\/h3>/gu)].map((match) => match[1]);
-      assert.equal(titles.length, 10); assert.equal(titles[0], first); assert.equal(titles[9], last);
-      const classes = [...page.matchAll(/<article class="(home-clip-card[^"]*)"/gu)].map((match) => match[1]);
-      assert(classes.every((c) => !c.includes("--flip")));
-      assert(!page.includes("data-prompt-text"));
-      assert(!page.includes('data-storyboard="scheduler"'));
+    // Desktop and mobile share the overview, four groups and 13 localized examples.
+    for (const [page, lang] of [[home, "en"], [homeZh, "zh"]]) {
+      assert.doesNotMatch(page, /data-hero-topic|data-feature-stage|<video[^>]*\b(?:autoplay|loop)\b|data-prompt-text|clip02/u);
+      assert.equal((page.match(/class="home-overview-reel"/gu) || []).length, 1);
+      assert.equal((page.match(/aria-controls="phone-example"/gu) || []).length, 4);
+      assert.equal((page.match(/aria-controls="phone-result"/gu) || []).length, 13);
+      assert.equal((page.match(/<video controls muted playsinline/gu) || []).length, 11);
+      assert(page.includes(`<video controls playsinline preload="metadata" poster="/assets/home/oysterun-overview-${lang}-poster.jpg"`));
+      assert(page.includes(`src="/assets/home/oysterun-overview-${lang}.mp4"`));
+      assert(page.includes(`src="/assets/home/agents-typing-${lang}.webp"`));
+      assert(page.includes('src="/assets/home/iphone-home-drawer-crop.jpg"'));
+      assert(page.includes(`src="/guides/telegram-family-trip/${lang}/media/tg-step4-${lang}.mp4"`));
+      assert.match(page, /prefers-reduced-motion: reduce/u);
+      const clips = [...page.matchAll(/<video [^>]*src="\/assets\/home\/(clip[^"]+)\.mp4"/gu)].map((m) => m[1]);
+      const expected = ["clip06-review-illustration", "clip08-nvidia-illustration", "clip09-search-illustration", "clip10-restart-illustration", "clip11-refer-agents-illustration", "clip13-connection-illustration", "clip15-interactable-team", "clip16-scheduler-mail", "clip17-usage-dashboard"].map((name) => name + "-" + lang);
+      expected.unshift("clip01-continue-from-phone-" + (lang === "en" ? "v3" : "zh"));
+      assert.deepEqual(clips.sort(), expected);
+      for (const name of clips) assert(page.includes(`poster="/assets/home/${name}-poster-result.`), name);
     }
-    // Card 03 is one still image per language: five Agents typing at once.
-    assert.match(home, /<div class="home-clip-media home-clip-media--image"><img src="\/assets\/home\/agents-typing-en\.webp"[^>]+><\/div>\s*<div class="home-clip-copy"><h3>03\. Supports 5 Agent providers<\/h3>/u);
-    // Each home page plays its own language's clips + overview reel.
-    const homeMedia = (html) => [...html.matchAll(/<source src="\/assets\/home\/([^"]+)\.mp4"/gu)].map((match) => match[1]);
-    const expectHome = (html, ownClips, overviewName) => {
-      const media = homeMedia(html);
-      assert.deepEqual([...media].sort(), [...ownClips, overviewName].sort());
-      for (const name of ownClips) assert(new RegExp(`data-poster="/assets/home/${name}-poster-result\\.(?:webp|jpg)"`, "u").test(html), name);
-      assert(html.includes(`poster="/assets/home/${overviewName}-poster.jpg"`), overviewName);
-    };
-    expectHome(home, ["clip01-continue-from-phone-v3", "clip06-review-illustration-en", "clip08-nvidia-illustration-en", "clip09-search-illustration-en", "clip10-restart-illustration-en", "clip13-connection-illustration-en", "clip15-interactable-team-en", "clip16-scheduler-mail-en", "clip17-usage-dashboard-en"], "oysterun-overview-en");
     const skillCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/oysterun_bug_report_skill", "/loop", "/search"];
     for (const page of [home, homeZh]) {
-      const skills = page.slice(page.indexOf('data-landing-section="skills"'), page.indexOf('data-landing-section="capabilities"'));
-      assert.match(skills, /<img class="home-skills-menu" src="\/assets\/home\/skills-menu\.webp"/u);
+      const skills = page.split('<details data-phone-skills')[1].split('</details>')[0];
       // Commands break only at underscores on narrow screens (<wbr> after each "_").
       assert.deepEqual([...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].map((match) => match[1].replaceAll("<wbr>", "")), skillCommands);
       assert(![...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].some((match) => /_(?!<wbr>)/u.test(match[1])));
     }
-    expectHome(homeZh, ["clip01-continue-from-phone-zh", "clip06-review-illustration-zh", "clip08-nvidia-illustration-zh", "clip09-search-illustration-zh", "clip10-restart-illustration-zh", "clip13-connection-illustration-zh", "clip15-interactable-team-zh", "clip16-scheduler-mail-zh", "clip17-usage-dashboard-zh"], "oysterun-overview-zh");
-    assert.match(homeZh, /<img src="\/assets\/home\/agents-typing-zh\.webp"[^>]+><\/div>\s*<div class="home-clip-copy"><h3>03\. 支援 5 家 AI Agent<\/h3>/u);
     const localized = await fs.readFile(path.join(root, "getting-started", "how-oysterun-works", "zh", "index.html"), "utf8");
     assert.match(localized, /data-locale-choice="en"/u);
     assert.match(localized, /localStorage\.setItem\("oysterun\.public\.locale"/u);
@@ -401,8 +384,9 @@ async function verifyCanonicalBuildMigration() {
       await new Promise((resolve) => server.close(resolve));
     }
     const css = await fs.readFile(path.join(root, "assets", "site.css"), "utf8");
+    // The existing 850px home layout switch moved from JavaScript to CSS.
     const breakpoints = [...css.matchAll(/@media \((?:min|max)-width:\s*(\d+)px\)/gu)].map((match) => Number(match[1]));
-    assert.deepEqual([...new Set(breakpoints)].sort((a, b) => a - b), [440, 560, 760, 1023, 1100, 1180]);
+    assert.deepEqual([...new Set(breakpoints)].sort((a, b) => a - b), [440, 560, 760, 850, 1023, 1100, 1180]);
     // Cross-page #section links must land without a smooth-scroll animation (Owner 2026-11-22 "vibrates").
     assert.doesNotMatch(css, /scroll-behavior:\s*smooth/u);
     const guide = await fs.readFile(path.join(root, "getting-started", "install", "zh", "index.html"), "utf8");

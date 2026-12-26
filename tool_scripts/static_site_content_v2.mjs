@@ -2314,278 +2314,46 @@ function renderHomeStageScript() {
   return `<script>
       (() => {
         const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-        const isZh = document.documentElement.lang.startsWith("zh");
-
-        const phone = window.matchMedia("(max-width: 850px)");
         const main = document.querySelector(".p132-home-page");
         const topics = Array.from(main.querySelectorAll(".phone-topics button"));
         const choices = Array.from(main.querySelectorAll(".phone-choices"));
         const result = main.querySelector("#phone-result");
-        const showExample = (button, play) => {
+        // The first example is rendered in the HTML. Cache it like the other examples.
+        const initial = choices[0].querySelector("template");
+        for (const child of result.children) initial.content.append(child.cloneNode(true));
+        const showExample = (button) => {
           for (const item of button.parentElement.querySelectorAll("button")) {
             item.setAttribute("aria-pressed", String(item === button));
           }
           result.querySelector("video")?.pause();
           result.replaceChildren(document.importNode(button.nextElementSibling.content, true));
           const clip = result.querySelector("video");
-          if (clip && play) {
+          if (clip && !reducedMotion.matches) {
             clip.muted = true;
             clip.play().catch(() => {});
           }
         };
-        const showGroup = (index, play) => {
+        const showGroup = (index) => {
           topics.forEach((topic, i) => {
             topic.setAttribute("aria-pressed", String(i === index));
             choices[i].hidden = i !== index;
           });
-          showExample(choices[index].querySelector('[aria-pressed="true"]'), play);
+          showExample(choices[index].querySelector('[aria-pressed="true"]'));
         };
         topics.forEach((topic, index) => {
-          topic.addEventListener("click", () => showGroup(index, true));
+          topic.addEventListener("click", () => showGroup(index));
           choices[index].querySelectorAll("button").forEach((button) => {
-            button.addEventListener("click", () => showExample(button, true));
+            button.addEventListener("click", () => showExample(button));
           });
         });
 
-        // Share the reel, command, links and skill list with the wide layout.
-        // Mark their original positions so resizing never duplicates content.
-        const placements = [
-          [".home-overview-reel", "[data-phone-reel]"],
-          [".home-capability-grid", "[data-phone-extras]"],
-          [".home-skills-table", "[data-phone-skills]"],
-          [".home-linux-installer strong", ".home-final-cta"],
-          [".home-linux-installer .install-command", ".home-final-cta"]
-        ].map(([selector, destination]) => {
-          const element = main.querySelector(selector);
-          const marker = document.createComment("wide layout");
-          element.before(marker);
-          return { element, marker, destination: main.querySelector(destination) };
-        });
-        const badge = main.querySelector(".home-overview-reel-badge");
-        const fullBadge = badge.textContent;
-        const installLink = main.querySelector(".home-final-cta a");
-        const tutorial = main.querySelector(".home-hero-buttons .secondary");
-        const wideTutorial = tutorial.textContent;
-        const mobileLayout = () => {
-          main.querySelectorAll("video").forEach((video) => video.pause());
-          for (const { element, marker, destination } of placements) {
-            if (phone.matches) destination.insertBefore(element, destination === installLink.parentNode ? installLink : null);
-            else marker.after(element);
-          }
-          badge.textContent = phone.matches ? fullBadge.split(" · ")[0] : fullBadge;
-          tutorial.textContent = phone.matches && isZh ? "查看教學" : wideTutorial;
-          main.classList.toggle("phone-layout", phone.matches);
-          if (phone.matches && !result.firstElementChild) showGroup(0, false);
-        };
-        if (phone.matches) mobileLayout();
-        phone.addEventListener("change", mobileLayout);
+        choices[0].hidden = false;
         main.addEventListener("play", (event) => {
-          if (!phone.matches) return;
           for (const video of main.querySelectorAll("video")) {
             if (video !== event.target) video.pause();
           }
         }, true);
 
-        // Wide hero preview with hover intent and keyboard selection.
-        const topicList = document.querySelector("[data-hero-topic-list]");
-        const heroStage = document.querySelector("[data-hero-stage]");
-        const mobileMockupTpl = document.querySelector("template[data-hero-mobile-mockup]");
-        if (topicList && heroStage) {
-          const pills = Array.from(topicList.querySelectorAll("[data-hero-topic]"));
-          const mediaHost = heroStage.querySelector("[data-hero-stage-media]");
-          const badgeEl = heroStage.querySelector("[data-hero-stage-badge]");
-          const captionEl = heroStage.querySelector("[data-hero-stage-caption]");
-          let activeTopic = null;
-          let hoverTimer = 0;
-
-          const activateHeroTopic = (pill) => {
-            if (phone.matches || !pill || !mediaHost) return;
-            const key = pill.dataset.heroTopic || "";
-            if (key === activeTopic) return;
-            activeTopic = key;
-
-            pills.forEach((item) => {
-              const selected = item === pill;
-              item.classList.toggle("is-active", selected);
-              item.setAttribute("aria-selected", selected ? "true" : "false");
-            });
-
-            if (badgeEl && pill.dataset.stageBadge) badgeEl.textContent = pill.dataset.stageBadge;
-            if (captionEl && pill.dataset.stageCaption) captionEl.textContent = pill.dataset.stageCaption;
-
-            const kind = pill.dataset.stageKind || "image";
-            mediaHost.innerHTML = "";
-            mediaHost.dataset.stageKind = kind;
-
-            if (kind === "mockup" && mobileMockupTpl) {
-              mediaHost.appendChild(mobileMockupTpl.content.cloneNode(true));
-            } else if (kind === "video" && pill.dataset.stageVideo) {
-              const video = document.createElement("video");
-              video.muted = true;
-              video.loop = true;
-              video.playsInline = true;
-              video.preload = "metadata";
-              if (pill.dataset.stagePoster) video.poster = pill.dataset.stagePoster;
-              video.src = pill.dataset.stageVideo;
-              video.setAttribute("aria-label", pill.dataset.stageCaption || pill.dataset.stageBadge || "");
-              video.addEventListener("click", () => {
-                if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
-                else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-              });
-              mediaHost.appendChild(video);
-              if (!reducedMotion.matches) {
-                video.play().catch(() => {});
-              } else {
-                const playBtn = document.createElement("button");
-                playBtn.type = "button";
-                playBtn.className = "home-hero-stage-play";
-                playBtn.textContent = isZh ? "播放" : "Play";
-                playBtn.addEventListener("click", () => {
-                  if (video.paused) {
-                    video.play().catch(() => {});
-                    playBtn.textContent = isZh ? "暫停" : "Pause";
-                  } else {
-                    video.pause();
-                    playBtn.textContent = isZh ? "播放" : "Play";
-                  }
-                });
-                mediaHost.appendChild(playBtn);
-              }
-            } else if (pill.dataset.stageImage) {
-              const img = document.createElement("img");
-              img.src = pill.dataset.stageImage;
-              img.alt = pill.dataset.stageCaption || pill.dataset.stageBadge || "";
-              img.decoding = "async";
-              mediaHost.appendChild(img);
-            }
-          };
-
-          pills.forEach((pill, index) => {
-            pill.addEventListener("click", () => {
-              window.clearTimeout(hoverTimer);
-              activateHeroTopic(pill);
-            });
-            pill.addEventListener("pointerenter", (event) => {
-              if (event.pointerType === "touch") return;
-              window.clearTimeout(hoverTimer);
-              hoverTimer = window.setTimeout(() => activateHeroTopic(pill), 180);
-            });
-            pill.addEventListener("pointerleave", () => {
-              window.clearTimeout(hoverTimer);
-            });
-            pill.addEventListener("keydown", (event) => {
-              let next = -1;
-              if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % pills.length;
-              else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + pills.length) % pills.length;
-              else if (event.key === "Home") next = 0;
-              else if (event.key === "End") next = pills.length - 1;
-              if (next >= 0) {
-                event.preventDefault();
-                pills[next].focus();
-                activateHeroTopic(pills[next]);
-              }
-            });
-          });
-
-          const initial = pills.find((item) => item.classList.contains("is-active")) || pills[0];
-          const syncHero = () => {
-            if (phone.matches) {
-              window.clearTimeout(hoverTimer);
-              mediaHost.querySelector("video")?.pause();
-              activeTopic = null;
-            } else {
-              activateHeroTopic(pills.find((item) => item.classList.contains("is-active")) || initial);
-            }
-          };
-          phone.addEventListener("change", syncHero);
-          syncHero();
-        }
-
-        // Wide feature showcase, mapped by panel ID.
-        const tabBar = document.querySelector("[data-feature-tabs]");
-        const stage = document.querySelector("[data-feature-stage]");
-        if (tabBar && stage) {
-          const tabs = Array.from(tabBar.querySelectorAll("[data-feature-target]"));
-          const panels = Array.from(stage.querySelectorAll(".home-clip-card"));
-          const panelById = new Map(panels.map((panel) => [panel.id, panel]));
-          const controls = document.querySelector("[data-feature-stage-controls]");
-          const prevBtn = controls?.querySelector("[data-feature-prev]");
-          const nextBtn = controls?.querySelector("[data-feature-next]");
-          const counterEl = controls?.querySelector("[data-feature-counter]");
-          if (tabs.length && tabs.every((tab) => panelById.has(tab.dataset.featureTarget))) {
-            let current = 0;
-            stage.setAttribute("data-stage-ready", "true");
-            if (controls) controls.hidden = false;
-
-            tabs.forEach((tab) => {
-              const panel = panelById.get(tab.dataset.featureTarget);
-              const heading = panel?.querySelector(".home-clip-copy h3");
-              if (heading && tab.dataset.stageTitle) {
-                heading.textContent = tab.dataset.stageTitle;
-              }
-            });
-
-            const selectFeature = (index, { scrollTab = false, autoplay = true } = {}) => {
-              const targetIdx = ((index % tabs.length) + tabs.length) % tabs.length;
-              current = targetIdx;
-              const targetId = tabs[targetIdx].dataset.featureTarget;
-              tabs.forEach((tab, idx) => {
-                const active = idx === targetIdx;
-                tab.classList.toggle("is-active", active);
-                tab.setAttribute("aria-selected", active ? "true" : "false");
-                tab.setAttribute("tabindex", active ? "0" : "-1");
-              });
-              panels.forEach((panel) => {
-                const active = panel.id === targetId;
-                panel.classList.toggle("is-stage-active", active);
-                const video = panel.querySelector("video");
-                if (!video) return;
-                if (active) {
-                  if (video.dataset.poster && !video.getAttribute("poster")) {
-                    video.setAttribute("poster", video.dataset.poster);
-                  }
-                  if (autoplay && !reducedMotion.matches) {
-                    try {
-                      if (video.readyState >= 1) video.currentTime = 0;
-                    } catch {
-                      // Ignore seek errors before metadata is loaded.
-                    }
-                    video.play().catch(() => {});
-                  }
-                } else if (!video.paused) {
-                  video.pause();
-                }
-              });
-              if (counterEl) counterEl.textContent = (targetIdx + 1) + " / " + tabs.length;
-              if (scrollTab && tabs[targetIdx]) {
-                tabs[targetIdx].scrollIntoView({ behavior: "auto", inline: "nearest", block: "nearest" });
-              }
-            };
-
-            tabs.forEach((tab, idx) => {
-              tab.addEventListener("click", () => selectFeature(idx, { scrollTab: true, autoplay: true }));
-              tab.addEventListener("keydown", (event) => {
-                let next = -1;
-                if (event.key === "ArrowRight") next = (idx + 1) % tabs.length;
-                else if (event.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
-                else if (event.key === "Home") next = 0;
-                else if (event.key === "End") next = tabs.length - 1;
-                if (next >= 0) {
-                  event.preventDefault();
-                  tabs[next].focus();
-                  selectFeature(next, { scrollTab: true, autoplay: true });
-                }
-              });
-            });
-
-            prevBtn?.addEventListener("click", () => selectFeature(current - 1, { scrollTab: true, autoplay: true }));
-            nextBtn?.addEventListener("click", () => selectFeature(current + 1, { scrollTab: true, autoplay: true }));
-
-            const hashId = window.location.hash ? window.location.hash.slice(1) : "";
-            const hashIndex = hashId ? tabs.findIndex((tab) => tab.dataset.featureTarget === hashId) : -1;
-            selectFeature(hashIndex >= 0 ? hashIndex : 0, { scrollTab: false, autoplay: false });
-          }
-        }
       })();
     </script>`;
 }

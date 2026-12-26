@@ -362,44 +362,58 @@ try {
     renderedPage = home;
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("https://oysterun.test/en/index.html");
-    assert.equal(await page.locator(".home-clip-grid--compact").evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length), 2, "Compact home highlight grid must use 2 columns on desktop");
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.locator(".phone-topics").waitFor({ state: "visible" });
-    assert.equal(await page.locator(".home-hero-cloud:visible, .home-feature-section:visible").count(), 0);
-    assert.equal(await page.locator(".phone-topics button").count(), 4);
-    assert.equal(await page.locator(".home-final-cta .install-command:visible").count(), 1);
-    assert.equal(await page.locator(".phone-pitch .home-overview-reel video:visible").count(), 1);
-    assert(await page.locator(".home-overview-reel video").evaluate((v) => v.getBoundingClientRect().width <= 375), "Overview reel must fit within 375px viewport");
-    const mediaSeen = new Set();
-    for (const [group, count] of [3, 3, 3, 4].entries()) {
-      await page.locator(".phone-topics button").nth(group).click();
-      const buttons = page.locator(".phone-choices:visible button");
-      assert.equal(await buttons.count(), count);
-      for (let i = 0; i < count; i++) {
-        await buttons.nth(i).click();
-        assert.equal(await buttons.nth(i).getAttribute("aria-pressed"), "true");
-        const media = await page.locator("#phone-result").evaluate((panel) => {
-          const source = panel.querySelector("video, img");
-          const box = panel.firstElementChild.getBoundingClientRect();
-          return {
-            path: source.getAttribute("src"),
-            width: box.width,
-            container: panel.clientWidth,
-            stacked: panel.querySelector(".phone-caption").getBoundingClientRect().top >= box.bottom - 1,
-            overflow: document.documentElement.scrollWidth > innerWidth,
-          };
-        });
-        assert(media.width >= media.container - 1 && media.stacked && !media.overflow, JSON.stringify(media));
-        mediaSeen.add(media.path);
-      }
+    for (const width of [761, 850, 851, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 812 });
+      assert(await page.evaluate(() => document.querySelector(".primary-menu .nav").getBoundingClientRect().right
+        <= document.querySelector(".site-search-open").getBoundingClientRect().left), "Header overlap at " + width);
     }
-    assert.equal(mediaSeen.size, 13);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.locator(".home-hero-cloud").waitFor({ state: "visible" });
-    assert.equal(await page.locator("[data-hero-topic]:visible").count(), 6);
-    assert.equal(await page.locator("[data-feature-target]:visible").count(), 10);
-    assert.equal(await page.locator(".home-audience-grid .home-overview-reel:visible").count(), 1);
-    assert.equal(await page.locator(".home-linux-installer .install-command:visible").count(), 1);
+    for (const width of [1280, 375, 851]) {
+      await page.setViewportSize({ width, height: 812 });
+      const wide = width > 850;
+      await page.locator(".phone-topics").waitFor({ state: "visible" });
+      assert.equal(await page.locator(".home-hero-cloud:visible, .home-feature-section:visible").count(), 0);
+      assert.equal(await page.locator(".phone-topics button").count(), 4);
+      assert.equal(await page.locator(".home-final-cta .install-command:visible").count(), 1);
+      assert.equal(await page.locator(".phone-pitch .home-overview-reel video:visible").count(), 1);
+      const layout = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const reel = rect(".home-overview-reel");
+        const bullets = rect(".phone-pitch ul");
+        const actions = rect(".home-hero-buttons");
+        return {
+          beside: reel.left >= bullets.right,
+          between: reel.top >= bullets.bottom && reel.bottom <= actions.top,
+          columns: getComputedStyle(document.querySelector(".phone-topics")).gridTemplateColumns.split(" ").length,
+          fits: reel.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+        };
+      });
+      assert.deepEqual(layout, { beside: wide, between: !wide, columns: wide ? 4 : 2, fits: true });
+      const mediaSeen = new Set();
+      for (const [group, count] of [3, 3, 3, 4].entries()) {
+        await page.locator(".phone-topics button").nth(group).click();
+        const buttons = page.locator(".phone-choices:visible button");
+        assert.equal(await buttons.count(), count);
+        for (let i = 0; i < count; i++) {
+          await buttons.nth(i).click();
+          assert.equal(await buttons.nth(i).getAttribute("aria-pressed"), "true");
+          const media = await page.locator("#phone-result").evaluate((panel) => {
+            const source = panel.querySelector("video, img");
+            const box = panel.firstElementChild.getBoundingClientRect();
+            return {
+              path: source.getAttribute("src"),
+              width: box.width,
+              container: panel.clientWidth,
+              beside: panel.querySelector(".phone-caption").getBoundingClientRect().left >= box.right - 1,
+              stacked: panel.querySelector(".phone-caption").getBoundingClientRect().top >= box.bottom - 1,
+              overflow: document.documentElement.scrollWidth > innerWidth,
+            };
+          });
+          assert(!media.overflow && (wide ? media.beside : media.width >= media.container - 1 && media.stacked), JSON.stringify(media));
+          mediaSeen.add(media.path);
+        }
+      }
+      assert.equal(mediaSeen.size, 13);
+    }
   } finally {
     await browser.close();
   }
