@@ -14,11 +14,11 @@ screens:
   - { screen: "Report a Bug", section: "Single draft", heading: "auto-saved-draft", order: 20 }
   - { screen: "Report a Bug", section: "Attachments", heading: "attach-and-preview", order: 30 }
   - { screen: "Report a Bug", section: "Sanitized diagnostics", heading: "sanitized-diagnostics", order: 40 }
-product_version: 1.6.0-beta.61
-updated: 2026-12-25
+product_version: 1.6.0-beta.62
+updated: 2026-12-27
 ---
 
-直接在 Oysterun 側邊欄向 Oysterun Cloud 回報 Bug，附上截圖、螢幕錄影或日誌，或請 Agent 協作起草並交由你審閱後送出。
+直接在 Oysterun 側邊欄向 Oysterun Cloud 回報 Bug，附上截圖、螢幕錄影或日誌，或請 **Agent**（替你在專案資料夾裡工作的 AI 助手）協作起草，再由你本人審閱並按 **Submit Report**（送出回報）。
 
 ## 開啟 Report a Bug 視窗 {#open-report-form}
 
@@ -54,15 +54,25 @@ updated: 2026-12-25
 
 ## 與 Agent 協作起草 {#draft-with-an-agent}
 
-先在表單附上截圖，關閉視窗保留草稿，再把下面的要求貼進 Session，請 Agent 使用 `oysterun-bug-report` Skill 協助整理。
+1. *（選用）* 先在側邊欄通知鈴鐺左側點 **Report a Bug**（Bug 圖示；手機版先按左上角 **>|** 打開側邊抽屜），附上想保留的截圖，再按 **×** 或 **Esc** 關閉視窗以存進單一草稿。
+2. 打開側邊欄（手機版先點左上角 **>|**），在 **Running Sessions**（進行中的對話）下點回遇到問題的那個 **Session**（一個 Agent 在某個專案資料夾裡的工作對話）。若你在另一個 Session 發問，請一併簡述背景（例如當時所在的頁面、操作步驟與可見錯誤訊息），因為 Agent 只看得到目前這段對話，不會自動讀取其他對話內容。
+3. 把下方要求貼到該對話底部的 **Send a message...**（訊息輸入框），再按 **Send message**（送出訊息，或按 Enter）送出你的「要求」。這裡送出的是給 AI 助手的訊息要求，**不會**直接送出 Bug 回報。
 
 ```prompt
-請用 oysterun-bug-report Skill 幫我把剛才遇到的問題整理成一份 Bug 回報。請先讀取我目前的 Bug 草稿以保留我已附上的截圖，補上清楚的重現步驟、預期行為與去敏日誌，再打開 Report a Bug 視窗讓我確認後送出。完整指南：https://oysterun.com/guides/report-a-bug/zh/index.html
+請用 oysterun-bug-report Skill 幫我起草這段對話裡遇到問題的 Bug 回報（如果我是在另一段對話發問，請依我下方補充的說明整理）。請先讀取我目前的 Bug 草稿以保留我已附上的截圖，補上清楚的重現步驟、預期行為，以及可用的去敏日誌，再打開 Report a Bug 視窗讓我本人核對並按 Submit Report 送出。完整指南：https://oysterun.com/guides/report-a-bug/zh/index.html
 ```
 
-Agent 會先讀取你現有的單一草稿、保留你原本的截圖、追加它上傳的證據檔（標註 **Agent**），並在開啟中的瀏覽器分頁直接彈窗交接（若當下沒開瀏覽器，則僅亮起側邊欄暖棕圓點而不打斷操作）。Agent 永遠無法代你自動送出 Bug 回報。
+4. Agent 會依具名 `oysterun-bug-report` **Skill**（讓 Agent 學會使用 Oysterun 功能的說明檔，不加 `/`）先讀取你現有的單一草稿、保留你原本的截圖、寫入重現步驟與該環境可取得之去敏證據（附件列標註 **Agent**），並嘗試在開啟中的瀏覽器分頁彈出 **Report a Bug** 視窗。Agent 永遠無法代你自動送出 Bug 回報，只有你本人按下 **Submit Report** 才會送件。
+5. 若 Agent 回覆完畢卻未自動彈出視窗，請打開側邊欄（手機版先點 **>|**），點選通知鈴鐺左側的 **Report a Bug** 圖示（留意右上角暖棕色草稿提示點）檢查草稿。如果視窗裡仍無 Agent 草稿或內容未更新，請回對話查看 Agent 最後一則回覆是否有錯誤或追問，也可以直接在 **Report a Bug** 自行補寫欄位並按 **Submit Report** 送出。
 
-![Report a Bug 視窗畫面，顯示 Drafted by Agent 標籤、使用者與 Agent 混合附件列、已勾選的去敏診斷報告、Draft saved 狀態與 Submit Report 送出按鈕。](media/report-bug-dialog.webp "審閱 Agent 整理的草稿，點擊任一附件或 diagnostics-summary.json 預覽內容，確認無誤後按 Submit Report 送出。")
+![Report a Bug 視窗清晰局部畫面，顯示 Drafted by Agent 標籤、標註 Agent 的附件與使用者截圖、已勾選的去敏診斷報告、Draft saved 狀態與 Submit Report 送出按鈕。](media/report-bug-dialog-review.png "審閱 Agent 整理的草稿、核對附件上的 Agent 標記，點擊任一附件或 diagnostics-summary.json 預覽內容，確認無誤後由你按 Submit Report 送出。點一下圖片可放大檢視完整尺寸。")
+
+<details>
+<summary>檢視完整桌機畫面</summary>
+
+![Oysterun 完整桌機畫面，側邊欄 Bug 圖示旁開啟 Report a Bug 視窗。](media/report-bug-dialog.webp "完整桌機畫面：同時顯示側邊欄帶草稿圓點的 Bug 圖示與開啟中的 Report a Bug 視窗。點一下圖片可開啟原圖。")
+
+</details>
 
 ## 無法進入 App 時的備援方式 {#when-app-cannot-open}
 

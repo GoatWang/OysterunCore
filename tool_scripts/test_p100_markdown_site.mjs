@@ -197,6 +197,37 @@ try {
     "getting-started/install/en/index.html", "getting-started/install/zh/index.html",
     "guides/en/index.html", "guides/zh/index.html", "guides/by-screen/en/index.html", "guides/by-screen/zh/index.html", "tutorials/en/index.html", "tutorials/zh/index.html",
   ]) assert((await fs.stat(path.join(output, route))).isFile(), `Missing rendered route: ${route}`);
+  // D2 UFR contract for the report-a-bug guide (EN & ZH): named Skill without slash, clear Session/composer path, recovery, and zoomable dialog visual.
+  for (const [locale, expectedStrings] of [
+    ["en", [
+      "Running Sessions",
+      "Session</strong> (working conversation in Oysterun)",
+      "Send a message...",
+      "Send message",
+      "oysterun-bug-report",
+      "Submit Report",
+      'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
+      'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
+    ]],
+    ["zh", [
+      "Running Sessions",
+      "Session</strong>（一個 Agent 在某個專案資料夾裡的工作對話）",
+      "Send a message...",
+      "Send message",
+      "oysterun-bug-report",
+      "Submit Report",
+      'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
+      'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
+    ]],
+  ]) {
+    const bugGuide = await fs.readFile(path.join(output, "guides", "report-a-bug", locale, "index.html"), "utf8");
+    assert(!bugGuide.includes("/oysterun_bug_report_skill"), `Nonexistent slash alias leaked into report-a-bug/${locale}`);
+    for (const token of expectedStrings) {
+      assert(bugGuide.includes(token), `Missing D2 UFR expectation ${JSON.stringify(token)} in guides/report-a-bug/${locale}/index.html`);
+    }
+    await fs.access(path.join(output, "guides", "report-a-bug", locale, "media", "report-bug-dialog-review.png"));
+    await fs.access(path.join(output, "guides", "report-a-bug", locale, "media", "report-bug-dialog.webp"));
+  }
   for (const page of loaded.pages) {
     const route = page.section === "getting-started" && page.slug === "start"
       ? `getting-started/${page.locale}/index.html`

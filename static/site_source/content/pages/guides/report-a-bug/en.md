@@ -14,11 +14,11 @@ screens:
   - { screen: "Report a Bug", section: "Single draft", heading: "auto-saved-draft", order: 20 }
   - { screen: "Report a Bug", section: "Attachments", heading: "attach-and-preview", order: 30 }
   - { screen: "Report a Bug", section: "Sanitized diagnostics", heading: "sanitized-diagnostics", order: 40 }
-product_version: 1.6.0-beta.61
-updated: 2026-12-25
+product_version: 1.6.0-beta.62
+updated: 2026-12-27
 ---
 
-Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screenshots, recordings, or logs, or let an Agent prepare a draft for you to review and submit.
+Report bugs directly from the Oysterun sidebar to Oysterun Cloud, attach screenshots, recordings, or logs, or ask an AI Agent to prepare a draft for you to review and submit yourself.
 
 ## Open the Report a Bug dialog {#open-report-form}
 
@@ -54,15 +54,25 @@ It never includes chat messages, prompts, local file paths, source code, credent
 
 ## Draft together with an Agent {#draft-with-an-agent}
 
-Attach a screenshot in the form, then close it to keep the draft. Paste this request into a Session to have your Agent use the `oysterun-bug-report` Skill.
+1. *(Optional)* Open the **Report a Bug** icon next to the notification bell in the sidebar (on a phone, tap top-left **>|** first), attach any screenshot you want to keep, and close the dialog (**×** or **Esc**) to save it in your single draft.
+2. Open the sidebar (on a phone, tap top-left **>|**) and under **Running Sessions** select the **Session** (working conversation in Oysterun) where the problem happened. If you ask from a different Session, briefly add what happened—such as which screen you were on, what you did, and any visible error message—because an Agent only sees its own conversation and cannot read other conversations automatically.
+3. Paste the request below into the **Send a message...** input box at the bottom of that conversation and press **Send message** (or Enter). Sending this message only sends your **request** to the Agent—it does **not** submit a bug report.
 
 ```prompt
-Use the oysterun-bug-report Skill to help me file a bug report for the issue we just hit. Read my current bug report draft first so you keep any screenshot I attached, add clear reproduction steps, expected behavior, and sanitized logs, then open the Report a Bug dialog so I can review and submit it. Full guide: https://oysterun.com/guides/report-a-bug/en/index.html
+Use the oysterun-bug-report Skill to help me draft a bug report for the issue in this conversation (if I am asking from a different conversation, use the details I add below). Read my current bug report draft first so you keep any screenshot I attached, add clear reproduction steps, expected behavior, and sanitized logs if available, then open the Report a Bug dialog so I can review and click Submit Report myself. Full guide: https://oysterun.com/guides/report-a-bug/en/index.html
 ```
 
-The Agent reads your single draft, preserves your existing screenshot, appends its evidence (labeled **Agent**), and opens the dialog in an active browser tab (or lights the sidebar Bug dot if no browser tab is open). Agents can never auto-submit a bug report.
+4. Using the named `oysterun-bug-report` Skill (no leading `/`), the Agent reads your single draft, keeps any screenshot you already attached, adds its own draft fields and any available sanitized evidence (labeled **Agent**), and tries to open **Report a Bug** in an active browser tab. Agents can **never** auto-submit a bug report—only you can submit it by clicking **Submit Report**.
+5. If **Report a Bug** does not open automatically after the Agent replies, open the sidebar (on a phone, tap **>|**) and choose the **Report a Bug** icon left of the notification bell (look for the warm-brown saved-draft dot) to inspect the draft. If the draft is still empty or unchanged, check the Agent's last reply in that conversation for an error or follow-up question, or finish filling in **Report a Bug** and click **Submit Report** yourself.
 
-![Report a Bug dialog showing the Drafted by Agent badge, mixed user and Agent attachments, checked sanitized diagnostics summary, Draft saved status, and Submit Report button.](media/report-bug-dialog.webp "Review the Agent's draft, click any attachment or diagnostics-summary.json to preview, and choose Submit Report when ready.")
+![Close-up of the Report a Bug dialog showing the Drafted by Agent badge, Agent-labeled attachments alongside a user screenshot, checked sanitized diagnostic report, Draft saved status, and Submit Report button.](media/report-bug-dialog-review.png "Review the Agent's draft, check the Agent badges on attachments, click any file or diagnostics-summary.json to preview, and choose Submit Report yourself when ready. Tap or click the image to view full-size.")
+
+<details>
+<summary>View the full desktop screen</summary>
+
+![Full desktop view of the Report a Bug dialog open over the Oysterun sidebar.](media/report-bug-dialog.webp "Full desktop view showing the sidebar Bug icon with its saved-draft dot alongside the open Report a Bug dialog. Tap or click the image to view full-size.")
+
+</details>
 
 ## When you cannot open the app {#when-app-cannot-open}
 
