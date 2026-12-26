@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow" />
+<title>影片庫 · Oysterun</title>
+<link rel="icon" href="/assets/oysterun_logo_v5.PNG">
+<style>
+* { box-sizing: border-box }
+[hidden] { display:none !important }
+:root { color-scheme:light; font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif; color:#182637; background:#f7f8fa; --muted:#546577; --line:#dce2e9; --blue:#1457b5 }
+body,h1,h2,h3,p { margin:0 }
+main,header { width:min(1152px, 92%); margin:auto }
+header,.head,.meta,.file,.toolbar,.filters,.versions,.sources { display:flex; align-items:center }
+header { gap:10px; height:74px; font-size:18px; font-weight:750; border-bottom:1px solid var(--line) }
+header img { border-radius:9px }
+header span { margin-left:auto; color:var(--muted); font-size:13px; font-weight:500 }
+.head,.meta,.toolbar,.file { justify-content:space-between; gap:12px }
+.head { margin:38px 0 20px }
+h1 { font-size:clamp(32px,4vw,44px); letter-spacing:-.05em; line-height:1.2 }
+.head p { color:var(--muted); margin-top:8px; font-size:15px }
+input,button { font:inherit; color:inherit }
+input { width:100%; padding:10px 12px 10px 40px; background:white; border-radius:12px; border:1px solid #cdd6df; min-height:44px }
+label { position:relative; display:block; width:min(100%,320px) }
+label svg { position:absolute; top:13px; left:14px; color:var(--muted) }
+button { border:0; background:transparent; cursor:pointer; font-weight:600; border-radius:9px; padding:9px 16px; min-height:44px }
+button:hover { background:#e1eafa }
+button[aria-pressed=true] { color:white; background:#172839 }
+.filters { flex-wrap:wrap; gap:3px }
+.toolbar { padding:0 0 16px; border-bottom:1px solid var(--line); color:var(--muted); font-size:15px }
+output { font-variant-numeric:tabular-nums }
+section { margin-top:32px }
+#library.filtered { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:18px; margin-top:24px }
+.filtered section,.filtered .grid { display:contents }
+.filtered h2 { display:none }
+.filtered article:only-child { max-width:570px }
+h2 { font-size:22px; margin-bottom:14px; letter-spacing:-.03em }
+small { color:#65768b; margin-left:5px; font-size:15px; font-weight:500 }
+.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px }
+section:first-of-type .grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+article { background:white; border:1px solid var(--line); border-radius:16px; overflow:hidden; box-shadow:0 4px 12px #1e385006; scroll-margin-top:16px }
+article:target { outline:2px solid var(--blue); outline-offset:3px }
+a { color:inherit; text-decoration:none }
+a:hover { text-decoration:underline }
+.meta { min-height:52px; padding:3px 12px 3px 18px; font-size:14px }
+.sources { gap:14px; color:var(--muted); font-weight:600 }
+.sources a { color:var(--blue); display:flex; align-items:center; min-height:44px }
+.versions { gap:1px }
+.versions button { border-radius:8px; min-width:44px; padding:6px 9px; color:var(--muted) }
+.versions button[aria-pressed=true] { color:var(--blue); background:#eaf2ff }
+video { width:100%; display:block; aspect-ratio:16/9; object-fit:contain; background:#eef1f6; border-block:1px solid #e8edf3 }
+.file { color:#536477; font:12px/1.4 ui-monospace,Menlo,monospace; padding:0 17px; min-height:44px }
+.file a { overflow-wrap:anywhere; padding-block:12px }
+.file span { flex:none; font-weight:600 }
+.copy { padding:0 17px 20px }
+h3 { font-size:19px; line-height:1.4 }
+.copy p { margin-top:6px; color:var(--muted); font-size:15px; line-height:1.6 }
+#empty { text-align:center; padding:50px 0 }
+footer { color:var(--muted); margin:42px 0; border-top:1px solid var(--line); padding-top:18px; font-size:14px }
+@media (max-width:1000px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+@media (max-width:700px) {
+  header { height:60px }
+  main,header { width:calc(100% - 32px) }
+  .head { display:block; margin:24px 0 12px }
+  label { width:100%; margin-top:18px }
+  .toolbar { flex-wrap:wrap; font-size:14px; gap:6px; padding-bottom:10px }
+  .filters { width:100%; display:grid; grid-template-columns:.75fr 1fr 1fr 1fr }
+  .filters button { padding:6px 0; font-size:clamp(12px,3.7vw,15px) }
+  output { font-size:13px }
+  .grid,section:first-of-type .grid { grid-template-columns:1fr; gap:14px }
+  section { margin-top:22px }
+  h2 { font-size:20px; margin-bottom:10px }
+}
+</style>
+</head>
+<body>
+<header><img src="/assets/oysterun_logo_v5.PNG" width="34" height="34" alt="">Oysterun<span>未列入導覽</span></header>
+<main>
+<div class="head">
+  <div><h1>影片庫</h1><p>{{groups}} 組內容，{{files}} 支影片。中英文版本合併顯示。</p></div>
+  <label><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input type="search" aria-label="搜尋影片" placeholder="搜尋主題、功能或檔名"></label>
+</div>
+<div class="toolbar">
+  <div class="filters" role="group" aria-label="依使用位置篩選">
+    <button data-filter="" aria-pressed="true">全部</button>
+    <button data-filter="home" aria-pressed="false">首頁使用</button>
+    <button data-filter="guide" aria-pressed="false">教學使用</button>
+    <button data-filter="unused" aria-pressed="false">未引用</button>
+  </div>
+  <output aria-live="polite">共 {{groups}} 組</output>
+</div>
+<p id="empty" hidden>找不到符合的影片。請換個關鍵字或篩選條件。</p>
+<div id="library"><!-- catalog --></div>
+<footer>使用位置依本次官網建置結果標示。「未引用」表示官網頁面目前沒有使用，影片仍可播放。</footer>
+</main>
+<script>
+const search = document.querySelector("input");
+const filters = document.querySelector(".filters");
+const sections = [...document.querySelectorAll("section")];
+function filter() {
+  const term = search.value.trim().toLowerCase();
+  const usage = filters.querySelector('[aria-pressed="true"]').dataset.filter;
+  document.querySelector("#library").classList.toggle("filtered", Boolean(term || usage));
+  let total = 0;
+  for (const section of sections) {
+    let matches = 0;
+    for (const card of section.querySelectorAll("article")) {
+      const text = section.querySelector("h2").firstChild.textContent + card.textContent;
+      card.hidden = !card.dataset.usage.includes(usage) || !text.toLowerCase().includes(term);
+      if (card.hidden) card.querySelectorAll("video").forEach((video) => video.pause());
+      else matches++;
+    }
+    section.hidden = !matches;
+    section.querySelector("small").textContent = matches;
+    total += matches;
+  }
+  document.querySelector("output").textContent = "共 " + total + " 組";
+  document.querySelector("#empty").hidden = total > 0;
+}
+search.addEventListener("input", filter);
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  const buttons = [...button.parentElement.querySelectorAll("button")];
+  for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+  if (button.parentElement === filters) return filter();
+  button.closest("article").querySelectorAll(".version").forEach((version, i) => {
+    version.hidden = i !== buttons.indexOf(button);
+    if (version.hidden) version.querySelector("video").pause();
+  });
+});
+document.addEventListener("play", (event) => {
+  for (const video of document.querySelectorAll("video")) if (video !== event.target && !video.paused) video.pause();
+}, true);
+</script>
+</body>
+</html>

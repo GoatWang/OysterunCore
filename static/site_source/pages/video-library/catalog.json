@@ -1,0 +1,55 @@
+{
+  "跨 Agent 協作": [
+    ["clip15-interactable-team", "多 Agent 分工", "把研究、分析和寫作分給不同 Agent，結果回到同一個對話。", 5, 5],
+    ["clip06-review-illustration", "跨 AI 自動審稿", "Codex 完成網頁後，交給 Claude 審查，再把修改建議送回原對話。", 5, 5]
+  ],
+  "產品介紹與成果交付": [
+    ["oysterun-overview", "一分鐘認識 Oysterun", "從手機接手工作，到收取 AI 完成的成果。", 54, 55],
+    ["clip16-scheduler-mail", "排程寄送每日報告", "一次交代，每天早上定時收到銷售報告。", 5, 5],
+    ["clip04-mail-illustration", "請 AI 寄一份報告", "從對話交付到 Mail 收件匣，示範單次寄送。", 5, 5],
+    ["clip08-nvidia-illustration", "用密碼分享網站", "把研究結果做成網頁，讓同事用連結和密碼查看。", 5, 5],
+    ["mail-report-narrated", "用 Mail 收取成果", "有旁白的完整操作示範。", 22, 22],
+    ["clip17-usage-dashboard", "額度與流量儀表板", "查看方案餘額、重設時間和主機用量。", 5, 5]
+  ],
+  "手機與遠端連線": [
+    ["clip01-continue-from-phone", "離開電腦，手機接手", "在手機上接續電腦裡的對話。", 5, 5],
+    ["clip13-connection-illustration", "行動網路連回主機", "不用固定 IP、VPN 或 Tailscale。", 5, 5],
+    ["clip07-explorer-illustration", "手機瀏覽專案檔案", "用 Explorer 預覽圖片與程式碼。", 5, 5],
+    ["clip14-terminal-illustration", "手機開啟終端機", "在 Terminal 執行 git status。", 5, 5]
+  ],
+  "對話延續與交接": [
+    ["clip10-restart-illustration", "重開機後接續對話", "主機重新啟動後，回到原本的工作。", 5, 5],
+    ["restore-toggle-narrated", "設定自動重建對話", "有旁白的設定步驟與重啟示範。", 20, 21],
+    ["clip09-search-illustration", "搜尋並引用歷史訊息", "用關鍵字找回之前的討論。", 5, 5],
+    ["clip11-refer-agents-illustration", "把 Codex 的結論交給 Claude", "引用舊對話裡的品牌規則，讓另一個 AI 接手。", 5, 5],
+    ["ref-step1", "引用 ① 全文搜尋", "找到目標訊息，打開原對話。", 8, 9],
+    ["ref-step2", "引用 ② 複製訊息引用", "從訊息選單選擇 Copy Reference。", 9, 8],
+    ["ref-step3", "引用 ③ 貼到另一個對話", "把引用貼進 Fixer 的輸入框。", 8, 8],
+    ["ref-step4", "引用 ④ 讀取並回覆", "讓接手的 Agent 自動讀取引用內容。", 7, 9]
+  ],
+  "Telegram 群組": [
+    ["tg-step1", "① 建立機器人", "找 @BotFather 建立 Telegram Bot。", 10, 8],
+    ["tg-step2", "② 調整群組隱私", "用 /mybots 設定機器人能讀取的訊息。", 15, 12],
+    ["tg-step3", "③ 設定使用者", "查詢 Telegram User ID 並完成設定。", 16, 13],
+    ["tg-step4", "④ 在群組提問", "在 Telegram 群組標記機器人，接收回覆。", 6, 8]
+  ],
+  "內建技能": [
+    ["skills-step1", "① /sites 建站", "把成果做成網站。", 10, 9],
+    ["skills-step2", "② /session_chat 協作", "將任務交給另一個對話。", 11, 12],
+    ["skills-step3", "③ /scheduler 排程", "指定執行任務的時間。", 11, 9],
+    ["skills-step4", "④ /mail 報告", "把結果寄到 Oysterun Mail。", 9, 11],
+    ["skills-step5", "⑤ /loop 重複執行", "在原對話中反覆執行同一個要求。", 11, 11]
+  ],
+  "鍵盤快捷鍵": [
+    ["clip12-keyboard-illustration", "用鍵盤快速移動", "在對話與訊息之間跳轉。", 5, 5],
+    ["shortcuts-narrated", "快捷鍵完整示範", "有旁白的鍵盤操作導覽。", 70, 70],
+    ["shortcut-switch-session", "切換對話", "⌘P", 6],
+    ["shortcut-session-list", "瀏覽對話清單", "⌘⇧E、上下方向鍵與 Enter", 12],
+    ["shortcut-command-palette", "指令選單", "⌘⇧P", 12],
+    ["shortcut-full-text-search", "全文檢索", "⌘⇧F", 7],
+    ["shortcut-session-list-toggle", "顯示或隱藏對話清單", "⌘B", 6],
+    ["shortcut-messages", "瀏覽訊息", "⌥↑、⌥↓", 11],
+    ["shortcut-message-box", "在訊息框輸入", "⌃`、⇧Enter、Esc", 11],
+    ["shortcut-shortcut-list", "查看快捷鍵清單", "⌘/", 6]
+  ]
+}
