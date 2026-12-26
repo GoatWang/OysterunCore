@@ -2,6 +2,8 @@
 // P452: the production-isolation guard runs before any Host module is imported.
 import "../host-service/production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { buildVideoLibrary } from "./static_site_video_library.mjs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -202,6 +204,43 @@ async function listFiles(root) {
   return files;
 }
 
+async function verifyVideoLibrary(root, files) {
+  const route = "internal/videos/index.html";
+  const library = await fs.readFile(path.join(root, route), "utf8");
+  assert.match(library, /<meta name="robots" content="noindex,nofollow"/u);
+  assert.doesNotMatch(library, /\{\{(groups|files)\}\}|autoplay|telemetry\/site-event/u);
+  for (const file of files.filter((f) => f !== route && /\.(html|md|json|txt|xml)$/u.test(f))) {
+    assert(!(await fs.readFile(path.join(root, file), "utf8")).includes("/internal/videos"), file);
+  }
+  const fingerprint = async (file) => createHash("sha256").update(await fs.readFile(path.join(root, file))).digest("hex");
+  const recordings = files.filter((f) => /\.(mp4|webm|mov|m4v)$/iu.test(f));
+  const listed = [...library.matchAll(/<video [^>]*src="\/([^"]+)"/gu)].map((m) => m[1]);
+  const unique = new Set(await Promise.all(recordings.map(fingerprint)));
+  assert.equal(listed.length, unique.size);
+  assert.deepEqual(new Set(await Promise.all(listed.map(fingerprint))), unique);
+  for (const [, file] of library.matchAll(/ poster="\/([^"]+)"/gu)) assert(files.includes(file), file);
+  assert(library.indexOf('id="clip15-interactable-team"') < library.indexOf('id="clip06-review-illustration"'));
+  assert.match(library, /id="tg-step4" data-usage="home guide"/u);
+  assert.match(library, /id="clip04-mail-illustration" data-usage="unused"/u);
+
+  // A clip removed from the homepage stays playable, then leaves a record if retired.
+  await withTempRoot(async (temp) => {
+    const name = "clip06-review-illustration-zh.mp4";
+    await fs.copyFile(path.join(root, "assets/home", name), path.join(temp, name));
+    const render = async () => {
+      await buildVideoLibrary(REPO_ROOT, temp);
+      return fs.readFile(path.join(temp, route), "utf8");
+    };
+    const unlisted = await render();
+    assert.match(unlisted, /id="clip06-review-illustration" data-usage="unused"/u);
+    assert(unlisted.includes('src="/' + name + '"'));
+    assert.equal(await render(), unlisted);
+    await fs.unlink(path.join(temp, name));
+    const retired = await render();
+    assert(retired.includes('id="clip06-review-illustration"') && !retired.includes(name));
+  });
+}
+
 async function verifyCanonicalBuildMigration() {
   await withTempRoot(async (root) => {
     await fs.mkdir(path.join(root, "assets"), { recursive: true });
@@ -209,6 +248,7 @@ async function verifyCanonicalBuildMigration() {
     await fs.copyFile(path.join(REPO_ROOT, "static", "site", "assets", "oysterun_logo_v5.PNG"), path.join(root, "assets", "oysterun_logo_v5.PNG"));
     await buildStaticSite({ repoRoot: REPO_ROOT, siteRoot: root });
     const files = await listFiles(root);
+    await verifyVideoLibrary(root, files);
     assert(files.includes("guides/configure-session-files-and-settings/zh/index.html"));
     assert(!files.includes("guides/understand-agent-activity/en/index.html"));
     assert(files.includes("blog/zh/index.html"));

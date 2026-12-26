@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildVideoLibrary } from "./static_site_video_library.mjs";
 import { build as buildBlog } from "./build_static_site_blog.mjs";
 import { build as buildTutorials } from "./build_static_site_tutorials.mjs";
 import {
@@ -159,6 +160,8 @@ export async function build({ repoRoot = DEFAULT_REPO_ROOT, siteRoot = DEFAULT_S
   const markdown = await buildMarkdownPages({ repoRoot, siteRoot: resolvedSiteRoot, siteContract: contract });
   await mergeMarkdownDiscovery({ siteRoot: resolvedSiteRoot, siteContract: contract, result: markdown });
   const redirects = await writeRedirectPages({ siteRoot: resolvedSiteRoot, contract });
+  // Keep this unlisted inventory outside all generated discovery surfaces.
+  await buildVideoLibrary(repoRoot, resolvedSiteRoot);
   const installerSource = path.join(repoRoot, "static", "site_source", "downloads", "install.sh");
   const installerTarget = path.join(resolvedSiteRoot, "install.sh");
   await fs.copyFile(installerSource, installerTarget);
