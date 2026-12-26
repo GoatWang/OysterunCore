@@ -4491,13 +4491,20 @@ a.home-capability:focus-visible {
 /* Keep the full navigation clear of search until the menu drawer takes over. */
 @media (max-width: 1180px) and (width > 760px) {
   .site-shell:has(.p132-home-page) .topbar { gap: 8px; padding-inline: 18px; }
+  .site-shell:has(.p132-home-page) .nav { flex-wrap: wrap; }
   .site-shell:has(.p132-home-page) .nav a { padding-inline: 9px; }
+  .site-shell:has(.p132-home-page) .site-search-open kbd { display: none; }
 }
 @media (max-width: 1023px) and (width > 760px) {
-  .site-shell:has(.p132-home-page) .topbar { padding-inline: 12px; }
+  .site-shell:has(.p132-home-page) .topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    padding-inline: 12px;
+  }
+  /* The hero already links to GitHub. Reserve space for wider system fonts. */
+  .site-shell:has(.p132-home-page) .github-link,
   .site-shell:has(.p132-home-page) .brand span,
-  .site-shell:has(.p132-home-page) .site-search-open :is(span, kbd) { display: none; }
-  .site-shell:has(.p132-home-page) .nav a { padding-inline: 7px; }
+  .site-shell:has(.p132-home-page) .site-search-open span { display: none; }
+  .site-shell:has(.p132-home-page) .nav a { padding-inline: 7px; font-size: 13px; }
 }
 @media (scripting: none) {
   .phone-topics { display: none; }
