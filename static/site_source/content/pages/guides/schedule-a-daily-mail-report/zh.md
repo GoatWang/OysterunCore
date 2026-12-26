@@ -26,7 +26,7 @@ updated: 2026-12-25
 
 在家裡電腦[安裝 Oysterun](/getting-started/install/zh/index.html)、[安裝並登入一個 Provider](/getting-started/install/zh/index.html#choose-provider)，再[開啟第一個 Session](/getting-started/install/zh/index.html#first-session)。
 
-請優先選擇 **Default Browse Root**（專案根目錄）底下第一層、且內含 `.oysterun` 目錄的專案資料夾（例如根目錄是 `Projects` 時選 `Projects/Sales`）。隱藏的 `.oysterun` 目錄會在你於該第一層資料夾啟動過 Session 後自動建立；若尚未存在，請先用該資料夾開啟一次 **New Session**。**Scheduler**（排程）與 **Oysterun Website**（網站）不適用更深層的資料夾（如 `Projects/Sales/Reports`）。至於 **Oysterun Skills** 的 **Update all**，會掃描 **Default Browse Root** 下的第一層資料夾以及其下的執行中與歷史 Session 資料夾（含較深層目錄），但只更新已安裝、可辨識、未自行修改且過期的副本。
+掃描器只會辨識 **Default Browse Root**（專案根目錄）下第一層且含有 `.oysterun` 的資料夾（例如根目錄是 `Projects` 時可辨識 `Projects/Sales`；更深層的 `Projects/Sales/Reports` 或尚未建立 `.oysterun` 的資料夾不會被 **Scheduler**（排程）與 **Oysterun Website**（網站）掃描器辨識）。隱藏的 `.oysterun` 目錄會在你於該第一層資料夾啟動過 Session 後自動建立；若尚未存在，請先用該資料夾開啟一次 **New Session**。至於 **Oysterun Skills** 的 **Update all**，會掃描 **Default Browse Root** 下的第一層資料夾以及其下的執行中與歷史 Session 資料夾（含較深層目錄），但只更新已安裝、可辨識、未自行修改且過期的副本。
 
 1. 在銷售資料夾開一個 Session。練習時可在第一層建一個空資料夾，並存一份 CSV（逗號分隔的純文字表格，例如 `sales.csv`），內含當地時區「昨天」的兩筆同幣別銷售（請把下方日期換成你的昨天 `YYYY-MM-DD`）：
 

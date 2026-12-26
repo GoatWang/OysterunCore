@@ -40,7 +40,7 @@ updated: 2026-12-25
 
 選擇桌面 App 或終端機安裝方式：
 
-- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/zh/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
 - **終端機**（macOS 或 Ubuntu 22.04 以上，也可透過 SSH 遠端登入伺服器操作；在 Mac 可由 Spotlight 搜尋「終端機」開啟）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
@@ -103,6 +103,10 @@ Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。i
 4. 在 App 點 **Scan QR Code** 掃描第二張配對碼，用 Apple 或 Google 登入，在 **Pair this Host?**（首次配對）或 **Reconnect this Host?**（同帳號重新連線）核對 Host 名稱後按 **Bind & Connect**。若畫面顯示明確錯誤（例如登入過期、配對碼過期或網路失敗），請依提示重新登入、按 **Generate New QR Code** 換碼或檢查網路。
 
 若舊掃碼器要求輸入 Host URL（主機網址）或 bootstrap token（一次性登入憑證），或仍無法確認配對，請勿反覆重掃，改按電腦上的 **Sign in on this computer instead**（或左側 **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**），再用手機瀏覽器登入 [My Hosts](/login/)。
+
+![電腦端 Step 2A：Download Oysterun App 下載碼與 I have the Oysterun App 按鈕](media/setup-step2a-download-qr.png "電腦端 Step 2A：第一張碼只開啟 https://oysterun.com/download 下載頁；按下 I have the Oysterun App → 才會顯示第二張配對碼。")
+
+![電腦端 Step 2B：10 分鐘一次性配對碼畫面（圖中 QR 碼已安全遮蔽為不可掃描範例）](media/setup-step2b-pairing-qr.png "電腦端 Step 2B：在 Oysterun App 內掃描這張 10 分鐘一次性配對碼（範例圖已遮蔽為不可掃描）。")
 
 ![支援 QR 配對與帳號登入的 Oysterun 歡迎頁](media/app-connect.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
 

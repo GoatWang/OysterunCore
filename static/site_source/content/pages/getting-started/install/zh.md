@@ -110,7 +110,7 @@ swapon --show
 
 ## 安裝 Oysterun {#install-oysterun-host}
 
-- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
+- **Mac App**（Apple Silicon，macOS 13 以上）可從[下載頁](/download/zh/)取得磁碟映像檔。開啟後，把 **Oysterun Host.app** 拖進「應用程式」並啟動，瀏覽器就會開啟設定頁。
 - **終端機**（macOS 或 Ubuntu 22.04 以上，也可透過 SSH 遠端登入伺服器操作；在 Mac 可由 Spotlight 搜尋「終端機」開啟）請用執行 Oysterun 和 AI 工具的電腦帳號輸入下列指令。
 
 ```bash
@@ -253,7 +253,9 @@ Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。i
 
 Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。若要讓另一支手機登入已就緒的 Host（與首次配對分開），請到 **Host Preferences → Connection & QR → Generate Login QR** 產生登入碼（15 分鐘內有效；詳見[用手機重新連線](/guides/connect-phone-again/zh/index.html#generate-login-qr)）。
 
-![支援 QR 配對與 Apple、Google 登入的 Oysterun App 歡迎頁](media/app-sign-in.webp "支援新流程的 App 版本會在 Scan QR Code 上方明示「pair and enable Remote Access」。"){.small}
+![電腦端 Step 2A：Download Oysterun App 下載碼與 I have the Oysterun App 按鈕](media/setup-step2a-download-qr.png "電腦端 Step 2A：第一張碼只開啟 https://oysterun.com/download 下載頁；按下 I have the Oysterun App → 才會顯示第二張配對碼。")
+
+![電腦端 Step 2B：10 分鐘一次性配對碼畫面（圖中 QR 碼已安全遮蔽為不可掃描範例）](media/setup-step2b-pairing-qr.png "電腦端 Step 2B：在 Oysterun App 內掃描這張 10 分鐘一次性配對碼（範例圖已遮蔽為不可掃描）；手機歡迎頁辨識圖詳見快速開始與手機登入指南。")
 
 關閉 **Remote Access** 會保留帳號綁定。**Unbind Account** 只解除這台 Host 的綁定。**Delete account** 會解除所有 Host 的綁定，並取消自訂網址的 30 天保留。本機檔案、對話與 Host 密碼都會保留。
 

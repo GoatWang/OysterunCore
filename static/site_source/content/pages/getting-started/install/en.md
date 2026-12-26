@@ -254,7 +254,9 @@ In Terminal, `oysterun bind` asks whether you have the app. Answering no shows t
 
 Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. To sign another phone into an already-ready Host (separate from pairing), use **Host Preferences → Connection & QR → Generate Login QR** (valid 15 minutes; see [Connect your phone](/guides/connect-phone-again/en/index.html#generate-login-qr)).
 
-![Oysterun app welcome screen supporting QR pairing and Apple and Google sign-in](media/app-sign-in.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
+![Computer Setup Step 2A: Download Oysterun App QR code and I have the Oysterun App button](media/setup-step2a-download-qr.png "Step 2A on your computer: the first QR opens https://oysterun.com/download only. Click I have the Oysterun App → to reveal the pairing QR.")
+
+![Computer Setup Step 2B: Single-use 10-minute pairing QR code screen (QR masked as a non-scannable example)](media/setup-step2b-pairing-qr.png "Step 2B on your computer: scan this single-use 10-minute pairing QR inside the Oysterun app (QR masked here as a non-scannable example). See Quick start or iPhone / Android sign-in for the mobile welcome screen.")
 
 Turning off **Remote Access** keeps your account linked. **Unbind Account** disconnects this Host. **Delete account** disconnects all your Hosts and releases any 30-day Custom Address reservations. Your local files, Sessions and Host password stay on your computer.
 

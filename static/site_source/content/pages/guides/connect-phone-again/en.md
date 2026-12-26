@@ -48,6 +48,12 @@ The Android app is currently in Google Play internal testing only—use your mob
 3. Scan the first QR (download link only) with your phone camera if needed to open the [download page](/download/). On the computer, choose **I have the Oysterun App →** to show the second, single-use pairing QR code (valid 10 minutes).
 4. In the app, tap **Scan QR Code** and scan that second pairing QR within 10 minutes. Sign in with Apple or Google if prompted, check the Host name under **Pair this Host?** (first-time pairing) or **Reconnect this Host?** (reconnecting a Host already linked to the same account), and tap **Bind & Connect**. Wait for **Remote Ready** on the computer. If an explicit error appears (such as sign-in expired, QR code expired, or network failure), follow that prompt to sign in again, choose **Generate New QR Code**, or check your connection.
 
+![Computer Setup Step 2A: Download Oysterun App QR code and I have the Oysterun App button](media/setup-step2a-download-qr.png "Step 2A on your computer: the first QR code opens https://oysterun.com/download only. Click I have the Oysterun App → to reveal the pairing QR.")
+
+![Computer Setup Step 2B: Single-use 10-minute pairing QR code screen (QR masked as a non-scannable example)](media/setup-step2b-pairing-qr.png "Step 2B on your computer: scan the single-use 10-minute pairing QR inside the Oysterun app (QR masked here as a non-scannable example), or choose Sign in on this computer instead.")
+
+![Oysterun mobile app welcome screen supporting QR pairing and account sign-in](media/app-connect.webp "On your phone: supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
+
 If an older scanner asks for a Host URL or bootstrap token, or you still cannot confirm pairing, do not rescan repeatedly—use **Sign in on this computer instead** (or left sidebar **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
 
 Over SSH, run `oysterun bind` on the Host and follow the QR (with a supported App build) or open the private sign-in link in any browser without forwarding a port. Run it again if the request expires or is cancelled.

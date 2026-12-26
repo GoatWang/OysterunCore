@@ -21,7 +21,7 @@ updated: 2026-12-25
 
 請依安裝方式選擇更新途徑。
 
-- **Mac 應用程式（.dmg）** — 在 **Oysterun Host.app** 的選單列看到 **Update Available** 時，點選它開啟 **Update**。若應用程式提示重新安裝，請[下載 Mac 版](/download/)（Apple Silicon，macOS 13 以上）。
+- **Mac 應用程式（.dmg）** — 在 **Oysterun Host.app** 的選單列看到 **Update Available** 時，點選它開啟 **Update**。若應用程式提示重新安裝，請[下載 Mac 版](/download/zh/)（Apple Silicon，macOS 13 以上）。
 - **終端機安裝（CLI/npm）** — 到 **Host Preferences → Update** 更新 Host 套件。也可以在終端機執行 `oysterun service:update --channel latest` 更新正式版，或用 `oysterun service:update --channel beta` 更新測試版。
 
 ## 更新前先檢查 {#before-update}

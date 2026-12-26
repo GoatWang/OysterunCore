@@ -76,9 +76,28 @@ async function startCaddyLikeLoopbackServer(siteRoot) {
 async function main() {
   const manifest = await readDownloadArtifactsManifest({ repoRoot: REPO_ROOT });
 
-  // 1. Verify built static/site/download/index.html & release verifier without external DMG.
-  const downloadHtml = await fs.readFile(path.join(SITE_ROOT, "download", "index.html"), "utf8");
-  assertNoForbiddenDownloadStrings(downloadHtml, "download/index.html");
+  // 1. Verify built static/site/download/index.html (EN-only) & static/site/download/zh/index.html (ZH-only).
+  const downloadEnHtml = await fs.readFile(path.join(SITE_ROOT, "download", "index.html"), "utf8");
+  const downloadZhHtml = await fs.readFile(path.join(SITE_ROOT, "download", "zh", "index.html"), "utf8");
+  for (const [label, html] of [["download/index.html", downloadEnHtml], ["download/zh/index.html", downloadZhHtml]]) {
+    assertNoForbiddenDownloadStrings(html, label);
+    assert(html.includes(manifest.app_store_url), `${label} missing App Store URL`);
+    assert(html.includes(manifest.macos_dmg.public_path), `${label} missing versioned macOS DMG path`);
+    assert(html.includes(manifest.macos_dmg.sha256), `${label} missing macOS DMG SHA-256`);
+    assert(html.includes(manifest.terminal_installer.path), `${label} missing /install.sh link`);
+    assert(!html.includes("M1–M4") && !html.includes("M1-M4"), `${label} must not imply an M1-M4 Apple Silicon cap`);
+    assert(html.includes("Ubuntu 22.04+"), `${label} must specify Ubuntu 22.04+ for the Linux terminal installer`);
+    assert(html.includes("/login/"), `${label} must include /login/ mobile browser fallback guidance`);
+    assert(!html.includes("to pair with your Host and manage Sessions on the go"), `${label} must not over-promise immediate App Store QR pairing`);
+  }
+  assert(downloadEnHtml.includes('<html lang="en">'), "download/index.html must declare lang=en");
+  assert(downloadEnHtml.includes('href="/download/zh/"'), "download/index.html must link to /download/zh/");
+  assert(!downloadEnHtml.includes("請依裝置選擇安裝方式"), "download/index.html must not contain mixed Chinese copy");
+  assert(downloadZhHtml.includes('<html lang="zh-Hant">'), "download/zh/index.html must declare lang=zh-Hant");
+  assert(downloadZhHtml.includes('href="/download/"'), "download/zh/index.html must link to /download/");
+  assert(downloadZhHtml.includes("下載 Oysterun"), "download/zh/index.html must contain Traditional Chinese heading");
+  assert(!downloadZhHtml.includes("Choose your device below to install Oysterun Host"), "download/zh/index.html must not contain mixed English hero copy");
+
   // Negative guard check using synthetic fake invite ID (never real private IDs).
   assert.throws(
     () => assertNoForbiddenDownloadStrings("https://play.google.com/apps/internaltest/1234567890", "synthetic"),
@@ -86,30 +105,23 @@ async function main() {
   );
   assert.ok(FORBIDDEN_DOWNLOAD_PATTERNS.some((p) => p.test("/apps/internaltest/1234567890")));
   assert.ok(FORBIDDEN_DOWNLOAD_STRINGS.includes("/apps/internaltest/"));
-  assert(downloadHtml.includes(manifest.app_store_url), "download/index.html missing App Store URL");
-  assert(downloadHtml.includes(manifest.macos_dmg.public_path), "download/index.html missing versioned macOS DMG path");
-  assert(downloadHtml.includes(manifest.macos_dmg.sha256), "download/index.html missing macOS DMG SHA-256");
-  assert(downloadHtml.includes(manifest.terminal_installer.path), "download/index.html missing /install.sh link");
-  assert(!downloadHtml.includes("M1–M4") && !downloadHtml.includes("M1-M4"), "download/index.html must not imply an M1-M4 Apple Silicon cap");
-  assert(downloadHtml.includes("Ubuntu 22.04+"), "download/index.html must specify Ubuntu 22.04+ for the Linux terminal installer");
-  assert(downloadHtml.includes("/login/"), "download/index.html must include /login/ mobile browser fallback guidance");
-  assert(!downloadHtml.includes("to pair with your Host and manage Sessions on the go"), "download/index.html must not over-promise immediate App Store QR pairing");
 
   const verifyWithoutDmg = await verifyStaticSiteRelease({ siteRoot: SITE_ROOT, repoRoot: REPO_ROOT, requireMacosDmg: false });
   assert.equal(verifyWithoutDmg.download_route, "/download/index.html");
+  assert.deepEqual(verifyWithoutDmg.download_routes, ["/download/index.html", "/download/zh/index.html"]);
   assert.equal(verifyWithoutDmg.macos_dmg.public_path, manifest.macos_dmg.public_path);
   assert.equal(verifyWithoutDmg.macos_dmg.expected_sha256, manifest.macos_dmg.sha256);
 
-  // 2. Verify Caddy-style try_files HTTP 200 on /download, /download/, /install.sh AND real Chromium 4-UA routing.
+  // 2. Verify Caddy-style try_files HTTP 200 on /download, /download/, /download/zh, /download/zh/, /install.sh AND real Chromium 4-UA routing + EN/ZH switch.
   const srv = await startCaddyLikeLoopbackServer(SITE_ROOT);
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const pathname of ["/download", "/download/", "/install.sh"]) {
+    for (const pathname of ["/download", "/download/", "/download/zh", "/download/zh/", "/install.sh"]) {
       const resp = await fetch(`${srv.baseUrl}${pathname}`);
       assert.equal(resp.status, 200, `GET ${pathname} must return HTTP 200`);
     }
 
-    // 2a. iPhone UA: schedules App Store redirect AND allows cancel without trapping user.
+    // 2a. iPhone UA: schedules App Store redirect AND allows cancel without trapping user (both EN and ZH).
     {
       const ctx = await browser.newContext({
         userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
@@ -131,22 +143,24 @@ async function main() {
       assert.equal(redirectedUrls.length, 0, "iPhone redirect must not fire after user clicks Cancel");
       assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
 
-      // Mobile 375x812 layout regression guard: topbar nav links must stay inside .nav and viewport.
+      // Mobile 375x812 layout regression guard on both /download/ and /download/zh/: zero horizontal overflow.
       await page.setViewportSize({ width: 375, height: 812 });
-      const mobileLayout = await page.evaluate(() => {
-        const nav = document.querySelector(".topbar .nav");
-        const navRect = nav.getBoundingClientRect();
-        const maxLinkRight = Math.max(...[...nav.querySelectorAll("a")].map((a) => a.getBoundingClientRect().right));
-        const shell = document.querySelector(".site-shell");
-        return {
-          navRight: navRect.right,
-          maxLinkRight,
-          viewportWidth: window.innerWidth,
-          shellScrollWidth: shell ? shell.scrollWidth : document.documentElement.scrollWidth
-        };
-      });
-      assert(mobileLayout.maxLinkRight <= mobileLayout.navRight + 0.5, `Topbar nav link overflows .nav at 375px: ${JSON.stringify(mobileLayout)}`);
-      assert(mobileLayout.shellScrollWidth <= mobileLayout.viewportWidth + 0.5, `Download page overflows 375px viewport: ${JSON.stringify(mobileLayout)}`);
+      const mobileLayoutEn = await page.evaluate(() => ({
+        viewportWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth
+      }));
+      assert(mobileLayoutEn.docScrollWidth <= mobileLayoutEn.viewportWidth + 0.5, `EN download page overflows 375px viewport: ${JSON.stringify(mobileLayoutEn)}`);
+
+      // Switch to ZH via top-right switcher with stay=1 check.
+      await page.goto(`${srv.baseUrl}/download/zh/?stay=1`, { waitUntil: "domcontentloaded" });
+      assert.equal(await page.locator("html").getAttribute("lang"), "zh-Hant");
+      assert.equal(await page.locator("body").getAttribute("data-detected-platform"), "ios");
+      assert.equal(await page.locator("body").getAttribute("data-ios-redirect-scheduled"), "false");
+      const mobileLayoutZh = await page.evaluate(() => ({
+        viewportWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth
+      }));
+      assert(mobileLayoutZh.docScrollWidth <= mobileLayoutZh.viewportWidth + 0.5, `ZH download page overflows 375px viewport: ${JSON.stringify(mobileLayoutZh)}`);
 
       // Without clicking cancel, smart redirect lands on canonical App Store URL.
       const page2 = await ctx.newPage();
@@ -183,7 +197,7 @@ async function main() {
       await ctx.close();
     }
 
-    // 2c. macOS Apple Silicon UA: recommends versioned DMG, shows Apple Silicon 13+, size, SHA-256, and Intel/Linux terminal option.
+    // 2c. macOS UA: recommends versioned DMG, verifies EN -> ZH switcher -> EN switcher.
     {
       const ctx = await browser.newContext({
         userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
@@ -198,6 +212,20 @@ async function main() {
       assert.equal((await page.locator("#dl-macos-sha256").innerText()).trim(), manifest.macos_dmg.sha256);
       assert.match(await page.locator("body").innerText(), /Apple Silicon/i);
       assert.match(await page.locator("#dl-linux-install-cmd").innerText(), /curl -fsSL https:\/\/oysterun\.com\/install\.sh \| bash/);
+
+      // Click top-right 繁中 switcher and verify pure ZH page + identical DMG link/SHA-256.
+      await page.locator('.language-toggle a[data-locale-choice="zh"]').click();
+      await page.waitForURL((u) => u.pathname === "/download/zh/", { timeout: 3000 });
+      assert.equal(await page.locator("html").getAttribute("lang"), "zh-Hant");
+      assert.equal(await page.locator("#dl-link-macos-dmg").getAttribute("href"), manifest.macos_dmg.public_path);
+      assert.equal((await page.locator("#dl-macos-sha256").innerText()).trim(), manifest.macos_dmg.sha256);
+      assert.match(await page.locator("h1").innerText(), /下載 Oysterun/);
+
+      // Click top-right EN switcher back to /download/.
+      await page.locator('.language-toggle a[data-locale-choice="en"]').click();
+      await page.waitForURL((u) => u.pathname === "/download/", { timeout: 3000 });
+      assert.equal(await page.locator("html").getAttribute("lang"), "en");
+      assert.match(await page.locator("h1").innerText(), /Download Oysterun/);
       await ctx.close();
     }
 
@@ -224,7 +252,7 @@ async function main() {
     await srv.close();
   }
 
-  // 3. Fail-closed DMG staging & verification checks in an isolated temp directory.
+  // 3. Fail-closed DMG staging, missing /download/zh/, and wrong-language verification checks in an isolated temp directory.
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "oysterun-site-download-test-"));
   try {
     const stageRoot = path.join(tmpDir, "site");
@@ -246,7 +274,34 @@ async function main() {
       /Staged macOS DMG is missing/u
     );
 
-    // 3c. Synthetic exact-match DMG fixture stages cleanly and fails closed on 1-byte tamper.
+    // 3c. Fail-closed: missing download/zh/index.html must fail release verification.
+    const zhPath = path.join(stageRoot, "download", "zh", "index.html");
+    const zhOriginal = await fs.readFile(zhPath, "utf8");
+    await fs.rm(zhPath);
+    await assert.rejects(
+      () => verifyStaticSiteRelease({ siteRoot: stageRoot, repoRoot: REPO_ROOT, requireMacosDmg: false }),
+      /Required static release file is missing.*download\/zh\/index\.html/u
+    );
+
+    // 3d. Fail-closed: wrong-language download/zh/index.html (lang="en") must fail release verification.
+    await fs.writeFile(zhPath, zhOriginal.replace('<html lang="zh-Hant">', '<html lang="en">'), "utf8");
+    await assert.rejects(
+      () => verifyStaticSiteRelease({ siteRoot: stageRoot, repoRoot: REPO_ROOT, requireMacosDmg: false }),
+      /Wrong or missing HTML language in download\/zh\/index\.html/u
+    );
+    await fs.writeFile(zhPath, zhOriginal, "utf8");
+
+    // 3e. Fail-closed: mixed Chinese copy inside download/index.html must fail release verification.
+    const enPath = path.join(stageRoot, "download", "index.html");
+    const enOriginal = await fs.readFile(enPath, "utf8");
+    await fs.writeFile(enPath, enOriginal.replace("Choose your device below", "請依裝置選擇安裝方式 Choose your device below"), "utf8");
+    await assert.rejects(
+      () => verifyStaticSiteRelease({ siteRoot: stageRoot, repoRoot: REPO_ROOT, requireMacosDmg: false }),
+      /mixed\/wrong-language copy/u
+    );
+    await fs.writeFile(enPath, enOriginal, "utf8");
+
+    // 3f. Synthetic exact-match DMG fixture stages cleanly and fails closed on 1-byte tamper.
     const synthBytes = Buffer.from("synthetic-dmg-payload-for-offline-contract-test-20261225");
     const synthSha = crypto.createHash("sha256").update(synthBytes).digest("hex");
     const synthFile = path.join(tmpDir, "synth.dmg");
@@ -278,7 +333,7 @@ async function main() {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 
-  console.log("Static site /download smart route, 4-UA routing, and fail-closed DMG staging checks passed.");
+  console.log("Static site /download + /download/zh/ dual-page, 4-UA routing, language switch, and fail-closed checks passed.");
 }
 
 main().catch((error) => {

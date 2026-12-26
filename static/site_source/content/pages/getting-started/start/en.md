@@ -104,6 +104,10 @@ The Android app is in Google Play internal testing only—use your mobile browse
 
 If an older scanner asks for a Host URL or bootstrap token, or you still cannot confirm pairing, stop rescanning and use **Sign in on this computer instead** (or **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
 
+![Computer Setup Step 2A: Download Oysterun App QR code and I have the Oysterun App button](media/setup-step2a-download-qr.png "Step 2A on your computer: the first QR opens https://oysterun.com/download only. Click I have the Oysterun App → to reveal the pairing QR.")
+
+![Computer Setup Step 2B: Single-use 10-minute pairing QR code screen (QR masked as a non-scannable example)](media/setup-step2b-pairing-qr.png "Step 2B on your computer: scan this single-use 10-minute pairing QR inside the Oysterun app (QR masked here as a non-scannable example).")
+
 ![Oysterun welcome screen supporting QR pairing and account sign-in](media/app-connect.webp "Supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
 
 **You should see:** **Connected** near the top. On a computer, the left sidebar shows the **OYSTERUN** tiles and **Running Sessions**. On a phone, tap the top-left **>|** toggle to open the same drawer.

@@ -152,7 +152,7 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
   const root = path.resolve(siteRoot);
   const downloadManifest = await readDownloadArtifactsManifest({ repoRoot });
   const expectedMacosDmgRelPath = downloadManifest.macos_dmg.public_path.replace(/^\//u, "");
-  for (const relative of ["assets/site.css", "assets/oysterun_logo_v5.PNG", "assets/oysterun-social-preview.png", "install.sh", "download/index.html", "404/en/index.html", "404/zh/index.html", "blog/index.html", "blog/generated_manifest.json", "guides/generated_manifest.json", "docs/search-index.json", "llms.txt", "docs/llms.txt", "sitemap.xml", "robots.txt"]) await regularFile(path.join(root, ...relative.split("/")));
+  for (const relative of ["assets/site.css", "assets/oysterun_logo_v5.PNG", "assets/oysterun-social-preview.png", "install.sh", "download/index.html", "download/zh/index.html", "404/en/index.html", "404/zh/index.html", "blog/index.html", "blog/generated_manifest.json", "guides/generated_manifest.json", "docs/search-index.json", "llms.txt", "docs/llms.txt", "sitemap.xml", "robots.txt"]) await regularFile(path.join(root, ...relative.split("/")));
   const socialPreview = imageSize(await fs.readFile(path.join(root, "assets", "oysterun-social-preview.png")));
   invariant(socialPreview.width === 1200 && socialPreview.height === 630 && socialPreview.type === "png", "Social preview must be a 1200x630 PNG");
 
@@ -190,13 +190,35 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
     }
   }
 
-  const downloadHtml = await fs.readFile(path.join(root, "download", "index.html"), "utf8");
-  assertNoForbiddenDownloadStrings(downloadHtml, "download/index.html");
-  invariant(downloadHtml.includes(downloadManifest.app_store_url), "download/index.html is missing canonical App Store URL");
-  invariant(downloadHtml.includes(downloadManifest.macos_dmg.public_path), "download/index.html is missing versioned macOS DMG path");
-  invariant(downloadHtml.includes(downloadManifest.macos_dmg.sha256), "download/index.html is missing macOS DMG SHA-256");
-  invariant(downloadHtml.includes(downloadManifest.terminal_installer.path), "download/index.html is missing /install.sh link");
-  invariant((downloadHtml.match(/<h1\b/gu) || []).length === 1, "download/index.html must contain exactly one H1");
+  const downloadChecks = [
+    {
+      relPath: "download/index.html",
+      expectedLang: "en",
+      peerHref: 'href="/download/zh/"',
+      requiredText: "Download Oysterun",
+      forbiddenText: "請依裝置選擇安裝方式"
+    },
+    {
+      relPath: "download/zh/index.html",
+      expectedLang: "zh-Hant",
+      peerHref: 'href="/download/"',
+      requiredText: "下載 Oysterun",
+      forbiddenText: "Choose your device below to install Oysterun Host"
+    }
+  ];
+  for (const check of downloadChecks) {
+    const html = await fs.readFile(path.join(root, ...check.relPath.split("/")), "utf8");
+    assertNoForbiddenDownloadStrings(html, check.relPath);
+    invariant(html.includes(`<html lang="${check.expectedLang}">`), `Wrong or missing HTML language in ${check.relPath}`);
+    invariant(html.includes(check.peerHref), `${check.relPath} is missing language switcher link ${check.peerHref}`);
+    invariant(html.includes(check.requiredText), `${check.relPath} is missing localized heading/copy (${check.requiredText})`);
+    invariant(!html.includes(check.forbiddenText), `${check.relPath} contains mixed/wrong-language copy (${check.forbiddenText})`);
+    invariant(html.includes(downloadManifest.app_store_url), `${check.relPath} is missing canonical App Store URL`);
+    invariant(html.includes(downloadManifest.macos_dmg.public_path), `${check.relPath} is missing versioned macOS DMG path`);
+    invariant(html.includes(downloadManifest.macos_dmg.sha256), `${check.relPath} is missing macOS DMG SHA-256`);
+    invariant(html.includes(downloadManifest.terminal_installer.path), `${check.relPath} is missing /install.sh link`);
+    invariant((html.match(/<h1\b/gu) || []).length === 1, `${check.relPath} must contain exactly one H1`);
+  }
 
   const blog = await verifyPublishedCollection({ root, folder: "blog", schema: "oysterun.static_blog_manifest.v3" });
   const docs = await verifyPublishedCollection({ root, folder: "guides", schema: "oysterun.static_docs_manifest.v1", indexes: false });
@@ -279,6 +301,7 @@ export async function verifyStaticSiteRelease({ siteRoot, repoRoot = DEFAULT_REP
     published_page_pairs: localizedRoutes.length / 2,
     verified_routes: localizedRoutes,
     download_route: "/download/index.html",
+    download_routes: ["/download/index.html", "/download/zh/index.html"],
     macos_dmg: {
       public_path: downloadManifest.macos_dmg.public_path,
       filename: downloadManifest.macos_dmg.filename,
