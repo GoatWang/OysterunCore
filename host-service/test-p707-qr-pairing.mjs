@@ -35,10 +35,24 @@ function extract(source, name) {
   throw new Error(name);
 }
 
+function extractConst(source, name) {
+  const start = source.indexOf(`const ${name} =`);
+  assert.ok(start >= 0, name);
+  const end = source.indexOf(";", start);
+  assert.ok(end > start, name);
+  return source.slice(start, end + 1);
+}
+
 const page = readFileSync(new URL("../dev/client/web-chat/capacitor-bootstrap/index.html", import.meta.url), "utf8");
 const startScreen = {};
 vm.runInNewContext(
-  ["isManagedSiteUrl", "normalizePairingFields", "parseQrPayload"].map(name => extract(page, name)).join("\n") +
+  [
+    ...["OYSTERUN_DOWNLOAD_QR_NOTICE", "NON_OYSTERUN_QR_NOTICE"].map(name => extractConst(page, name)),
+    ...["isOysterunDownloadQrUrl", "isManagedSiteUrl", "normalizePairingFields", "parseQrPayload"].map(name => extract(page, name)),
+  ].join("\n") +
+  "\nexports.OYSTERUN_DOWNLOAD_QR_NOTICE = OYSTERUN_DOWNLOAD_QR_NOTICE;" +
+  "\nexports.NON_OYSTERUN_QR_NOTICE = NON_OYSTERUN_QR_NOTICE;" +
+  "\nexports.isOysterunDownloadQrUrl = isOysterunDownloadQrUrl;" +
   "\nexports.normalizePairingFields = normalizePairingFields; exports.parseQrPayload = parseQrPayload;",
   { exports: startScreen, URL, normalizeHostOrigin: value => new URL(value).origin },
 );
@@ -59,6 +73,19 @@ test("the App reads the new QR into a pairing and still connects through the per
   assert.equal(startScreen.parseQrPayload(JSON.stringify({ qr_payload: { direct_host_url: permanent, bootstrap_token: "y", host_id: "host-1" } })).pairing.host_id, "host-1");
   assert.throws(() => startScreen.parseQrPayload(JSON.stringify({ u: permanent, b: "x", n: "http://llama.example" })), /invalid custom Host address/);
   assert.deepEqual({ ...startScreen.normalizePairingFields({ host_id: " ", custom_host_url: "http://x" }) }, {});
+  // P849 c-24-03: download QR and non-Oysterun / malformed QR use the real App notices.
+  assert.throws(
+    () => startScreen.parseQrPayload("https://oysterun.com/download"),
+    { message: startScreen.OYSTERUN_DOWNLOAD_QR_NOTICE }
+  );
+  assert.throws(
+    () => startScreen.parseQrPayload("https://example.com/not-oysterun"),
+    { message: startScreen.NON_OYSTERUN_QR_NOTICE }
+  );
+  assert.throws(
+    () => startScreen.parseQrPayload(JSON.stringify({ qr_payload: "bad", u: permanent, b: "x" })),
+    { message: startScreen.NON_OYSTERUN_QR_NOTICE }
+  );
 });
 
 test("an older App reading the new QR gets only the permanent address", () => {

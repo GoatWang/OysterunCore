@@ -364,22 +364,42 @@ try {
     await page.goto("https://oysterun.test/en/index.html");
     assert.equal(await page.locator(".home-clip-grid--compact").evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length), 2, "Compact home highlight grid must use 2 columns on desktop");
     await page.setViewportSize({ width: 375, height: 812 });
-    const compactHomeCard = page.locator(".home-clip-grid--compact .home-clip-card").first();
-    const mobileHomeClipLayout = await compactHomeCard.evaluate((card) => {
-      const media = card.querySelector(".home-clip-media");
-      const copy = card.querySelector(".home-clip-copy");
-      return {
-        gridColumns: getComputedStyle(card.parentElement).gridTemplateColumns.split(" ").length,
-        mediaWidth: media.getBoundingClientRect().width,
-        cardWidth: card.getBoundingClientRect().width,
-        mediaTop: media.getBoundingClientRect().top,
-        copyTop: copy.getBoundingClientRect().top,
-      };
-    });
-    assert.equal(mobileHomeClipLayout.gridColumns, 1, "Compact home clip grid must stack to one column at 375px");
-    assert(mobileHomeClipLayout.mediaWidth >= mobileHomeClipLayout.cardWidth - 4, "Compact home clip media must fill the card width at 375px");
-    assert(mobileHomeClipLayout.copyTop >= mobileHomeClipLayout.mediaTop, "Compact home clip copy must stack below its media at 375px");
+    await page.locator(".phone-topics").waitFor({ state: "visible" });
+    assert.equal(await page.locator(".home-hero-cloud:visible, .home-feature-section:visible").count(), 0);
+    assert.equal(await page.locator(".phone-topics button").count(), 4);
+    assert.equal(await page.locator(".home-final-cta .install-command:visible").count(), 1);
+    assert.equal(await page.locator(".phone-pitch .home-overview-reel video:visible").count(), 1);
     assert(await page.locator(".home-overview-reel video").evaluate((v) => v.getBoundingClientRect().width <= 375), "Overview reel must fit within 375px viewport");
+    const mediaSeen = new Set();
+    for (const [group, count] of [3, 3, 3, 4].entries()) {
+      await page.locator(".phone-topics button").nth(group).click();
+      const buttons = page.locator(".phone-choices:visible button");
+      assert.equal(await buttons.count(), count);
+      for (let i = 0; i < count; i++) {
+        await buttons.nth(i).click();
+        assert.equal(await buttons.nth(i).getAttribute("aria-pressed"), "true");
+        const media = await page.locator("#phone-result").evaluate((panel) => {
+          const source = panel.querySelector("video, img");
+          const box = panel.firstElementChild.getBoundingClientRect();
+          return {
+            path: source.getAttribute("src"),
+            width: box.width,
+            container: panel.clientWidth,
+            stacked: panel.querySelector(".phone-caption").getBoundingClientRect().top >= box.bottom - 1,
+            overflow: document.documentElement.scrollWidth > innerWidth,
+          };
+        });
+        assert(media.width >= media.container - 1 && media.stacked && !media.overflow, JSON.stringify(media));
+        mediaSeen.add(media.path);
+      }
+    }
+    assert.equal(mediaSeen.size, 13);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator(".home-hero-cloud").waitFor({ state: "visible" });
+    assert.equal(await page.locator("[data-hero-topic]:visible").count(), 6);
+    assert.equal(await page.locator("[data-feature-target]:visible").count(), 10);
+    assert.equal(await page.locator(".home-audience-grid .home-overview-reel:visible").count(), 1);
+    assert.equal(await page.locator(".home-linux-installer .install-command:visible").count(), 1);
   } finally {
     await browser.close();
   }

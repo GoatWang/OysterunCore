@@ -242,7 +242,7 @@ function withConfigDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "p297-params-"));
   return Promise.resolve(fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
-function runnerFor(configDir, discoverFn) {
+function runnerFor(configDir, discoverFn, extra = {}) {
   return new ProviderModelRefreshRunner({
     configDir,
     readConfigFn: () => ({ claude_command: "/usr/bin/true" }),
@@ -251,21 +251,29 @@ function runnerFor(configDir, discoverFn) {
     discoverClaudeAcpProviderModelsFn: discoverFn,
     assertProviderAvailableFn: () => {},
     appendOperationLogFn: () => {},
+    ...extra,
   });
 }
 
 test("P297 refresh: success commits the filtered list; a later failure keeps the last list and shows the real error", async () => {
   await withConfigDir(async (configDir) => {
     let mode = "success";
-    const runner = runnerFor(configDir, async () => {
-      if (mode === "fail") {
-        const error = new Error("Claude model discovery stopped at sonnet (provider_auth): API error: 401 Invalid API key");
-        error.code = "claude_acp_model_probe_provider_auth";
-        error.details = { excluded_models: [{ id: "claude-fable-5", reason: "usage_credits_required" }] };
-        throw error;
-      }
-      return discoverClaudeAcpProviderModels({ config: {}, runnerResolution: RUNNER, claudeCliResolution: CLI, spawnFn: fakeAcp({ behaviours: { "claude-fable-5": { error: USAGE_CREDITS_ERROR } } }).spawnFn, timeoutMs: 500 });
-    });
+    const operationLogs = [];
+    const runner = runnerFor(
+      configDir,
+      async () => {
+        if (mode === "fail") {
+          const error = new Error(
+            "Claude model discovery stopped at sonnet (provider_auth): API error: 401 Invalid API key token=secret123 /Users/someone/private/key.txt"
+          );
+          error.code = "claude_acp_model_probe_provider_auth";
+          error.details = { excluded_models: [{ id: "claude-fable-5", reason: "usage_credits_required" }] };
+          throw error;
+        }
+        return discoverClaudeAcpProviderModels({ config: {}, runnerResolution: RUNNER, claudeCliResolution: CLI, spawnFn: fakeAcp({ behaviours: { "claude-fable-5": { error: USAGE_CREDITS_ERROR } } }).spawnFn, timeoutMs: 500 });
+      },
+      { appendOperationLogFn: (row) => operationLogs.push(row) }
+    );
     runner.assertProviderAvailable = () => {};
     const ok = await runner.refreshProvider("claude", { source: "manual_session_setup" });
     const okOutcome = ok.providers.find((p) => p.provider === "claude");
@@ -279,12 +287,22 @@ test("P297 refresh: success commits the filtered list; a later failure keeps the
     mode = "fail";
     const failed = await runner.refreshProvider("claude", { source: "manual_session_setup" });
     const failedOutcome = failed.providers.find((p) => p.provider === "claude");
+    const expectedSignInMessage =
+      "Claude Code is not signed in on this Host. Run `claude /login` in Host Terminal, then retry.";
     assert.equal(failedOutcome.status, "error");
-    assert.match(failedOutcome.error, /401 Invalid API key/);
+    assert.equal(failedOutcome.error, expectedSignInMessage);
     const after = readProviderModelParams({ configDir }).params;
     assert.deepEqual(after.provider_models.claude.models.map((m) => m.id), storedIds, "failed refresh changed the list");
     assert.equal(after.provider_runtime.claude.probe_status, "error");
-    assert.match(after.provider_runtime.claude.last_error, /401 Invalid API key/);
+    assert.equal(after.provider_runtime.claude.last_error, expectedSignInMessage);
+    const failedLog = operationLogs.at(-1);
+    assert.equal(failedLog?.status, "error");
+    assert.match(failedLog?.error || "", /\(provider_auth\): API error: 401 Invalid API key/);
+    for (const leaked of ["secret123", "/Users/someone"]) {
+      assert.ok(!failedOutcome.error.includes(leaked));
+      assert.ok(!after.provider_runtime.claude.last_error.includes(leaked));
+      assert.ok(!(failedLog?.error || "").includes(leaked));
+    }
   });
 });
 

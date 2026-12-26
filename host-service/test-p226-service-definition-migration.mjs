@@ -86,6 +86,9 @@ test("P233 successive releases may commit and restore identical source/target de
   const definitionPath = join(root, "owned.plist");
   const rendered = renderServiceDefinition(bundle());
   writeFileSync(definitionPath, rendered.bytes, { mode: 0o640 });
+  // Ensure the fixture starts at 0o640 regardless of process umask (e.g. umask 077).
+  chmodSync(definitionPath, 0o640);
+  assert.equal(lstatSync(definitionPath).mode & 0o777, 0o640);
   const snapshot = snapshotServiceDefinition({ definitionPath, snapshotPath: join(root, "snapshot.json") });
   assert.equal(snapshot.sha256, rendered.sha256);
   assert.equal(commitServiceDefinitionMigration({ definitionPath, snapshot, rendered }).state, "target");
@@ -93,6 +96,7 @@ test("P233 successive releases may commit and restore identical source/target de
   assert.equal(lstatSync(definitionPath).mode & 0o777, 0o640);
   restoreServiceDefinitionSnapshot({ definitionPath, snapshot, rendered });
   assert.equal(readFileSync(definitionPath, "utf8"), rendered.bytes);
+  assert.equal(lstatSync(definitionPath).mode & 0o777, 0o640);
   writeFileSync(definitionPath, rendered.bytes + "\n");
   assert.throws(() => commitServiceDefinitionMigration({ definitionPath, snapshot, rendered }), /changed after snapshot/);
 });

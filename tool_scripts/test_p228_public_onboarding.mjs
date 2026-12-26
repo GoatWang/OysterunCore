@@ -81,22 +81,25 @@ try {
   const page = await context.newPage();
   for (const route of ["/zh/index.html", "/getting-started/install/en/index.html"]) {
     await page.goto(`https://oysterun.test${route}`);
-    await page.evaluate(() => window.scrollTo(0, 2500));
-    await page.waitForFunction(() => window.scrollY === 2500);
+    // The compact phone home is shorter than 2500px. Exercise a deep scroll on both pages.
+    const offset = await page.evaluate(() => Math.min(2500, document.documentElement.scrollHeight - innerHeight - 24));
+    assert(offset > 600, 'The drawer test needs a scrolled page');
+    await page.evaluate((y) => window.scrollTo(0, y), offset);
+    await page.waitForFunction((y) => window.scrollY === y, offset);
     assert.equal(await page.locator(".topbar").evaluate((header) => header.getBoundingClientRect().top), 0, `${route}: header must stay on screen after scrolling`);
     await page.locator(".primary-menu-toggle").tap();
     assert(await page.locator("#primary-navigation").isVisible(), `${route}: drawer must open at a scrolled position`);
     assert.equal(await page.locator("#primary-navigation").evaluate((drawer) => drawer.getBoundingClientRect().top), 65);
-    assert.equal(await page.evaluate(() => document.body.style.top), "-2500px", `${route}: body must be pinned at the reader's offset`);
+    assert.equal(await page.evaluate(() => document.body.style.top), `-${offset}px`, `${route}: body must be pinned at the reader's offset`);
     await page.locator("[data-drawer-close]").tap();
-    assert.equal(await page.evaluate(() => window.scrollY), 2500, `${route}: closing must keep the scroll position`);
+    assert.equal(await page.evaluate(() => window.scrollY), offset, `${route}: closing must keep the scroll position`);
     await page.locator(".primary-menu-toggle").tap();
     await page.locator(".menu-scrim").waitFor({ state: "visible" });
     await page.waitForFunction(() => document.elementFromPoint(200, 600)?.className === "menu-scrim");
     assert.equal(await page.evaluate(() => document.elementFromPoint(200, 600)?.className), "menu-scrim");
     await page.touchscreen.tap(200, 600);
     assert(!(await page.locator("#primary-navigation").isVisible()), `${route}: scrim tap must close the drawer`);
-    assert.equal(await page.evaluate(() => window.scrollY), 2500, `${route}: scrim close must keep the scroll position`);
+    assert.equal(await page.evaluate(() => window.scrollY), offset, `${route}: scrim close must keep the scroll position`);
     await page.locator("[data-site-search-open]").tap();
     assert(await page.locator("[data-site-search-input]").isVisible(), `${route}: header search must open on a phone`);
     await page.keyboard.press("Escape");

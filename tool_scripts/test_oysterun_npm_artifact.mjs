@@ -115,6 +115,9 @@ function buildIsolatedHostEnv({ homeDir, configDir, port }) {
     OYSTERUN_PORT: String(port),
     OYSTERUN_CONNECTION_MODE: "direct",
     OYSTERUN_BOUNDARY_TEST: "1",
+    ...(process.env.OYSTERUN_EXPECTED_CLOUD_URL
+      ? { OYSTERUN_EXPECTED_CLOUD_URL: process.env.OYSTERUN_EXPECTED_CLOUD_URL }
+      : {}),
   };
 }
 
@@ -139,14 +142,27 @@ const canonicalJson = (value) =>
       ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]))
       : item);
 
-export async function verifyInstalledHostColdStart({ installedRoot, target }) {
-  const { config, device, dashboardPassword } = await preflightArtifactHostTarget(target, installedRoot);
+export async function verifyInstalledHostColdStart({
+  installedRoot,
+  target,
+  preflightOptions = {},
+  fetchImpl = fetch,
+  spawnFn = spawn,
+}) {
+  const { config, device, dashboardUser, dashboardPassword, connectivityMode } =
+    await preflightArtifactHostTarget(target, installedRoot, preflightOptions);
   const homeDir = target.home_dir;
   const configDir = target.config_dir;
   const port = target.port;
   // b9b169773 moved Host config and identity to the v2 storage layout; resolve
   // them the same way preflightArtifactHostTarget does.
   const protectedPaths = ["config.json", "cloud_identity.json"].map(name => hostStoragePath(configDir, name));
+  for (const extraName of ["credentials/dashboard.json", "config.dev.json"]) {
+    const extraPath = hostStoragePath(configDir, extraName);
+    if (existsSync(extraPath) && !protectedPaths.includes(extraPath)) {
+      protectedPaths.push(extraPath);
+    }
+  }
   const protectedBefore = protectedPaths.map(path => readFileSync(path));
   const childEnv = { ...buildIsolatedHostEnv({ homeDir, configDir, port }), OYSTERUN_STACK: target.stack, OYSTERUN_RELEASE_STACK: target.stack, OYSTERUN_REPO_ROOT: installedRoot };
   const { resolveProviderCommand } = await import(pathToFileURL(join(installedRoot, "host-service/provider-command-detection.mjs")).href);
@@ -158,7 +174,7 @@ export async function verifyInstalledHostColdStart({ installedRoot, target }) {
   });
   const expectedProviderAvailability = Object.fromEntries(["claude", "codex"].map(id =>
     [id, resolveProviderCommand(id, { config, env: childEnv, homeDir, userPath }).status === "resolved"]));
-  const child = spawn(process.execPath, ["server.mjs"], {
+  const child = spawnFn(process.execPath, ["server.mjs"], {
     cwd: join(installedRoot, "host-service"),
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
@@ -178,22 +194,37 @@ export async function verifyInstalledHostColdStart({ installedRoot, target }) {
       }
       let response = null;
       try {
-        response = await fetch(`http://127.0.0.1:${port}/health`);
+        response = await fetchImpl(`http://127.0.0.1:${port}/health`);
       } catch {
         // Host may not be listening yet.
       }
       if (response?.ok) {
         const body = await response.json();
-        assert(body.status === "ok", `unexpected Host health: ${JSON.stringify(body)}`);
-        // P296 retired connection_mode and the Direct URL: /health no longer
-        // reports a mode, and preflightArtifactHostTarget already requires the
-        // registered https managed_endpoint. Record the tunnel flag only.
+        assert(body.status === "ok", `unexpected Host health status: ${JSON.stringify(body.status ?? null)}`);
+        // P296 retired connection_mode and the Direct URL; P848 allows registered
+        // Local only Hosts without a managed route. preflightArtifactHostTarget
+        // already validated Managed vs Local only and same-Host Cloud identity.
         assert(body.device_id === device, "fresh-installed Host must retain registered identity");
-        const loginResponse = await fetch(`http://127.0.0.1:${port}/auth/login`, {
+        if (connectivityMode === "local_only") {
+          const localHealthSummary = `remote_state=${JSON.stringify(body.remote_state ?? null)}, remote_ready=${JSON.stringify(body.remote_ready ?? null)}, tunnel.managed=${JSON.stringify(body.tunnel?.managed ?? null)}`;
+          assert(
+            body.remote_state === "local_only",
+            `fresh-installed local-only Host must report remote_state="local_only" (${localHealthSummary})`
+          );
+          assert(
+            body.remote_ready === false,
+            `fresh-installed local-only Host must not claim remote_ready (${localHealthSummary})`
+          );
+          assert(
+            body.tunnel?.managed !== true,
+            `fresh-installed local-only Host must not enable managed tunnel (${localHealthSummary})`
+          );
+        }
+        const loginResponse = await fetchImpl(`http://127.0.0.1:${port}/auth/login`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            username: config.dashboard_user,
+            username: dashboardUser,
             password: dashboardPassword,
           }),
         });
@@ -202,7 +233,7 @@ export async function verifyInstalledHostColdStart({ installedRoot, target }) {
           loginResponse.ok && typeof loginBody.token === "string",
           "fresh-installed Host dashboard login must succeed"
         );
-        const providersResponse = await fetch(
+        const providersResponse = await fetchImpl(
           `http://127.0.0.1:${port}/providers`,
           { headers: { Authorization: `Bearer ${loginBody.token}` } }
         );
@@ -211,6 +242,7 @@ export async function verifyInstalledHostColdStart({ installedRoot, target }) {
         const providerAvailability = assertInstalledProviderAvailability(providersBody, expectedProviderAvailability);
         return {
           port,
+          connectivity_mode: connectivityMode,
           health_status: body.status,
           managed_tunnel: body.tunnel?.managed ?? null,
           provider_availability: providerAvailability,
