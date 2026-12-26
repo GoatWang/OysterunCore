@@ -341,7 +341,7 @@ async function verifyCanonicalBuildMigration() {
       assert(html.includes(`poster="/assets/home/${overviewName}-poster.jpg"`), overviewName);
     };
     expectHome(home, ["clip01-continue-from-phone-v3", "clip06-review-illustration-en", "clip08-nvidia-illustration-en", "clip09-search-illustration-en", "clip10-restart-illustration-en", "clip13-connection-illustration-en", "clip15-interactable-team-en", "clip16-scheduler-mail-en", "clip17-usage-dashboard-en"], "oysterun-overview-en");
-    const skillCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/loop", "/search"];
+    const skillCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/oysterun_bug_report_skill", "/loop", "/search"];
     for (const page of [home, homeZh]) {
       const skills = page.slice(page.indexOf('data-landing-section="skills"'), page.indexOf('data-landing-section="capabilities"'));
       assert.match(skills, /<img class="home-skills-menu" src="\/assets\/home\/skills-menu\.webp"/u);
