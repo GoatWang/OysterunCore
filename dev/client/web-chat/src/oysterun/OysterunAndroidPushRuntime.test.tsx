@@ -59,6 +59,8 @@ let nextCapabilities = {
   applicationId: 'com.example.oysteruncore.dev',
 };
 
+let loadIdentityDelegate: () => Promise<{ identity: unknown }> = async () => ({ identity: null });
+
 const capacitorMock = {
   isNativePlatform: () => true,
   getPlatform: () => 'android',
@@ -70,7 +72,7 @@ const capacitorMock = {
         contextCalls.push({ ...opts });
         return { updated: true };
       },
-      loadIdentity: async () => ({ identity: null }),
+      loadIdentity: () => loadIdentityDelegate(),
       saveIdentity: async () => ({ saved: true }),
       requestIntegrityToken: async () => ({
         integrity_token: 'tok',
@@ -90,6 +92,7 @@ const {
   isOysterunAndroidNativePushCapable,
   readOysterunPushRegistrationStatus,
   refreshOysterunAndroidPushCapabilities,
+  registerOysterunPushToken,
   resetOysterunAndroidPushCapabilitiesForTesting,
   setOysterunHostSignedIn,
   syncOysterunAndroidActiveHostContext,
@@ -341,7 +344,239 @@ test('P871-B fix-r2 Findings 3 & 4: operational FCM capability gate & SPA foregr
     const afterMailOnB = contextCalls[contextCalls.length - 1];
     assert.equal(afterMailOnB?.hostId, 'host-b', 'Mail navigation after Host B sign-in must retain host-b');
     assert.equal(afterMailOnB?.currentUrl, 'https://host-a.example/app/mail/m-on-host-b');
+
+    // 4. P871-B fix-r4: Auth-epoch enforcement across EVERY downstream installation, pairing,
+    //    register, and permission-denied removal await boundary (+ unchanged-epoch positive controls).
+    const makeJsonResp = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const hostAConfigBody = {
+      config: {
+        enabled: true,
+        cloud_delivery: true,
+        host_id: 'host-a',
+        cloud_api_url: 'http://127.0.0.1:1',
+        cloud_api_stage: 'test',
+      },
+    };
+    const storedNativeIdentityJson = JSON.stringify({
+      installation_id: 'inst-android-a',
+      installation_credential: 'cred-android-a',
+    });
+
+    // 4a. Empty native identity lookup resolving across sign-out -> ZERO /api/app-installations/challenge!
+    setOysterunHostSignedIn(true);
+    await flushMicrotasks();
+    let releaseEmptyIdentity!: (v: { identity: unknown }) => void;
+    loadIdentityDelegate = () =>
+      new Promise<{ identity: unknown }>((res) => {
+        releaseEmptyIdentity = res;
+      });
+    let challengeCalls = 0;
+    activeFetchDelegate = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+      if (url.includes('/api/app-installations/challenge')) {
+        challengeCalls += 1;
+        return makeJsonResp({ error: 'should_not_be_called' }, 503);
+      }
+      throw new Error(`Unexpected fetch in 4a: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const pendingEmptyIdentity = readOysterunPushRegistrationStatus();
+    await flushMicrotasks();
+    setOysterunHostSignedIn(false);
+    await flushMicrotasks();
+    releaseEmptyIdentity({ identity: null });
+    await assert.rejects(
+      pendingEmptyIdentity,
+      (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+      'Empty native identity lookup across sign-out must reject stale auth epoch'
+    );
+    assert.equal(challengeCalls, 0, 'Must NOT issue /api/app-installations/challenge after sign-out');
+
+    // 4b-i. Delayed pair list resolving across sign-out under allowInitialPair -> ZERO bootstrap, pair POST, or sessionStorage write!
+    dom.window.sessionStorage.clear();
+    loadIdentityDelegate = async () => ({ identity: storedNativeIdentityJson });
+    setOysterunHostSignedIn(true);
+    await flushMicrotasks();
+    let releasePairs!: (resp: Response) => void;
+    const pairsPromise = new Promise<Response>((res) => {
+      releasePairs = res;
+    });
+    let bootstrapCalls = 0;
+    let pairPostCalls = 0;
+    activeFetchDelegate = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+      if (url.includes('/api/push/status')) return makeJsonResp({ detail: 'host_not_paired' }, 403);
+      if (url.includes('/api/host-installations/pair')) {
+        pairPostCalls += 1;
+        return makeJsonResp({ status: 'paired' });
+      }
+      if (url.includes('/api/host-installations') && (init?.method || 'GET') === 'GET') {
+        return pairsPromise;
+      }
+      if (url.includes('/cloud/notification-bootstrap')) {
+        bootstrapCalls += 1;
+        return makeJsonResp({ host_id: 'host-a', notification_registration_token: 'boot-tok' });
+      }
+      throw new Error(`Unexpected fetch in 4b-i: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const pendingPairList = readOysterunPushRegistrationStatus({ allowInitialPair: true });
+    await flushMicrotasks();
+    setOysterunHostSignedIn(false);
+    await flushMicrotasks();
+    releasePairs(makeJsonResp([]));
+    await assert.rejects(
+      pendingPairList,
+      (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+      'Delayed pair list across sign-out must reject stale auth epoch'
+    );
+    assert.equal(bootstrapCalls, 0, 'Must NOT call notification bootstrap after sign-out');
+    assert.equal(pairPostCalls, 0, 'Must NOT POST /api/host-installations/pair after sign-out');
+    assert.equal(dom.window.sessionStorage.length, 0, 'Must NOT write prior-pairing marker to sessionStorage');
+
+    // 4b-ii. Delayed notification bootstrap resolving across sign-out -> ZERO /api/host-installations/pair POST or sessionStorage write!
+    dom.window.sessionStorage.clear();
+    setOysterunHostSignedIn(true);
+    await flushMicrotasks();
+    let releaseBootstrap!: (resp: Response) => void;
+    const bootstrapPromise = new Promise<Response>((res) => {
+      releaseBootstrap = res;
+    });
+    pairPostCalls = 0;
+    activeFetchDelegate = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+      if (url.includes('/api/push/status')) return makeJsonResp({ detail: 'host_not_paired' }, 403);
+      if (url.includes('/api/host-installations/pair')) {
+        pairPostCalls += 1;
+        return makeJsonResp({ status: 'paired' });
+      }
+      if (url.includes('/api/host-installations') && (init?.method || 'GET') === 'GET') {
+        return makeJsonResp([]);
+      }
+      if (url.includes('/cloud/notification-bootstrap')) {
+        return bootstrapPromise;
+      }
+      throw new Error(`Unexpected fetch in 4b-ii: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const pendingBootstrap = readOysterunPushRegistrationStatus({ allowInitialPair: true });
+    await flushMicrotasks();
+    setOysterunHostSignedIn(false);
+    await flushMicrotasks();
+    releaseBootstrap(makeJsonResp({ host_id: 'host-a', notification_registration_token: 'boot-tok' }));
+    await assert.rejects(
+      pendingBootstrap,
+      (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+      'Delayed bootstrap across sign-out must reject stale auth epoch'
+    );
+    assert.equal(pairPostCalls, 0, 'Must NOT POST /api/host-installations/pair after sign-out');
+    assert.equal(dom.window.sessionStorage.length, 0, 'Must NOT write prior-pairing marker to sessionStorage');
+
+    // 4c. In-flight Cloud push register resolving `registered` across sign-out AND across fresh Host B login -> rejects!
+    for (const transition of ['sign_out', 'fresh_host_b'] as const) {
+      setOysterunHostSignedIn(true);
+      await flushMicrotasks();
+      let releaseRegister!: (resp: Response) => void;
+      const registerPromise = new Promise<Response>((res) => {
+        releaseRegister = res;
+      });
+      activeFetchDelegate = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+        if (url.includes('/api/push/status')) return makeJsonResp({ status: 'missing' });
+        if (url.includes('/api/push/register')) return registerPromise;
+        throw new Error(`Unexpected fetch in 4c (${transition}): ${url}`);
+      }) as unknown as typeof fetch;
+
+      const pendingReg = registerOysterunPushToken({ fcm_token: 'fcm-tok-a', transport: 'fcm' });
+      await flushMicrotasks();
+      setOysterunHostSignedIn(false);
+      await flushMicrotasks();
+      if (transition === 'fresh_host_b') {
+        setOysterunHostSignedIn(true);
+        await syncOysterunAndroidActiveHostContext('host-b', 'https://host-a.example/app/sessions/sess-b/chat');
+        await flushMicrotasks();
+      }
+      releaseRegister(makeJsonResp({ status: 'registered', token_hash_prefix: 'pref-a' }));
+      await assert.rejects(
+        pendingReg,
+        (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+        `In-flight register (${transition}) must reject stale auth epoch instead of returning registered`
+      );
+    }
+
+    // 4d. In-flight permission-denied unregister resolving `removed` across sign-out AND across fresh Host B login -> rejects!
+    for (const transition of ['sign_out', 'fresh_host_b'] as const) {
+      setOysterunHostSignedIn(true);
+      await flushMicrotasks();
+      let releaseDenied!: (resp: Response) => void;
+      const deniedPromise = new Promise<Response>((res) => {
+        releaseDenied = res;
+      });
+      activeFetchDelegate = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+        if (url.includes('/api/push/register')) return deniedPromise;
+        throw new Error(`Unexpected fetch in 4d (${transition}): ${url}`);
+      }) as unknown as typeof fetch;
+
+      const pendingDenied = registerOysterunPushToken({
+        permission_state: 'denied',
+        transport: 'fcm',
+      });
+      await flushMicrotasks();
+      setOysterunHostSignedIn(false);
+      await flushMicrotasks();
+      if (transition === 'fresh_host_b') {
+        setOysterunHostSignedIn(true);
+        await syncOysterunAndroidActiveHostContext('host-b', 'https://host-a.example/app/sessions/sess-b/chat');
+        await flushMicrotasks();
+      }
+      releaseDenied(makeJsonResp({ status: 'removed', token_hash_prefix: null }));
+      await assert.rejects(
+        pendingDenied,
+        (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+        `In-flight permission-denied unregister (${transition}) must reject stale auth epoch instead of returning removed`
+      );
+    }
+
+    // 4e. Positive controls: unchanged auth epoch completes register (`registered`) & denied removal (`removed`) cleanly!
+    setOysterunHostSignedIn(true);
+    await flushMicrotasks();
+    activeFetchDelegate = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) return makeJsonResp(hostAConfigBody);
+      if (url.includes('/api/push/status')) return makeJsonResp({ status: 'missing' });
+      if (url.includes('/api/push/register')) {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { permission_state?: string };
+        return parsed.permission_state === 'denied'
+          ? makeJsonResp({ status: 'removed', token_hash_prefix: null })
+          : makeJsonResp({ status: 'registered', token_hash_prefix: 'pref-ok' });
+      }
+      throw new Error(`Unexpected fetch in 4e: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const okReg = (await registerOysterunPushToken({
+      fcm_token: 'fcm-tok-ok',
+      transport: 'fcm',
+    })) as { status?: string; token_hash_prefix?: string };
+    assert.equal(okReg.status, 'registered');
+    assert.equal(okReg.token_hash_prefix, 'pref-ok');
+
+    const okDenied = (await registerOysterunPushToken({
+      permission_state: 'denied',
+      transport: 'fcm',
+    })) as { status?: string };
+    assert.equal(okDenied.status, 'removed');
   } finally {
+    loadIdentityDelegate = async () => ({ identity: null });
     activeFetchDelegate = prevFetchDelegate;
   }
 
