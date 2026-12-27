@@ -1745,6 +1745,9 @@ export class ManagedWebRtcSignalingService {
       browserReferenceHash,
       clientInstanceId,
       clientKind: clientAuthorityKind === "app_installation" ? "app" : "browser",
+      dashboardTokenHash: createHash("sha256")
+        .update(String(dashboardToken || ""), "utf8")
+        .digest("hex"),
       connectionAttemptId,
       peer,
       channels,
@@ -2042,6 +2045,19 @@ export class ManagedWebRtcSignalingService {
       status: "managed_webrtc_disconnected",
       disconnected: true,
     };
+  }
+
+  async closeClientsByDashboardTokenHashes(tokenHashes, reason = "credential_revoked") {
+    const hashSet = new Set(Array.isArray(tokenHashes) ? tokenHashes : []);
+    if (hashSet.size === 0) return 0;
+    let closedCount = 0;
+    for (const [browserReferenceHash, record] of [...this.activeClients.entries()]) {
+      if (record.dashboardTokenHash && hashSet.has(record.dashboardTokenHash)) {
+        const closed = await this.closeClient(browserReferenceHash, reason, record);
+        if (closed) closedCount += 1;
+      }
+    }
+    return closedCount;
   }
 
   status(browserReferenceHash = null) {

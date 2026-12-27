@@ -29,6 +29,12 @@ import {
 } from '../../OysterunHostClient';
 import { ManagedCustomAddressField } from './ManagedCustomAddress';
 import { HostAccountSection, type HostAccountSummary } from './HostAccountSection';
+import {
+  AuthorizedDevicesSection,
+  HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
+} from './AuthorizedDevicesSection';
+import { OysterunOverlay } from '../../OysterunOverlay';
+import { isNonLoopbackHttpUrl } from '../../OysterunZeroTrustAuthHelpers';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
 import {
   expireOysterunHostSession,
@@ -118,6 +124,7 @@ type DesiredRestoreSession = {
 };
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
+  host_address?: string; custom_host_url?: string;
   managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
@@ -166,7 +173,14 @@ type Draft = {
   codexApprovalPolicy: string;
   xaiApprovalPolicy: string;
 };
-type LoginQr = { qr_svg_data_uri?: string; qr_payload_compact_text?: string; qr_payload_compact?: unknown; expires_at?: string };
+type LoginQr = {
+  qr_svg_data_uri?: string;
+  qr_payload?: unknown;
+  qr_payload_compact_text?: string;
+  qr_payload_compact?: unknown;
+  host_url?: string;
+  expires_at?: string;
+};
 const isProviderRowUpdatable = (row?: ProviderUpdateRow | null): boolean =>
   Boolean(row && row.latest && ['available', 'busy', 'skipped'].includes(row.status));
 const isProviderRowManual = (row?: ProviderUpdateRow | null): boolean =>
@@ -536,6 +550,7 @@ export function buildHostPreferencesTocItems(options: {
   }
   items.push(
     { id: 'host-preferences-connection-section', label: 'Connection & QR', group: 'host-management' },
+    { id: HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID, label: 'Authorized Devices', group: 'host-management' },
     { id: 'host-preferences-identity-section', label: 'Host Identity & Folder', group: 'host-management' },
     { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update', group: 'host-management' },
     { id: 'host-preferences-voice-input-section', label: 'Voice Input', group: 'advanced-ai' },
@@ -774,6 +789,7 @@ export function HostPreferencesSurface() {
   // P781: the Relay refused the Preferences read because the Oysterun traffic is used up.
   const [trafficLimited, setTrafficLimited] = useState(false);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
+  const [pendingHttpQrTargetUrl, setPendingHttpQrTargetUrl] = useState<string | null>(null);
   const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ManagedDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false); const [diagnosticsError, setDiagnosticsError] = useState('');
@@ -1305,15 +1321,26 @@ export function HostPreferencesSurface() {
     ['Host DataChannel', 'host-datachannel', diagnostics ? `${count(hostAccounting.datachannel_request_count)} requests · ${formatBytes(Number(hostAccounting.datachannel_response_bytes || 0))}` : '--'],
     ['DataChannel bytes by endpoint', 'endpoint-bytes', diagnostics ? endpointBytes || 'No response bytes' : '--'],
   ];
-  const managedLoginQrReady = preferences?.managed_tunnel_enabled === true && managedStatus === 'ready' && Boolean(preferences?.managed_endpoint);
-  const directAccessStatus = qrError || (managedLoginQrReady
-    ? ''
-    : preferences?.managed_tunnel_status_detail || 'Managed Endpoint must be Ready before generating a login QR.');
-  const generateQr = async () => {
+  const pairingQrTargetUrl = clean(preferences?.custom_host_url)
+    || (managedStatus === 'ready' ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint) : '')
+    || clean(preferences?.local_url)
+    || (typeof window !== 'undefined' ? window.location.origin : '');
+  const directAccessStatus = qrError || (pairingQrTargetUrl
+    ? `Pairs a phone to ${pairingQrTargetUrl} with a 10-minute single-use hardware-key enrollment QR.`
+    : 'Host address is unavailable.');
+  const performGenerateQr = async () => {
     if (qrLoading) return;
     setQrLoading(true); setQrError(''); setQr(null);
-    try { setQr(await requestOysterunSessionSurface<LoginQr>('/auth/bootstrap-token', { method: 'POST', body: '{}' })); setRestartStatus(''); }
+    try { setQr(await requestOysterunSessionSurface<LoginQr>('/auth/pairing-qr', { method: 'POST', body: '{}' })); setRestartStatus(''); }
     catch (reason) { setQrError(errorText(reason)); setQr(null); } finally { setQrLoading(false); }
+  };
+  const generateQr = () => {
+    if (qrLoading) return;
+    if (isNonLoopbackHttpUrl(pairingQrTargetUrl)) {
+      setPendingHttpQrTargetUrl(pairingQrTargetUrl);
+      return;
+    }
+    void performGenerateQr();
   };
   // beta.32 restartHostFromPreferences; the shared handoff owns the request,
   // the follow, the countdown and the sign-in gate signal.
@@ -2220,7 +2247,11 @@ export function HostPreferencesSurface() {
     };
   }, [loaded, location.hash, scrollToTocTarget]);
   const providerUpdateRowOf = (id: ProviderId) => providerUpdates?.rows?.find((row) => row.id === id) || null;
-  const qrPayload = qr ? qr.qr_payload_compact_text || (qr.qr_payload_compact ? JSON.stringify(qr.qr_payload_compact) : '') : '';
+  const qrPayload = qr
+    ? qr.qr_payload_compact_text
+      || (qr.qr_payload ? JSON.stringify(qr.qr_payload) : '')
+      || (qr.qr_payload_compact ? JSON.stringify(qr.qr_payload_compact) : '')
+    : '';
 
   return <SharedHostFrame title="Host Preferences" backPath="/app/sessions" chatTitle>
     <section
@@ -2405,11 +2436,19 @@ export function HostPreferencesSurface() {
                     <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-managed-diagnostics-copy-btn" disabled={!diagnostics} onClick={() => { if (!diagnostics) { showOysterunShellNotice('Connection diagnostics are unavailable.', { error: true, durationMs: 3200 }); return; } void navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)).then(() => showOysterunShellNotice('Copied connection diagnostics'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not copy connection diagnostics.', { error: true, durationMs: 4200 })); }}>Copy Debug Info</button>
                   </div>
                 </div></details></Field>
-                <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
               </>
             ) : null}
+            <Field label="Pairing QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" data-testid="host-pairing-qr-btn" disabled={disabled || qrLoading || !pairingQrTargetUrl} onClick={() => generateQr()}>{qrLoading ? 'Generating...' : 'Generate Pairing QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun pairing QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.{qr?.host_url ? ` Target: ${qr.host_url}` : ''}</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
+          <AuthorizedDevicesSection
+            disabled={disabled}
+            info={renderInfo(
+              HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
+              'Authorized Devices',
+              <p>Phones paired via QR and browser Passkeys authenticate directly with this Host without relying on Cloud signing keys.</p>
+            )}
+          />
           <Section
             id="host-preferences-identity-section"
             title="Host Identity & Folder"
@@ -2708,6 +2747,42 @@ export function HostPreferencesSurface() {
       </section></div>
     </section>
     <OysterunLifecycleOverlay view={lifecycleOverlay} busy={disabled} onConfirm={runUpdate} onCancel={lifecycleController.cancelUpdateConfirmation} onClose={lifecycleController.closeResult} />
+    <OysterunOverlay
+      open={Boolean(pendingHttpQrTargetUrl)}
+      title="Generate Pairing QR over unencrypted HTTP?"
+      testId="oysterun-http-pairing-qr-confirm-overlay"
+      actions={[
+        {
+          label: 'Cancel',
+          kind: 'secondary',
+          buttonProps: {
+            autoFocus: true,
+            'data-testid': 'oysterun-http-pairing-qr-cancel',
+          },
+          onClick: () => setPendingHttpQrTargetUrl(null),
+        },
+        {
+          label: 'Generate Pairing QR over HTTP',
+          kind: 'danger',
+          buttonProps: {
+            'data-testid': 'oysterun-http-pairing-qr-continue',
+          },
+          onClick: () => {
+            setPendingHttpQrTargetUrl(null);
+            void performGenerateQr();
+          },
+        },
+      ]}
+    >
+      <p>
+        This Pairing QR points to <strong>{pendingHttpQrTargetUrl}</strong> over an unencrypted HTTP
+        connection.
+      </p>
+      <p>
+        Pairing over unencrypted HTTP exposes enrollment proofs on the network. Use HTTPS or enable
+        Managed Tunnel whenever possible.
+      </p>
+    </OysterunOverlay>
   {dialog}
   </SharedHostFrame>;
 }

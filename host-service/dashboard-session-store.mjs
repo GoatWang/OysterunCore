@@ -95,6 +95,11 @@ export class DashboardSessionStore {
         ...(legacyGrace ? { legacyGrace: true } : {}),
         ...(typeof row.source === "string" && row.source ? { source: row.source } : {}),
         ...(typeof row.user_id === "string" && row.user_id ? { userId: row.user_id } : {}),
+        ...(typeof row.credential_id === "string" && row.credential_id ? { credentialId: row.credential_id } : {}),
+        ...(typeof row.approved_by_credential_id === "string" && row.approved_by_credential_id
+          ? { approvedByCredentialId: row.approved_by_credential_id }
+          : {}),
+        ...(typeof row.browser_label === "string" && row.browser_label ? { browserLabel: row.browser_label } : {}),
         ...(Number.isInteger(row.recovery_expires_at_ms)
           ? { recoveryExpiresAtMs: row.recovery_expires_at_ms }
           : {}),
@@ -195,6 +200,9 @@ export class DashboardSessionStore {
       persistedExpiresAtMs: nextExpiresAtMs,
       ...(recovered.source ? { source: recovered.source } : {}),
       ...(recovered.userId ? { userId: recovered.userId } : {}),
+      ...(recovered.credentialId ? { credentialId: recovered.credentialId } : {}),
+      ...(recovered.approvedByCredentialId ? { approvedByCredentialId: recovered.approvedByCredentialId } : {}),
+      ...(recovered.browserLabel ? { browserLabel: recovered.browserLabel } : {}),
     };
     this.active.set(token, promoted);
     this.#persist();
@@ -302,6 +310,81 @@ export class DashboardSessionStore {
     return revoked;
   }
 
+  // P851 §2.5: Credential-to-session revocation lineage — atomically revokes every
+  // direct and descendant session (including phone-approved browsers) bound to credentialId.
+  revokeByCredentialId(credentialId) {
+    if (!credentialId) return { count: 0, revokedTokens: [], revokedHashes: [] };
+    const revokedTokens = [];
+    const revokedHashes = [];
+    const matches = (record) =>
+      record?.credentialId === credentialId || record?.approvedByCredentialId === credentialId;
+
+    for (const [token, record] of [...this.active.entries()]) {
+      if (matches(record)) {
+        const hash = dashboardSessionHash(token);
+        this.active.delete(token);
+        this.expiredRecovery.delete(hash);
+        this.expiredInactivity.delete(hash);
+        revokedTokens.push(token);
+        revokedHashes.push(hash);
+      }
+    }
+    for (const [hash, record] of [...this.recovered.entries()]) {
+      if (matches(record)) {
+        this.recovered.delete(hash);
+        this.expiredRecovery.delete(hash);
+        this.expiredInactivity.delete(hash);
+        revokedHashes.push(hash);
+      }
+    }
+    for (const [hash, record] of [...this.pending.entries()]) {
+      if (matches(record)) {
+        this.pending.delete(hash);
+        this.expiredRecovery.delete(hash);
+        this.expiredInactivity.delete(hash);
+        revokedHashes.push(hash);
+      }
+    }
+    if (revokedHashes.length > 0) {
+      this.log.info?.(
+        `[dashboard] Revoked ${revokedHashes.length} dashboard session(s) for credential ${credentialId}`
+      );
+      this.#persist();
+    }
+    return { count: revokedHashes.length, revokedTokens, revokedHashes };
+  }
+
+  summarizeByCredentialId() {
+    const now = this.now();
+    const map = new Map();
+    const recordSession = (hash, rec) => {
+      if (Number.isInteger(rec?.expiresAtMs) && now >= rec.expiresAtMs) return;
+      const cid = rec?.credentialId || rec?.approvedByCredentialId;
+      if (!cid) return;
+      let entry = map.get(cid);
+      if (!entry) {
+        entry = { active_sessions: 0, derived_browser_sessions: [] };
+        map.set(cid, entry);
+      }
+      entry.active_sessions += 1;
+      if (rec?.source === "phone_approval") {
+        entry.derived_browser_sessions.push({
+          session_hash_prefix: hash.slice(0, 12),
+          browser_label: rec.browserLabel || "Web Browser",
+          issued_at: new Date(rec.issuedAtMs || now).toISOString(),
+          last_active_at: new Date(rec.lastActiveAtMs || rec.issuedAtMs || now).toISOString(),
+        });
+      }
+    };
+    for (const [token, rec] of this.active.entries()) {
+      recordSession(dashboardSessionHash(token), rec);
+    }
+    for (const [hash, rec] of this.recovered.entries()) {
+      recordSession(hash, rec);
+    }
+    return map;
+  }
+
   wasInactivityExpired(token) {
     if (!token) return false;
     const hash = dashboardSessionHash(token);
@@ -363,6 +446,11 @@ export class DashboardSessionStore {
         ...(record.legacyGrace === true ? { legacy_grace: true } : {}),
         ...(record.source ? { source: record.source } : {}),
         ...(record.userId ? { user_id: record.userId } : {}),
+        ...(record.credentialId ? { credential_id: record.credentialId } : {}),
+        ...(record.approvedByCredentialId
+          ? { approved_by_credential_id: record.approvedByCredentialId }
+          : {}),
+        ...(record.browserLabel ? { browser_label: record.browserLabel } : {}),
         ...(Number.isInteger(record.recoveryExpiresAtMs)
           ? { recovery_expires_at_ms: record.recoveryExpiresAtMs }
           : {}),

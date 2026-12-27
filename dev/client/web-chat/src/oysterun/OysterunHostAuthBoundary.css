@@ -157,6 +157,119 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+.oysterun-host-login-primary-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+.oysterun-host-login-card .oysterun-host-login-primary-btn {
+  align-self: stretch;
+  width: 100%;
+  height: 48px;
+  margin-top: 0;
+  padding: 0 16px;
+  border-radius: 14px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.oysterun-host-login-card .oysterun-host-login-primary-btn.is-passkey {
+  background: #181512;
+  color: #fff;
+  border: 1px solid #181512;
+}
+.oysterun-host-login-card .oysterun-host-login-primary-btn.is-passkey:hover:not(:disabled) {
+  background: #000;
+}
+.oysterun-host-login-card .oysterun-host-login-primary-btn.is-phone-qr {
+  background: #fff;
+  color: #24211d;
+  border: 1px solid rgba(39, 28, 18, 0.22);
+}
+.oysterun-host-login-card .oysterun-host-login-primary-btn.is-phone-qr:hover:not(:disabled) {
+  background: #faf7f2;
+}
+.oysterun-host-login-approval-panel {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid rgba(62, 47, 31, 0.14);
+  border-radius: 16px;
+  background: #faf6ef;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.oysterun-host-login-approval-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.oysterun-host-login-approval-countdown {
+  font-variant-numeric: tabular-nums;
+  color: #b96335;
+  font-weight: 700;
+}
+.oysterun-host-login-approval-qr {
+  width: 180px;
+  height: 180px;
+  border-radius: 12px;
+  background: #fff;
+  padding: 8px;
+  border: 1px solid rgba(62, 47, 31, 0.1);
+}
+.oysterun-host-login-approval-code-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.oysterun-host-login-approval-code-label {
+  font-size: 12px;
+  color: var(--login-soft);
+}
+.oysterun-host-login-approval-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid rgba(62, 47, 31, 0.14);
+  color: var(--login-ink);
+}
+.oysterun-host-login-approval-ended {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--login-soft);
+}
+.oysterun-host-login-card .oysterun-host-login-secondary-link {
+  align-self: center;
+  margin-top: 0;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: #b96335;
+  font-size: 13px;
+  font-weight: 700;
+}
+.oysterun-host-login-overlay-backdrop {
+  z-index: 1200;
+}
 /* beta.32 #login-notice: .banner with the green notice colours (showLoginNotice). */
 .oysterun-host-login-notice {
   margin-top: 14px;

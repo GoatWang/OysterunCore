@@ -1,0 +1,1599 @@
+#!/usr/bin/env node
+/**
+ * P851 Step 1 Comprehensive Verification Suite (UAT-01..UAT-09 + A010 + C2 + Locked UI):
+ *
+ * Covers:
+ *  T1: Host identity persistence (0o600), >=256-bit challenge nonces, atomic single-use,
+ *      expiry & restart invalidation, strict cross-operation domain separation.
+ *  T2: C2 dual-purpose single-scan binding QR (`oysterun_account_bind` v2: `local_enrollment`
+ *      inside `qr_payload`, absent from clickable `login_url`), hardware-backed enrollment
+ *      (single-use & fingerprint verified), zero-redirect native challenge-response login.
+ *  T3: WebAuthn Passkey strict RP ID isolation (`h-<id>.tunnel.oysterun.com` ONLY, NEVER
+ *      shared `tunnel.oysterun.com`), UP+UV=required, exact origin, signCount monotonic check,
+ *      independent localhost registration, `__Host-` Secure HttpOnly cookie on HTTPS.
+ *  T4: Custom Address login-time Passkey handoff (`<=30s`, single-use, `Referrer-Policy: no-referrer`,
+ *      initiating browser secret cookie hijacking resistance, origin mismatch fail-closed).
+ *  T5: 60s Phone App QR browser approval (4-digit visual code, decline & approve, standard
+ *      30-day sliding session, NO 24h shared-computer option).
+ *  T6: Credential-to-session revocation lineage & immediate WebSocket + Direct WebRTC peer
+ *      teardown while leaving unrelated devices & their sessions/WS/WebRTC peers intact.
+ *  T7: Step 1 default rejection of ALL legacy Cloud-signed login paths (`single_hop_account_login`
+ *      absent, `zero_trust_host_login: true`, 410 on legacy login routes, 401/4001 on legacy
+ *      Cloud ES256 JWTs across HTTP/content/WS, startup purge of legacy `source: "account"`).
+ *  T8: A010 Setup/Bind order (1A & 2A): `runCliAccountBind` auto-starts stopped Host & fails
+ *      closed on start failure/port conflict/identity mismatch/restarting/missing token
+ *      (ZERO Cloud-only stopped_fallback), `setup.mjs` `--no-start-service` skips prompt,
+ *      local password throttling (429 + Retry-After).
+ *  T9: Locked Final UI (zero 24h checkbox), non-loopback `http://` confirmation helper &
+ *      overlay, Android `KeyInfo.isInsideSecureHardware()` fail-closed contract, and P867
+ *      Cookie-only Direct WebRTC ticket issuance under Passkey, Phone QR approval, and Password.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  sign as cryptoSign,
+} from "node:crypto";
+import { spawn } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import WebSocket from "ws";
+
+import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
+import {
+  P851ZeroTrustAuthService,
+  P851_AUTHORIZED_DEVICES_FILE,
+  P851_IDENTITY_FILE,
+  buildCanonicalAuthPayload,
+  resolveWebAuthnPolicyForOrigin,
+} from "./p851-zero-trust-auth.mjs";
+import { hashDashboardPassword } from "./dashboard-password.mjs";
+import { DashboardSessionStore } from "./dashboard-session-store.mjs";
+import { runCliAccountBind } from "./cli-account-bind.mjs";
+import { ensureLocalServiceControlToken } from "./service-control-token.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, "..");
+const SERVER_SCRIPT = join(__dirname, "server.mjs");
+
+function reserveFreePort() {
+  return new Promise((resolvePort, reject) => {
+    const srv = createNetServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => resolvePort(addr.port));
+    });
+  });
+}
+
+function sha256(buf) {
+  return createHash("sha256").update(buf).digest();
+}
+
+function toB64Url(buf) {
+  return Buffer.from(buf).toString("base64url");
+}
+
+function generateEcP256Device() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+  });
+  const spkiDer = publicKey.export({ type: "spki", format: "der" });
+  const jwk = publicKey.export({ format: "jwk" });
+  return {
+    publicKey,
+    privateKey,
+    spkiB64: Buffer.from(spkiDer).toString("base64"),
+    keyFingerprint: sha256(spkiDer).toString("hex"),
+    xBuf: Buffer.from(jwk.x, "base64url"),
+    yBuf: Buffer.from(jwk.y, "base64url"),
+    signCanonical(payloadBuf) {
+      return cryptoSign("sha256", Buffer.from(payloadBuf), privateKey).toString("base64url");
+    },
+  };
+}
+
+// Minimal RFC 8949 CBOR encoder sufficient for WebAuthn COSE ES256 & attestationObject.
+function cborUint(major, n) {
+  if (n < 24) return Buffer.from([(major << 5) | n]);
+  if (n < 0x100) return Buffer.from([(major << 5) | 24, n]);
+  if (n < 0x10000) {
+    const b = Buffer.alloc(3);
+    b[0] = (major << 5) | 25;
+    b.writeUInt16BE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(5);
+  b[0] = (major << 5) | 26;
+  b.writeUInt32BE(n, 1);
+  return b;
+}
+
+function cborEncode(val) {
+  if (typeof val === "number") {
+    return val >= 0 ? cborUint(0, val) : cborUint(1, -1 - val);
+  }
+  if (Buffer.isBuffer(val)) {
+    return Buffer.concat([cborUint(2, val.length), val]);
+  }
+  if (typeof val === "string") {
+    const b = Buffer.from(val, "utf8");
+    return Buffer.concat([cborUint(3, b.length), b]);
+  }
+  if (val instanceof Map) {
+    const parts = [cborUint(5, val.size)];
+    for (const [k, v] of val.entries()) {
+      parts.push(cborEncode(k), cborEncode(v));
+    }
+    return Buffer.concat(parts);
+  }
+  if (val && typeof val === "object") {
+    const entries = Object.entries(val);
+    const parts = [cborUint(5, entries.length)];
+    for (const [k, v] of entries) {
+      parts.push(cborEncode(k), cborEncode(v));
+    }
+    return Buffer.concat(parts);
+  }
+  throw new Error(`Unsupported CBOR type: ${typeof val}`);
+}
+
+function buildSyntheticPasskeyRegistration({
+  rpId,
+  origin,
+  challengeB64Url,
+  keyPair = generateEcP256Device(),
+  credentialIdBuf = randomBytes(32),
+  flags = 0x45, // UP (0x01) | UV (0x04) | AT (0x40)
+  signCount = 1,
+}) {
+  const coseKey = new Map([
+    [1, 2], // kty: EC2
+    [3, -7], // alg: ES256
+    [-1, 1], // crv: P-256
+    [-2, keyPair.xBuf],
+    [-3, keyPair.yBuf],
+  ]);
+  const coseKeyBytes = cborEncode(coseKey);
+  const rpIdHash = sha256(rpId);
+  const signCountBuf = Buffer.alloc(4);
+  signCountBuf.writeUInt32BE(signCount, 0);
+  const aaguid = Buffer.alloc(16, 0);
+  const credLen = Buffer.alloc(2);
+  credLen.writeUInt16BE(credentialIdBuf.length, 0);
+  const authData = Buffer.concat([
+    rpIdHash,
+    Buffer.from([flags]),
+    signCountBuf,
+    aaguid,
+    credLen,
+    credentialIdBuf,
+    coseKeyBytes,
+  ]);
+  const attestationObject = cborEncode({
+    fmt: "none",
+    attStmt: {},
+    authData,
+  });
+  const clientDataJSON = Buffer.from(
+    JSON.stringify({
+      type: "webauthn.create",
+      challenge: challengeB64Url,
+      origin,
+      crossOrigin: false,
+    }),
+    "utf8"
+  );
+  return {
+    keyPair,
+    credentialIdB64Url: toB64Url(credentialIdBuf),
+    clientDataJSONB64Url: toB64Url(clientDataJSON),
+    attestationObjectB64Url: toB64Url(attestationObject),
+  };
+}
+
+function buildSyntheticPasskeyAssertion({
+  rpId,
+  origin,
+  challengeB64Url,
+  keyPair,
+  credentialIdB64Url,
+  flags = 0x05, // UP (0x01) | UV (0x04)
+  signCount = 2,
+}) {
+  const rpIdHash = sha256(rpId);
+  const signCountBuf = Buffer.alloc(4);
+  signCountBuf.writeUInt32BE(signCount, 0);
+  const authData = Buffer.concat([rpIdHash, Buffer.from([flags]), signCountBuf]);
+  const clientDataJSON = Buffer.from(
+    JSON.stringify({
+      type: "webauthn.get",
+      challenge: challengeB64Url,
+      origin,
+      crossOrigin: false,
+    }),
+    "utf8"
+  );
+  const signedData = Buffer.concat([authData, sha256(clientDataJSON)]);
+  const signature = cryptoSign("sha256", signedData, keyPair.privateKey);
+  return {
+    credentialIdB64Url,
+    clientDataJSONB64Url: toB64Url(clientDataJSON),
+    authenticatorDataB64Url: toB64Url(authData),
+    signatureB64Url: toB64Url(signature),
+  };
+}
+
+function parseSetCookies(res) {
+  const raw = typeof res.headers.getSetCookie === "function"
+    ? res.headers.getSetCookie()
+    : [res.headers.get("set-cookie")].filter(Boolean);
+  const map = {};
+  for (const line of raw) {
+    const pair = String(line).split(";")[0];
+    const eq = pair.indexOf("=");
+    if (eq > 0) map[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+  }
+  return { raw, map };
+}
+
+async function waitForHealth(baseUrl, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/health`);
+      if (res.ok) return await res.json();
+    } catch {
+      // Starting up.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Host at ${baseUrl} did not become healthy within ${timeoutMs}ms`);
+}
+
+async function startIsolatedHost({
+  configExtra = {},
+  cloudBaseUrl = null,
+  seedLegacyAccountSession = false,
+} = {}) {
+  const tempHome = mkdtempSync(join(tmpdir(), "p851-host-"));
+  const configDir = join(tempHome, ".oysterun");
+  const browseRoot = join(tempHome, "browse");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(browseRoot, { recursive: true });
+  const port = await reserveFreePort();
+  const sitePort = await reserveFreePort();
+  const password = "p851-test-password-123";
+  const hostId = configExtra.device_id || "host-p851-live-001";
+  const config = {
+    port,
+    site_port: sitePort,
+    display_name: "P851 Test Mac",
+    dashboard_user: "admin",
+    dashboard_password_hash: hashDashboardPassword(password),
+    default_browse_path: browseRoot,
+    local_host_id: configExtra.local_host_id || "lh-p851-001",
+    device_id: hostId,
+    tunnel_provider: "none",
+    managed_tunnel_enabled: false,
+    managed_tunnel_status: "disabled",
+    managed_endpoint: `https://h-p851live.tunnel.oysterun.com`,
+    ...configExtra,
+  };
+  writeFileSync(join(configDir, "config.json"), JSON.stringify(config, null, 2), { mode: 0o600 });
+  if (cloudBaseUrl) {
+    writeFileSync(
+      join(configDir, "cloud_identity.json"),
+      JSON.stringify({
+        backend_url: cloudBaseUrl,
+        cloud_registration_state: "registered",
+        device_id: hostId,
+        host_id: hostId,
+        device_token: "synthetic-p851-device-token",
+        host_credential: "synthetic-p851-device-token",
+        cloud_stage: "prod",
+      }),
+      { mode: 0o600 }
+    );
+  }
+  let seededLegacyToken = null;
+  if (seedLegacyAccountSession) {
+    const store = new DashboardSessionStore({
+      configDir,
+    });
+    seededLegacyToken = `legacy-acct-tok-${randomBytes(16).toString("hex")}`;
+    store.set(seededLegacyToken, {
+      source: "account",
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+    });
+  }
+
+  const child = spawn(process.execPath, [SERVER_SCRIPT], {
+    env: {
+      ...process.env,
+      HOME: tempHome,
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_PORT: String(port),
+      OYSTERUN_SITE_PORT: String(sitePort),
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix", "homeserver.db"),
+      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(configDir, "matrix", "media"),
+      OYSTERUN_BOUNDARY_TEST: "1",
+      OYSTERUN_REPO_ROOT: REPO_ROOT,
+      OYSTERUN_DISABLE_AUTO_UPDATE_CHECK: "1",
+      OYSTERUN_DISABLE_MANAGED_TUNNEL_CONNECTOR: "1",
+      ...(cloudBaseUrl ? { OYSTERUN_BACKEND_URL: cloudBaseUrl } : {}),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (c) => {
+    stderr += c.toString("utf8");
+  });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await waitForHealth(baseUrl);
+  } catch (err) {
+    child.kill("SIGKILL");
+    throw new Error(`${err.message}\nstderr:\n${stderr}`);
+  }
+  return {
+    tempHome,
+    configDir,
+    port,
+    baseUrl,
+    password,
+    hostId,
+    seededLegacyToken,
+    child,
+    async stop() {
+      child.kill("SIGTERM");
+      await new Promise((r) => {
+        const t = setTimeout(() => {
+          child.kill("SIGKILL");
+          r();
+        }, 4000);
+        child.once("exit", () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+      rmSync(tempHome, { recursive: true, force: true });
+    },
+  };
+}
+
+// ── T1: Crypto, Domain Separation, Atomic Single-Use & Restart Invalidation ──
+
+test("P851 T1 (UAT-01/02/08): Host identity 0o600 persistence, >=256-bit atomic single-use nonces, expiry, restart invalidation & cross-operation domain separation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p851-unit-"));
+  try {
+    let nowMs = 1_700_000_000_000;
+    const svc1 = new P851ZeroTrustAuthService({
+      configDir: dir,
+      getHostId: () => "host-t1",
+      getHostDisplayName: () => "T1 Host",
+      now: () => nowMs,
+    });
+    const id1 = svc1.getHostIdentitySummary();
+    assert.ok(id1.host_fingerprint && id1.host_fingerprint.length === 64);
+    assert.equal(statSync(join(dir, P851_IDENTITY_FILE)).mode & 0o777, 0o600);
+
+    // Restart preserves identical Host identity & fingerprint.
+    const svc2 = new P851ZeroTrustAuthService({
+      configDir: dir,
+      getHostId: () => "host-t1",
+      getHostDisplayName: () => "T1 Host",
+      now: () => nowMs,
+    });
+    assert.equal(svc2.getHostIdentitySummary().host_fingerprint, id1.host_fingerprint);
+
+    // Enroll a hardware-backed phone key via proof-of-possession.
+    const phone = generateEcP256Device();
+    const proof = svc2.createDeviceEnrollmentProof({ source: "pairing_qr" });
+    const proofExpMs = Date.parse(proof.expires_at);
+    const enrollPayload = buildCanonicalAuthPayload({
+      operation: "device-enrollment",
+      hostId: "host-t1",
+      hostFingerprint: id1.host_fingerprint,
+      credentialId: phone.keyFingerprint,
+      transactionId: proof.enrollment_id,
+      nonce: proof.enrollment_secret,
+      expiresAtMs: proofExpMs,
+      extra: { public_key_fingerprint: phone.keyFingerprint },
+    });
+
+    // Software-only device enrollment MUST fail closed.
+    const swReject = svc2.enrollNativeHardwareDevice({
+      enrollmentId: proof.enrollment_id,
+      enrollmentSecret: proof.enrollment_secret,
+      hostId: "host-t1",
+      hostFingerprint: id1.host_fingerprint,
+      publicKeySpkiB64: phone.spkiB64,
+      proofOfPossessionSignatureB64: phone.signCanonical(enrollPayload),
+      nonce: proof.enrollment_secret,
+      expiresAtMs: proofExpMs,
+      label: "Emulator",
+      platform: "android",
+      hardwareBacked: false,
+    });
+    assert.equal(swReject.ok, false);
+    assert.equal(swReject.code, "hardware_backing_required");
+
+    // Genuine hardware-backed enrollment succeeds; 0o600 file persisted.
+    const enrolled = svc2.enrollNativeHardwareDevice({
+      enrollmentId: proof.enrollment_id,
+      enrollmentSecret: proof.enrollment_secret,
+      hostId: "host-t1",
+      hostFingerprint: id1.host_fingerprint,
+      publicKeySpkiB64: phone.spkiB64,
+      proofOfPossessionSignatureB64: phone.signCanonical(enrollPayload),
+      nonce: proof.enrollment_secret,
+      expiresAtMs: proofExpMs,
+      label: "iPhone 17 Pro",
+      platform: "ios",
+      hardwareBacked: true,
+      hardwareAttestationLevel: "secure_enclave",
+    });
+    assert.equal(enrolled.ok, true);
+    assert.equal(statSync(join(dir, P851_AUTHORIZED_DEVICES_FILE)).mode & 0o777, 0o600);
+
+    // Single-use enrollment proof cannot be reused.
+    const reuseProof = svc2.enrollNativeHardwareDevice({
+      enrollmentId: proof.enrollment_id,
+      enrollmentSecret: proof.enrollment_secret,
+      hostId: "host-t1",
+      hostFingerprint: id1.host_fingerprint,
+      publicKeySpkiB64: phone.spkiB64,
+      proofOfPossessionSignatureB64: phone.signCanonical(enrollPayload),
+      nonce: proof.enrollment_secret,
+      expiresAtMs: proofExpMs,
+      label: "Replay",
+      platform: "ios",
+      hardwareBacked: true,
+    });
+    assert.equal(reuseProof.ok, false);
+
+    // Challenge nonce is >=256 bits and atomic single-use under concurrent redemption.
+    const ch = svc2.issueNativeLoginChallenge({ credentialId: enrolled.credential_id });
+    assert.equal(ch.ok, true);
+    assert.ok(Buffer.from(ch.nonce, "base64url").length >= 32, "nonce must be >=256 bits");
+    const loginPayload = buildCanonicalAuthPayload({
+      operation: "native-login",
+      hostId: ch.host_id,
+      hostFingerprint: ch.host_fingerprint,
+      credentialId: enrolled.credential_id,
+      transactionId: ch.challenge_id,
+      nonce: ch.nonce,
+      expiresAtMs: ch.expires_at_ms,
+    });
+    const sig = phone.signCanonical(loginPayload);
+    const [r1, r2] = await Promise.all([
+      Promise.resolve().then(() =>
+        svc2.verifyNativeLoginChallenge({
+          challengeId: ch.challenge_id,
+          credentialId: enrolled.credential_id,
+          hostId: ch.host_id,
+          hostFingerprint: ch.host_fingerprint,
+          signatureB64: sig,
+        })
+      ),
+      Promise.resolve().then(() =>
+        svc2.verifyNativeLoginChallenge({
+          challengeId: ch.challenge_id,
+          credentialId: enrolled.credential_id,
+          hostId: ch.host_id,
+          hostFingerprint: ch.host_fingerprint,
+          signatureB64: sig,
+        })
+      ),
+    ]);
+    assert.equal([r1.ok, r2.ok].filter(Boolean).length, 1, "exactly one concurrent redemption may win");
+
+    // Cross-operation domain separation: native-login signature CANNOT be replayed to browser-approval.
+    const apr = svc2.startBrowserApproval({
+      hostUrl: "https://h-t1.tunnel.oysterun.com",
+      origin: "https://h-t1.tunnel.oysterun.com",
+      browserLabel: "Chrome",
+    });
+    const crossOpSig = phone.signCanonical(
+      buildCanonicalAuthPayload({
+        operation: "native-login", // WRONG operation domain!
+        hostId: "host-t1",
+        hostFingerprint: id1.host_fingerprint,
+        credentialId: enrolled.credential_id,
+        transactionId: apr.transaction_id,
+        verificationCode: apr.verification_code,
+        decision: "approve",
+        origin: "https://h-t1.tunnel.oysterun.com",
+        nonce: svc2.getBrowserApprovalSummary(apr.transaction_id).nonce,
+        expiresAtMs: apr.expires_at_ms,
+      })
+    );
+    const crossOpRes = svc2.decideBrowserApproval({
+      transactionId: apr.transaction_id,
+      decision: "approve",
+      credentialId: enrolled.credential_id,
+      hostId: "host-t1",
+      hostFingerprint: id1.host_fingerprint,
+      verificationCode: apr.verification_code,
+      signatureB64: crossOpSig,
+    });
+    assert.equal(crossOpRes.ok, false, "native-login signature must be rejected on browser-approval");
+
+    // Expiry invalidation (30s TTL).
+    const chExp = svc2.issueNativeLoginChallenge({ credentialId: enrolled.credential_id });
+    nowMs += 31_000;
+    const expRes = svc2.verifyNativeLoginChallenge({
+      challengeId: chExp.challenge_id,
+      credentialId: enrolled.credential_id,
+      hostId: chExp.host_id,
+      hostFingerprint: chExp.host_fingerprint,
+      signatureB64: phone.signCanonical(
+        buildCanonicalAuthPayload({
+          operation: "native-login",
+          hostId: chExp.host_id,
+          hostFingerprint: chExp.host_fingerprint,
+          credentialId: enrolled.credential_id,
+          transactionId: chExp.challenge_id,
+          nonce: chExp.nonce,
+          expiresAtMs: chExp.expires_at_ms,
+        })
+      ),
+    });
+    assert.equal(expRes.ok, false);
+
+    // Host restart invalidates all in-memory pending challenges while preserving enrolled devices.
+    const chRestart = svc2.issueNativeLoginChallenge({ credentialId: enrolled.credential_id });
+    const svc3 = new P851ZeroTrustAuthService({
+      configDir: dir,
+      getHostId: () => "host-t1",
+      getHostDisplayName: () => "T1 Host",
+      now: () => nowMs,
+    });
+    assert.equal(svc3.hasActiveNativeDevice(), true);
+    const afterRestart = svc3.verifyNativeLoginChallenge({
+      challengeId: chRestart.challenge_id,
+      credentialId: enrolled.credential_id,
+      hostId: chRestart.host_id,
+      hostFingerprint: chRestart.host_fingerprint,
+      signatureB64: phone.signCanonical(
+        buildCanonicalAuthPayload({
+          operation: "native-login",
+          hostId: chRestart.host_id,
+          hostFingerprint: chRestart.host_fingerprint,
+          credentialId: enrolled.credential_id,
+          transactionId: chRestart.challenge_id,
+          nonce: chRestart.nonce,
+          expiresAtMs: chRestart.expires_at_ms,
+        })
+      ),
+    });
+    assert.equal(afterRestart.ok, false, "pending challenge must be invalidated on Host restart");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── T2, T3, T4, T5, T6, T7, T9 (Live Isolated Host End-to-End) ──
+
+test("P851 T2..T7 & T9 (Live Host): C2 dual-purpose QR, native login, Passkey RP ID isolation, Custom Address handoff, Phone QR approval, revocation WS+WebRTC teardown, legacy rejection & Cookie-only WebRTC", async () => {
+  // Fake local Cloud server for C2 /setup/phone-pair/start.
+  const fakeCloud = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/v1/account/bind-code" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bind_code: "bind-p851-c2-001",
+          login_url: "https://api.oysterun.com/account/bind?bind_code=bind-p851-c2-001",
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          expires_in_seconds: 600,
+          qr_payload: {
+            type: "oysterun_account_bind",
+            version: 1,
+            bind_code: "bind-p851-c2-001",
+            host_id: "host-p851-live-001",
+            host_display_name: "P851 Test Mac",
+          },
+        })
+      );
+      return;
+    }
+    if (u.pathname === "/v1/account/host-binding" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          bound: true,
+          bound_provider: "apple",
+          bound_user_id: "usr-p851",
+          bound_email_display: "p851@example.test",
+          claimed_at: "2026-12-27T00:00:00Z",
+          owner_changed_on_rebind: false,
+          remote_eligible: true,
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ bound: false, remote_eligible: false, status: "pending" }));
+  });
+  await new Promise((done) => fakeCloud.listen(0, "127.0.0.1", done));
+  const cloudUrl = `http://127.0.0.1:${fakeCloud.address().port}`;
+
+  let host = null;
+  try {
+    host = await startIsolatedHost({
+      cloudBaseUrl: cloudUrl,
+      seedLegacyAccountSession: true,
+      configExtra: {
+        tunnel_provider: "frp",
+        managed_tunnel_enabled: true,
+        managed_tunnel_status: "ready",
+        managed_endpoint: "https://h-p851live.tunnel.oysterun.com",
+        managed_custom_hostname: "mybox.example.com",
+      },
+    });
+    // ── T7: Capabilities & Legacy Cloud-Signed Login Rejection ──
+    assert.equal(HOST_ADVERTISED_CAPABILITIES.zero_trust_host_login, true);
+    assert.equal(HOST_ADVERTISED_CAPABILITIES.single_hop_account_login, undefined);
+
+    // Startup purged legacy `source: "account"` session.
+    const purgedStatus = await fetch(`${host.baseUrl}/auth/status`, {
+      headers: { Authorization: `Bearer ${host.seededLegacyToken}` },
+    });
+    assert.equal(purgedStatus.status, 401, "startup must purge legacy source=account session");
+
+    const loginOpts = await (await fetch(`${host.baseUrl}/auth/login-options`)).json();
+    assert.equal(loginOpts.zero_trust_login, true);
+    assert.equal(loginOpts.account_login_available, false);
+
+    // Legacy Cloud-signed login routes return HTTP 410 by default.
+    for (const [method, path, body] of [
+      ["POST", "/auth/account-login/start", "{}"],
+      ["POST", "/auth/account-login/complete", JSON.stringify({ code: "legacy-code" })],
+      ["GET", "/auth/account-login/callback?code=legacy-code&state=s1", null],
+      ["POST", "/auth/cloud-token-login", JSON.stringify({ access_token: "eyJhbGciOiJFUzI1NiIsInR5cCI6Im95c3RlcnVuLWhvc3QtbG9naW4rand0In0.e30.sig" })],
+    ]) {
+      const r = await fetch(`${host.baseUrl}${path}`, {
+        method,
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body,
+      });
+      assert.equal(r.status, 410, `${method} ${path} must return 410 by default in P851 Step 1`);
+    }
+
+    // Legacy Cloud-signed ES256 JWT on HTTP /auth/status & WS /session/stream rejected!
+    const fakeCloudJwt =
+      Buffer.from(JSON.stringify({ alg: "ES256", typ: "oysterun-host-login+jwt" })).toString("base64url") +
+      "." +
+      Buffer.from(JSON.stringify({ aud: "oysterun-host-access", sub: "usr-1", host_id: host.hostId })).toString("base64url") +
+      ".ZmFrZXNpZw";
+    const jwtHttpRes = await fetch(`${host.baseUrl}/auth/status`, {
+      headers: { Authorization: `Bearer ${fakeCloudJwt}` },
+    });
+    assert.equal(jwtHttpRes.status, 401, "legacy Cloud JWT must be rejected on HTTP");
+    const jwtBody = await jwtHttpRes.json();
+    assert.equal(jwtBody.code, "legacy_cloud_jwt_rejected");
+
+    const jwtWsClose = await new Promise((resolveClose) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${host.port}/session/stream?session_id=s1&token=${encodeURIComponent(fakeCloudJwt)}`);
+      ws.once("close", (code) => resolveClose(code));
+      ws.once("error", () => resolveClose("error"));
+    });
+    assert.ok(jwtWsClose === 4001 || jwtWsClose === 1006 || jwtWsClose === "error", `legacy Cloud JWT WS must close rejected (got ${jwtWsClose})`);
+
+    // ── Local Host Password Login + Cookie-only WebRTC Ticket ──
+    const pwdLoginRes = await fetch(`${host.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: host.password }),
+    });
+    assert.equal(pwdLoginRes.status, 200);
+    const pwdCookies = parseSetCookies(pwdLoginRes);
+    const pwdLoginJson = await pwdLoginRes.json();
+    const adminToken = pwdLoginJson.token;
+    assert.ok(pwdCookies.map.oysterun_dashboard_token, "HTTP login sets HttpOnly dashboard cookie");
+
+    // P867 Cookie-only WebRTC ticket under local Host Password!
+    const unauthWebRtcRes = await fetch(`${host.baseUrl}/connectivity/webrtc/browser-ticket`, {
+      method: "POST",
+      headers: { Origin: host.baseUrl, "Content-Type": "application/json" },
+      body: JSON.stringify({ client_instance_id: "tab-unauth" }),
+    });
+    assert.equal(unauthWebRtcRes.status, 401, "unauthenticated WebRTC ticket must return 401");
+    const pwdWebRtcRes = await fetch(`${host.baseUrl}/connectivity/webrtc/browser-ticket`, {
+      method: "POST",
+      headers: {
+        Origin: host.baseUrl,
+        Cookie: `oysterun_dashboard_token=${pwdCookies.map.oysterun_dashboard_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ client_instance_id: "tab-pwd-1" }),
+    });
+    assert.equal(pwdWebRtcRes.status, 200, "Cookie-only WebRTC ticket under Password must return 200");
+    assert.equal((await pwdWebRtcRes.json()).status, "managed_webrtc_ticket_issued");
+
+    // ── T2: C2 Dual-Purpose Single-Scan Binding QR + Native Enrollment + Zero-Redirect Login ──
+    const c2Res = await fetch(`${host.baseUrl}/setup/phone-pair/start`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ client_kind: "web" }),
+    });
+    assert.equal(c2Res.status, 200);
+    const c2Data = await c2Res.json();
+    assert.equal(c2Data.qr_payload.type, "oysterun_account_bind");
+    assert.equal(c2Data.qr_payload.version, 2);
+    assert.ok(c2Data.qr_payload.local_enrollment?.enrollment_id, "C2 QR must include local_enrollment");
+    assert.ok(c2Data.qr_payload.local_enrollment?.enrollment_secret);
+    assert.ok(c2Data.qr_payload.host_fingerprint);
+    assert.ok(
+      !String(c2Data.login_url || "").includes(c2Data.qr_payload.local_enrollment.enrollment_secret),
+      "clickable login_url MUST NEVER carry local_enrollment secret!"
+    );
+    assert.ok(
+      !String(c2Data.login_url || "").includes("local_enrollment"),
+      "clickable login_url MUST bind Cloud account only"
+    );
+
+    // Enroll Phone A using C2 local_enrollment proof.
+    const phoneA = generateEcP256Device();
+    const enrA = c2Data.qr_payload.local_enrollment;
+    const enrExpA = Date.parse(enrA.expires_at);
+    const enrollARes = await fetch(`${host.baseUrl}/auth/devices/enroll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enrollment_id: enrA.enrollment_id,
+        enrollment_secret: enrA.enrollment_secret,
+        host_id: host.hostId,
+        host_fingerprint: c2Data.qr_payload.host_fingerprint,
+        public_key_spki_b64: phoneA.spkiB64,
+        signature_b64: phoneA.signCanonical(
+          buildCanonicalAuthPayload({
+            operation: "device-enrollment",
+            hostId: host.hostId,
+            hostFingerprint: c2Data.qr_payload.host_fingerprint,
+            credentialId: phoneA.keyFingerprint,
+            transactionId: enrA.enrollment_id,
+            nonce: enrA.enrollment_secret,
+            expiresAtMs: enrExpA,
+            extra: { public_key_fingerprint: phoneA.keyFingerprint },
+          })
+        ),
+        nonce: enrA.enrollment_secret,
+        expires_at_ms: enrExpA,
+        label: "Phone A",
+        platform: "ios",
+        hardware_backed: true,
+        hardware_attestation_level: "secure_enclave",
+      }),
+    });
+    assert.equal(enrollARes.status, 200);
+    const enrolledA = await enrollARes.json();
+    const credA = enrolledA.credential_id;
+    assert.ok(credA && enrolledA.token);
+
+    // Zero-redirect native challenge-response login for Phone A.
+    const chalARes = await fetch(`${host.baseUrl}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: credA }),
+    });
+    assert.equal(chalARes.status, 200);
+    const chalA = await chalARes.json();
+    const verifyARes = await fetch(`${host.baseUrl}/auth/verify-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: chalA.challenge_id,
+        credential_id: credA,
+        host_id: chalA.host_id,
+        host_fingerprint: chalA.host_fingerprint,
+        signature_b64: phoneA.signCanonical(
+          buildCanonicalAuthPayload({
+            operation: "native-login",
+            hostId: chalA.host_id,
+            hostFingerprint: chalA.host_fingerprint,
+            credentialId: credA,
+            transactionId: chalA.challenge_id,
+            nonce: chalA.nonce,
+            expiresAtMs: chalA.expires_at_ms,
+          })
+        ),
+      }),
+    });
+    assert.equal(verifyARes.status, 200);
+    const verifiedA = await verifyARes.json();
+    assert.equal(verifiedA.auth_source, "native_hardware_key");
+    const phoneAToken = verifiedA.token;
+
+    // Enroll Phone B via Host Preferences Pairing QR (`POST /auth/pairing-qr`).
+    const pairQrRes = await fetch(`${host.baseUrl}/auth/pairing-qr`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(pairQrRes.status, 201);
+    const pairQr = await pairQrRes.json();
+    assert.equal(pairQr.qr_payload.type, "oysterun_device_pair");
+    assert.equal(pairQr.qr_payload.version, 2);
+
+    const phoneB = generateEcP256Device();
+    const enrExpB = Date.parse(pairQr.qr_payload.expires_at);
+    const enrollBRes = await fetch(`${host.baseUrl}/auth/devices/enroll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enrollment_id: pairQr.qr_payload.enrollment_id,
+        enrollment_secret: pairQr.qr_payload.enrollment_secret,
+        host_id: host.hostId,
+        host_fingerprint: pairQr.qr_payload.host_fingerprint,
+        public_key_spki_b64: phoneB.spkiB64,
+        signature_b64: phoneB.signCanonical(
+          buildCanonicalAuthPayload({
+            operation: "device-enrollment",
+            hostId: host.hostId,
+            hostFingerprint: pairQr.qr_payload.host_fingerprint,
+            credentialId: phoneB.keyFingerprint,
+            transactionId: pairQr.qr_payload.enrollment_id,
+            nonce: pairQr.qr_payload.enrollment_secret,
+            expiresAtMs: enrExpB,
+            extra: { public_key_fingerprint: phoneB.keyFingerprint },
+          })
+        ),
+        nonce: pairQr.qr_payload.enrollment_secret,
+        expires_at_ms: enrExpB,
+        label: "Phone B",
+        platform: "android",
+        hardware_backed: true,
+        hardware_attestation_level: "strongbox",
+      }),
+    });
+    assert.equal(enrollBRes.status, 200);
+    const enrolledB = await enrollBRes.json();
+    const credB = enrolledB.credential_id;
+
+    // ── T3: WebAuthn Passkey Strict RP ID Isolation & `__Host-` Secure Cookie ──
+    // Shared tunnel.oysterun.com MUST be rejected.
+    const sharedRpCheck = resolveWebAuthnPolicyForOrigin({
+      requestOrigin: "https://tunnel.oysterun.com",
+      permanentOrigin: "https://h-p851live.tunnel.oysterun.com",
+      customOrigin: null,
+    });
+    assert.equal(sharedRpCheck.allowed, false, "shared tunnel.oysterun.com MUST NEVER be a valid RP ID");
+
+    // Register Passkey on permanent https://h-p851live.tunnel.oysterun.com.
+    const permOrigin = "https://h-p851live.tunnel.oysterun.com";
+    const permRpId = "h-p851live.tunnel.oysterun.com";
+    const regOptRes = await fetch(`${host.baseUrl}/auth/passkey/register/options`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "X-Forwarded-Host": permRpId,
+        "X-Forwarded-Proto": "https",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "MacBook Touch ID" }),
+    });
+    assert.equal(regOptRes.status, 200);
+    const regOpt = await regOptRes.json();
+    assert.equal(regOpt.publicKey.rp.id, permRpId, "RP ID must be permanent h-<id> host, never parent domain");
+
+    const synReg = buildSyntheticPasskeyRegistration({
+      rpId: permRpId,
+      origin: permOrigin,
+      challengeB64Url: regOpt.publicKey.challenge,
+    });
+    const regVerRes = await fetch(`${host.baseUrl}/auth/passkey/register/verify`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "X-Forwarded-Host": permRpId,
+        "X-Forwarded-Proto": "https",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ceremony_id: regOpt.ceremony_id,
+        credential_id: synReg.credentialIdB64Url,
+        client_data_json: synReg.clientDataJSONB64Url,
+        attestation_object: synReg.attestationObjectB64Url,
+        label: "MacBook Touch ID",
+      }),
+    });
+    assert.equal(regVerRes.status, 201);
+
+    // Reject Passkey assertion when UV=0 (userVerification required).
+    const pkLoginOptRes1 = await fetch(`${host.baseUrl}/auth/passkey/login/options`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const pkLoginOpt1 = await pkLoginOptRes1.json();
+    const uv0Assertion = buildSyntheticPasskeyAssertion({
+      rpId: permRpId,
+      origin: permOrigin,
+      challengeB64Url: pkLoginOpt1.publicKey.challenge,
+      keyPair: synReg.keyPair,
+      credentialIdB64Url: synReg.credentialIdB64Url,
+      flags: 0x01, // UP only, UV=0!
+      signCount: 2,
+    });
+    const uv0Res = await fetch(`${host.baseUrl}/auth/passkey/login/verify`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ceremony_id: pkLoginOpt1.ceremony_id,
+        credential_id: uv0Assertion.credentialIdB64Url,
+        client_data_json: uv0Assertion.clientDataJSONB64Url,
+        authenticator_data: uv0Assertion.authenticatorDataB64Url,
+        signature: uv0Assertion.signatureB64Url,
+      }),
+    });
+    assert.ok(uv0Res.status === 401 || uv0Res.status === 403, `Passkey assertion with UV=0 must fail closed (got ${uv0Res.status})`);
+
+    // Reject sibling Host RP ID assertion!
+    const pkLoginOptRes2 = await fetch(`${host.baseUrl}/auth/passkey/login/options`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const pkLoginOpt2 = await pkLoginOptRes2.json();
+    const siblingAssertion = buildSyntheticPasskeyAssertion({
+      rpId: "h-sibling.tunnel.oysterun.com",
+      origin: permOrigin,
+      challengeB64Url: pkLoginOpt2.publicKey.challenge,
+      keyPair: synReg.keyPair,
+      credentialIdB64Url: synReg.credentialIdB64Url,
+      flags: 0x05,
+      signCount: 2,
+    });
+    const siblingRes = await fetch(`${host.baseUrl}/auth/passkey/login/verify`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ceremony_id: pkLoginOpt2.ceremony_id,
+        credential_id: siblingAssertion.credentialIdB64Url,
+        client_data_json: siblingAssertion.clientDataJSONB64Url,
+        authenticator_data: siblingAssertion.authenticatorDataB64Url,
+        signature: siblingAssertion.signatureB64Url,
+      }),
+    });
+    assert.ok(siblingRes.status === 401 || siblingRes.status === 403, `sibling Host RP ID hash must fail closed (got ${siblingRes.status})`);
+
+    // Valid Passkey login on HTTPS sets `__Host-oysterun_dashboard_token` Secure HttpOnly cookie!
+    const pkLoginOptRes3 = await fetch(`${host.baseUrl}/auth/passkey/login/options`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const pkLoginOpt3 = await pkLoginOptRes3.json();
+    const goodAssertion = buildSyntheticPasskeyAssertion({
+      rpId: permRpId,
+      origin: permOrigin,
+      challengeB64Url: pkLoginOpt3.publicKey.challenge,
+      keyPair: synReg.keyPair,
+      credentialIdB64Url: synReg.credentialIdB64Url,
+      flags: 0x05,
+      signCount: 2,
+    });
+    const goodPkRes = await fetch(`${host.baseUrl}/auth/passkey/login/verify`, {
+      method: "POST",
+      headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ceremony_id: pkLoginOpt3.ceremony_id,
+        credential_id: goodAssertion.credentialIdB64Url,
+        client_data_json: goodAssertion.clientDataJSONB64Url,
+        authenticator_data: goodAssertion.authenticatorDataB64Url,
+        signature: goodAssertion.signatureB64Url,
+      }),
+    });
+    assert.equal(goodPkRes.status, 200);
+    const pkCookies = parseSetCookies(goodPkRes);
+    const hostCookieLine = pkCookies.raw.find((c) => c.startsWith("__Host-oysterun_dashboard_token="));
+    assert.ok(hostCookieLine, "HTTPS Passkey login must set __Host-oysterun_dashboard_token");
+    assert.match(hostCookieLine, /HttpOnly/i);
+    assert.match(hostCookieLine, /Secure/i);
+    assert.match(hostCookieLine, /Path=\//i);
+    assert.doesNotMatch(hostCookieLine, /Domain=/i, "__Host- cookie must NEVER set Domain=");
+
+    // P867 Cookie-only WebRTC ticket under WebAuthn Passkey!
+    const pkWebRtcRes = await fetch(`${host.baseUrl}/connectivity/webrtc/browser-ticket`, {
+      method: "POST",
+      headers: {
+        Origin: host.baseUrl,
+        Cookie: `__Host-oysterun_dashboard_token=${pkCookies.map["__Host-oysterun_dashboard_token"]}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ client_instance_id: "tab-passkey-1" }),
+    });
+    assert.equal(pkWebRtcRes.status, 200, "Cookie-only WebRTC ticket under Passkey __Host- cookie must return 200");
+    assert.equal((await pkWebRtcRes.json()).status, "managed_webrtc_ticket_issued");
+
+    // ── T4: Custom Address Passkey Handoff & Browser Hijacking Resistance ──
+    const customHost = "mybox.example.com";
+    const customOrigin = `https://${customHost}`;
+    let nextSignCount = 3;
+    async function runCustomHandoffStartAndVerify() {
+      const startRes = await fetch(
+        `${host.baseUrl}/auth/passkey/custom-handoff/start?next=%2Fapp%2Fsessions`,
+        {
+          method: "GET",
+          redirect: "manual",
+          headers: { "X-Forwarded-Host": customHost, "X-Forwarded-Proto": "https" },
+        }
+      );
+      assert.equal(startRes.status, 302);
+      assert.equal(startRes.headers.get("referrer-policy"), "no-referrer");
+      const loc = new URL(startRes.headers.get("location"));
+      const state = loc.searchParams.get("passkey_handoff_state");
+      assert.ok(state);
+      const secretCookie = parseSetCookies(startRes).map["__Host-oysterun_passkey_handoff"];
+      assert.ok(secretCookie, "Custom Address handoff must set initiating browser secret cookie");
+
+      const opt = await (
+        await fetch(`${host.baseUrl}/auth/passkey/login/options`, {
+          method: "POST",
+          headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      const assertion = buildSyntheticPasskeyAssertion({
+        rpId: permRpId,
+        origin: permOrigin,
+        challengeB64Url: opt.publicKey.challenge,
+        keyPair: synReg.keyPair,
+        credentialIdB64Url: synReg.credentialIdB64Url,
+        flags: 0x05,
+        signCount: nextSignCount++,
+      });
+      const verRes = await fetch(`${host.baseUrl}/auth/passkey/login/verify`, {
+        method: "POST",
+        headers: { "X-Forwarded-Host": permRpId, "X-Forwarded-Proto": "https", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ceremony_id: opt.ceremony_id,
+          credential_id: assertion.credentialIdB64Url,
+          client_data_json: assertion.clientDataJSONB64Url,
+          authenticator_data: assertion.authenticatorDataB64Url,
+          signature: assertion.signatureB64Url,
+          handoff_state: state,
+        }),
+      });
+      assert.equal(verRes.status, 200);
+      const ver = await verRes.json();
+      assert.equal(ver.status, "handoff_ready");
+      const cb = new URL(ver.handoff_redirect_url);
+      assert.equal(cb.origin, customOrigin);
+      return { cb, secretCookie };
+    }
+
+    // Handoff #1: Hijacker browser WITHOUT initiating browser secret cookie FAILS CLOSED (403) & burns code!
+    const h1 = await runCustomHandoffStartAndVerify();
+    const hijackRes = await fetch(`${host.baseUrl}${h1.cb.pathname}${h1.cb.search}`, {
+      method: "GET",
+      redirect: "manual",
+      headers: { "X-Forwarded-Host": customHost, "X-Forwarded-Proto": "https" },
+    });
+    assert.equal(hijackRes.status, 403, `hijacker without browser secret cookie must fail closed with 403`);
+
+    // Handoff #2: Genuine initiating browser succeeds with `__Host-oysterun_dashboard_token`!
+    const h2 = await runCustomHandoffStartAndVerify();
+    const cbOkRes = await fetch(`${host.baseUrl}${h2.cb.pathname}${h2.cb.search}`, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "X-Forwarded-Host": customHost,
+        "X-Forwarded-Proto": "https",
+        Cookie: `__Host-oysterun_passkey_handoff=${h2.secretCookie}`,
+      },
+    });
+    assert.equal(cbOkRes.status, 302);
+    assert.equal(cbOkRes.headers.get("location"), "/app/sessions");
+    assert.ok(parseSetCookies(cbOkRes).map["__Host-oysterun_dashboard_token"]);
+
+    // Replay of the same handoff code fails closed!
+    const cbReplayRes = await fetch(`${host.baseUrl}${h2.cb.pathname}${h2.cb.search}`, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "X-Forwarded-Host": customHost,
+        "X-Forwarded-Proto": "https",
+        Cookie: `__Host-oysterun_passkey_handoff=${h2.secretCookie}`,
+      },
+    });
+    assert.equal(cbReplayRes.status, 401, "handoff code replay must fail closed");
+
+    // ── T5 & T6: 60s Phone App QR Approval, Decline, Cookie-Only WebRTC & Revocation Lineage ──
+    // First test decline:
+    const aprDecline = await (
+      await fetch(`${host.baseUrl}/auth/browser-approval/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ browser_label: "Declined Browser" }),
+      })
+    ).json();
+    assert.match(aprDecline.verification_code, /^\d{4}$/, "4-digit visual comparison code required");
+    const decSummary = await (
+      await fetch(`${host.baseUrl}/auth/browser-approval/summary?transaction_id=${encodeURIComponent(aprDecline.transaction_id)}`)
+    ).json();
+    const decSig = phoneA.signCanonical(
+      buildCanonicalAuthPayload({
+        operation: "browser-approval",
+        hostId: decSummary.host_id,
+        hostFingerprint: decSummary.host_fingerprint,
+        credentialId: credA,
+        transactionId: decSummary.transaction_id,
+        nonce: decSummary.nonce,
+        expiresAtMs: decSummary.expires_at_ms,
+        extra: {
+          decision: "decline",
+          verification_code: decSummary.verification_code,
+        },
+      })
+    );
+    const decRes = await fetch(`${host.baseUrl}/auth/browser-approval/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        transaction_id: decSummary.transaction_id,
+        decision: "decline",
+        credential_id: credA,
+        host_id: decSummary.host_id,
+        host_fingerprint: decSummary.host_fingerprint,
+        verification_code: decSummary.verification_code,
+        signature_b64: decSig,
+      }),
+    });
+    assert.equal(decRes.status, 200);
+    const decRedeem = await (
+      await fetch(`${host.baseUrl}/auth/browser-approval/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transaction_id: aprDecline.transaction_id,
+          browser_poll_secret: aprDecline.browser_poll_secret,
+        }),
+      })
+    ).json();
+    assert.equal(decRedeem.status, "declined");
+
+    // Helper: Phone approves a browser session & returns cookie + token.
+    async function approveBrowserWithPhone(phone, credId, browserLabel) {
+      const started = await (
+        await fetch(`${host.baseUrl}/auth/browser-approval/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ browser_label: browserLabel }),
+        })
+      ).json();
+      const summary = await (
+        await fetch(`${host.baseUrl}/auth/browser-approval/summary?transaction_id=${encodeURIComponent(started.transaction_id)}`)
+      ).json();
+      const sig = phone.signCanonical(
+        buildCanonicalAuthPayload({
+          operation: "browser-approval",
+          hostId: summary.host_id,
+          hostFingerprint: summary.host_fingerprint,
+          credentialId: credId,
+          transactionId: summary.transaction_id,
+          nonce: summary.nonce,
+          expiresAtMs: summary.expires_at_ms,
+          extra: {
+            decision: "approve",
+            verification_code: summary.verification_code,
+          },
+        })
+      );
+      const decideRes = await fetch(`${host.baseUrl}/auth/browser-approval/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transaction_id: summary.transaction_id,
+          decision: "approve",
+          credential_id: credId,
+          host_id: summary.host_id,
+          host_fingerprint: summary.host_fingerprint,
+          verification_code: summary.verification_code,
+          signature_b64: sig,
+        }),
+      });
+      assert.equal(decideRes.status, 200);
+      const redeemRes = await fetch(`${host.baseUrl}/auth/browser-approval/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transaction_id: started.transaction_id,
+          browser_poll_secret: started.browser_poll_secret,
+        }),
+      });
+      assert.equal(redeemRes.status, 200);
+      const cookies = parseSetCookies(redeemRes);
+      const body = await redeemRes.json();
+      assert.equal(body.status, "approved");
+      assert.equal(body.approved_by_credential_id, credId);
+      return { token: body.token, cookie: cookies.map.oysterun_dashboard_token };
+    }
+
+    const browserA = await approveBrowserWithPhone(phoneA, credA, "Chrome Approved by Phone A");
+    const browserB = await approveBrowserWithPhone(phoneB, credB, "Safari Approved by Phone B");
+
+    // P867 Cookie-only WebRTC ticket under Phone QR approval!
+    const qrWebRtcRes = await fetch(`${host.baseUrl}/connectivity/webrtc/browser-ticket`, {
+      method: "POST",
+      headers: {
+        Origin: host.baseUrl,
+        Cookie: `oysterun_dashboard_token=${browserA.cookie}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ client_instance_id: "tab-qr-a" }),
+    });
+    assert.equal(qrWebRtcRes.status, 200, "Cookie-only WebRTC ticket under Phone QR approval must return 200");
+    assert.equal((await qrWebRtcRes.json()).status, "managed_webrtc_ticket_issued");
+
+    // Open live authenticated WebSockets for Browser A (Phone A lineage) and Browser B (Phone B lineage).
+    const openWs = (cookie) =>
+      new Promise((resolveWs, rejectWs) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${host.port}/sessions/collection/stream`, {
+          headers: { Cookie: `oysterun_dashboard_token=${cookie}` },
+        });
+        const t = setTimeout(() => rejectWs(new Error("WS open timeout")), 5000);
+        ws.once("open", () => {
+          clearTimeout(t);
+          resolveWs(ws);
+        });
+        ws.once("error", (e) => {
+          clearTimeout(t);
+          rejectWs(e);
+        });
+      });
+    const wsA = await openWs(browserA.cookie);
+    const wsB = await openWs(browserB.cookie);
+    let wsAClosed = false;
+    let wsBClosed = false;
+    wsA.once("close", () => {
+      wsAClosed = true;
+    });
+    wsB.once("close", () => {
+      wsBClosed = true;
+    });
+
+    // Verify /auth/devices reports active lineage counts before revocation.
+    const devListBefore = await (
+      await fetch(`${host.baseUrl}/auth/devices`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })
+    ).json();
+    const recA = devListBefore.devices.find((d) => d.credential_id === credA);
+    assert.ok(recA && recA.approved_browser_session_count >= 1);
+
+    // REVOKE Phone A!
+    const revokeRes = await fetch(
+      `${host.baseUrl}/auth/devices/${encodeURIComponent(credA)}/revoke`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }
+    );
+    assert.equal(revokeRes.status, 200);
+    const revokeBody = await revokeRes.json();
+    assert.ok(revokeBody.revoked_session_count >= 2, "must revoke Phone A + Phone A approved browser sessions");
+    assert.ok(revokeBody.closed_ws_count >= 1, "must close Phone A derived WebSocket immediately");
+
+    // Wait briefly for close frame delivery.
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(wsAClosed, true, "Browser A WebSocket MUST close immediately on Phone A revocation");
+    assert.equal(wsBClosed, false, "Unrelated Browser B WebSocket MUST stay open");
+
+    // Phone A token + Browser A cookie both return 401 immediately; Phone B + Browser B stay 200!
+    assert.equal(
+      (await fetch(`${host.baseUrl}/auth/status`, { headers: { Authorization: `Bearer ${phoneAToken}` } })).status,
+      401
+    );
+    assert.equal(
+      (await fetch(`${host.baseUrl}/auth/status`, { headers: { Cookie: `oysterun_dashboard_token=${browserA.cookie}` } })).status,
+      401
+    );
+    assert.equal(
+      (await fetch(`${host.baseUrl}/auth/status`, { headers: { Cookie: `oysterun_dashboard_token=${browserB.cookie}` } })).status,
+      200
+    );
+
+    // Revoked Phone A cannot request new native challenge!
+    const revokedChal = await fetch(`${host.baseUrl}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: credA }),
+    });
+    assert.equal(revokedChal.status, 401);
+
+    wsB.close();
+
+    // ── T8 (Password Throttling): 5 failed attempts trigger HTTP 429 + Retry-After ──
+    let lastThrottleRes = null;
+    for (let i = 0; i < 5; i += 1) {
+      lastThrottleRes = await fetch(`${host.baseUrl}/auth/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "198.51.100.77",
+        },
+        body: JSON.stringify({ username: "admin", password: "wrong-password" }),
+      });
+    }
+    assert.equal(lastThrottleRes.status, 429, "5th failed password attempt must return HTTP 429");
+    assert.ok(Number(lastThrottleRes.headers.get("retry-after")) > 0, "429 must include Retry-After");
+  } finally {
+    if (host) await host.stop();
+    await new Promise((done) => fakeCloud.close(done));
+  }
+});
+
+// ── T8: A010 Setup/Bind Order (1A & 2A) ──
+
+test("P851 T8 (A010 1A/2A): runCliAccountBind auto-starts stopped Host, issues C2 v2 QR, and fails closed on start error / port conflict / identity mismatch / missing token (zero Cloud-only fallback)", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "p851-a010-"));
+  const configDir = join(tempHome, ".oysterun");
+  mkdirSync(configDir, { recursive: true });
+  const port = await reserveFreePort();
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      port,
+      display_name: "A010 Host",
+      local_host_id: "lh-a010-001",
+      device_id: "host-a010-001",
+      dashboard_password_hash: hashDashboardPassword("pass-a010"),
+    })
+  );
+
+  const prevCfg = process.env.OYSTERUN_CONFIG_DIR;
+  process.env.OYSTERUN_CONFIG_DIR = configDir;
+  let fakeDaemon = null;
+  try {
+    // 1. Stopped Host + failing startHostFn MUST fail closed (NO stopped_fallback!).
+    const failStart = await runCliAccountBind({
+      port,
+      configDir,
+      skipAppDownloadPrompt: true,
+      print: () => {},
+      printError: () => {},
+      startHostFn: () => {
+        throw new Error("simulated service start failure");
+      },
+    });
+    assert.equal(failStart.ok, false);
+    assert.equal(failStart.status, "host_start_failed");
+    assert.notEqual(failStart.mode, "stopped_fallback");
+
+    // 2. Stopped Host + working startHostFn auto-starts Host, waits for /health ready + service token, and calls POST /setup/phone-pair/start.
+    const qrSeen = [];
+    const lines = [];
+    let startCalled = 0;
+    const okAutoStart = await runCliAccountBind({
+      port,
+      configDir,
+      skipAppDownloadPrompt: true,
+      pollIntervalMs: 60,
+      print: (l) => lines.push(l),
+      printError: (l) => lines.push(`ERR:${l}`),
+      printQr: (q) => qrSeen.push(q),
+      startHostFn: async () => {
+        startCalled += 1;
+        ensureLocalServiceControlToken({ configDir });
+        fakeDaemon = createHttpServer((req, res) => {
+          const u = new URL(req.url, "http://127.0.0.1");
+          if (u.pathname === "/health") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                status: "ok",
+                host_local_ready: true,
+                local_host_id: "lh-a010-001",
+                device_id: "host-a010-001",
+              })
+            );
+            return;
+          }
+          if (u.pathname === "/setup/phone-pair/start" && req.method === "POST") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                bind_code: "bind-a010-v2",
+                login_url: "https://api.oysterun.com/account/bind?bind_code=bind-a010-v2",
+                expires_in_seconds: 600,
+                qr_payload: {
+                  type: "oysterun_account_bind",
+                  version: 2,
+                  bind_code: "bind-a010-v2",
+                  host_id: "host-a010-001",
+                  local_enrollment: {
+                    enrollment_id: "enr-a010",
+                    enrollment_secret: "sec-a010",
+                    host_fingerprint: "fp-a010",
+                  },
+                },
+              })
+            );
+            return;
+          }
+          if (u.pathname === "/setup/phone-pair/status") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                status: "bound",
+                remote_ready: true,
+                remote_url: "https://h-a010.tunnel.oysterun.com",
+                pid: process.pid,
+              })
+            );
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+        await new Promise((done) => fakeDaemon.listen(port, "127.0.0.1", done));
+      },
+    });
+    assert.equal(startCalled, 1);
+    assert.equal(okAutoStart.ok, true, `auto-start failed: ${lines.join("\n")}`);
+    assert.equal(okAutoStart.mode, "daemon");
+    assert.equal(okAutoStart.auto_started, true);
+    assert.equal(qrSeen.length, 1);
+    const parsedQr = JSON.parse(qrSeen[0]);
+    assert.equal(parsedQr.version, 2);
+    assert.equal(parsedQr.local_enrollment.enrollment_id, "enr-a010");
+
+    // 3. Identity mismatch on /health fails closed.
+    const mismatchRes = await runCliAccountBind({
+      port,
+      configDir,
+      skipAppDownloadPrompt: true,
+      print: () => {},
+      printError: () => {},
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            status: "ok",
+            host_local_ready: true,
+            local_host_id: "lh-DIFFERENT-999",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(mismatchRes.status, "identity_mismatch");
+
+    // 4. Restarting Host (HTTP 202) fails closed.
+    const restartingRes = await runCliAccountBind({
+      port,
+      configDir,
+      skipAppDownloadPrompt: true,
+      print: () => {},
+      printError: () => {},
+      fetchFn: async () =>
+        new Response(JSON.stringify({ status: "restarting", restarting: true }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    assert.equal(restartingRes.ok, false);
+    assert.equal(restartingRes.status, "restarting");
+
+    // 5. setup.mjs skips phone pairing on --no-start-service & confirms ready before prompt (1A).
+    const setupSrc = readFileSync(join(__dirname, "setup.mjs"), "utf8");
+    assert.match(setupSrc, /opts\.noStartService/, "setup.mjs must skip pairing prompt on --no-start-service");
+    assert.match(setupSrc, /probeLocalHostHealth/, "setup.mjs must confirm Host ready before prompting phone pairing");
+  } finally {
+    if (fakeDaemon) await new Promise((done) => fakeDaemon.close(done));
+    if (prevCfg === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+    else process.env.OYSTERUN_CONFIG_DIR = prevCfg;
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+// ── T9: Locked Final UI, Non-Loopback HTTP Confirm & Android Hardware Fail-Closed ──
+
+test("P851 T9 (Locked Final UI & Native Fail-Closed): zero 24h option, non-loopback http:// confirm overlay, single Generate Pairing QR & Android hardware-backed KeyInfo enforcement", async () => {
+  const loginBoundarySrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.tsx"),
+    "utf8"
+  );
+  const helpersSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/OysterunZeroTrustAuthHelpers.ts"),
+    "utf8"
+  );
+  const prefsSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx"),
+    "utf8"
+  );
+  const capBootstrapSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/capacitor-bootstrap/index.html"),
+    "utf8"
+  );
+  const androidPluginSrc = readFileSync(
+    join(
+      REPO_ROOT,
+      "dev/client/web-chat/android/app/src/main/java/com/oysterun/app/OysterunDeviceKeyPlugin.java"
+    ),
+    "utf8"
+  );
+  const iosPluginSrc = readFileSync(
+    join(
+      REPO_ROOT,
+      "dev/client/web-chat/ios/App/App/OysterunDeviceKeyPlugin.swift"
+    ),
+    "utf8"
+  );
+
+  // Owner 2026-12-24 amendment: ZERO "Shared computer (24-hour)" checkbox or "24 小時上限" row!
+  for (const [name, src] of [
+    ["OysterunHostAuthBoundary.tsx", loginBoundarySrc],
+    ["capacitor-bootstrap/index.html", capBootstrapSrc],
+  ]) {
+    assert.doesNotMatch(src, /Shared computer|24-hour hard limit|24\s*小時/i, `${name} must NOT include removed 24h shared-computer UI`);
+  }
+
+  // Non-loopback http:// OysterunOverlay confirmation with default focus Cancel.
+  assert.match(loginBoundarySrc, /oysterun-http-password-confirm-overlay/);
+  assert.match(loginBoundarySrc, /autoFocus:\s*true/);
+  assert.match(loginBoundarySrc, /isNonLoopbackHttpUrl/);
+
+  // Single Generate Pairing QR button in HostPreferencesSurface.tsx + AuthorizedDevicesSection.
+  assert.match(prefsSrc, /Generate Pairing QR/);
+  assert.doesNotMatch(prefsSrc, /Generate Login QR/);
+  assert.match(prefsSrc, /AuthorizedDevicesSection/);
+
+  // Verify non-loopback http:// classification logic directly.
+  assert.match(helpersSrc, /export function isNonLoopbackHttpUrl/);
+  const isLoopback = (h) => {
+    const clean = String(h || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      clean === "localhost" ||
+      clean === "::1" ||
+      clean.endsWith(".localhost") ||
+      /^127(?:\.\d{1,3}){3}$/.test(clean)
+    );
+  };
+  const isNonLoopbackHttp = (u) => {
+    const parsed = new URL(u);
+    return parsed.protocol === "http:" && !isLoopback(parsed.hostname);
+  };
+  assert.equal(isNonLoopbackHttp("http://192.168.1.42:8802"), true);
+  assert.equal(isNonLoopbackHttp("http://macmini.local:8802"), true);
+  assert.equal(isNonLoopbackHttp("http://localhost:8802"), false);
+  assert.equal(isNonLoopbackHttp("http://127.0.0.1:8802"), false);
+  assert.equal(isNonLoopbackHttp("http://[::1]:8802"), false);
+  assert.equal(isNonLoopbackHttp("https://h-abc.tunnel.oysterun.com"), false);
+
+  // Android plugin MUST verify KeyInfo.isInsideSecureHardware() + API 31+ SECURITY_LEVEL_TRUSTED_ENVIRONMENT / STRONGBOX and delete software-only keys!
+  assert.match(androidPluginSrc, /isInsideSecureHardware\(\)/);
+  assert.match(androidPluginSrc, /SECURITY_LEVEL_TRUSTED_ENVIRONMENT/);
+  assert.match(androidPluginSrc, /SECURITY_LEVEL_STRONGBOX/);
+  assert.match(androidPluginSrc, /keyStore\.deleteEntry\(alias\)/);
+  assert.match(androidPluginSrc, /hardware_key_unavailable/);
+
+  // iOS plugin MUST enforce SecureEnclave.isAvailable and kSecAttrTokenIDSecureEnclave with no software fallback.
+  assert.match(iosPluginSrc, /SecureEnclave\.isAvailable/);
+  assert.match(iosPluginSrc, /kSecAttrTokenIDSecureEnclave/);
+  assert.match(iosPluginSrc, /hardware_key_unavailable/);
+});

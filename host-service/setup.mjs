@@ -4,7 +4,7 @@ import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import {readSetupInputFile, applySetupInput} from "./setup-input-file.mjs";
 import { parseSetupArgs, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
-import { runCliAccountBind } from "./cli-account-bind.mjs";
+import { probeLocalHostHealth, runCliAccountBind } from "./cli-account-bind.mjs";
 import {
   buildLinuxSetupMemoryWarning,
   OYSTERUN_UPDATE_MEMORY_HELP_URL,
@@ -1514,15 +1514,44 @@ async function configureLocalFirstMode(opts, config, providerState) {
 
   printLocalOnlyReadySummary({ port, localHostUrl });
 
-  // Unattended / --setup-input-file / --local-only stops cleanly at Local only with ZERO QR codes.
+  // Unattended / --setup-input-file / --local-only / --no-start-service stops
+  // cleanly at Local only with ZERO QR codes (P851 A010 1A).
   if (
     opts.nonInteractive ||
     opts.setupInputFile ||
     opts.localOnly ||
+    opts.noStartService ||
+    (serviceResult.handled && !serviceResult.started) ||
     !isInteractiveSetup() ||
     !process.stdin.isTTY ||
     !process.stdout.isTTY
   ) {
+    return;
+  }
+
+  // P851 A010 (1A): Confirm the Host is running and ready before prompting
+  // phone pairing so single-scan QR always carries local enrollment proof.
+  let hostReady = false;
+  const localHostId = readConfig().local_host_id || null;
+  const readyDeadline = Date.now() + (serviceResult.started ? 15_000 : 2_000);
+  while (Date.now() < readyDeadline) {
+    const probe = await probeLocalHostHealth(port, globalThis.fetch, {
+      expectedLocalHostId: localHostId,
+    });
+    if (probe.state === "ready") {
+      hostReady = true;
+      break;
+    }
+    if (probe.state === "identity_mismatch" || probe.state === "port_conflict" || probe.state === "restarting") {
+      break;
+    }
+    if (!serviceResult.started) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  if (!hostReady) {
+    console.log(
+      "  Skipped phone pairing because the local Host is not ready yet. Start the Host and run `oysterun bind` anytime to pair your phone.\n"
+    );
     return;
   }
 
@@ -1540,6 +1569,7 @@ async function configureLocalFirstMode(opts, config, providerState) {
   await runCliAccountBind({
     port,
     promptYesNoDefaultYes,
+    autoStartStoppedHost: false,
   });
 }
 

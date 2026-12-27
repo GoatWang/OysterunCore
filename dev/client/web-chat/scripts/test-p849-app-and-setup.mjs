@@ -6685,7 +6685,7 @@ test("P849 c-24-03: Oysterun App download QR and non-Oysterun QRs show plain P44
     assert.equal(app.fetches.length, 0);
 
     // Unsupported pairing QR version -> existing message preserved
-    nextQr = JSON.stringify({ type: "oysterun_account_bind", version: 2, bind_code: "b", host_id: "h-1" });
+    nextQr = JSON.stringify({ type: "oysterun_account_bind", version: 99, bind_code: "b", host_id: "h-1" });
     app.el("welcome-scan-qr-btn").click();
     await flush(30);
     assertP449ErrorNotice(app, "Unsupported pairing QR code version. Update the Oysterun app and try again.");
