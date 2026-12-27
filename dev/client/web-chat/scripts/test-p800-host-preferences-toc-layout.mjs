@@ -238,6 +238,7 @@ vm.runInNewContext(compiled, {
       );
       return leaf.exports;
     }
+    if (id === '../../OysterunNavigationBlocker') return { OysterunDraftBlockerGuard: () => null };
     if (id === 'react-dom') return { createPortal: (node) => node };
     throw new Error(`Unexpected dependency ${id}`);
   },

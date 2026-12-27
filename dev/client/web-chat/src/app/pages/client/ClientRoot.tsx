@@ -23,7 +23,11 @@ import React, {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { App } from '@capacitor/app';
-import { useBlocker, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  useConfirmOysterunDraftLeave,
+  useOysterunTransitionBlocker,
+} from '../../../oysterun/OysterunNavigationBlocker';
 import {
   clearCacheAndReload,
   clearLoginData,
@@ -1123,30 +1127,41 @@ export function ClientRoot({ children }: ClientRootProps) {
     [mx, navigate, oysterunSession, warmPool]
   );
 
-  const blocker = useBlocker(({ nextLocation }) =>
-    shouldBlockSessionHistoryTransition({
-      committedSessionId: getOysterunRouteCRoomEntryBindingProof().host_session_id ?? '',
-      nextPathname: nextLocation.pathname,
-      nextSearch: nextLocation.search,
-      currentPathname: location.pathname,
-      currentSearch: location.search,
-    })
+  const confirmDraftLeave = useConfirmOysterunDraftLeave();
+  const shouldBlockTransition = useCallback(
+    ({ nextLocation }: { nextLocation: { pathname: string; search: string } }) =>
+      shouldBlockSessionHistoryTransition({
+        committedSessionId: getOysterunRouteCRoomEntryBindingProof().host_session_id ?? '',
+        nextPathname: nextLocation.pathname,
+        nextSearch: nextLocation.search,
+        currentPathname: location.pathname,
+        currentSearch: location.search,
+      }),
+    [location.pathname, location.search]
   );
-  const handledBlockerKeyRef = useRef('');
-  useEffect(() => {
-    if (blocker.state !== 'blocked') {
-      handledBlockerKeyRef.current = '';
-      return;
-    }
-    const targetSessionId = getOysterunHostSessionIdFromPathname(blocker.location.pathname);
-    const blockerKey = `${blocker.location.key}:${targetSessionId ?? ''}`;
-    if (!targetSessionId || handledBlockerKeyRef.current === blockerKey) return;
-    handledBlockerKeyRef.current = blockerKey;
-    transitionToSession(targetSessionId, 'browser_history', {
-      commit: blocker.proceed,
-      rollback: blocker.reset,
-    });
-  }, [blocker, transitionToSession]);
+  const onTransitionBlocked = useCallback(
+    ({
+      commit,
+      rollback,
+      location: nextLocation,
+    }: {
+      commit: () => void;
+      rollback: () => void;
+      location: { pathname: string };
+    }) => {
+      const targetSessionId = getOysterunHostSessionIdFromPathname(nextLocation.pathname);
+      if (!targetSessionId) {
+        commit();
+        return;
+      }
+      transitionToSession(targetSessionId, 'browser_history', {
+        commit,
+        rollback,
+      });
+    },
+    [transitionToSession]
+  );
+  useOysterunTransitionBlocker(shouldBlockTransition, onTransitionBlocked);
 
   const retrySessionTransition = useCallback(() => {
     const retry = transitionRetryRef.current;
@@ -1648,11 +1663,15 @@ export function ClientRoot({ children }: ClientRootProps) {
   return (
     <OysterunSessionShellProvider
       currentSessionId={hostSessionId ?? ''}
-      onSelectSession={(sessionId, options) =>
-        transitionToSession(sessionId, options?.source ?? 'switcher', {
-          retireSource: options?.retireSource,
-        })
-      }
+      onSelectSession={(sessionId, options) => {
+        const targetPath = getOysterunHostSessionChatPathForSession(sessionId);
+        void confirmDraftLeave(targetPath).then((leave) => {
+          if (!leave) return;
+          transitionToSession(sessionId, options?.source ?? 'switcher', {
+            retireSource: options?.retireSource,
+          });
+        });
+      }}
       transitionPending={
         transitionState.phase === 'acquiring' || transitionState.phase === 'prepared'
       }

@@ -3,7 +3,8 @@ import { unsavedChangesQuestion, useOysterunConfirmation } from '../../useOyster
 import { OYSTERUN_CHAT_TITLE_STYLE } from '../../OysterunPageTitle';
 import { OysterunArrow, OysterunChevron, OysterunSaveButton, OysterunSwitch } from '../../OysterunControls';
 import React, { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { useBlocker, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { OysterunDraftBlockerGuard } from '../../OysterunNavigationBlocker';
 
 import {
   getOysterunHostSessionChatPath,
@@ -147,12 +148,12 @@ const profileStatusPath = (sessionId: string) =>
 
 type ProfileDraftSection = 'identity' | 'tags' | 'notifications' | 'website' | 'telegram';
 
-const createProfileDirtyState = (): Record<ProfileDraftSection, boolean> => ({
-  identity: false,
-  tags: false,
-  notifications: false,
-  website: false,
-  telegram: false,
+const createSectionCounters = (): Record<ProfileDraftSection, number> => ({
+  identity: 0,
+  tags: 0,
+  notifications: 0,
+  website: 0,
+  telegram: 0,
 });
 
 const normalizeWebsiteAccess = (value?: string | null): 'owner_only' | 'password' | 'public' =>
@@ -256,15 +257,15 @@ export function ProfileSurface() {
   const [telegramEnabled, setTelegramEnabled] = useState(false);
   const [telegramSendTools, setTelegramSendTools] = useState(false);
   const [telegramBotToken, setTelegramBotToken] = useState('');
-  const [telegramBotTokenDirty, setTelegramBotTokenDirty] = useState(false);
   const [telegramAllowedUsers, setTelegramAllowedUsers] = useState('');
-  const [telegramAllowedUsersDirty, setTelegramAllowedUsersDirty] = useState(false);
   // P534 (Owner D4 A): unticked by default, like every other folder tick.
   const [telegramPersist, setTelegramPersist] = useState(false);
   const [telegramTestTarget, setTelegramTestTarget] = useState('');
+  const [modelSwitchDirty, setModelSwitchDirty] = useState(false);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [, setInFlightRevision] = useState(0);
   useEffect(() => {
     if (recentTagsError) showOysterunShellNotice(recentTagsError, { error: true });
   }, [recentTagsError]);
@@ -278,68 +279,207 @@ export function ProfileSurface() {
   useEffect(() => {
     if (error) showOysterunShellNotice(error, { error: true });
   }, [error]);
-  const dirtyRef = useRef(createProfileDirtyState());
   const mountedRef = useRef(true);
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
   const refreshRevisionRef = useRef(0);
-  const [, setDirtyRevision] = useState(0);
-  const markDirty = (section: ProfileDraftSection) => {
-    dirtyRef.current[section] = true;
-    setDirtyRevision((revision) => revision + 1);
-  };
+  const sectionSaveSeqRef = useRef(createSectionCounters());
+  const inFlightSectionsRef = useRef(createSectionCounters());
+  const statusRef = useRef<ProfileStatus | undefined>(undefined);
+  statusRef.current = status;
+  const sessionNameRef = useRef(sessionName);
+  sessionNameRef.current = sessionName;
+  const tagsRef = useRef(tags);
+  tagsRef.current = tags;
+  const tagTypedRef = useRef(tagTyped);
+  tagTypedRef.current = tagTyped;
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
+  const persistNotificationsRef = useRef(persistNotifications);
+  persistNotificationsRef.current = persistNotifications;
+  const websiteEnabledRef = useRef(websiteEnabled);
+  websiteEnabledRef.current = websiteEnabled;
+  const websiteAccessRef = useRef(websiteAccess);
+  websiteAccessRef.current = websiteAccess;
+  const websitePasswordRef = useRef(websitePassword);
+  websitePasswordRef.current = websitePassword;
+  const telegramEnabledRef = useRef(telegramEnabled);
+  telegramEnabledRef.current = telegramEnabled;
+  const telegramSendToolsRef = useRef(telegramSendTools);
+  telegramSendToolsRef.current = telegramSendTools;
+  const telegramBotTokenRef = useRef(telegramBotToken);
+  telegramBotTokenRef.current = telegramBotToken;
+  const telegramAllowedUsersRef = useRef(telegramAllowedUsers);
+  telegramAllowedUsersRef.current = telegramAllowedUsers;
+  const telegramPersistRef = useRef(telegramPersist);
+  telegramPersistRef.current = telegramPersist;
 
-  const applyStatus = useCallback((next: ProfileStatus, reset?: ProfileDraftSection | 'all') => {
-    setStatus(next);
-    const shouldReset = (section: ProfileDraftSection) =>
-      reset === 'all' || reset === section || dirtyRef.current[section] !== true;
-    if (shouldReset('identity')) setSessionName(next.session_name ?? '');
-    if (shouldReset('tags')) {
-      setTags([...(next.tags ?? [])]);
-      setTagResetKey((key) => key + 1);
-    }
-    if (shouldReset('notifications')) {
-      setNotificationsEnabled(
-        next.notification_settings?.per_session_notification_enabled !== false
+  const applyStatus = useCallback(
+    (
+      next: ProfileStatus,
+      reset?: ProfileDraftSection | 'all',
+      saveSeqsAtStart?: Record<ProfileDraftSection, number>
+    ) => {
+      if (next.session_id && activeSessionIdRef.current && next.session_id !== activeSessionIdRef.current) {
+        return;
+      }
+      const prev = statusRef.current;
+      const sameSession = Boolean(prev && prev.session_id === next.session_id);
+      const reconciled: ProfileStatus = { ...next };
+      if (saveSeqsAtStart && sameSession && prev) {
+        if (sectionSaveSeqRef.current.identity > saveSeqsAtStart.identity) {
+          reconciled.session_name = prev.session_name;
+        }
+        if (sectionSaveSeqRef.current.tags > saveSeqsAtStart.tags) {
+          reconciled.tags = prev.tags;
+        }
+        if (sectionSaveSeqRef.current.notifications > saveSeqsAtStart.notifications) {
+          reconciled.notification_settings = prev.notification_settings;
+        }
+        if (sectionSaveSeqRef.current.website > saveSeqsAtStart.website) {
+          reconciled.website = prev.website;
+        }
+        if (sectionSaveSeqRef.current.telegram > saveSeqsAtStart.telegram) {
+          reconciled.telegram = prev.telegram;
+        }
+      }
+
+      const prevConfirmedAllowed = parseTelegramAllowedUsers(
+        prev?.telegram?.allowed_users_text ?? (prev?.telegram?.allowed_users ?? []).join(', ')
       );
-      setPersistNotifications(false);
-    }
-    if (shouldReset('website')) {
-      setWebsiteEnabled(next.website?.enabled === true);
-      setWebsiteAccess(normalizeWebsiteAccess(next.website?.access));
-      setWebsitePassword(next.website?.password ?? '');
-    }
-    if (shouldReset('telegram')) {
-      setTelegramEnabled(next.telegram?.enabled === true);
-      setTelegramSendTools(next.telegram?.send_tool_messages === true);
-      setTelegramBotToken(next.telegram?.bot_token ?? '');
-      setTelegramBotTokenDirty(false);
-      setTelegramAllowedUsers(
-        next.telegram?.allowed_users_text ?? (next.telegram?.allowed_users ?? []).join(', ')
-      );
-      setTelegramAllowedUsersDirty(false);
-      setTelegramPersist(false);
-    }
-    if (reset === 'all') dirtyRef.current = createProfileDirtyState();
-    else if (reset) dirtyRef.current[reset] = false;
-  }, []);
+      const hasLocalDraft: Record<ProfileDraftSection, boolean> = sameSession
+        ? {
+            identity:
+              sessionNameRef.current.trim() !== (prev?.session_name ?? '').trim() ||
+              inFlightSectionsRef.current.identity > 0,
+            tags:
+              JSON.stringify(tagsRef.current) !== JSON.stringify(prev?.tags ?? []) ||
+              Boolean(tagTypedRef.current.trim()) ||
+              inFlightSectionsRef.current.tags > 0,
+            notifications:
+              notificationsEnabledRef.current !==
+                (prev?.notification_settings?.per_session_notification_enabled !== false) ||
+              persistNotificationsRef.current ||
+              inFlightSectionsRef.current.notifications > 0,
+            website:
+              websiteEnabledRef.current !== (prev?.website?.enabled === true) ||
+              websiteAccessRef.current !== normalizeWebsiteAccess(prev?.website?.access) ||
+              (websiteAccessRef.current === 'password' &&
+                websitePasswordRef.current.trim() !== (prev?.website?.password ?? '').trim()) ||
+              inFlightSectionsRef.current.website > 0,
+            telegram:
+              telegramEnabledRef.current !== (prev?.telegram?.enabled === true) ||
+              telegramSendToolsRef.current !== (prev?.telegram?.send_tool_messages === true) ||
+              telegramBotTokenRef.current.trim() !== (prev?.telegram?.bot_token ?? '').trim() ||
+              JSON.stringify(parseTelegramAllowedUsers(telegramAllowedUsersRef.current)) !==
+                JSON.stringify(prevConfirmedAllowed) ||
+              telegramPersistRef.current ||
+              inFlightSectionsRef.current.telegram > 0,
+          }
+        : {
+            identity: false,
+            tags: false,
+            notifications: false,
+            website: false,
+            telegram: false,
+          };
+
+      statusRef.current = reconciled;
+      setStatus(reconciled);
+
+      const shouldReset = (section: ProfileDraftSection) =>
+        reset === 'all' || reset === section || !hasLocalDraft[section];
+
+      if (shouldReset('identity')) {
+        const nextName = reconciled.session_name ?? '';
+        sessionNameRef.current = nextName;
+        setSessionName(nextName);
+      }
+      if (shouldReset('tags')) {
+        const nextTags = [...(reconciled.tags ?? [])];
+        tagsRef.current = nextTags;
+        setTags(nextTags);
+        if (reset === 'all' || reset === 'tags' || !tagTypedRef.current.trim()) {
+          tagTypedRef.current = '';
+          setTagTyped('');
+          setTagResetKey((key) => key + 1);
+        }
+      }
+      if (shouldReset('notifications')) {
+        const nextNotif = reconciled.notification_settings?.per_session_notification_enabled !== false;
+        notificationsEnabledRef.current = nextNotif;
+        setNotificationsEnabled(nextNotif);
+        persistNotificationsRef.current = false;
+        setPersistNotifications(false);
+      }
+      if (shouldReset('website')) {
+        const nextWebEnabled = reconciled.website?.enabled === true;
+        const nextWebAccess = normalizeWebsiteAccess(reconciled.website?.access);
+        const nextWebPassword = reconciled.website?.password ?? '';
+        websiteEnabledRef.current = nextWebEnabled;
+        websiteAccessRef.current = nextWebAccess;
+        websitePasswordRef.current = nextWebPassword;
+        setWebsiteEnabled(nextWebEnabled);
+        setWebsiteAccess(nextWebAccess);
+        setWebsitePassword(nextWebPassword);
+      }
+      if (shouldReset('telegram')) {
+        const nextTgEnabled = reconciled.telegram?.enabled === true;
+        const nextTgTools = reconciled.telegram?.send_tool_messages === true;
+        const nextTgToken = reconciled.telegram?.bot_token ?? '';
+        const nextTgUsers =
+          reconciled.telegram?.allowed_users_text ??
+          (reconciled.telegram?.allowed_users ?? []).join(', ');
+        telegramEnabledRef.current = nextTgEnabled;
+        telegramSendToolsRef.current = nextTgTools;
+        telegramBotTokenRef.current = nextTgToken;
+        telegramAllowedUsersRef.current = nextTgUsers;
+        telegramPersistRef.current = false;
+        setTelegramEnabled(nextTgEnabled);
+        setTelegramSendTools(nextTgTools);
+        setTelegramBotToken(nextTgToken);
+        setTelegramAllowedUsers(nextTgUsers);
+        setTelegramPersist(false);
+      }
+      if (reset === 'all') {
+        setModelSwitchDirty(false);
+      }
+    },
+    []
+  );
 
   const refresh = useCallback(
     async (reset?: ProfileDraftSection | 'all') => {
+      const targetSessionId = sessionId;
       const revision = ++refreshRevisionRef.current;
-      setError('');
-      const next = await requestOysterunSessionSurface<ProfileStatus>(profileStatusPath(sessionId));
-      if (!mountedRef.current || revision !== refreshRevisionRef.current) return;
-      applyStatus(next, reset);
+      const saveSeqsAtStart = { ...sectionSaveSeqRef.current };
+      if (reset === 'all') setError('');
+      const next = await requestOysterunSessionSurface<ProfileStatus>(profileStatusPath(targetSessionId));
+      if (!mountedRef.current || targetSessionId !== activeSessionIdRef.current || revision !== refreshRevisionRef.current) {
+        return;
+      }
+      applyStatus(next, reset, reset === 'all' ? undefined : saveSeqsAtStart);
       const params = new URLSearchParams({
         agent_id: next.agent_id,
         agent_folder: next.agent_folder ?? next.cwd ?? '',
         session_id: next.session_id,
         provider: next.provider,
       });
-      const nextSkillStatus = await requestOysterunSessionSurface<SkillStatus>(
-        `/agent/provider-skill-status?${params.toString()}`
-      );
-      if (!mountedRef.current || revision !== refreshRevisionRef.current) return;
-      setSkillStatus(nextSkillStatus);
+      try {
+        const nextSkillStatus = await requestOysterunSessionSurface<SkillStatus>(
+          `/agent/provider-skill-status?${params.toString()}`
+        );
+        if (
+          !mountedRef.current ||
+          targetSessionId !== activeSessionIdRef.current ||
+          revision !== refreshRevisionRef.current
+        ) {
+          return;
+        }
+        setSkillStatus(nextSkillStatus);
+      } catch {
+        // Secondary skill status read failures must never roll back or fail a confirmed Profile save.
+      }
     },
     [applyStatus, sessionId]
   );
@@ -347,6 +487,8 @@ export function ProfileSurface() {
   useEffect(() => {
     let active = true;
     mountedRef.current = true;
+    sectionSaveSeqRef.current = createSectionCounters();
+    inFlightSectionsRef.current = createSectionCounters();
     refresh('all').catch((cause: unknown) => {
       if (active) setError(oysterunHostPageErrorText(cause, { isUpload: false }));
     });
@@ -412,19 +554,40 @@ export function ProfileSurface() {
   const run = async (
     name: string,
     action: () => Promise<string | void>,
-    reset?: ProfileDraftSection
+    section?: ProfileDraftSection
   ) => {
+    const targetSessionId = sessionId;
+    if (section) {
+      inFlightSectionsRef.current[section] += 1;
+      setInFlightRevision((revision) => revision + 1);
+    }
     setBusy(name);
     setError('');
     setMessage('');
+    let releasedInFlight = false;
+    const releaseInFlight = () => {
+      if (!section || releasedInFlight) return;
+      releasedInFlight = true;
+      inFlightSectionsRef.current[section] = Math.max(0, inFlightSectionsRef.current[section] - 1);
+      setInFlightRevision((revision) => revision + 1);
+    };
     try {
       const result = await action();
-      await refresh(reset);
-      setMessage(result || 'Saved.');
+      releaseInFlight();
+      if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+        setMessage(result || 'Saved.');
+        await refresh().catch(() => undefined);
+      }
     } catch (cause) {
-      setError(oysterunHostPageErrorText(cause));
+      releaseInFlight();
+      if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+        setError(oysterunHostPageErrorText(cause));
+      }
     } finally {
-      setBusy('');
+      releaseInFlight();
+      if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+        setBusy('');
+      }
     }
   };
 
@@ -432,24 +595,44 @@ export function ProfileSurface() {
     event.preventDefault();
     const normalized = sessionName.trim();
     const current = (status?.session_name ?? '').trim();
+    const targetSessionId = sessionId;
     if (normalized && normalized === current) {
+      sessionNameRef.current = current;
       setSessionName(current);
-      dirtyRef.current.identity = false;
-      setDirtyRevision((revision) => revision + 1);
       return;
     }
     run(
       'identity',
       async () => {
         if (!normalized) throw new Error('session_name required');
-        const result = await requestOysterunSessionSurface<{ session_name?: string }>(
-          '/session/rename',
-          {
-            method: 'POST',
-            body: JSON.stringify({ session_id: sessionId, session_name: normalized }),
+        const result = await requestOysterunSessionSurface<{
+          session_id?: string;
+          session_name?: string;
+        }>('/session/rename', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: targetSessionId, session_name: normalized }),
+        });
+        if (!mountedRef.current || targetSessionId !== activeSessionIdRef.current) {
+          return `Renamed session to ${normalized}.`;
+        }
+        if (result.session_id && result.session_id !== targetSessionId) {
+          return `Renamed session to ${normalized}.`;
+        }
+        const confirmedName = (result.session_name ?? normalized).trim();
+        if (confirmedName) {
+          sectionSaveSeqRef.current.identity += 1;
+          setStatus((prev) => {
+            if (!prev || prev.session_id !== targetSessionId) return prev;
+            const updated = { ...prev, session_name: confirmedName };
+            statusRef.current = updated;
+            return updated;
+          });
+          if (sessionNameRef.current.trim() === normalized) {
+            sessionNameRef.current = confirmedName;
+            setSessionName(confirmedName);
           }
-        );
-        return `Renamed session to ${result.session_name ?? normalized}.`;
+        }
+        return `Renamed session to ${confirmedName || normalized}.`;
       },
       'identity'
     ).catch(() => undefined);
@@ -460,14 +643,36 @@ export function ProfileSurface() {
   const saveTags = () => {
     const next = tagCommitRef.current ? tagCommitRef.current() : tags;
     if (next === null) return Promise.resolve();
+    const targetSessionId = sessionId;
     return run(
       'tags',
       async () => {
         const orderedTags = normalizeProfileTags(next);
-        await requestOysterunSessionSurface('/session/profile-config', {
-          method: 'PATCH',
-          body: JSON.stringify({ session_id: sessionId, tags: orderedTags }),
-        });
+        const result = await requestOysterunSessionSurface<{ tags?: string[] }>(
+          '/session/profile-config',
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ session_id: targetSessionId, tags: orderedTags }),
+          }
+        );
+        if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+          const confirmedTags = Array.isArray(result?.tags) ? [...result.tags] : [...orderedTags];
+          sectionSaveSeqRef.current.tags += 1;
+          setStatus((prev) => {
+            if (!prev || prev.session_id !== targetSessionId) return prev;
+            const updated = { ...prev, tags: confirmedTags };
+            statusRef.current = updated;
+            return updated;
+          });
+          if (
+            JSON.stringify(tagsRef.current) === JSON.stringify(orderedTags) &&
+            !tagTypedRef.current.trim()
+          ) {
+            tagsRef.current = confirmedTags;
+            setTags(confirmedTags);
+            setTagResetKey((key) => key + 1);
+          }
+        }
         // Saving tags updates the Host's recent list.
         loadRecentTags().catch(() => undefined);
         return 'Saved Session tags.';
@@ -476,24 +681,57 @@ export function ProfileSurface() {
     );
   };
 
-  const saveNotifications = () =>
-    run(
+  const saveNotifications = () => {
+    const targetSessionId = sessionId;
+    const submittedEnabled = notificationsEnabled;
+    const submittedPersist = persistNotifications;
+    return run(
       'notifications',
       async () => {
-        await requestOysterunSessionSurface('/session/profile-config', {
+        const result = await requestOysterunSessionSurface<{
+          notification_settings?: { per_session_notification_enabled?: boolean };
+        }>('/session/profile-config', {
           method: 'PATCH',
           body: JSON.stringify({
-            session_id: sessionId,
-            notifications_enabled: notificationsEnabled,
-            update_config: persistNotifications,
+            session_id: targetSessionId,
+            notifications_enabled: submittedEnabled,
+            update_config: submittedPersist,
           }),
         });
-        return persistNotifications
+        if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+          const confirmedEnabled =
+            typeof result?.notification_settings?.per_session_notification_enabled === 'boolean'
+              ? result.notification_settings.per_session_notification_enabled
+              : submittedEnabled;
+          sectionSaveSeqRef.current.notifications += 1;
+          setStatus((prev) => {
+            if (!prev || prev.session_id !== targetSessionId) return prev;
+            const updated = {
+              ...prev,
+              notification_settings: {
+                ...(prev.notification_settings ?? {}),
+                per_session_notification_enabled: confirmedEnabled,
+              },
+            };
+            statusRef.current = updated;
+            return updated;
+          });
+          if (notificationsEnabledRef.current === submittedEnabled) {
+            notificationsEnabledRef.current = confirmedEnabled;
+            setNotificationsEnabled(confirmedEnabled);
+          }
+          if (persistNotificationsRef.current === submittedPersist) {
+            persistNotificationsRef.current = false;
+            setPersistNotifications(false);
+          }
+        }
+        return submittedPersist
           ? 'Saved notifications to .oysterun/config.json.'
           : 'Saved notifications for this Session.';
       },
       'notifications'
     );
+  };
 
   useEffect(() => {
     let active = true;
@@ -516,8 +754,12 @@ export function ProfileSurface() {
     hostAccountBound === false &&
     (websiteAccess === 'password' || websiteAccess === 'public');
 
-  const saveWebsite = () =>
-    run(
+  const saveWebsite = () => {
+    const targetSessionId = sessionId;
+    const submittedEnabled = websiteEnabled;
+    const submittedAccess = websiteAccess;
+    const submittedPassword = websitePassword.trim();
+    return run(
       'website',
       async () => {
         if (status?.website?.browser_root_authorized !== true) {
@@ -531,7 +773,7 @@ export function ProfileSurface() {
             'Account binding is required to share websites with password or public access. Bind an Apple or Google account in Host Preferences → Account first.'
           );
         }
-        if (websiteAccess === 'password' && !websitePassword.trim()) {
+        if (submittedAccess === 'password' && !submittedPassword) {
           throw new Error('Website Password is required when Website Access is Password.');
         }
         const result = await requestOysterunSessionSurface<{ website?: WebsiteStatus | null }>(
@@ -539,19 +781,59 @@ export function ProfileSurface() {
           {
             method: 'PATCH',
             body: JSON.stringify({
-              session_id: sessionId,
-              web_enabled: websiteEnabled,
-              web_access: websiteAccess,
-              ...(websiteAccess === 'password' ? { web_password: websitePassword.trim() } : {}),
+              session_id: targetSessionId,
+              web_enabled: submittedEnabled,
+              web_access: submittedAccess,
+              ...(submittedAccess === 'password' ? { web_password: submittedPassword } : {}),
               update_config: true,
             }),
           }
         );
         if (
-          result.website?.enabled !== websiteEnabled ||
-          normalizeWebsiteAccess(result.website?.access) !== websiteAccess
+          result.website?.enabled !== submittedEnabled ||
+          normalizeWebsiteAccess(result.website?.access) !== submittedAccess
         ) {
           throw new Error("Couldn't confirm that Website settings were saved. Try again.");
+        }
+        if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+          const confirmedWebsite: WebsiteStatus = {
+            ...(statusRef.current?.website ?? {}),
+            ...(result.website ?? {}),
+            enabled: submittedEnabled,
+            access: submittedAccess,
+            ...(submittedAccess === 'password'
+              ? {
+                  password:
+                    typeof result.website?.password === 'string'
+                      ? result.website.password
+                      : submittedPassword,
+                  password_configured: true,
+                }
+              : {}),
+          };
+          sectionSaveSeqRef.current.website += 1;
+          setStatus((prev) => {
+            if (!prev || prev.session_id !== targetSessionId) return prev;
+            const updated = { ...prev, website: confirmedWebsite };
+            statusRef.current = updated;
+            return updated;
+          });
+          if (websiteEnabledRef.current === submittedEnabled) {
+            websiteEnabledRef.current = submittedEnabled;
+            setWebsiteEnabled(submittedEnabled);
+          }
+          if (websiteAccessRef.current === submittedAccess) {
+            websiteAccessRef.current = submittedAccess;
+            setWebsiteAccess(submittedAccess);
+          }
+          if (
+            submittedAccess === 'password' &&
+            websitePasswordRef.current.trim() === submittedPassword
+          ) {
+            const nextPassword = confirmedWebsite.password ?? submittedPassword;
+            websitePasswordRef.current = nextPassword;
+            setWebsitePassword(nextPassword);
+          }
         }
         const savedFolder = (status?.agent_folder || status?.cwd || '').trim().replace(/\/+$/, '');
         const configPath = savedFolder ? `${savedFolder}/.oysterun/config.json` : '.oysterun/config.json';
@@ -559,6 +841,7 @@ export function ProfileSurface() {
       },
       'website'
     );
+  };
 
   const installSkills = () =>
     run('skills', async () => {
@@ -594,29 +877,52 @@ export function ProfileSurface() {
         : 'Oysterun skills were installed in this provider folder.';
     });
 
-  const telegramPayload = () => ({
-    telegram_enabled: telegramEnabled,
-    telegram_send_tool_messages: telegramSendTools,
-    ...(telegramBotTokenDirty ? { telegram_bot_token: telegramBotToken.trim() } : {}),
-    ...(telegramAllowedUsersDirty
-      ? {
-          telegram_allowed_users: parseTelegramAllowedUsers(telegramAllowedUsers),
-        }
-      : {}),
-  });
+  const confirmedTelegramAllowedUsers = parseTelegramAllowedUsers(
+    status?.telegram?.allowed_users_text ?? (status?.telegram?.allowed_users ?? []).join(', ')
+  );
+  const telegramTokenChanged = Boolean(
+    status && telegramBotToken.trim() !== (status.telegram?.bot_token ?? '').trim()
+  );
+  const telegramAllowedUsersChanged = Boolean(
+    status &&
+      JSON.stringify(parseTelegramAllowedUsers(telegramAllowedUsers)) !==
+        JSON.stringify(confirmedTelegramAllowedUsers)
+  );
 
-  const saveTelegram = () =>
-    run(
+  const telegramPayload = () => {
+    const parsedUsers = parseTelegramAllowedUsers(telegramAllowedUsers);
+    return {
+      telegram_enabled: telegramEnabled,
+      telegram_send_tool_messages: telegramSendTools,
+      ...(telegramTokenChanged ? { telegram_bot_token: telegramBotToken.trim() } : {}),
+      ...(telegramAllowedUsersChanged || (telegramPersist && parsedUsers.length > 0)
+        ? {
+            telegram_allowed_users: parsedUsers,
+          }
+        : {}),
+    };
+  };
+
+  const saveTelegram = () => {
+    const targetSessionId = sessionId;
+    const submittedEnabled = telegramEnabled;
+    const submittedSendTools = telegramSendTools;
+    const submittedToken = telegramBotToken.trim();
+    const submittedTokenChanged = telegramTokenChanged;
+    const submittedUsersList = parseTelegramAllowedUsers(telegramAllowedUsers);
+    const submittedUsersChanged = telegramAllowedUsersChanged;
+    const submittedPersist = telegramPersist;
+    return run(
       'telegram',
       async () => {
-        if (telegramEnabled) {
-          if (!telegramBotToken.trim() && !status?.telegram?.bot_token_configured) {
+        if (submittedEnabled) {
+          if (!submittedToken && !status?.telegram?.bot_token_configured) {
             throw new Error(
               'Telegram Bot Token is required when Telegram is enabled. Disable Telegram before clearing the token.'
             );
           }
           if (
-            parseTelegramAllowedUsers(telegramAllowedUsers).length === 0 &&
+            submittedUsersList.length === 0 &&
             !status?.telegram?.allowed_users_configured
           ) {
             throw new Error(
@@ -624,23 +930,103 @@ export function ProfileSurface() {
             );
           }
         }
-        const result = await requestOysterunSessionSurface<{ config_mutated?: boolean }>(
-          '/session/profile-config',
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              session_id: sessionId,
-              ...telegramPayload(),
-              update_config: telegramPersist,
-            }),
+        const result = await requestOysterunSessionSurface<{
+          config_mutated?: boolean;
+          telegram?: TelegramStatus | null;
+        }>('/session/profile-config', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            session_id: targetSessionId,
+            telegram_enabled: submittedEnabled,
+            telegram_send_tool_messages: submittedSendTools,
+            ...(submittedTokenChanged ? { telegram_bot_token: submittedToken } : {}),
+            ...(submittedUsersChanged || (submittedPersist && submittedUsersList.length > 0)
+              ? { telegram_allowed_users: submittedUsersList }
+              : {}),
+            update_config: submittedPersist,
+          }),
+        });
+        if (mountedRef.current && targetSessionId === activeSessionIdRef.current) {
+          const prevTg = statusRef.current?.telegram ?? {};
+          const nextTg: TelegramStatus = {
+            ...prevTg,
+            ...(result.telegram ?? {}),
+            enabled:
+              typeof result.telegram?.enabled === 'boolean'
+                ? result.telegram.enabled
+                : submittedEnabled,
+            send_tool_messages:
+              typeof result.telegram?.send_tool_messages === 'boolean'
+                ? result.telegram.send_tool_messages
+                : submittedSendTools,
+            ...(submittedTokenChanged
+              ? {
+                  bot_token:
+                    typeof result.telegram?.bot_token === 'string'
+                      ? result.telegram.bot_token
+                      : submittedToken,
+                  bot_token_configured: Boolean(
+                    typeof result.telegram?.bot_token === 'string'
+                      ? result.telegram.bot_token.trim()
+                      : submittedToken
+                  ),
+                }
+              : {}),
+            ...(submittedUsersChanged
+              ? {
+                  allowed_users: Array.isArray(result.telegram?.allowed_users)
+                    ? result.telegram.allowed_users
+                    : submittedUsersList,
+                  allowed_users_text:
+                    typeof result.telegram?.allowed_users_text === 'string'
+                      ? result.telegram.allowed_users_text
+                      : submittedUsersList.join(', '),
+                  allowed_users_configured: submittedUsersList.length > 0,
+                }
+              : {}),
+          };
+          sectionSaveSeqRef.current.telegram += 1;
+          setStatus((prev) => {
+            if (!prev || prev.session_id !== targetSessionId) return prev;
+            const updated = { ...prev, telegram: nextTg };
+            statusRef.current = updated;
+            return updated;
+          });
+          if (telegramEnabledRef.current === submittedEnabled) {
+            telegramEnabledRef.current = nextTg.enabled === true;
+            setTelegramEnabled(nextTg.enabled === true);
           }
-        );
+          if (telegramSendToolsRef.current === submittedSendTools) {
+            telegramSendToolsRef.current = nextTg.send_tool_messages === true;
+            setTelegramSendTools(nextTg.send_tool_messages === true);
+          }
+          if (submittedTokenChanged && telegramBotTokenRef.current.trim() === submittedToken) {
+            const confirmedToken = nextTg.bot_token ?? submittedToken;
+            telegramBotTokenRef.current = confirmedToken;
+            setTelegramBotToken(confirmedToken);
+          }
+          if (
+            submittedUsersChanged &&
+            JSON.stringify(parseTelegramAllowedUsers(telegramAllowedUsersRef.current)) ===
+              JSON.stringify(submittedUsersList)
+          ) {
+            const confirmedUsersText =
+              nextTg.allowed_users_text ?? (nextTg.allowed_users ?? []).join(', ');
+            telegramAllowedUsersRef.current = confirmedUsersText;
+            setTelegramAllowedUsers(confirmedUsersText);
+          }
+          if (telegramPersistRef.current === submittedPersist) {
+            telegramPersistRef.current = false;
+            setTelegramPersist(false);
+          }
+        }
         return result.config_mutated
           ? 'Saved and updated .oysterun/config.json + local.json.'
           : 'Saved Telegram settings for this running Session.';
       },
       'telegram'
     );
+  };
 
   const refreshTelegram = () =>
     run('telegram-refresh', async () => {
@@ -681,34 +1067,67 @@ export function ProfileSurface() {
       return 'Telegram test message sent.';
     });
 
-  const hasUnsavedChanges = Boolean(
-    status &&
-      (dirtyRef.current.identity ||
-        websiteEnabled !== (status.website?.enabled === true) ||
-        websiteAccess !== normalizeWebsiteAccess(status.website?.access) ||
-        websitePassword.trim() !== (status.website?.password ?? '').trim() ||
-        notificationsEnabled !==
-          (status.notification_settings?.per_session_notification_enabled !== false) ||
-        persistNotifications ||
-        dirtyRef.current.telegram)
+  const telegramRuntimeOwnedElsewhere = Boolean(
+    status?.telegram_runtime?.disabled_reason === 'agent_folder_owned_by_another_session' ||
+      status?.telegram_runtime?.disabled_reason === 'bot_identity_owned_by_another_session'
   );
-  // P534 (Owner D4 A): the shared Save rule, as Notifications already does:
-  // enabled only when a value differs from the saved one or the folder tick is set.
+  // P534 (Owner D4 A) & P875: Save buttons and the unsaved-changes leave guard share
+  // the exact normalized diff predicates for every editable Profile section.
+  const identityChanged = Boolean(
+    status && sessionName.trim() !== (status.session_name ?? '').trim()
+  );
+  const tagsChanged = Boolean(
+    status &&
+      (JSON.stringify(tags) !== JSON.stringify(status.tags ?? []) || Boolean(tagTyped.trim()))
+  );
+  const notificationsChanged = Boolean(
+    status &&
+      (notificationsEnabled !==
+        (status.notification_settings?.per_session_notification_enabled !== false) ||
+        persistNotifications)
+  );
+  const websitePasswordChanged = Boolean(
+    status &&
+      websiteAccess === 'password' &&
+      websitePassword.trim() !== (status.website?.password ?? '').trim()
+  );
   const websiteChanged = Boolean(
     status &&
       (websiteEnabled !== (status.website?.enabled === true) ||
         websiteAccess !== normalizeWebsiteAccess(status.website?.access) ||
-        websitePassword.trim() !== (status.website?.password ?? '').trim())
+        websitePasswordChanged)
   );
   const telegramChanged = Boolean(
     status &&
+      !telegramRuntimeOwnedElsewhere &&
       (telegramEnabled !== (status.telegram?.enabled === true) ||
         telegramSendTools !== (status.telegram?.send_tool_messages === true) ||
-        telegramBotTokenDirty ||
-        telegramAllowedUsersDirty ||
+        telegramTokenChanged ||
+        telegramAllowedUsersChanged ||
         telegramPersist)
   );
-  const blocker = useBlocker(hasUnsavedChanges);
+  const anyProfileSaveInFlight = Object.values(inFlightSectionsRef.current).some((count) => count > 0);
+  const hasUnsavedChanges = Boolean(
+    status &&
+      (identityChanged ||
+        tagsChanged ||
+        notificationsChanged ||
+        websiteChanged ||
+        telegramChanged ||
+        modelSwitchDirty ||
+        anyProfileSaveInFlight)
+  );
+  const confirmLeave = useCallback(() => ask(unsavedChangesQuestion), [ask]);
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener?.('beforeunload', guard);
+    return () => window.removeEventListener?.('beforeunload', guard);
+  }, [hasUnsavedChanges]);
   const profileFields = status?.profile_config?.fields;
   const showProfileField = (field: ProfileConfigField | undefined, fallback: unknown) =>
     field ? field.supported === true : fallback !== undefined && fallback !== null;
@@ -718,22 +1137,6 @@ export function ProfileSurface() {
   const telegramFolderOwnerId = status?.telegram_runtime?.owner_session_id ?? '';
   const telegramFolderOwnerName =
     sessionRows.find((row) => row.session_id === telegramFolderOwnerId)?.session_name ?? '';
-  const telegramRuntimeOwnedElsewhere = Boolean(
-    status?.telegram_runtime?.disabled_reason === 'agent_folder_owned_by_another_session' ||
-      status?.telegram_runtime?.disabled_reason === 'bot_identity_owned_by_another_session'
-  );
-  const handledBlockerKeyRef = useRef('');
-  useEffect(() => {
-    if (blocker.state !== 'blocked') {
-      handledBlockerKeyRef.current = '';
-      return;
-    }
-    const blockerKey = blocker.location.key;
-    if (handledBlockerKeyRef.current === blockerKey) return;
-    handledBlockerKeyRef.current = blockerKey;
-
-    void ask(unsavedChangesQuestion).then(leave => { if (leave) blocker.proceed(); else blocker.reset(); });
-  }, [blocker]);
 
   // P534 (Owner D5 A, design v7): Permission Mode is a disabled select, as in
   // Session Setup, without the "Fixed to …" line; Native Sandbox stays text.
@@ -766,6 +1169,7 @@ export function ProfileSurface() {
       data-oysterun-session-surface="profile"
       data-oysterun-session-profile-frontend="react"
     >
+      <OysterunDraftBlockerGuard when={hasUnsavedChanges} confirmLeave={confirmLeave} />
       {dialog}
       <header className="oysterun-profile-topbar">
         <OysterunArrow type="button" aria-label="Return to Chat" onClick={() => navigate(chatPath)} />
@@ -810,7 +1214,6 @@ export function ProfileSurface() {
                       type="text"
                       value={sessionName}
                       onChange={(event) => {
-                        markDirty('identity');
                         setSessionName(event.target.value);
                       }}
                     />
@@ -818,7 +1221,6 @@ export function ProfileSurface() {
                       className="oysterun-generate-name"
                       type="button"
                       onClick={() => {
-                        markDirty('identity');
                         setSessionName(generatedSessionName(status.agent_folder || status.cwd || ''));
                       }}
                     >
@@ -829,7 +1231,7 @@ export function ProfileSurface() {
                   <OysterunSaveButton
                     type="submit"
                     disabled={
-                      busy === 'identity' || !sessionName.trim() || sessionName.trim() === (status.session_name ?? '')
+                      busy === 'identity' || !sessionName.trim() || !identityChanged
                     }
                   >
                     {busy === 'identity' ? 'Saving...' : 'Save'}
@@ -853,7 +1255,6 @@ export function ProfileSurface() {
                       normalize={normalizeProfileTags}
                       stateError={tagValidationError}
                       onChange={(next) => {
-                        markDirty('tags');
                         setTags(next);
                       }}
                       resetKey={tagResetKey}
@@ -866,8 +1267,7 @@ export function ProfileSurface() {
                       <OysterunSaveButton
                         type="button"
                         disabled={
-                          busy === 'tags' || Boolean(tagValidationError) ||
-                          (JSON.stringify(tags) === JSON.stringify(status.tags ?? []) && !tagTyped.trim())
+                          busy === 'tags' || Boolean(tagValidationError) || !tagsChanged
                         }
                         onClick={() => saveTags().catch(() => undefined)}
                       >
@@ -888,7 +1288,6 @@ export function ProfileSurface() {
                     id="oysterun-profile-notifications"
                     checked={notificationsEnabled}
                     onChange={(event) => {
-                      markDirty('notifications');
                       setNotificationsEnabled(event.target.checked);
                     }}
                   />
@@ -904,14 +1303,13 @@ export function ProfileSurface() {
                     id="oysterun-profile-persist-notifications"
                     checked={persistNotifications}
                     onChange={(event) => {
-                      markDirty('notifications');
                       setPersistNotifications(event.target.checked);
                     }}
                   />
                 </label>
                 <OysterunSaveButton
                   type="button"
-                  disabled={busy === 'notifications' || !sessionId || (notificationsEnabled === (status.notification_settings?.per_session_notification_enabled !== false) && !persistNotifications)}
+                  disabled={busy === 'notifications' || !sessionId || !notificationsChanged}
                   onClick={() => saveNotifications().catch(() => undefined)}
                 >
                   Save
@@ -940,7 +1338,11 @@ export function ProfileSurface() {
                 {status.model_switch?.supported ? (
                   // P534 (Owner D5 A): Model and Reasoning Effort are edited here
                   // and switch this Session from its next turn.
-                  <ProfileModelSwitchFields sessionId={sessionId} afterFields={runtimeFixedRows} />
+                  <ProfileModelSwitchFields
+                    sessionId={sessionId}
+                    afterFields={runtimeFixedRows}
+                    onDraftDirtyChange={setModelSwitchDirty}
+                  />
                 ) : (
                   <>
                     <dl>
@@ -997,7 +1399,6 @@ export function ProfileSurface() {
                     id="oysterun-profile-website-enabled"
                     checked={websiteEnabled}
                     onChange={(event) => {
-                      markDirty('website');
                       setWebsiteEnabled(event.target.checked);
                     }}
                     disabled={status.website?.browser_root_authorized !== true}
@@ -1010,7 +1411,6 @@ export function ProfileSurface() {
                     id="oysterun-profile-website-access"
                     value={websiteAccess}
                     onChange={(event) => {
-                      markDirty('website');
                       setWebsiteAccess(event.target.value as typeof websiteAccess);
                     }}
                     disabled={status.website?.browser_root_authorized !== true}
@@ -1050,7 +1450,6 @@ export function ProfileSurface() {
                       disabled={websiteAccess !== 'password' || busy === 'website' || status.website?.browser_root_authorized !== true}
                       value={websitePassword}
                       onChange={(event) => {
-                        markDirty('website');
                         setWebsitePassword(event.target.value);
                       }}
                     />
@@ -1095,7 +1494,6 @@ export function ProfileSurface() {
                     checked={telegramRuntimeOwnedElsewhere || telegramEnabled}
                     disabled={telegramRuntimeOwnedElsewhere}
                     onChange={(event) => {
-                      markDirty('telegram');
                       setTelegramEnabled(event.target.checked);
                     }}
                   />
@@ -1110,7 +1508,6 @@ export function ProfileSurface() {
                     checked={telegramSendTools}
                     disabled={telegramRuntimeOwnedElsewhere}
                     onChange={(event) => {
-                      markDirty('telegram');
                       setTelegramSendTools(event.target.checked);
                     }}
                   />
@@ -1125,8 +1522,6 @@ export function ProfileSurface() {
                     value={telegramBotToken}
                     onChange={(event) => {
                       setTelegramBotToken(event.target.value);
-                      setTelegramBotTokenDirty(true);
-                      markDirty('telegram');
                     }}
                   />
                 </label>
@@ -1140,8 +1535,6 @@ export function ProfileSurface() {
                     disabled={telegramRuntimeOwnedElsewhere}
                     onChange={(event) => {
                       setTelegramAllowedUsers(event.target.value);
-                      setTelegramAllowedUsersDirty(true);
-                      markDirty('telegram');
                     }}
                   />
                 </label>
@@ -1157,7 +1550,6 @@ export function ProfileSurface() {
                     checked={telegramPersist}
                     disabled={telegramRuntimeOwnedElsewhere}
                     onChange={(event) => {
-                      markDirty('telegram');
                       setTelegramPersist(event.target.checked);
                     }}
                   />

@@ -39,6 +39,7 @@ type ModelSwitchPickerProps = {
   // Permission Mode and Native Sandbox).
   afterFields?: ReactNode;
   onChanged: (view: OysterunSessionModelSwitchView) => void;
+  onDraftDirtyChange?: (dirty: boolean) => void;
   onSaved?: (saved: {
     changed: boolean;
     persistResult: OysterunModelSwitchPersistResult | null;
@@ -67,6 +68,7 @@ export function OysterunModelSwitchPicker({
   showPersistConfig = false,
   afterFields,
   onChanged,
+  onDraftDirtyChange,
   onSaved,
 }: ModelSwitchPickerProps) {
   const { model_switch: modelSwitch, models } = view;
@@ -94,6 +96,16 @@ export function OysterunModelSwitchPicker({
   const [error, setError] = useState<string>();
   const applying = modelSwitch.state === 'applying';
   const changed = model !== baselineModel || (effortOptions.length > 0 && effort !== baselineEffort);
+  const draftDirty = Boolean(busy || changed || persistConfig);
+  useEffect(() => {
+    onDraftDirtyChange?.(draftDirty);
+  }, [draftDirty, onDraftDirtyChange]);
+  useEffect(
+    () => () => {
+      onDraftDirtyChange?.(false);
+    },
+    [onDraftDirtyChange]
+  );
   const statusParts = modelSwitchStatusParts(view);
   const save = async () => {
     setBusy(true);

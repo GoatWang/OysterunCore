@@ -177,11 +177,13 @@ export function ManagedCustomAddressField({
   refreshKey,
   disabled,
   onCopy,
+  onDirtyChange,
 }: {
   managedEndpoint: string;
   refreshKey: unknown;
   disabled: boolean;
   onCopy: (value: string, label: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [state, setState] = useState<CustomNameState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -273,6 +275,16 @@ export function ManagedCustomAddressField({
               : 'Available.';
   const canSave =
     !fieldDisabled && !changeLimited && Boolean(name) && !formatCode && !availabilityError && availability?.available === true && !availability.current;
+  const hasUnsavedDraft = Boolean((name && name !== (state?.custom_name || '')) || busy !== null);
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedDraft);
+  }, [hasUnsavedDraft, onDirtyChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange]
+  );
   // P584 (Owner 2026-11-15): the full-address line follows the typed name; Copy only for the saved name Cloud
   // reports as this Host's active custom address, never while typing another name, saving or switching.
   const shownName = name || state?.custom_name || '';

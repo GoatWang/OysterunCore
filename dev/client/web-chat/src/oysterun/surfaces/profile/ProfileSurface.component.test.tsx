@@ -238,17 +238,26 @@ test('browser Back uses the same Profile dialog', async () => {
   tree.unmount();
 });
 
-test('editing Identity remains dirty after returning to the original text', async () => {
+test('reverting Identity to original or whitespace-equivalent text clears unsaved guard while empty input stays guarded', async () => {
   const { tree, router } = await mount();
-  await editName(tree, 'Baseline Session');
+  await editName(tree, 'Temporary Rename');
+  await editName(tree, '  Baseline Session  ');
   await act(async () => {
     button(tree, 'Return to Chat').props.onClick();
     await settle();
   });
-  await answerGuard(tree);
-  assert.equal(router.state.location.pathname, profilePath);
-
+  assert.equal(router.state.location.pathname, chatPath);
   tree.unmount();
+
+  const blank = await mount();
+  await editName(blank.tree, '   ');
+  await act(async () => {
+    button(blank.tree, 'Return to Chat').props.onClick();
+    await settle();
+  });
+  await answerGuard(blank.tree);
+  assert.equal(blank.router.state.location.pathname, profilePath);
+  blank.tree.unmount();
 });
 
 test('successful save clears the guard while failed save preserves draft and guard', async () => {
@@ -283,7 +292,7 @@ test('successful save clears the guard while failed save preserves draft and gua
   failed.tree.unmount();
 });
 
-test('only baseline guarded Profile sections block; Session Tags remain unguarded', async () => {
+test('all editable Profile sections including Session Tags block unsaved leave', async () => {
   const tags = await mount();
   await act(async () => {
     button(tags.tree, 'Remove tag one, primary category').props.onClick();
@@ -293,6 +302,14 @@ test('only baseline guarded Profile sections block; Session Tags remain unguarde
     button(tags.tree, 'Return to Chat').props.onClick();
     await settle();
   });
+  await answerGuard(tags.tree);
+  assert.equal(tags.router.state.location.pathname, profilePath);
+
+  await act(async () => {
+    button(tags.tree, 'Return to Chat').props.onClick();
+    await settle();
+  });
+  await answerGuard(tags.tree, true);
   assert.equal(tags.router.state.location.pathname, chatPath);
 
   tags.tree.unmount();
