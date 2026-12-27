@@ -32032,9 +32032,9 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
       host_credential: hostCredential,
       device_id: hostId,
       device_token: hostCredential,
-      device_signing_public_key: data.device_signing_public_key,
-      device_signing_kid: data.device_signing_kid,
-      cloud_public_key: data.device_signing_public_key,
+      device_signing_public_key: data.device_signing_public_key || null,
+      device_signing_kid: data.device_signing_kid || null,
+      cloud_public_key: data.device_signing_public_key || null,
       cloud_registration_state: "registered",
       registration_request_id: null,
       registration_request_credential: null,
@@ -32045,8 +32045,8 @@ async function ensureHostCloudRegistration({ connectionMode = "local" } = {}) {
     BACKEND_STAGE = resolveCloudBackendStage();
     DEVICE_ID = hostId;
     DEVICE_TOKEN = hostCredential;
-    DEVICE_SIGNING_PUBLIC_KEY = data.device_signing_public_key;
-    DEVICE_SIGNING_KID = data.device_signing_kid;
+    DEVICE_SIGNING_PUBLIC_KEY = data.device_signing_public_key || null;
+    DEVICE_SIGNING_KID = data.device_signing_kid || null;
     managedWebRtcSignalingService?.updateCredentials({
       backendUrl: BACKEND_URL,
       backendStage: BACKEND_STAGE,
@@ -33164,15 +33164,9 @@ server.listen(PORT, async () => {
   }
   if (DEVICE_ID) {
     console.log(`[oysterun-host] Backend URL: ${BACKEND_URL}`);
-    if (DEVICE_SIGNING_PUBLIC_KEY) {
-      console.log(
-        `[oysterun-host] JWT auth enabled (device_signing_public_key loaded)`
-      );
-    } else {
-      console.warn(
-        `[oysterun-host] WARNING: device_signing_public_key not configured — Cloud auth will fail`
-      );
-    }
+    console.log(
+      `[oysterun-host] Zero-trust Host-controlled auth active (P851; Cloud holds no Host-login signing keys)`
+    );
   } else {
     console.log(`[oysterun-host] Cloud registration is not configured; run oysterun setup to register this Host`);
   }

@@ -270,6 +270,7 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
 async function startIsolatedHost({
   configExtra = {},
   cloudBaseUrl = null,
+  cloudIdentityExtra = null,
   seedLegacyAccountSession = false,
 } = {}) {
   const tempHome = mkdtempSync(join(tmpdir(), "p851-host-"));
@@ -297,17 +298,18 @@ async function startIsolatedHost({
     ...configExtra,
   };
   writeFileSync(join(configDir, "config.json"), JSON.stringify(config, null, 2), { mode: 0o600 });
-  if (cloudBaseUrl) {
+  if (cloudBaseUrl || cloudIdentityExtra) {
     writeFileSync(
       join(configDir, "cloud_identity.json"),
       JSON.stringify({
-        backend_url: cloudBaseUrl,
+        ...(cloudBaseUrl ? { backend_url: cloudBaseUrl } : {}),
         cloud_registration_state: "registered",
         device_id: hostId,
         host_id: hostId,
         device_token: "synthetic-p851-device-token",
         host_credential: "synthetic-p851-device-token",
         cloud_stage: "prod",
+        ...(cloudIdentityExtra || {}),
       }),
       { mode: 0o600 }
     );
@@ -342,7 +344,11 @@ async function startIsolatedHost({
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  let stdout = "";
   let stderr = "";
+  child.stdout.on("data", (c) => {
+    stdout += c.toString("utf8");
+  });
   child.stderr.on("data", (c) => {
     stderr += c.toString("utf8");
   });
@@ -362,6 +368,7 @@ async function startIsolatedHost({
     hostId,
     seededLegacyToken,
     child,
+    getLogs: () => `${stdout}\n${stderr}`,
     async stop() {
       child.kill("SIGTERM");
       await new Promise((r) => {
@@ -2469,4 +2476,99 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
   );
   assert.match(helpersSrc, /isRawIpHostname/);
   assert.match(helpersSrc, /127\.0\.0\.1/);
+});
+
+test("P851 Step 2a: Host registration & startup handle null/omitted Cloud device_signing_public_key cleanly", async () => {
+  const { ensureLocalCloudDeviceRegistration, buildHostAccountLoginOptions } = await import(
+    "./host-account-binding.mjs"
+  );
+  const { createServer } = await import("node:http");
+
+  for (const mode of ["null_fields", "omitted_fields"]) {
+    const tmpDir = mkdtempSync(join(tmpdir(), `p851-step2-reg-${mode}-`));
+    const prevConfigDir = process.env.OYSTERUN_CONFIG_DIR;
+    const prevBackendUrl = process.env.OYSTERUN_BACKEND_URL;
+    let server = null;
+    try {
+      process.env.OYSTERUN_CONFIG_DIR = tmpDir;
+      writeFileSync(
+        join(tmpDir, "config.json"),
+        JSON.stringify({ display_name: "Step2 Host", port: 8899 }, null, 2),
+        { mode: 0o600 }
+      );
+      server = createServer((req, res) => {
+        if (req.method === "POST" && req.url?.startsWith("/api/device/register")) {
+          const payload = {
+            device_id: `host-step2-${mode}`,
+            host_id: `host-step2-${mode}`,
+            device_token: `tok-step2-${mode}`,
+            host_credential: `tok-step2-${mode}`,
+            onboarding_token: "onb-step2",
+            onboarding_url: "https://oysterun.example.invalid/onboard",
+          };
+          if (mode === "null_fields") {
+            payload.device_signing_public_key = null;
+            payload.device_signing_kid = null;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address();
+      process.env.OYSTERUN_BACKEND_URL = `http://127.0.0.1:${port}`;
+
+      const registered = await ensureLocalCloudDeviceRegistration({
+        config: {
+          backend_url: `http://127.0.0.1:${port}`,
+          display_name: "Step2 Host",
+          port: 8899,
+        },
+      });
+      assert.equal(registered.registered, true);
+      assert.equal(registered.host_id, `host-step2-${mode}`);
+
+      const persisted = JSON.parse(readFileSync(join(tmpDir, "cloud_identity.json"), "utf8"));
+      assert.equal(persisted.host_id, `host-step2-${mode}`);
+      assert.equal(persisted.device_signing_public_key ?? null, null);
+      assert.equal(persisted.device_signing_kid ?? null, null);
+      assert.equal(persisted.cloud_public_key ?? null, null);
+
+      const legacyLoginOpts = buildHostAccountLoginOptions({ cloudIdentity: persisted });
+      assert.equal(legacyLoginOpts.account_login_available, false);
+    } finally {
+      if (prevConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+      else process.env.OYSTERUN_CONFIG_DIR = prevConfigDir;
+      if (prevBackendUrl === undefined) delete process.env.OYSTERUN_BACKEND_URL;
+      else process.env.OYSTERUN_BACKEND_URL = prevBackendUrl;
+      if (server) await new Promise((resolve) => server.close(resolve));
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // Host booted with Step 2 null device_signing_public_key in cloud_identity.json starts cleanly
+  // with zero "Cloud auth will fail" warning and advertises zero_trust_login=true cleanly.
+  const step2Host = await startIsolatedHost({
+    cloudIdentityExtra: {
+      device_signing_public_key: null,
+      device_signing_kid: null,
+      cloud_public_key: null,
+    },
+  });
+  try {
+    const optsRes = await fetch(`${step2Host.baseUrl}/auth/login-options`);
+    assert.equal(optsRes.status, 200);
+    const opts = await optsRes.json();
+    assert.equal(opts.zero_trust_login, true);
+    assert.doesNotMatch(
+      step2Host.getLogs(),
+      /Cloud auth will fail/,
+      "P851 Step 2 Host must not log stale Cloud auth will fail warning when device_signing_public_key is null"
+    );
+  } finally {
+    await step2Host.stop();
+  }
 });
