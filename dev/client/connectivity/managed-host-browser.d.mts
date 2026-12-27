@@ -64,6 +64,21 @@ export function recordSessionSetupProviderCheckDiagnostic(
 export function recordManagedHostBrowserDiagnostic(
   event: Record<string, unknown>
 ): void;
+export function getManagedHostAuthTokenState(): "bearer" | "cookie" | "absent";
+export function getManagedHostConfirmedAuthState(): {
+  authenticated: boolean;
+  auth_epoch: number;
+  token_state: "bearer" | "cookie" | "absent";
+};
+export function setManagedHostConfirmedAuthentication(
+  authenticated: boolean,
+  options?: { authEpoch?: number | null; closeExistingPeer?: boolean }
+): {
+  authenticated: boolean;
+  auth_epoch: number;
+  token_state: "bearer" | "cookie" | "absent";
+};
+export function refreshManagedHostAuthentication(): Promise<void>;
 export function managedHostFetch(
   input: RequestInfo | URL,
   init?: RequestInit,

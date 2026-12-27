@@ -1152,8 +1152,9 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     source: "feed_reconnect_probe",
   });
 
-  // (b) Close-before-frame + 404 host-unavailable + real paired-only Cloud GET /api/host-installations returning []
-  //     WITH prior pairing evidence -> revoked with neutral connectivity_credential_revoked
+  // (b) P867: Close-before-frame + 404 host-unavailable + Cloud GET /api/host-installations returning []
+  //     (even WITH prior pairing evidence, e.g. another phone took over single-phone APNs push pairing)
+  //     MUST NOT falsely revoke -> reconnect (never treat missing push pairing alone as unbind!)
   const unbindDecision = await evaluateManagedFeedReconnectRevocation({
     managedTransportEnabled: true,
     token: "dash-tok",
@@ -1172,9 +1173,8 @@ test("P849 Case1 c-13/c-17 T9: Real guard wrapper + feed controller stale-probe/
     },
   });
   assert.deepEqual(unbindDecision, {
-    action: "revoked",
-    code: "connectivity_credential_revoked",
-    source: "cloud_pairing_probe",
+    action: "reconnect",
+    pairingObserved: false,
   });
 
   // (c) Normal offline / Host restart: 404 host-unavailable + Cloud returns paired row -> reconnect (pure, pairingObserved=true)
@@ -2234,7 +2234,8 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     assert.deepEqual(untrustedCalls, ["/auth/status"], "Credentials must NEVER be sent to unvalidated Cloud origin");
     assert.deepEqual(untrustedRes, { action: "reconnect", pairingObserved: false });
 
-    // Rapid unbind with early document identity (no WebRTC config yet): 404 + prior pairing + Cloud [] -> revoked!
+    // P867: 404 + prior pairing + Cloud [] (missing push pairing alone) must NOT falsely revoke;
+    // explicit Cloud 403 account_suspended DOES immediately revoke.
     docIdentityPayload = {
       host_id: "h-case1t10host0001",
       cloud_api_url: "https://api.oysterun.com",
@@ -2244,7 +2245,7 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
       documentObj: globalThis.document,
       origin: managedOrigin,
     });
-    const rapidUnbindRes = await evaluateManagedFeedReconnectRevocation({
+    const missingPushPairingRes = await evaluateManagedFeedReconnectRevocation({
       managedTransportEnabled: true,
       token: "tok",
       presenceConfig: earlyIdentity,
@@ -2258,9 +2259,30 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
         return new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } });
       },
     });
+    assert.deepEqual(missingPushPairingRes, {
+      action: "reconnect",
+      pairingObserved: false,
+    });
+    const rapidUnbindRes = await evaluateManagedFeedReconnectRevocation({
+      managedTransportEnabled: true,
+      token: "tok",
+      presenceConfig: earlyIdentity,
+      installationIdentity: {
+        installation_id: "inst-1",
+        installation_credential: "cred-1",
+      },
+      hadPriorPairing: true,
+      fetchImpl: async (url) => {
+        if (String(url) === "/auth/status") return unavailableResp();
+        return new Response(JSON.stringify({ detail: "account_suspended" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
     assert.deepEqual(rapidUnbindRes, {
       action: "revoked",
-      code: "connectivity_credential_revoked",
+      code: "account_suspended",
       source: "cloud_pairing_probe",
     });
 
@@ -2383,9 +2405,12 @@ test("P849 Case1 T10: routeUnavailable 404->403 & presence revocation, 4-feed sh
     assert.equal(authProbeCount, 1, "Shared guard deduplicates /auth/status to 1 probe across all 4 feeds");
     assert.equal(cloudProbeCount, 1, "Shared guard deduplicates Cloud /api/host-installations to 1 probe (0 Cloud storms)");
 
-    // Now resolve Cloud [] -> all 4 feeds stop with 0 retries and EXACTLY 1 revocation exit!
+    // Now resolve explicit Cloud 403 revocation -> all 4 feeds stop with 0 retries and EXACTLY 1 revocation exit!
     deferredCloud.resolve(
-      new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })
+      new Response(JSON.stringify({ detail: "account_suspended" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      })
     );
     await waitMs(40);
     assert.equal(totalWsOpens, 4, "ZERO WebSocket retries after revocation resolves");

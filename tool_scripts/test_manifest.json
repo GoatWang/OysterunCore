@@ -3507,6 +3507,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p867-unified-webrtc-auth-and-cookie.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p867-vc0-stale-token-cookie-login.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p87-product-skills.mjs",
       "tier": "landing"
     },
