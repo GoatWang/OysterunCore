@@ -6532,6 +6532,7 @@ export type OysterunSessionModelSwitchView = {
   provider: string;
   model_switch: OysterunModelSwitch;
   models: OysterunModelCatalogEntry[];
+  hidden_model_labels?: Record<string, string>;
 };
 
 export async function getOysterunHostSessionModelSwitch(
@@ -6543,10 +6544,18 @@ export async function getOysterunHostSessionModelSwitch(
     provider_info?: { models?: OysterunModelCatalogEntry[] };
   };
   if (!status.model_switch) throw new Error('Session status has no model switch state.');
+  const rawModels = status.provider_info?.models ?? [];
+  const hiddenModelLabels: Record<string, string> = {};
+  for (const entry of rawModels) {
+    if (entry.hidden === true && entry.id && entry.label) {
+      hiddenModelLabels[entry.id] = entry.label;
+    }
+  }
   return {
     provider: status.provider,
     model_switch: status.model_switch,
-    models: (status.provider_info?.models ?? []).filter((entry) => entry.hidden !== true),
+    models: rawModels.filter((entry) => entry.hidden !== true),
+    ...(Object.keys(hiddenModelLabels).length > 0 ? { hidden_model_labels: hiddenModelLabels } : {}),
   };
 }
 

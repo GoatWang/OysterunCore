@@ -3531,6 +3531,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p878-model-switch-missing-current.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p890-cli-session-tags-http.mjs",
       "tier": "landing"
     },

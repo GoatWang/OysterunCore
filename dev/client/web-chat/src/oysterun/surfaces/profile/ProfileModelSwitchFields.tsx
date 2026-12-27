@@ -56,7 +56,7 @@ export function ProfileModelSwitchFields({
     ) {
       seenAppliedPersistKeysRef.current.add(resultKey);
       showOysterunShellNotice(
-        `Saved ${modelSelectionLabel(lastResult.to, view.models)} as the default for new Sessions in this folder.`
+        `Saved ${modelSelectionLabel(lastResult.to, view.models, view.hidden_model_labels)} as the default for new Sessions in this folder.`
       );
     }
   }, [view]);
@@ -76,7 +76,7 @@ export function ProfileModelSwitchFields({
           if (!persistResult || changed) return;
           if (persistResult.status === 'saved') {
             showOysterunShellNotice(
-              `Saved ${modelSelectionLabel(current ?? view.model_switch.current, view.models)} as the default for new Sessions in this folder.`
+              `Saved ${modelSelectionLabel(current ?? view.model_switch.current, view.models, view.hidden_model_labels)} as the default for new Sessions in this folder.`
             );
           } else {
             showOysterunShellNotice(persistResult.message ?? 'Folder settings were not saved.', { error: true });
