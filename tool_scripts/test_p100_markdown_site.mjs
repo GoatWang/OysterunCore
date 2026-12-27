@@ -197,33 +197,115 @@ try {
     "getting-started/install/en/index.html", "getting-started/install/zh/index.html",
     "guides/en/index.html", "guides/zh/index.html", "guides/by-screen/en/index.html", "guides/by-screen/zh/index.html", "tutorials/en/index.html", "tutorials/zh/index.html",
   ]) assert((await fs.stat(path.join(output, route))).isFile(), `Missing rendered route: ${route}`);
-  // D2 UFR contract for the report-a-bug guide (EN & ZH): named Skill without slash, clear Session/composer path, recovery, and zoomable dialog visual.
-  for (const [locale, expectedStrings] of [
-    ["en", [
-      "Running Sessions",
-      "Session</strong> (working conversation in Oysterun)",
-      "Send a message...",
-      "Send message",
-      "oysterun-bug-report",
-      "Submit Report",
-      'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
-      'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
-    ]],
-    ["zh", [
-      "Running Sessions",
-      "Session</strong>（一個 Agent 在某個專案資料夾裡的工作對話）",
-      "Send a message...",
-      "Send message",
-      "oysterun-bug-report",
-      "Submit Report",
-      'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
-      'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
-    ]],
+  // D2 UFR & R3 contract for the report-a-bug guide (EN & ZH): scoped to #draft-with-an-agent,
+  // named Skill without slash, send-icon composer path (no unconditional Enter), no overbroad
+  // single-conversation claim, ZH Skill gloss strictly before prompt box, step order, and full-size visuals.
+  for (const [locale, bugContract] of [
+    ["en", {
+      requiredHtml: [
+        "Session</strong> (working conversation in Oysterun)",
+        'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
+        'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
+      ],
+      requiredVisible: [
+        "Running Sessions",
+        "Send a message...",
+        "select the send icon (Send message)",
+        "Type / to see existing shortcuts; for oysterun-bug-report, write its name without a leading /.",
+        "only sends your request to the Agent",
+        "click Submit Report yourself",
+        "oysterun-bug-report",
+        "open the full-size image, then zoom if needed.",
+      ],
+      forbiddenVisible: [
+        "or Enter",
+        "only sees its own conversation",
+        "cannot read other conversations",
+        "/oysterun_bug_report_skill",
+        "/oysterun-bug-report",
+      ],
+      stepMarkers: [
+        "Report a Bug icon next to the notification bell",
+        "still running, select it under Running Sessions",
+        "Send a message... input box at the bottom",
+        "Using the named oysterun-bug-report Skill",
+        "If Report a Bug does not open automatically",
+      ],
+    }],
+    ["zh", {
+      requiredHtml: [
+        "Session</strong>（一個 Agent 在某個專案資料夾裡的工作對話）",
+        "<strong>Skill</strong>（給 AI 助手用的具名技能）",
+        'class="publication-figure-fullsize" href="media/report-bug-dialog-review.png"',
+        'class="publication-figure-fullsize" href="media/report-bug-dialog.webp"',
+      ],
+      requiredVisible: [
+        "Running Sessions",
+        "Send a message...",
+        "按傳送圖示（Send message）",
+        "輸入 / 可查看現有快捷指令",
+        "按傳送只會把要求送給 AI 助手，不會送出 Bug 回報；你仍須在 Report a Bug 視窗核對後按 Submit Report 送出。",
+        "請用 oysterun-bug-report 技能幫我起草",
+        "點圖開啟原圖，必要時再放大。",
+      ],
+      forbiddenVisible: [
+        "或按 Enter",
+        "只看得到目前這段對話",
+        "不會自動讀取其他對話",
+        "說明檔",
+        "SKILL.md",
+        "/oysterun_bug_report_skill",
+        "/oysterun-bug-report",
+      ],
+      stepMarkers: [
+        "先在側邊欄通知鈴鐺左側點 Report a Bug",
+        "還在執行，請在 Running Sessions",
+        "把下方要求貼到該對話底部的 Send a message...",
+        "AI 助手（Agent）會依具名 oysterun-bug-report Skill",
+        "若 Agent 回覆完畢卻未自動彈出視窗",
+      ],
+      requireSkillGlossBeforePromptBox: "<strong>Skill</strong>（給 AI 助手用的具名技能）",
+    }],
   ]) {
     const bugGuide = await fs.readFile(path.join(output, "guides", "report-a-bug", locale, "index.html"), "utf8");
     assert(!bugGuide.includes("/oysterun_bug_report_skill"), `Nonexistent slash alias leaked into report-a-bug/${locale}`);
-    for (const token of expectedStrings) {
-      assert(bugGuide.includes(token), `Missing D2 UFR expectation ${JSON.stringify(token)} in guides/report-a-bug/${locale}/index.html`);
+    const sectionStart = bugGuide.indexOf('id="draft-with-an-agent"');
+    const sectionEnd = bugGuide.indexOf('id="when-app-cannot-open"');
+    assert(sectionStart >= 0 && sectionEnd > sectionStart, `Missing #draft-with-an-agent section in report-a-bug/${locale}`);
+    const draftSectionHtml = bugGuide.slice(sectionStart, sectionEnd);
+    const draftSectionVisible = draftSectionHtml
+      .replaceAll("<wbr>", "")
+      .replace(/<[^>]+>/gu, "")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&amp;", "&");
+    for (const token of bugContract.requiredHtml) {
+      assert(draftSectionHtml.includes(token), `Missing D2/R3 HTML expectation ${JSON.stringify(token)} in report-a-bug/${locale}`);
+    }
+    for (const token of bugContract.requiredVisible) {
+      assert(draftSectionVisible.includes(token), `Missing D2/R3 visible text ${JSON.stringify(token)} in report-a-bug/${locale}`);
+    }
+    for (const forbidden of bugContract.forbiddenVisible) {
+      assert(!draftSectionVisible.includes(forbidden), `Forbidden regression text ${JSON.stringify(forbidden)} in report-a-bug/${locale}`);
+    }
+    // Verify ordered step progression (steps 1-3 before prompt box, steps 4-5 in <ol start="4"> after).
+    const promptBoxIndex = draftSectionHtml.indexOf('<div class="prompt-box"');
+    const secondOlIndex = draftSectionHtml.indexOf('<ol start="4">');
+    assert(promptBoxIndex > 0 && secondOlIndex > promptBoxIndex, `Expected prompt box between steps 1-3 and <ol start="4"> in report-a-bug/${locale}`);
+    let lastMarkerIndex = -1;
+    for (const marker of bugContract.stepMarkers) {
+      const idx = draftSectionVisible.indexOf(marker);
+      assert(idx > lastMarkerIndex, `Step order mismatch for ${JSON.stringify(marker)} in report-a-bug/${locale}`);
+      lastMarkerIndex = idx;
+    }
+    if (bugContract.requireSkillGlossBeforePromptBox) {
+      const mainBody = bugGuide.slice(bugGuide.indexOf("<main"));
+      const firstPageSkillIndex = mainBody.indexOf("Skill");
+      const pageGlossIndex = mainBody.indexOf(bugContract.requireSkillGlossBeforePromptBox);
+      assert(firstPageSkillIndex >= 0 && pageGlossIndex >= 0, `Missing ZH Skill gloss in report-a-bug/${locale}`);
+      assert(firstPageSkillIndex === pageGlossIndex + "<strong>".length, `First Skill occurrence on report-a-bug/${locale} must carry the short Chinese explanation`);
+      const sectionGlossIndex = draftSectionHtml.indexOf(bugContract.requireSkillGlossBeforePromptBox);
+      assert(sectionGlossIndex >= 0 && sectionGlossIndex < promptBoxIndex, `ZH Skill explanation must appear before prompt box in report-a-bug/${locale}`);
     }
     await fs.access(path.join(output, "guides", "report-a-bug", locale, "media", "report-bug-dialog-review.png"));
     await fs.access(path.join(output, "guides", "report-a-bug", locale, "media", "report-bug-dialog.webp"));

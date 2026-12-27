@@ -372,7 +372,7 @@ async function verifyCanonicalBuildMigration() {
     const namedSkills = ["oysterun-bug-report"];
     for (const [page, expectedHeaders, expectedBugLink] of [
       [home, "<th>Named Skill or command</th><th>What the AI Agent can do</th>", '<a href="/guides/report-a-bug/en/index.html">Named Skill (no /): ask your AI Agent to draft a report. You review it in Report a Bug and click Submit Report yourself.</a>'],
-      [homeZh, "<th>技能或指令</th><th>AI 助手可以做的事</th>", '<a href="/guides/report-a-bug/zh/index.html">具名技能（不加 /）：請 AI 助手用這項技能起草。由你在 Report a Bug（回報問題）視窗核對並按 Submit Report（送出回報）。</a>'],
+      [homeZh, "<th>技能或指令</th><th>AI 助手可以做的事</th>", '<a href="/guides/report-a-bug/zh/index.html">具名 Skill（內建技能，不加 /）：請 AI 助手用這項技能起草。由你在 Report a Bug（回報問題）視窗核對並按 Submit Report（送出回報）。</a>'],
     ]) {
       const skills = page.split('<details data-phone-skills')[1].split('</details>')[0];
       assert(!page.includes("/oysterun_bug_report_skill"));
@@ -388,6 +388,11 @@ async function verifyCanonicalBuildMigration() {
       // Narrow-screen break hygiene: <wbr> after each "_" in slash commands and each "-" in named Skills.
       assert(!rawCodes.some((code) => /[_-](?!<wbr>)/u.test(code)));
     }
+    const homeZhMain = homeZh.slice(homeZh.indexOf("<main"));
+    const homeZhFirstSkill = homeZhMain.indexOf("Skill");
+    const homeZhGloss = homeZhMain.indexOf("Skill（內建技能，不加 /）");
+    assert(homeZhFirstSkill >= 0 && homeZhFirstSkill === homeZhGloss, "First Skill occurrence on ZH home must include short Chinese explanation");
+    assert(!homeZhMain.includes("說明檔") && !homeZhMain.includes("SKILL.md"), "ZH home must not teach Skill file internals");
     const localized = await fs.readFile(path.join(root, "getting-started", "how-oysterun-works", "zh", "index.html"), "utf8");
     assert.match(localized, /data-locale-choice="en"/u);
     assert.match(localized, /localStorage\.setItem\("oysterun\.public\.locale"/u);
