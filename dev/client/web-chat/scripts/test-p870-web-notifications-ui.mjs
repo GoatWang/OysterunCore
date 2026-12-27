@@ -738,3 +738,524 @@ test('U6 (Retained Chat & Zero-Legacy-Decoupling): ClientNonUIFeatures & Oysteru
   assert.match(webNotif, /OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT/);
   assert.match(webNotif, /setOysterunWebTestNotificationPresenter/);
 });
+
+function loadWebNotificationsHarness({
+  requestPreferences,
+  initialSignedOut = false,
+  initialAuthEpoch = 1,
+} = {}) {
+  const openedUrls = [];
+  const createdSockets = [];
+  class FakeWS {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = FakeWS.OPEN;
+      this.closed = false;
+      openedUrls.push(url);
+      createdSockets.push(this);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+    }
+  }
+  let signedOut = initialSignedOut;
+  let authEpoch = initialAuthEpoch;
+  const authEpochListeners = new Set();
+  const signInListeners = new Set();
+  const settingsListeners = new Set();
+  const managedListeners = new Set();
+  const winListeners = new Map();
+  const docListeners = new Map();
+
+  const localStorage = createStorage();
+  const runtimeHarness = loadRuntime({ localStorage });
+
+  const windowObj = {
+    localStorage,
+    location: { protocol: 'https:', host: 'p870.example' },
+    addEventListener: (k, fn) => {
+      if (!winListeners.has(k)) winListeners.set(k, new Set());
+      winListeners.get(k).add(fn);
+    },
+    removeEventListener: (k, fn) => winListeners.get(k)?.delete(fn),
+    dispatchEvent: (ev) => {
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    },
+    focus: () => {},
+  };
+  const documentObj = {
+    visibilityState: 'visible',
+    addEventListener: (k, fn) => {
+      if (!docListeners.has(k)) docListeners.set(k, new Set());
+      docListeners.get(k).add(fn);
+    },
+    removeEventListener: (k, fn) => docListeners.get(k)?.delete(fn),
+    dispatchEvent: (ev) => {
+      for (const fn of docListeners.get(ev.type) || []) fn(ev);
+    },
+  };
+
+  const webNotifMod = { exports: {} };
+  vm.runInNewContext(compile('../src/oysterun/OysterunWebNotifications.ts'), {
+    module: webNotifMod,
+    exports: webNotifMod.exports,
+    console,
+    WebSocket: FakeWS,
+    URL,
+    window: windowObj,
+    document: documentObj,
+    navigator: {},
+    require(id) {
+      if (id.endsWith('notification.ogg')) return '/sound/notification.ogg';
+      if (id.endsWith('notification.mp3')) return '/sound/notification.mp3';
+      if (id.endsWith('host-notification-feed.mjs')) {
+        return {
+          createHostNotificationFeedController: (opts) =>
+            feedMod.createHostNotificationFeedController({
+              ...opts,
+              WebSocketCtor: FakeWS,
+              getLocation: () => ({ protocol: 'https:', host: 'p870.example' }),
+            }),
+        };
+      }
+      if (id.endsWith('managed-host-browser.mjs')) {
+        return {
+          getManagedHostConnectionStatus: () => ({ managed_host_unavailable: false }),
+          subscribeManagedHostConnectionStatus: (fn) => {
+            managedListeners.add(fn);
+            return () => managedListeners.delete(fn);
+          },
+          waitForManagedHostAvailability: async () => true,
+        };
+      }
+      if (id === './OysterunHostClient') {
+        return {
+          getOysterunHostSignInEpoch: () => authEpoch,
+          getSharedOysterunManagedFeedRevocationGuard: () => ({}),
+          isOysterunHostSignedOut: () => signedOut,
+          requestOysterunSessionSurface: (path) => {
+            if (path === '/dev/preferences' && requestPreferences) return requestPreferences();
+            return Promise.resolve({ notification_sound_web_enabled: true, notification_sound_app_enabled: true });
+          },
+          subscribeOysterunHostAuthEpochChange: (fn) => {
+            authEpochListeners.add(fn);
+            return () => authEpochListeners.delete(fn);
+          },
+          subscribeOysterunHostSettingsChange: (fn) => {
+            settingsListeners.add(fn);
+            return () => settingsListeners.delete(fn);
+          },
+          subscribeOysterunHostSignInState: (fn) => {
+            signInListeners.add(fn);
+            return () => signInListeners.delete(fn);
+          },
+        };
+      }
+      if (id === './oysterunTrafficLimit') {
+        return {
+          OYSTERUN_TRAFFIC_LIMIT_EVENT: 'oysterun-traffic-limit',
+          OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT: 'oysterun-traffic-limit-cleared',
+          isOysterunTrafficLimitActive: () => false,
+        };
+      }
+      if (id.endsWith('web-notification-coordination.mjs')) return coordinationMod;
+      if (id.endsWith('notification-open-target.mjs')) return openTargetMod;
+      if (id.endsWith('browser-notification-capability.mjs')) return capabilityMod;
+      if (id.endsWith('completed-unread-favicon.mjs')) return { OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH: '/oysterun.png' };
+      if (id === '../app/utils/dom') return { notificationPermission: () => true };
+      if (id === './OysterunCompleteMessageNotification') return { showOysterunBrowserNotification: async () => true };
+      if (id === './OysterunNotificationRuntime') return runtimeHarness.runtime;
+      if (id === './OysterunSettingsSync') {
+        return {
+          oysterunHostSettingsChangeApplies: (change, scope) => change?.scope === scope || change?.scope === 'all',
+        };
+      }
+      if (id === './OysterunNativeWindowFocus') return { OYSTERUN_NATIVE_WINDOW_FOCUS_EVENT: 'oysterun-native-window-focus' };
+      throw new Error(`Unexpected OysterunWebNotifications dep: ${id}`);
+    },
+  });
+
+  return {
+    webNotif: webNotifMod.exports,
+    runtime: runtimeHarness.runtime,
+    openedUrls,
+    createdSockets,
+    emitSettingsChange: (scope = 'host_preferences') => {
+      for (const fn of settingsListeners) fn({ scope });
+    },
+    emitSignIn: (nextSignedIn, nextEpoch = authEpoch) => {
+      signedOut = !nextSignedIn;
+      authEpoch = nextEpoch;
+      for (const fn of signInListeners) fn(nextSignedIn);
+    },
+    emitAuthEpoch: (nextEpoch, nextSignedOut = signedOut) => {
+      signedOut = nextSignedOut;
+      authEpoch = nextEpoch;
+      for (const fn of authEpochListeners) fn(nextEpoch);
+    },
+    emitManagedStatus: (status) => {
+      for (const fn of managedListeners) fn(status);
+    },
+    emitWindowEvent: (type, detail) => {
+      windowObj.dispatchEvent({ type, detail });
+    },
+    emitDocEvent: (type) => {
+      documentObj.dispatchEvent({ type });
+    },
+  };
+}
+
+const flushMicrotasks = async (rounds = 6) => {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+};
+
+test('U7 (fix-r2 #1): Preferences GET revision + auth-epoch fence discards stale responses and runs trailing refresh across ON->OFF, OFF->ON, rapid multi-save, sign-in, logout, and account switch', async () => {
+  const pendingGets = [];
+  const harness = loadWebNotificationsHarness({
+    requestPreferences: () =>
+      new Promise((resolve, reject) => {
+        pendingGets.push({ resolve, reject });
+      }),
+  });
+
+  // Initial mount starts GET #1 (held)
+  const stop = harness.webNotif.startOysterunNotificationPreferencesSync();
+  assert.equal(pendingGets.length, 1);
+
+  // (a) ON -> OFF race during initial GET: host_preferences fires while GET #1 is held
+  harness.emitSettingsChange('host_preferences');
+  assert.equal(pendingGets.length, 1, 'coalesces into trailing refresh while GET #1 is in flight');
+  // Release stale GET #1 returning ON -> MUST be discarded and trigger trailing GET #2
+  pendingGets[0].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 2, 'trailing GET #2 must launch after stale GET #1 settles');
+  pendingGets[1].resolve({ notification_sound_web_enabled: false });
+  await flushMicrotasks();
+  assert.equal(
+    harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled,
+    false,
+    'ON -> OFF race must settle on OFF'
+  );
+
+  // (b) OFF -> ON inverse race + rapid ON->OFF->ON multi-change while GET #3 is held
+  harness.emitSettingsChange('host_preferences');
+  assert.equal(pendingGets.length, 3);
+  harness.emitSettingsChange('host_preferences'); // rapid change #1 while GET #3 held
+  harness.emitSettingsChange('host_preferences'); // rapid change #2 while GET #3 held
+  assert.equal(pendingGets.length, 3, 'multiple changes during one GET coalesce into a single trailing read');
+  // Stale GET #3 resolves OFF -> discarded -> trailing GET #4 resolves ON
+  pendingGets[2].resolve({ notification_sound_web_enabled: false });
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 4);
+  // Another change arrives while trailing GET #4 is in flight (ON -> OFF) -> GET #4 discarded -> GET #5 resolves OFF
+  harness.emitSettingsChange('host_preferences');
+  pendingGets[3].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 5);
+  pendingGets[4].resolve({ notification_sound_web_enabled: false });
+  await flushMicrotasks();
+  assert.equal(harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled, false);
+
+  // (c) Rejected stale GET still triggers trailing refresh
+  harness.emitSettingsChange('host_preferences');
+  assert.equal(pendingGets.length, 6);
+  harness.emitSettingsChange('host_preferences');
+  pendingGets[5].reject(new Error('transient network error'));
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 7, 'trailing GET #7 must still run after rejected GET #6');
+  pendingGets[6].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled, true);
+
+  // (d) External BroadcastChannel / local save while GET #8 is in flight invalidates stale GET #8
+  harness.emitSettingsChange('host_preferences');
+  assert.equal(pendingGets.length, 8);
+  harness.runtime.applyOysterunHostNotificationSoundPreferences({ notification_sound_web_enabled: false });
+  pendingGets[7].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(
+    harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled,
+    false,
+    'stale GET must never overwrite a newer local/cross-tab preference update'
+  );
+
+  // (e) Logout mid-GET discards stale GET and fires ZERO trailing GET
+  harness.emitSettingsChange('host_preferences');
+  assert.equal(pendingGets.length, 9);
+  harness.emitSettingsChange('host_preferences'); // arm trailing
+  harness.emitSignIn(false, 2); // logout clears trailing & invalidates GET #9
+  pendingGets[8].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 9, 'logout mid-GET must not launch a trailing GET');
+  assert.equal(harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled, false);
+
+  // (f) Change during fresh sign-in GET + account switch mid-GET (detaches hung old-epoch GET)
+  harness.emitSignIn(true, 3);
+  assert.equal(pendingGets.length, 10, 'fresh sign-in starts GET #10');
+  harness.emitSettingsChange('host_preferences');
+  pendingGets[9].resolve({ notification_sound_web_enabled: false });
+  await flushMicrotasks();
+  assert.equal(pendingGets.length, 11, 'change during sign-in GET triggers trailing GET #11');
+  // Switch account (epoch 3 -> 4) while GET #11 is STILL hung -> GET #12 launches immediately for epoch 4!
+  harness.emitAuthEpoch(4, false);
+  assert.equal(pendingGets.length, 12, 'account switch must immediately fetch epoch 4 without waiting for hung epoch 3 GET');
+  pendingGets[11].resolve({ notification_sound_web_enabled: true });
+  await flushMicrotasks();
+  assert.equal(harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled, true);
+  // Now hung epoch-3 GET #11 resolves late with stale OFF -> MUST be discarded!
+  pendingGets[10].resolve({ notification_sound_web_enabled: false });
+  await flushMicrotasks();
+  assert.equal(
+    harness.runtime.getOysterunNotificationSoundPreferences().webSoundEnabled,
+    true,
+    'late old-epoch GET must never overwrite new account preferences'
+  );
+
+  stop();
+});
+
+test('U8 (fix-r2 #2): Stale Mail unread GET cannot overwrite newer local, BroadcastChannel, storage, or newer-epoch unread counts', async () => {
+  const SharedChannel = createChannelHub();
+  const sharedStorage = createStorage();
+
+  const createTabUnreadHarness = ({ enableBroadcastChannel = true } = {}) => {
+    const winListeners = new Map();
+    const authEpochListeners = new Set();
+    const pendingReads = [];
+    let mailChangeListener = null;
+    let authEpoch = 1;
+    let signedOut = false;
+
+    const windowObj = {
+      localStorage: sharedStorage,
+      addEventListener: (k, fn) => {
+        if (!winListeners.has(k)) winListeners.set(k, new Set());
+        winListeners.get(k).add(fn);
+      },
+      removeEventListener: (k, fn) => winListeners.get(k)?.delete(fn),
+      dispatchEvent: (ev) => {
+        for (const fn of winListeners.get(ev.type) || []) fn(ev);
+      },
+    };
+    const mod = { exports: {} };
+    vm.runInNewContext(compile('../src/oysterun/surfaces/mail/useMailUnreadCount.ts'), {
+      module: mod,
+      exports: mod.exports,
+      window: windowObj,
+      document: {
+        visibilityState: 'visible',
+        querySelector: () => null,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      BroadcastChannel: enableBroadcastChannel ? SharedChannel : undefined,
+      require(id) {
+        if (id === 'react') return React;
+        if (id === '../../OysterunHostClient') {
+          return {
+            getOysterunHostSignInEpoch: () => authEpoch,
+            isOysterunHostSignedOut: () => signedOut,
+            subscribeOysterunHostAuthEpochChange: (fn) => {
+              authEpochListeners.add(fn);
+              return () => authEpochListeners.delete(fn);
+            },
+            requestOysterunSessionSurface: () =>
+              new Promise((resolve) => {
+                pendingReads.push(resolve);
+              }),
+          };
+        }
+        if (id === './MailNotificationAdapter') {
+          return {
+            subscribeMailChanges: (fn) => {
+              mailChangeListener = fn;
+              return () => {
+                mailChangeListener = null;
+              };
+            },
+          };
+        }
+        throw new Error(`Unexpected useMailUnreadCount dep: ${id}`);
+      },
+    });
+    return {
+      mod: mod.exports,
+      pendingReads,
+      triggerMailChange: () => mailChangeListener?.(),
+      dispatchStorageEvent: (payload) => {
+        windowObj.dispatchEvent({
+          type: 'storage',
+          key: mod.exports.MAIL_UNREAD_SYNC_STORAGE_KEY,
+          newValue: JSON.stringify(payload),
+        });
+      },
+      advanceAuthEpoch: (nextEpoch, nextSignedOut = false) => {
+        authEpoch = nextEpoch;
+        signedOut = nextSignedOut;
+        for (const fn of authEpochListeners) fn(nextEpoch);
+      },
+    };
+  };
+
+  // (a) BroadcastChannel race (Astra exact repro): Tab Y holds GET=5, Tab X publishes 4, release GET=5 -> Tab Y stays 4
+  const tabX = createTabUnreadHarness({ enableBroadcastChannel: true });
+  const tabY = createTabUnreadHarness({ enableBroadcastChannel: true });
+  let observedY = -1;
+  function ProbeY() {
+    observedY = tabY.mod.useMailUnreadCount(true, 'other');
+    return null;
+  }
+  let treeY;
+  await act(async () => {
+    treeY = TestRenderer.create(React.createElement(ProbeY));
+  });
+  assert.equal(tabY.pendingReads.length, 1);
+
+  await act(async () => {
+    tabX.mod.publishMailUnreadCount(4);
+  });
+  assert.equal(observedY, 4, 'Tab Y updates immediately via BroadcastChannel');
+
+  await act(async () => {
+    tabY.pendingReads[0]({ unread_count: 5 });
+  });
+  assert.equal(observedY, 4, 'released stale GET=5 must NEVER overwrite BroadcastChannel count=4');
+
+  // (b) Delayed older storage echo from an earlier timestamp cannot overwrite newer count=4
+  await act(async () => {
+    tabY.dispatchStorageEvent({ count: 9, tabId: 'stale-tab', at: Date.now() - 5000, seq: 1 });
+  });
+  assert.equal(observedY, 4, 'older cross-tab storage event must be ignored');
+
+  // (c) Local mutation invalidates an in-flight GET in the same tab
+  await act(async () => {
+    tabY.triggerMailChange();
+  });
+  assert.equal(tabY.pendingReads.length, 2);
+  await act(async () => {
+    tabY.mod.publishMailUnreadCount(3);
+  });
+  assert.equal(observedY, 3);
+  await act(async () => {
+    tabY.pendingReads[1]({ unread_count: 7 });
+  });
+  assert.equal(observedY, 3, 'held GET=7 must NEVER overwrite newer local mutation=3');
+
+  // (d) Auth epoch change invalidates an in-flight GET
+  await act(async () => {
+    tabY.triggerMailChange();
+  });
+  assert.equal(tabY.pendingReads.length, 3);
+  await act(async () => {
+    tabY.advanceAuthEpoch(2, false);
+  });
+  await act(async () => {
+    tabY.pendingReads[2]({ unread_count: 8 });
+  });
+  assert.equal(observedY, 3, 'old-epoch GET must NEVER apply after auth epoch changes');
+
+  await act(async () => {
+    treeY.unmount();
+  });
+
+  // (e) storage-only fallback delivery (BroadcastChannel unavailable): held GET=5 vs storage event=4 -> stays 4
+  const tabStorageOnly = createTabUnreadHarness({ enableBroadcastChannel: false });
+  let observedStorageTab = -1;
+  function ProbeStorage() {
+    observedStorageTab = tabStorageOnly.mod.useMailUnreadCount(true, 'other');
+    return null;
+  }
+  let treeStorage;
+  await act(async () => {
+    treeStorage = TestRenderer.create(React.createElement(ProbeStorage));
+  });
+  assert.equal(tabStorageOnly.pendingReads.length, 1);
+
+  await act(async () => {
+    tabStorageOnly.dispatchStorageEvent({ count: 4, tabId: 'remote-tab-x', at: Date.now(), seq: 1 });
+  });
+  assert.equal(observedStorageTab, 4, 'storage-only tab updates immediately to 4');
+
+  await act(async () => {
+    tabStorageOnly.pendingReads[0]({ unread_count: 5 });
+  });
+  assert.equal(observedStorageTab, 4, 'released stale GET=5 must NEVER overwrite storage-delivered count=4');
+
+  // Duplicate storage event with same (at, tabId, seq) after a newer refresh=6 cannot revert to 4
+  const prevWatermarkAt = Date.now() - 1000;
+  await act(async () => {
+    tabStorageOnly.triggerMailChange();
+  });
+  assert.equal(tabStorageOnly.pendingReads.length, 2);
+  await act(async () => {
+    tabStorageOnly.pendingReads[1]({ unread_count: 6 });
+  });
+  assert.equal(observedStorageTab, 6);
+  await act(async () => {
+    tabStorageOnly.dispatchStorageEvent({ count: 4, tabId: 'remote-tab-x', at: prevWatermarkAt, seq: 1 });
+  });
+  assert.equal(observedStorageTab, 6, 'delayed older storage event cannot overwrite newer GET=6');
+
+  await act(async () => {
+    treeStorage.unmount();
+  });
+});
+
+test('U9 (fix-r2 #3): Module-scoped revokedAuthEpoch survives subscriber unmount/remount on the same epoch and reopens ONLY on a genuinely new authenticated epoch', () => {
+  const harness = loadWebNotificationsHarness({ initialAuthEpoch: 1, initialSignedOut: false });
+
+  // 1. Mount all 3 feeds on epoch 1 -> 3 sockets opened
+  const unsub1 = harness.webNotif.subscribeOysterunHostNotificationFeeds(() => {});
+  assert.equal(harness.openedUrls.length, 3);
+
+  // 2. Revoke in epoch 1 (transport loss / before owning auth boundary advances epoch)
+  harness.emitWindowEvent('oysterun-host-remote-revoked');
+  harness.emitWindowEvent('focus');
+  harness.emitWindowEvent('online');
+  harness.emitWindowEvent('pageshow');
+  assert.equal(harness.openedUrls.length, 3, 'revocation blocks focus/online/pageshow');
+
+  // 3. Unmount ALL subscribers and remount in the SAME revoked epoch 1 -> ZERO new sockets!
+  unsub1();
+  const unsub2 = harness.webNotif.subscribeOysterunHostNotificationFeeds(() => {});
+  assert.equal(harness.openedUrls.length, 3, 'same-epoch remount after full teardown must open ZERO sockets');
+  harness.emitWindowEvent('focus');
+  harness.emitWindowEvent('online');
+  harness.emitDocEvent('visibilitychange');
+  harness.emitWindowEvent('oysterun-native-window-focus', { focused: true });
+  harness.emitManagedStatus({ managed_host_unavailable: false });
+  harness.emitSignIn(true, 1); // spurious signIn(true) on same revoked epoch 1 must still stay blocked
+  assert.equal(harness.openedUrls.length, 3, 'wake/managed/same-epoch signIn must open ZERO sockets while revoked');
+
+  // 4. Second unmount + remount in the same revoked epoch 1 -> STILL ZERO sockets!
+  unsub2();
+  const unsub3 = harness.webNotif.subscribeOysterunHostNotificationFeeds(() => {});
+  assert.equal(harness.openedUrls.length, 3, 'double unmount+remount on same revoked epoch must open ZERO sockets');
+
+  // 5. Fresh authenticated sign-in advancing epoch 1 -> 2 cleanly reopens all 3 feeds!
+  harness.emitSignIn(true, 2);
+  assert.equal(harness.openedUrls.length, 6, 'new authenticated epoch 2 must reopen all 3 feeds');
+  assert.deepEqual(harness.openedUrls.slice(3), [
+    'wss://p870.example/notifications/complete-message',
+    'wss://p870.example/notifications/mail',
+    'wss://p870.example/notifications/agent',
+  ]);
+
+  // 6. Revocation arriving during an unmount gap (0 subscribers mounted) still blocks subsequent same-epoch mount
+  unsub3();
+  harness.emitWindowEvent('oysterun-managed-remote-revoked'); // revokes epoch 2 while unmounted
+  const unsub4 = harness.webNotif.subscribeOysterunHostNotificationFeeds(() => {});
+  assert.equal(harness.openedUrls.length, 6, 'revocation during unmount gap must block remount in epoch 2');
+
+  // 7. Unmount -> auth epoch advances to 3 while unmounted -> remount opens all 3 feeds cleanly!
+  unsub4();
+  harness.emitAuthEpoch(3, false);
+  const unsub5 = harness.webNotif.subscribeOysterunHostNotificationFeeds(() => {});
+  assert.equal(harness.openedUrls.length, 9, 'remount on genuinely new epoch 3 must open all 3 feeds');
+  unsub5();
+});

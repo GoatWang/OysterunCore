@@ -40,6 +40,7 @@ import {
   applyOysterunHostNotificationSoundPreferences,
   getOysterunNotificationSoundPreferences,
   setOysterunWebTestNotificationPresenter,
+  subscribeOysterunNotificationSoundPreferences,
   type OysterunWebTestNotificationInput,
   type OysterunWebTestNotificationResult,
 } from './OysterunNotificationRuntime';
@@ -215,28 +216,83 @@ setOysterunWebTestNotificationPresenter(runOysterunWebTestNotification);
 
 let prefsSyncRefs = 0;
 let prefsInFlight: Promise<void> | null = null;
+let prefsFetchRevision = 0;
+let prefsTrailingRefreshNeeded = false;
+let applyingPreferencesFromFetch = false;
 let teardownPrefsSync: (() => void) | undefined;
 
-async function fetchOysterunHostNotificationPreferences(): Promise<void> {
-  if (isOysterunHostSignedOut() || isOysterunTrafficLimitActive()) return;
+function isCurrentEpochRevoked(): boolean {
+  return revokedAuthEpoch !== null && getOysterunHostSignInEpoch() === revokedAuthEpoch;
+}
+
+async function fetchOysterunHostNotificationPreferences({
+  invalidateInFlight = false,
+  detachInFlight = false,
+}: {
+  invalidateInFlight?: boolean;
+  detachInFlight?: boolean;
+} = {}): Promise<void> {
+  if (invalidateInFlight || detachInFlight) {
+    prefsFetchRevision += 1;
+  }
+  if (detachInFlight) {
+    prefsInFlight = null;
+  }
+  if (isOysterunHostSignedOut() || isOysterunTrafficLimitActive() || isCurrentEpochRevoked()) {
+    prefsTrailingRefreshNeeded = false;
+    return;
+  }
   if (prefsInFlight) {
+    if (invalidateInFlight) {
+      prefsTrailingRefreshNeeded = true;
+    }
     await prefsInFlight;
     return;
   }
+  const requestRevision = ++prefsFetchRevision;
   const epochAtStart = getOysterunHostSignInEpoch();
-  prefsInFlight = requestOysterunSessionSurface<{
+  prefsTrailingRefreshNeeded = false;
+
+  const run = requestOysterunSessionSurface<{
     notification_sound_web_enabled?: unknown;
     notification_sound_app_enabled?: unknown;
   }>('/dev/preferences')
     .then((data) => {
-      if (isOysterunHostSignedOut() || getOysterunHostSignInEpoch() !== epochAtStart) return;
-      applyOysterunHostNotificationSoundPreferences(data);
+      if (
+        prefsSyncRefs === 0 ||
+        isOysterunHostSignedOut() ||
+        isCurrentEpochRevoked() ||
+        getOysterunHostSignInEpoch() !== epochAtStart ||
+        prefsFetchRevision !== requestRevision
+      ) {
+        return;
+      }
+      applyingPreferencesFromFetch = true;
+      try {
+        // Passive GET updates this tab's snapshot without re-broadcasting over a newer save in another tab.
+        applyOysterunHostNotificationSoundPreferences(data, { broadcast: false });
+      } finally {
+        applyingPreferencesFromFetch = false;
+      }
     })
     .catch(() => undefined)
     .finally(() => {
+      if (prefsInFlight !== run) return;
       prefsInFlight = null;
+      if (
+        prefsTrailingRefreshNeeded &&
+        prefsSyncRefs > 0 &&
+        !isOysterunHostSignedOut() &&
+        !isOysterunTrafficLimitActive() &&
+        !isCurrentEpochRevoked() &&
+        getOysterunHostSignInEpoch() === epochAtStart
+      ) {
+        prefsTrailingRefreshNeeded = false;
+        void fetchOysterunHostNotificationPreferences();
+      }
     });
-  await prefsInFlight;
+  prefsInFlight = run;
+  await run;
 }
 
 /**
@@ -250,17 +306,47 @@ export function startOysterunNotificationPreferencesSync(): () => void {
     void fetchOysterunHostNotificationPreferences();
     const stopSettings = subscribeOysterunHostSettingsChange((change) => {
       if (oysterunHostSettingsChangeApplies(change, 'host_preferences')) {
-        void fetchOysterunHostNotificationPreferences();
+        void fetchOysterunHostNotificationPreferences({ invalidateInFlight: true });
       }
     });
+    const stopLocalPrefs =
+      typeof subscribeOysterunNotificationSoundPreferences === 'function'
+        ? subscribeOysterunNotificationSoundPreferences(() => {
+            if (!applyingPreferencesFromFetch) {
+              prefsFetchRevision += 1;
+            }
+          })
+        : () => {};
     const stopSignIn = subscribeOysterunHostSignInState((signedIn) => {
-      if (signedIn) void fetchOysterunHostNotificationPreferences();
+      if (signedIn) {
+        void fetchOysterunHostNotificationPreferences({
+          invalidateInFlight: true,
+          detachInFlight: true,
+        });
+      } else {
+        prefsFetchRevision += 1;
+        prefsTrailingRefreshNeeded = false;
+        prefsInFlight = null;
+      }
     });
     const stopEpoch = subscribeOysterunHostAuthEpochChange(() => {
-      if (!isOysterunHostSignedOut()) void fetchOysterunHostNotificationPreferences();
+      if (!isOysterunHostSignedOut()) {
+        void fetchOysterunHostNotificationPreferences({
+          invalidateInFlight: true,
+          detachInFlight: true,
+        });
+      } else {
+        prefsFetchRevision += 1;
+        prefsTrailingRefreshNeeded = false;
+        prefsInFlight = null;
+      }
     });
     teardownPrefsSync = () => {
+      prefsFetchRevision += 1;
+      prefsTrailingRefreshNeeded = false;
+      prefsInFlight = null;
       stopSettings();
+      stopLocalPrefs();
       stopSignIn();
       stopEpoch();
       teardownPrefsSync = undefined;
@@ -319,12 +405,38 @@ const feedListeners: Record<
 };
 const activeFeeds = new Map<OysterunNotificationFeedKind, FeedController>();
 let activeFeedAuthEpoch = -1;
-let revokedInCurrentEpoch = false;
+// Persisted at module scope across subscriber unmount/remount so a revoked epoch cannot
+// reopen feeds until a genuinely new authenticated epoch is established.
+let revokedAuthEpoch: number | null = null;
+let persistentRevocationBound = false;
 let teardownSharedLifecycle: (() => void) | undefined;
+
+function handleFeedRevocation(): void {
+  const currentEpoch = getOysterunHostSignInEpoch();
+  activeFeedAuthEpoch = currentEpoch;
+  revokedAuthEpoch = currentEpoch;
+  prefsFetchRevision += 1;
+  prefsTrailingRefreshNeeded = false;
+  disconnectAllActiveFeeds({ resetCursors: true });
+}
+
+function ensurePersistentRevocationListener(): void {
+  if (persistentRevocationBound) return;
+  persistentRevocationBound = true;
+  window.addEventListener('oysterun-host-remote-revoked', handleFeedRevocation);
+  window.addEventListener('oysterun-managed-remote-revoked', handleFeedRevocation);
+}
+
+function maybeClearRevokedEpochForNewAuth(currentEpoch: number): void {
+  if (revokedAuthEpoch !== null && currentEpoch !== revokedAuthEpoch) {
+    revokedAuthEpoch = null;
+  }
+}
 
 function canFeedConnectNow(): boolean {
   if (isOysterunHostSignedOut() || isOysterunTrafficLimitActive()) return false;
-  if (revokedInCurrentEpoch && getOysterunHostSignInEpoch() === activeFeedAuthEpoch) {
+  const currentEpoch = getOysterunHostSignInEpoch();
+  if (revokedAuthEpoch !== null && currentEpoch === revokedAuthEpoch) {
     return false;
   }
   return true;
@@ -339,8 +451,9 @@ function disconnectAllActiveFeeds({ resetCursors = false }: { resetCursors?: boo
 
 function connectAllActiveFeeds(): void {
   if (!canFeedConnectNow()) return;
-  activeFeedAuthEpoch = getOysterunHostSignInEpoch();
-  revokedInCurrentEpoch = false;
+  const currentEpoch = getOysterunHostSignInEpoch();
+  activeFeedAuthEpoch = currentEpoch;
+  maybeClearRevokedEpochForNewAuth(currentEpoch);
   activeFeeds.forEach((feed) => feed.connect());
 }
 
@@ -358,9 +471,11 @@ function resumeAllActiveFeeds(): void {
 }
 
 function ensureSharedFeedLifecycle(): void {
+  ensurePersistentRevocationListener();
   if (teardownSharedLifecycle) return;
-  activeFeedAuthEpoch = getOysterunHostSignInEpoch();
-  revokedInCurrentEpoch = false;
+  const currentEpoch = getOysterunHostSignInEpoch();
+  activeFeedAuthEpoch = currentEpoch;
+  maybeClearRevokedEpochForNewAuth(currentEpoch);
 
   const unsubscribeManaged = subscribeManagedHostConnectionStatus(
     (status: Record<string, unknown>) => {
@@ -369,9 +484,12 @@ function ensureSharedFeedLifecycle(): void {
     }
   );
   const unsubscribeSignIn = subscribeOysterunHostSignInState((signedIn) => {
-    activeFeedAuthEpoch = getOysterunHostSignInEpoch();
-    revokedInCurrentEpoch = false;
-    if (signedIn && !isOysterunTrafficLimitActive()) {
+    const nextEpoch = getOysterunHostSignInEpoch();
+    activeFeedAuthEpoch = nextEpoch;
+    if (signedIn) {
+      maybeClearRevokedEpochForNewAuth(nextEpoch);
+    }
+    if (signedIn && canFeedConnectNow()) {
       disconnectAllActiveFeeds({ resetCursors: true });
       connectAllActiveFeeds();
     } else {
@@ -381,17 +499,12 @@ function ensureSharedFeedLifecycle(): void {
   const unsubscribeAuthEpoch = subscribeOysterunHostAuthEpochChange((nextEpoch) => {
     if (nextEpoch === activeFeedAuthEpoch) return;
     activeFeedAuthEpoch = nextEpoch;
-    revokedInCurrentEpoch = false;
+    maybeClearRevokedEpochForNewAuth(nextEpoch);
     disconnectAllActiveFeeds({ resetCursors: true });
-    if (!isOysterunHostSignedOut() && !isOysterunTrafficLimitActive()) {
+    if (canFeedConnectNow()) {
       connectAllActiveFeeds();
     }
   });
-  const stopForRevocation = () => {
-    activeFeedAuthEpoch = getOysterunHostSignInEpoch();
-    revokedInCurrentEpoch = true;
-    disconnectAllActiveFeeds({ resetCursors: true });
-  };
   const stopForTrafficLimit = () => {
     disconnectAllActiveFeeds({ resetCursors: false });
   };
@@ -411,8 +524,6 @@ function ensureSharedFeedLifecycle(): void {
     }
   };
 
-  window.addEventListener('oysterun-host-remote-revoked', stopForRevocation);
-  window.addEventListener('oysterun-managed-remote-revoked', stopForRevocation);
   window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, stopForTrafficLimit);
   window.addEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, resumeAfterTrafficLimit);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
@@ -422,8 +533,6 @@ function ensureSharedFeedLifecycle(): void {
   window.addEventListener(OYSTERUN_NATIVE_WINDOW_FOCUS_EVENT, onNativeWindowFocus);
 
   teardownSharedLifecycle = () => {
-    window.removeEventListener('oysterun-host-remote-revoked', stopForRevocation);
-    window.removeEventListener('oysterun-managed-remote-revoked', stopForRevocation);
     window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_EVENT, stopForTrafficLimit);
     window.removeEventListener(OYSTERUN_TRAFFIC_LIMIT_CLEARED_EVENT, resumeAfterTrafficLimit);
     document.removeEventListener('visibilitychange', onVisibilityOrFocus);
