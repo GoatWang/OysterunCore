@@ -724,9 +724,10 @@ export class TerminalSessionManager {
           await this.refreshSession(session.id, session.ownerId);
           this.scheduleRefresh(session, 1_000);
         } catch (error) {
-          // Never treat missing-binary / wrong-arch / missing-lib / protocol-mismatch
-          // as confirmed process exit: preserve the live session record intact on disk.
-          if (session && isTmuxControlFailure(error)) {
+          // Never treat missing-binary / wrong-arch / missing-lib / protocol-mismatch /
+          // permission-denied / transient connection-loss as confirmed process exit:
+          // preserve the live session record intact on disk unless server_gone is proven.
+          if (session && !isTmuxServerConfirmedGone(error)) {
             const classified = classifyTmuxError(error);
             session.controlErrorKind = classified.kind;
             session.error = String(error?.message || classified.detail || "tmux control unavailable").trim();
@@ -1035,6 +1036,8 @@ export class TerminalSessionManager {
       ]);
       const [paneDeadFlag, paneStatus, command, , activity] = String(paneState || "").trim().split("|");
       const previous = `${session.state}|${session.processName}|${session.processRunning}`;
+      session.controlErrorKind = null;
+      session.error = "";
       session.processName = command || "";
       session.processRunning = !shellIsIdle(command, this.shellPath) && paneDeadFlag !== "1";
       if (Number.isFinite(Number(activity)) && Number(activity) > 0) session.lastActivityAt = new Date(Number(activity) * 1000).toISOString();
@@ -1046,9 +1049,9 @@ export class TerminalSessionManager {
       if (previous !== `${session.state}|${session.processName}|${session.processRunning}`) this.onCollectionChange();
       return serializeTerminalSession(session);
     } catch (error) {
-      if (isTmuxControlFailure(error)) {
-        // Control/protocol/binary failure does NOT prove the shell exited.
-        // Preserve the live session record and socket on disk intact.
+      if (!isTmuxServerConfirmedGone(error)) {
+        // Control/protocol/binary/permission/connection-loss failure does NOT prove the
+        // shell exited. Preserve the live session record and socket on disk intact.
         const classified = classifyTmuxError(error);
         session.controlErrorKind = classified.kind;
         session.error = String(error?.stderr || error?.stdout || error?.message || "tmux control unavailable").trim();
@@ -1197,19 +1200,20 @@ export class TerminalSessionManager {
       try {
         await this.runTmux(session, ["kill-session", "-t", session.sessionName]);
       } catch (error) {
-        if (isTmuxControlFailure(error)) {
-          // Do NOT unlink a live socket or delete metadata when the client could not
-          // actually talk to tmux (missing binary, wrong arch, missing lib, protocol mismatch).
+        if (!isTmuxServerConfirmedGone(error)) {
+          // Do NOT unlink a live socket, delete recovery metadata, or report closed
+          // without positive server_gone proof (covers control failures, permission
+          // denied, connection loss, protocol mismatch, and unrecognized errors).
+          const classified = classifyTmuxError(error);
           session.state = prevState;
           session.finishedAt = prevFinishedAt;
           session.updatedAt = prevUpdatedAt;
+          session.controlErrorKind = classified.kind;
+          session.error = String(error?.stderr || error?.stdout || error?.message || "tmux kill-session failed").trim();
           if (prevActiveId === session.id) this.activeSessionIdsByOwner.set(session.ownerId, session.id);
           this.notifyState(session);
           this.onCollectionChange();
           throw error;
-        }
-        if (!isTmuxServerConfirmedGone(error)) {
-          this.logFn(`[terminal] kill-session warning for ${session.id}: ${error?.message || error}`);
         }
       }
     }

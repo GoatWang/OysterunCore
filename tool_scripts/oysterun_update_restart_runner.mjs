@@ -17,8 +17,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildRollbackHostEnv,
+  preparePreP881RollbackTmuxCompat,
+} from "../host-service/private-tmux-runtime.mjs";
 import {
   buildNodeNpmChildEnvironment,
   verifyPersistedNodeNpmRuntimeIdentity,
@@ -285,8 +290,17 @@ export function runServiceCommand({
   expectedRetainedCurrentHostCwd = null,
   expectedTargetServiceDefinitionSha256 = null,
   continuityPath = null,
+  rollbackTmuxCompat = null,
 }) {
   const cli = join(activeRoot, "bin", "oysterun.mjs");
+  const baseServiceEnv = compatibilityEnvironment(process.env.OYSTERUN_CONFIG_DIR || identity.config_dir, buildNodeNpmChildEnvironment(identity, {
+    ...process.env,
+    OYSTERUN_RELEASE_STACK: stack,
+    OYSTERUN_STACK: stack,
+    OYSTERUN_LIFECYCLE_OPERATION_ID: operationId,
+    ...(continuityPath ? { OYSTERUN_CONTINUITY_RECEIPT: continuityPath } : {}),
+  }));
+  const serviceEnv = buildRollbackHostEnv(baseServiceEnv, rollbackTmuxCompat);
   const result = spawnSync(
     identity.node_path,
     [
@@ -307,13 +321,7 @@ export function runServiceCommand({
     ],
     {
       cwd: activeRoot,
-      env: compatibilityEnvironment(process.env.OYSTERUN_CONFIG_DIR || identity.config_dir, buildNodeNpmChildEnvironment(identity, {
-        ...process.env,
-        OYSTERUN_RELEASE_STACK: stack,
-        OYSTERUN_STACK: stack,
-        OYSTERUN_LIFECYCLE_OPERATION_ID: operationId,
-        ...(continuityPath ? { OYSTERUN_CONTINUITY_RECEIPT: continuityPath } : {}),
-      })),
+      env: serviceEnv,
       encoding: "utf8",
       stdio: "pipe",
     }
@@ -690,6 +698,7 @@ function restorePriorPackage({
   configDir,
   revertSchema = false,
   env = process.env,
+  out = null,
 }) {
   const schemaPlan = planPriorPackageSchema({ receipt, paths, configDir, env });
   if (schemaRevertNeeded(schemaPlan)) {
@@ -700,6 +709,19 @@ function restorePriorPackage({
       throw error;
     }
     applySqliteSchemaDowngrade(schemaPlan);
+  }
+  // P881 Fix 4: Before moving a P881 package aside to restore an older pre-P881
+  // package, materialize retained private tmux binaries and the Host-internal
+  // rollback-compat wrapper under ~/.otx/private-tmux/ (never user PATH).
+  const rollbackHome = env.HOME || homedir();
+  const rollbackTmuxCompat = preparePreP881RollbackTmuxCompat({
+    currentPackageRoot: paths.activeRoot,
+    restoredPackageRoot: paths.previousRoot,
+    sharedSocketRoot: join(rollbackHome, ".otx"),
+    configDir,
+  });
+  if (out && typeof out === "object") {
+    out.rollbackTmuxCompat = rollbackTmuxCompat;
   }
   if (existsSync(paths.failedRoot)) {
     rmSync(paths.failedRoot, { recursive: true, force: true });
@@ -755,6 +777,7 @@ function restorePriorPackage({
   appendMutationBoundary(receipt, "paired_package_definition_rollback_complete", {
     package_state: "source",
     service_definition_state: receipt.source_service_definition_existed ? "source" : "absent",
+    ...(rollbackTmuxCompat?.needed ? { rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath } : {}),
   });
   const restoredVersion = readPackageVersion(paths.activeRoot);
   if (restoredVersion !== receipt.previous_version) {
@@ -1032,6 +1055,7 @@ export async function runUpdateRestartTransaction(args, overrides = {}) {
         options.expectedRetainedCurrentHostCwd || null,
       expectedTargetServiceDefinitionSha256:
         options.expectedTargetServiceDefinitionSha256 || null,
+      rollbackTmuxCompat: options.rollbackTmuxCompat || null,
     }));
 
   if (args.restore_before_restart === "1") {
@@ -1056,18 +1080,21 @@ export async function runUpdateRestartTransaction(args, overrides = {}) {
         error.restore_unprovable = true;
         throw error;
       }
+      const restoreOut = {};
       const restoredVersion = restorePriorPackage({
         receipt,
         paths,
         restartSnapshotBackup,
         configDir: args.config_dir,
         env: storageEnv,
+        out: restoreOut,
       });
       runService("service:restart", {
         expectedRetainedCurrentHostCwd: join(
           paths.failedRoot,
           "host-service"
         ),
+        rollbackTmuxCompat: restoreOut.rollbackTmuxCompat || null,
       });
       const health = await probeHealth();
       if (restoredVersion !== receipt.previous_version) {
@@ -1440,6 +1467,7 @@ export async function runUpdateRestartTransaction(args, overrides = {}) {
         throw error;
       }
     }
+    const restoreOut = {};
     const restoredVersion = restorePriorPackage({
       receipt,
       paths,
@@ -1447,8 +1475,11 @@ export async function runUpdateRestartTransaction(args, overrides = {}) {
       configDir: args.config_dir,
       revertSchema: true,
       env: storageEnv,
+      out: restoreOut,
     });
-    runService("service:restart");
+    runService("service:restart", {
+      rollbackTmuxCompat: restoreOut.rollbackTmuxCompat || null,
+    });
     const health = await probeHealth();
     assertRestartRestoreConsumed({
       configDir: args.config_dir,

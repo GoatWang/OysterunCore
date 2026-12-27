@@ -24,6 +24,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -33,10 +35,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PRIVATE_TMUX_ORIGIN,
+  buildRollbackHostEnv,
   classifyTmuxError,
   ensureRetainedPrivateTmux,
   isTmuxControlFailure,
   isTmuxServerConfirmedGone,
+  preparePreP881RollbackTmuxCompat,
   privateTmuxCacheRoot,
   privateTmuxTargetKey,
   pruneUnusedPrivateTmuxRuntimes,
@@ -760,14 +764,479 @@ test("5. Scoped uninstall removes only idle/owned Host A resources; preserves bu
 // =============================================================================
 // 6. Uninstall Script & Packaging Contract Audit
 // =============================================================================
-test("6. uninstall_oysterun_launch_agents.sh uses bundled --package-root and never resolves PATH tmux", () => {
+test("6. uninstall_oysterun_launch_agents.sh uses bundled --package-root, --preserve-busy, and never resolves PATH tmux", () => {
   const script = readFileSync(join(REPO_ROOT, "tool_scripts", "uninstall_oysterun_launch_agents.sh"), "utf8");
   assert.doesNotMatch(script, /resolve_command_path\s+tmux/, "uninstall script must never search PATH for tmux");
   assert.match(script, /--package-root\s+"\$\{ROOT_DIR\}"/, "uninstall script must pass --package-root");
+  assert.match(script, /--preserve-busy/, "uninstall script must pass --preserve-busy");
   assert.match(script, /--prune-private-tmux/, "uninstall script must prune unused private tmux cache copies");
 
   const macBuild = readFileSync(join(REPO_ROOT, "tool_scripts", "build_macos_desktop_app.sh"), "utf8");
   assert.match(macBuild, /BUNDLED_TMUX_BIN=/);
   assert.match(macBuild, /otool -L "\$\{BUNDLED_TMUX_BIN\}"/);
   assert.match(macBuild, /\$\{RUNTIME_DIR\}\/bin\/tmux/, "must forbid placing tmux in runtime/bin/");
+
+  const restartRunner = readFileSync(join(REPO_ROOT, "tool_scripts", "oysterun_update_restart_runner.mjs"), "utf8");
+  assert.match(restartRunner, /preparePreP881RollbackTmuxCompat/);
+  assert.match(restartRunner, /buildRollbackHostEnv/);
+  const installer = readFileSync(join(REPO_ROOT, "tool_scripts", "install_oysterun_update.mjs"), "utf8");
+  assert.match(installer, /preparePreP881RollbackTmuxCompat/);
+});
+
+// =============================================================================
+// 7. Fix-r2 #1: Shipped Uninstall Entry & CLI Busy/Uncertain Job Preservation
+// =============================================================================
+test("7. Fix-r2 #1: shipped uninstall CLI args preserve busy foreground jobs & uncertain pane queries while cleaning stopped/idle Hosts", async (t) => {
+  const root = makeShortTemp(t, "p881f1-");
+  const homePath = join(root, "home");
+  const cfgA = join(root, "host-a");
+  const cfgStopped = join(root, "host-stopped");
+  const cfgB = join(root, "host-b");
+  const socketRoot = join(homePath, ".otx");
+  for (const d of [homePath, cfgA, cfgStopped, cfgB, socketRoot]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  const cliScript = join(REPO_ROOT, "host-service", "cli", "remove-host-terminals.mjs");
+  const socketsToCleanup = [];
+
+  try {
+    // 7a. Running Host A (idle tab + busy node/sleep job) and sibling Host B
+    const mgrA = new TerminalSessionManager({ packageRoot: REPO_ROOT, configDir: cfgA, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+    const mgrB = new TerminalSessionManager({ packageRoot: REPO_ROOT, configDir: cfgB, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+
+    const aIdle = await mgrA.startSession("alice", root);
+    const aBusy = await mgrA.startSession("alice", root, { createNew: true });
+    const bLive = await mgrB.startSession("alice", root);
+    const aIdleRec = mgrA.getSessionRecord(aIdle.terminal_id, "alice");
+    const aBusyRec = mgrA.getSessionRecord(aBusy.terminal_id, "alice");
+    const bLiveRec = mgrB.getSessionRecord(bLive.terminal_id, "alice");
+    socketsToCleanup.push(aIdleRec.socketPath, aBusyRec.socketPath, bLiveRec.socketPath);
+
+    await mgrA.runTmux(aBusyRec, ["send-keys", "-t", aBusyRec.target, "sleep 120", "C-m"]);
+    await waitFor("Host A tab 2 busy", async () => {
+      const info = await mgrA.refreshSession(aBusy.terminal_id, "alice");
+      return info?.process_running === true;
+    });
+    const busyPanePid = Number(
+      execFileSync(bundled.binaryPath, ["-f", "/dev/null", "-S", aBusyRec.socketPath, "display-message", "-p", "-t", aBusyRec.target, "#{pane_pid}"], {
+        encoding: "utf8",
+      }).trim()
+    );
+    assert.ok(Number.isInteger(busyPanePid) && isPidAlive(busyPanePid));
+
+    // Extract the exact flags from tool_scripts/uninstall_oysterun_launch_agents.sh
+    const uninstallScript = readFileSync(join(REPO_ROOT, "tool_scripts", "uninstall_oysterun_launch_agents.sh"), "utf8");
+    const fnMatch = /remove_stack_host_terminals\(\)\s*\{([\s\S]*?)\n\}/.exec(uninstallScript);
+    assert.ok(fnMatch, "remove_stack_host_terminals must exist in uninstall script");
+    assert.match(fnMatch[1], /--preserve-busy/);
+    assert.match(fnMatch[1], /--prune-private-tmux/);
+
+    // Invoke remove-host-terminals.mjs WITHOUT --preserve-busy (proving CLI safe default!)
+    const cliDefaultRun = spawnSync(
+      process.execPath,
+      [cliScript, "--config-dir", cfgA, "--home", homePath, "--package-root", REPO_ROOT, "--prune-private-tmux"],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: homePath } }
+    );
+    assert.equal(cliDefaultRun.status, 0, cliDefaultRun.stderr);
+    assert.equal(existsSync(aIdleRec.socketPath), false, "idle server ended");
+    assert.equal(existsSync(aBusyRec.socketPath), true, "busy server preserved by CLI safe default");
+    assert.equal(isPidAlive(busyPanePid), true, "busy foreground job PID survived");
+    assert.equal(
+      spawnSync(bundled.binaryPath, ["-f", "/dev/null", "-S", bLiveRec.socketPath, "has-session"]).status,
+      0,
+      "sibling Host B untouched"
+    );
+
+    // Invoke with exact shipped flags (--preserve-busy --prune-private-tmux) -> still preserves busy job!
+    const cliShippedRun = spawnSync(
+      process.execPath,
+      [cliScript, "--config-dir", cfgA, "--home", homePath, "--package-root", REPO_ROOT, "--preserve-busy", "--prune-private-tmux"],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: homePath } }
+    );
+    assert.equal(cliShippedRun.status, 0, cliShippedRun.stderr);
+    assert.equal(existsSync(aBusyRec.socketPath), true, "shipped uninstall flags preserve busy server");
+    assert.equal(isPidAlive(busyPanePid), true, "busy foreground job PID survived shipped uninstall flags");
+
+    // 7b. Stopped Host (stale folder, no live servers) -> cleanly removed by shipped CLI args!
+    const stoppedRoot = join(socketRoot, "hosts", hostSocketKey(cfgStopped));
+    mkdirSync(stoppedRoot, { recursive: true });
+    writeFileSync(join(stoppedRoot, "stale.terminal.json"), "{}");
+    const cliStoppedRun = spawnSync(
+      process.execPath,
+      [cliScript, "--config-dir", cfgStopped, "--home", homePath, "--package-root", REPO_ROOT, "--preserve-busy", "--prune-private-tmux"],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: homePath } }
+    );
+    assert.equal(cliStoppedRun.status, 0, cliStoppedRun.stderr);
+    assert.equal(existsSync(stoppedRoot), false, "stopped Host folder cleanly removed");
+    assert.equal(existsSync(aBusyRec.socketPath), true, "Host A busy server still intact");
+
+    // 7c. Failed pane query (Permission denied, lost server connection, malformed output):
+    //     NEVER kills uncertain server and defers cache pruning!
+    for (const fakePaneResponse of [
+      { status: 1, stdout: "", stderr: "error connecting to /tmp/example (Permission denied)" },
+      { status: 1, stdout: "", stderr: "lost server connection" },
+      { status: 0, stdout: "", stderr: "" },
+    ]) {
+      let killCalled = false;
+      const uncertainRes = removeHostTerminals({
+        configDir: cfgA,
+        homePath,
+        packageRoot: REPO_ROOT,
+        preserveBusy: true,
+        prunePrivateTmux: true,
+        spawn: (_cmd, args) => {
+          if (args.includes("kill-server")) {
+            killCalled = true;
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (args.includes("list-panes")) {
+            return fakePaneResponse;
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      });
+      assert.equal(killCalled, false, `failed/uncertain list-panes must NEVER call kill-server (${fakePaneResponse.stderr || "empty"})`);
+      assert.equal(uncertainRes.preserved_busy, 1);
+      assert.equal(uncertainRes.preserved_uncertain, 1);
+      assert.equal(uncertainRes.removed, false);
+      assert.equal(uncertainRes.pruning_deferred, true);
+      assert.equal(existsSync(aBusyRec.socketPath), true);
+    }
+  } finally {
+    for (const sock of socketsToCleanup) killSocketBestEffort(bundled.binaryPath, sock);
+  }
+});
+
+// =============================================================================
+// 8. Fix-r2 #2: No False Terminal Closure or Metadata Deletion on Ambiguous Errors
+// =============================================================================
+test("8. Fix-r2 #2: Permission denied, connection loss, and protocol mismatch never close terminal, delete metadata, or report success", async (t) => {
+  const root = makeShortTemp(t, "p881f2-");
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+
+  // 8a. Error classification audit: generic "error connecting to" is NOT server_gone
+  assert.equal(classifyTmuxError({ stderr: "error connecting to /tmp/a.sock (Permission denied)" }).kind, "permission_denied");
+  assert.equal(classifyTmuxError({ stderr: "error connecting to /tmp/a.sock (Operation not permitted)" }).kind, "permission_denied");
+  assert.equal(classifyTmuxError({ stderr: "error connecting to /tmp/a.sock (Resource temporarily unavailable)" }).kind, "command_failed");
+  assert.equal(classifyTmuxError({ stderr: "lost server connection" }).kind, "command_failed");
+  assert.equal(isTmuxServerConfirmedGone({ stderr: "error connecting to /tmp/a.sock (Permission denied)" }), false);
+  assert.equal(isTmuxServerConfirmedGone({ stderr: "lost server connection" }), false);
+  assert.equal(isTmuxServerConfirmedGone({ stderr: "no server running on /tmp/a.sock" }), true);
+  assert.equal(isTmuxServerConfirmedGone({ stderr: "error connecting to /tmp/a.sock (No such file or directory)" }), true);
+  assert.equal(isTmuxServerConfirmedGone({ stderr: "error connecting to /tmp/a.sock (Connection refused)" }), true);
+
+  // 8b. Controlled closeSession() + refreshSession() on real private tmux server with injected errors
+  for (const [stderr, expectedKind] of [
+    ["lost server connection", "command_failed"],
+    ["error connecting to /tmp/example (Permission denied)", "permission_denied"],
+    ["protocol version mismatch (client 8, server 9)", "protocol_mismatch"],
+  ]) {
+    const caseDir = join(root, expectedKind);
+    mkdirSync(caseDir, { recursive: true });
+    const mgr = new TerminalSessionManager({
+      packageRoot: REPO_ROOT,
+      homePath: caseDir,
+      configDir: join(caseDir, "host"),
+      socketRoot: join(caseDir, ".otx"),
+      shellPath: "/bin/sh",
+      sleepFn: async () => {},
+    });
+    const started = await mgr.startSession("alice", caseDir);
+    const rec = mgr.getSessionRecord(started.terminal_id, "alice");
+    const reg = mgr.registryPath(rec);
+    const query = (...args) =>
+      execFileSync(rec.tmuxCommand, ["-f", "/dev/null", "-S", rec.socketPath, ...args], { encoding: "utf8" }).trim();
+    const pidBefore = query("display-message", "-p", "#{pane_pid}");
+    const originalRunTmux = mgr.runTmux.bind(mgr);
+    const injectedErr = Object.assign(new Error(stderr), { code: 1, stderr });
+
+    try {
+      // First inject during refreshSession() -> must NOT mark failed or drop active session!
+      mgr.runTmux = async (s, args) => {
+        if (args[0] === "list-panes") throw injectedErr;
+        return originalRunTmux(s, args);
+      };
+      const refreshed = await mgr.refreshSession(rec.id, "alice");
+      assert.equal(refreshed.state, "running", `refreshSession must stay running on ${stderr}`);
+      assert.equal(existsSync(reg), true, `refreshSession must preserve metadata on ${stderr}`);
+
+      // Now inject during closeSession() (matching Verifier control.mjs) -> must throw, retain metadata & live PID!
+      mgr.runTmux = async (s, args) => {
+        if (args[0] === "kill-session") {
+          renameSync(rec.socketPath, `${rec.socketPath}.bk`);
+          throw injectedErr;
+        }
+        return originalRunTmux(s, args);
+      };
+      let closeOutcome = "unexpected_success";
+      try {
+        await mgr.closeSession(rec.id, "alice");
+      } catch (err) {
+        closeOutcome = "threw";
+        assert.equal(classifyTmuxError(err).kind, expectedKind);
+      }
+      renameSync(`${rec.socketPath}.bk`, rec.socketPath);
+      assert.equal(closeOutcome, "threw", `closeSession MUST throw on ${stderr}`);
+      assert.equal(existsSync(reg), true, `closeSession MUST keep metadata on ${stderr}`);
+      assert.equal(rec.state, "running", `closeSession MUST restore retryable running state on ${stderr}`);
+      assert.equal(query("display-message", "-p", "#{pane_pid}"), pidBefore, `live pane PID must survive ${stderr}`);
+
+      // Cleanup failure check (host-terminal-cleanup.mjs kill-server error preserves socket & metadata!)
+      assert.throws(
+        () =>
+          removeHostTerminals({
+            configDir: join(caseDir, "host"),
+            homePath: caseDir,
+            packageRoot: REPO_ROOT,
+            preserveBusy: false,
+            spawn: () => ({ status: 1, stdout: "", stderr }),
+          }),
+        new RegExp(expectedKind)
+      );
+      assert.equal(existsSync(rec.socketPath), true, `cleanup error (${stderr}) must NOT unlink live socket`);
+      assert.equal(existsSync(reg), true, `cleanup error (${stderr}) must NOT delete metadata`);
+    } finally {
+      mgr.runTmux = originalRunTmux;
+      if (existsSync(`${rec.socketPath}.bk`)) renameSync(`${rec.socketPath}.bk`, rec.socketPath);
+      killSocketBestEffort(bundled.binaryPath, rec.socketPath);
+      rmSync(reg, { force: true });
+    }
+  }
+});
+
+// =============================================================================
+// 9. Fix-r2 #3: Safe Cache Pruning Under Failed ps, Unreadable Metadata, or Absent Target
+// =============================================================================
+test("9. Fix-r2 #3: cache pruning fails closed (deferred) when ps fails or sibling metadata is unreadable, and prunes cleanly once inspection succeeds", async (t) => {
+  const root = makeShortTemp(t, "p881f3-");
+  const homePath = join(root, "home");
+  const cfgB = join(root, "host-b");
+  const cfgAbsent = join(root, "host-absent");
+  const socketRoot = join(homePath, ".otx");
+  for (const d of [homePath, cfgB, socketRoot]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  const mgrB = new TerminalSessionManager({ packageRoot: REPO_ROOT, configDir: cfgB, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+  let bRec = null;
+
+  try {
+    const bStart = await mgrB.startSession("alice", root);
+    bRec = mgrB.getSessionRecord(bStart.terminal_id, "alice");
+    const bMetaPath = mgrB.registryPath(bRec);
+    const originalMetaText = readFileSync(bMetaPath, "utf8");
+    const bPanePid = execFileSync(bundled.binaryPath, ["-f", "/dev/null", "-S", bRec.socketPath, "display-message", "-p", "#{pane_pid}"], {
+      encoding: "utf8",
+    }).trim();
+    assert.equal(existsSync(bRec.tmuxCommand), true, "Host B cached runtime exists before pruning");
+
+    // Plant an unused orphan runtime to prove positive-inspection pruning still works afterward.
+    const orphanKey = "3.5-p8-orphan-f3";
+    const orphanDir = join(privateTmuxCacheRoot(socketRoot), privateTmuxTargetKey(), orphanKey, "bin");
+    mkdirSync(orphanDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(orphanDir, "tmux"), "stub", { mode: 0o755 });
+
+    // 9a. Exact Verifier adjacent.mjs scenario: corrupt Host B metadata AND strip PATH so ps fails,
+    //     then call removeHostTerminals on absent Host A.
+    writeFileSync(bMetaPath, "{");
+    const prevPath = process.env.PATH;
+    let combinedRes;
+    try {
+      process.env.PATH = root;
+      combinedRes = removeHostTerminals({
+        configDir: cfgAbsent,
+        homePath,
+        preserveBusy: true,
+        prunePrivateTmux: true,
+      });
+    } finally {
+      process.env.PATH = prevPath;
+    }
+    assert.equal(combinedRes.pruning_deferred, true);
+    assert.equal(combinedRes.pruned_private_tmux.pruningDeferred, true);
+    assert.deepEqual(combinedRes.pruned_private_tmux.removed_keys, []);
+    assert.ok(combinedRes.pruned_private_tmux.reasons.includes("unreadable_terminal_metadata"));
+    assert.ok(combinedRes.pruned_private_tmux.reasons.includes("process_inspection_failed"));
+    assert.equal(existsSync(bRec.tmuxCommand), true, "Host B active runtime MUST survive combined failure");
+    assert.equal(existsSync(orphanDir), true, "zero deletions when pruning is deferred");
+
+    // 9b. Unreadable metadata ALONE (working ps) -> still defers pruning!
+    const metaOnlyRes = pruneUnusedPrivateTmuxRuntimes({ sharedSocketRoot: socketRoot });
+    assert.equal(metaOnlyRes.pruningDeferred, true);
+    assert.deepEqual(metaOnlyRes.removed_keys, []);
+    assert.ok(metaOnlyRes.reasons.includes("unreadable_terminal_metadata"));
+    assert.equal(existsSync(bRec.tmuxCommand), true);
+
+    // 9c. Failed ps ALONE (valid metadata) -> still defers pruning!
+    writeFileSync(bMetaPath, originalMetaText);
+    const psOnlyRes = pruneUnusedPrivateTmuxRuntimes({
+      sharedSocketRoot: socketRoot,
+      listRunningCommandLines: () => {
+        throw new Error("ps unavailable");
+      },
+    });
+    assert.equal(psOnlyRes.pruningDeferred, true);
+    assert.deepEqual(psOnlyRes.removed_keys, []);
+    assert.ok(psOnlyRes.reasons.includes("process_inspection_failed"));
+    assert.equal(existsSync(bRec.tmuxCommand), true);
+
+    // 9d. Positive inspection succeeds (valid metadata + working ps) -> orphan pruned, Host B kept!
+    const retryRes = removeHostTerminals({
+      configDir: cfgAbsent,
+      homePath,
+      preserveBusy: true,
+      prunePrivateTmux: true,
+    });
+    assert.equal(retryRes.pruning_deferred, false);
+    assert.equal(retryRes.pruned_private_tmux.pruningDeferred, false);
+    assert.ok(retryRes.pruned_private_tmux.removed_keys.includes(orphanKey), "orphan pruned once inspection succeeds");
+    assert.ok(retryRes.pruned_private_tmux.kept_keys.includes(bRec.tmuxRuntimeKey), "Host B runtime still kept");
+    assert.equal(existsSync(bRec.tmuxCommand), true);
+    assert.equal(
+      execFileSync(bundled.binaryPath, ["-f", "/dev/null", "-S", bRec.socketPath, "display-message", "-p", "#{pane_pid}"], {
+        encoding: "utf8",
+      }).trim(),
+      bPanePid
+    );
+  } finally {
+    if (bRec) killSocketBestEffort(bundled.binaryPath, bRec.socketPath);
+  }
+});
+
+// =============================================================================
+// 10. Fix-r2 #4: Authentic Pre-P881 Rollback Compatibility Across Two Generations
+//     on Stripped User PATH (Zero System tmux, Zero User PATH Exposure)
+// =============================================================================
+test("10. Fix-r2 #4: rolling back to actual pre-P881 manager on stripped PATH keeps two P881 generations listed & accessible without exposing tmux on user PATH", async (t) => {
+  const root = makeShortTemp(t, "p881f4-");
+  const homePath = join(root, "home");
+  const configDir = join(root, "host-a");
+  const socketRoot = join(homePath, ".otx");
+  const localBin = join(homePath, ".local", "bin");
+  for (const d of [homePath, configDir, socketRoot, localBin]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  const socketsToCleanup = [];
+  const prevPath = process.env.PATH;
+  const prevOverride = process.env.OYSTERUN_TMUX_COMMAND;
+
+  try {
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    delete process.env.OYSTERUN_TMUX_COMMAND;
+
+    // Create two distinct P881 package generations (gen1: 3.8a-p8, gen2: 3.8b-sim-p8)
+    const pkgGen1 = join(root, "pkg-gen1");
+    const pkgGen2 = join(root, "pkg-gen2");
+    const pkgPreP881 = join(root, "pkg-pre-p881");
+    for (const pkg of [pkgGen1, pkgGen2]) {
+      cpSync(join(REPO_ROOT, "host-service", "assets", "private-tmux"), join(pkg, "host-service", "assets", "private-tmux"), { recursive: true });
+    }
+    const gen2ManifestPath = join(pkgGen2, "host-service", "assets", "private-tmux", "manifest.json");
+    const gen2Manifest = JSON.parse(readFileSync(gen2ManifestPath, "utf8"));
+    gen2Manifest.tmux_version = "3.8b-gen2";
+    writeFileSync(gen2ManifestPath, `${JSON.stringify(gen2Manifest, null, 2)}\n`);
+
+    // Extract ACTUAL pre-P881 terminal-session-manager.mjs (base ccd5c6fa3f387a176b678abb16e59233dccfd276)
+    mkdirSync(join(pkgPreP881, "host-service"), { recursive: true });
+    const preP881Base = "ccd5c6fa3f387a176b678abb16e59233dccfd276";
+    for (const file of ["terminal-session-manager.mjs", "terminal-bash-init.sh"]) {
+      const content = execFileSync("/usr/bin/git", ["-C", REPO_ROOT, "show", `${preP881Base}:host-service/${file}`]);
+      writeFileSync(join(pkgPreP881, "host-service", file), content);
+    }
+
+    // Start Tab 1 under Gen 1, then Tab 2 under Gen 2 (both with live foreground sleep jobs)
+    const mgrGen1 = new TerminalSessionManager({ packageRoot: pkgGen1, configDir, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+    const tab1 = await mgrGen1.startSession("alice", root);
+    const rec1 = mgrGen1.getSessionRecord(tab1.terminal_id, "alice");
+    socketsToCleanup.push(rec1.socketPath);
+    await mgrGen1.runTmux(rec1, ["send-keys", "-t", rec1.target, "sleep 120", "C-m"]);
+
+    const mgrGen2 = new TerminalSessionManager({ packageRoot: pkgGen2, configDir, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+    const tab2 = await mgrGen2.startSession("alice", root, { createNew: true });
+    const rec2 = mgrGen2.getSessionRecord(tab2.terminal_id, "alice");
+    socketsToCleanup.push(rec2.socketPath);
+    assert.notEqual(rec1.tmuxRuntimeKey, rec2.tmuxRuntimeKey, "two distinct executable generations retained");
+    await mgrGen2.runTmux(rec2, ["send-keys", "-t", rec2.target, "sleep 120", "C-m"]);
+    await waitFor("both tabs busy", async () => {
+      const a = await mgrGen2.refreshSession(tab1.terminal_id, "alice");
+      const b = await mgrGen2.refreshSession(tab2.terminal_id, "alice");
+      return a?.process_running === true && b?.process_running === true;
+    });
+
+    const queryPane = async (rec) =>
+      (await mgrGen2.runTmux(rec, ["display-message", "-p", "-t", rec.target, "#{pane_pid}|#{pane_tty}"])).stdout.trim();
+    const before1 = await queryPane(rec1);
+    const before2 = await queryPane(rec2);
+
+    // Simulate failed update rolling back from P881 pkgGen2 -> pre-P881 pkgPreP881 (removing P881 package assets!)
+    const compat = preparePreP881RollbackTmuxCompat({
+      currentPackageRoot: pkgGen2,
+      restoredPackageRoot: pkgPreP881,
+      sharedSocketRoot: socketRoot,
+      configDir,
+    });
+    assert.equal(compat.needed, true, "rollback to pre-P881 must prepare Host-internal rollback compat");
+    assert.ok(compat.wrapperPath && existsSync(compat.wrapperPath));
+    assert.ok(
+      compat.compatDir.startsWith(realpathSync(privateTmuxCacheRoot(socketRoot))),
+      "compatDir strictly inside ~/.otx/private-tmux/"
+    );
+    assert.equal(existsSync(join(localBin, "tmux")), false, "NEVER place tmux in ~/.local/bin");
+
+    // Remove P881 package dirs to simulate package replacement/rollback completion!
+    rmSync(pkgGen1, { recursive: true, force: true });
+    rmSync(pkgGen2, { recursive: true, force: true });
+
+    // Probe child script using ACTUAL pre-P881 TerminalSessionManager
+    const probeScript = join(root, "probe-pre-p881.mjs");
+    writeFileSync(
+      probeScript,
+      `
+import { TerminalSessionManager } from ${JSON.stringify(join(pkgPreP881, "host-service", "terminal-session-manager.mjs"))};
+const mgr = new TerminalSessionManager({ configDir: ${JSON.stringify(configDir)}, homePath: ${JSON.stringify(homePath)}, shellPath: "/bin/sh" });
+const listed = await mgr.listSessions("alice");
+const panes = [];
+for (const item of listed) {
+  const rec = mgr.getSessionRecord(item.terminal_id, "alice");
+  const res = await mgr.runTmux(rec, ["display-message", "-p", "-t", rec.target, "#{pane_pid}|#{pane_tty}"]);
+  panes.push({ id: item.terminal_id, pane: res.stdout.trim() });
+}
+// Also verify the wrapper strips compatDir from PATH when executing commands!
+const pathCheck = await mgr.runTmux(mgr.getSessionRecord(listed[0].terminal_id, "alice"), ["run-shell", "printf %s \\"$PATH\\""]);
+console.log(JSON.stringify({ tmuxCommand: mgr.tmuxCommand, count: listed.length, panes, shellPath: pathCheck.stdout.trim() }));
+`
+    );
+
+    const strippedUserEnv = { HOME: homePath, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+
+    // 10a. Full Host rollback env (OYSTERUN_TMUX_COMMAND + internal compatDir): BOTH generations listed & controllable!
+    const rollbackEnv = buildRollbackHostEnv(strippedUserEnv, compat);
+    const runViaEnv = spawnSync(process.execPath, [probeScript], { encoding: "utf8", env: rollbackEnv });
+    assert.equal(runViaEnv.status, 0, runViaEnv.stderr);
+    const parsedA = JSON.parse(runViaEnv.stdout.trim());
+    assert.equal(parsedA.count, 2, "pre-P881 manager must list BOTH surviving generations on stripped PATH");
+    assert.deepEqual(
+      parsedA.panes.map((p) => p.pane).sort(),
+      [before1, before2].sort(),
+      "exact live shell PIDs and TTYs preserved across rollback"
+    );
+    assert.equal(parsedA.shellPath.includes(compat.compatDir), false, "wrapper must strip compatDir from spawned shell PATH");
+
+    // 10b. Bare `tmux` invocation (OYSTERUN_TMUX_COMMAND unset, ONLY Host-internal compatDir on child PATH): still lists BOTH!
+    const bareTmuxEnv = { ...rollbackEnv };
+    delete bareTmuxEnv.OYSTERUN_TMUX_COMMAND;
+    const runViaBareTmux = spawnSync(process.execPath, [probeScript], { encoding: "utf8", env: bareTmuxEnv });
+    assert.equal(runViaBareTmux.status, 0, runViaBareTmux.stderr);
+    const parsedB = JSON.parse(runViaBareTmux.stdout.trim());
+    assert.equal(parsedB.tmuxCommand, "tmux");
+    assert.equal(parsedB.count, 2, "bare `tmux` inside rolled-back Host still lists BOTH surviving generations");
+    assert.equal(parsedB.shellPath.includes(compat.compatDir), false, "compatDir never leaks into spawned shell PATH");
+
+    // 10c. User's own stripped PATH remains completely unmodified (zero tmux on user PATH!)
+    const userWhich = spawnSync("/bin/sh", ["-c", "command -v tmux"], { encoding: "utf8", env: strippedUserEnv });
+    assert.notEqual(userWhich.status, 0, "user PATH must remain free of private tmux");
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevOverride !== undefined) process.env.OYSTERUN_TMUX_COMMAND = prevOverride;
+    for (const sock of socketsToCleanup) killSocketBestEffort(bundled.binaryPath, sock);
+  }
 });

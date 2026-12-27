@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 export const PRIVATE_TMUX_ASSETS_REL = join("host-service", "assets", "private-tmux");
 export const PRIVATE_TMUX_MANIFEST_FILENAME = "manifest.json";
 export const PRIVATE_TMUX_CACHE_DIRNAME = "private-tmux";
+export const PRIVATE_TMUX_ROLLBACK_COMPAT_DIRNAME = "rollback-compat";
 export const PRIVATE_TMUX_RUNTIME_METADATA_FILENAME = "runtime.json";
 export const PRIVATE_TMUX_ORIGIN = Object.freeze({
   PRIVATE_BUNDLED: "private_bundled",
@@ -122,7 +123,11 @@ export function classifyTmuxError(error) {
     return { kind: "missing_binary", detail: combined.trim() };
   }
 
-  if (code === "EACCES" || code === "EPERM") {
+  if (
+    code === "EACCES" ||
+    code === "EPERM" ||
+    /\b(?:Permission denied|Operation not permitted)\b/i.test(combined)
+  ) {
     return { kind: "permission_denied", detail: combined.trim() };
   }
 
@@ -135,10 +140,13 @@ export function classifyTmuxError(error) {
     return { kind: "integrity_failed", detail: combined.trim() };
   }
 
+  // Strictly match ONLY positive server/session-absent diagnostics — NEVER generic
+  // "error connecting to" (which also covers Permission denied, transient socket/IPC errors, etc.).
   if (
-    /no server running|error connecting to|Connection refused|can't find session|session not found|can't find pane|no sessions/i.test(
-      combined
-    )
+    /\bno server running\b/i.test(combined) ||
+    /error connecting to\s+.+?\s+\(No such file or directory\)/i.test(combined) ||
+    /error connecting to\s+.+?\s+\(Connection refused\)/i.test(combined) ||
+    /\b(?:can't find session|session not found|can't find pane|no sessions)\b/i.test(combined)
   ) {
     return { kind: "server_gone", detail: combined.trim() };
   }
@@ -461,9 +469,10 @@ function defaultListRunningCommandLines() {
       timeout: 3_000,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return String(out || "").split(/\r?\n/).filter(Boolean);
-  } catch {
-    return [];
+    return { ok: true, lines: String(out || "").split(/\r?\n/).filter(Boolean), error: null };
+  } catch (error) {
+    // Fail closed: never treat a failed ps read as an empty process list.
+    return { ok: false, lines: [], error };
   }
 }
 
@@ -477,68 +486,492 @@ function removeDirIfEmpty(dirPath) {
   }
 }
 
+function shellSingleQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
 // Scoped cleanup of ~/.otx/private-tmux/:
-// Removes ONLY unreferenced, non-running private tmux runtime copies.
-// Preserves any copy referenced by:
-// - any remaining Host's .terminal.json under ~/.otx/hosts/*/
-// - explicit protectedRuntimeKeys (current Host / rollback dependencies)
-// - any live OS process whose command line executes a binary inside that runtime dir
+// Removes ONLY unreferenced, non-running private tmux runtime copies when BOTH
+// sibling Host metadata inspection AND OS process-table inspection succeed.
+// Fails closed (pruningDeferred: true, zero deletions) whenever ps fails, any
+// sibling metadata/directory is unreadable, any sibling socket is unattributed,
+// or caller passes deferReason.
 export function pruneUnusedPrivateTmuxRuntimes({
   sharedSocketRoot,
   protectedRuntimeKeys = [],
   listRunningCommandLines = defaultListRunningCommandLines,
+  deferReason = null,
 } = {}) {
   const cacheRoot = privateTmuxCacheRoot(sharedSocketRoot);
-  if (!existsSync(cacheRoot)) return { removed_keys: [], kept_keys: [] };
+  if (!existsSync(cacheRoot)) {
+    return { removed_keys: [], kept_keys: [], pruningDeferred: false, reasons: [] };
+  }
+
+  const uncertainReasons = [];
+  if (typeof deferReason === "string" && deferReason.trim()) {
+    uncertainReasons.push(deferReason.trim());
+  }
 
   const referencedKeys = new Set(
     (protectedRuntimeKeys || []).filter((key) => typeof key === "string" && key.trim())
   );
+
+  // Inspect all remaining Host directories & terminal metadata strictly.
   const hostsDir = join(resolve(sharedSocketRoot), "hosts");
   if (existsSync(hostsDir)) {
-    for (const hostEntry of readdirSync(hostsDir, { withFileTypes: true })) {
+    let hostEntries = [];
+    try {
+      hostEntries = readdirSync(hostsDir, { withFileTypes: true });
+    } catch {
+      uncertainReasons.push("host_directory_unreadable");
+    }
+    for (const hostEntry of hostEntries) {
       if (!hostEntry.isDirectory()) continue;
       const hostDir = join(hostsDir, hostEntry.name);
-      for (const fileEntry of readdirSync(hostDir, { withFileTypes: true })) {
-        if (!fileEntry.isFile() || !fileEntry.name.endsWith(".terminal.json")) continue;
-        try {
-          const meta = JSON.parse(readFileSync(join(hostDir, fileEntry.name), "utf8"));
-          if (typeof meta?.tmux_runtime_key === "string" && meta.tmux_runtime_key.trim()) {
-            referencedKeys.add(meta.tmux_runtime_key.trim());
+      let fileEntries = [];
+      try {
+        fileEntries = readdirSync(hostDir, { withFileTypes: true });
+      } catch {
+        uncertainReasons.push("host_directory_unreadable");
+        continue;
+      }
+      const attributedSockets = new Set();
+      const liveSockets = [];
+      for (const fileEntry of fileEntries) {
+        const fullPath = join(hostDir, fileEntry.name);
+        if (fileEntry.isFile() && fileEntry.name.endsWith(".terminal.json")) {
+          try {
+            const meta = JSON.parse(readFileSync(fullPath, "utf8"));
+            if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+              uncertainReasons.push("unreadable_terminal_metadata");
+              continue;
+            }
+            if (typeof meta.tmux_runtime_key === "string" && meta.tmux_runtime_key.trim()) {
+              referencedKeys.add(meta.tmux_runtime_key.trim());
+            }
+            if (typeof meta.socket_path === "string" && meta.socket_path.trim()) {
+              attributedSockets.add(resolve(meta.socket_path));
+            }
+          } catch {
+            // Never skip unreadable metadata and proceed to prune!
+            uncertainReasons.push("unreadable_terminal_metadata");
           }
-        } catch {
-          // Unreadable metadata is conservatively ignored; live process check still protects running binaries.
+        } else {
+          try {
+            if (lstatSync(fullPath).isSocket()) {
+              liveSockets.push(resolve(fullPath));
+            }
+          } catch {
+            uncertainReasons.push("host_directory_unreadable");
+          }
+        }
+      }
+      for (const sock of liveSockets) {
+        if (!attributedSockets.has(sock)) {
+          uncertainReasons.push("unattributed_socket");
         }
       }
     }
   }
 
-  const runningLines = listRunningCommandLines() || [];
-  const removed = [];
-  const kept = [];
+  // Inspect running OS processes strictly (never treat failure/null as empty).
+  let processCheck;
+  try {
+    const raw = listRunningCommandLines();
+    if (Array.isArray(raw)) {
+      processCheck = { ok: true, lines: raw };
+    } else if (raw && typeof raw === "object" && typeof raw.ok === "boolean") {
+      processCheck = { ok: raw.ok, lines: Array.isArray(raw.lines) ? raw.lines : [] };
+    } else {
+      processCheck = { ok: false, lines: [] };
+    }
+  } catch {
+    processCheck = { ok: false, lines: [] };
+  }
+  if (!processCheck.ok) {
+    uncertainReasons.push("process_inspection_failed");
+  }
 
-  for (const targetEntry of readdirSync(cacheRoot, { withFileTypes: true })) {
-    if (!targetEntry.isDirectory()) continue;
+  // Inventory all runtime directories under cacheRoot (excluding rollback-compat).
+  const targetEntries = (() => {
+    try {
+      return readdirSync(cacheRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    } catch {
+      uncertainReasons.push("cache_directory_unreadable");
+      return [];
+    }
+  })();
+
+  const allRuntimeEntries = [];
+  for (const targetEntry of targetEntries) {
     const targetDir = join(cacheRoot, targetEntry.name);
-    for (const keyEntry of readdirSync(targetDir, { withFileTypes: true })) {
+    let keyEntries = [];
+    try {
+      keyEntries = readdirSync(targetDir, { withFileTypes: true });
+    } catch {
+      uncertainReasons.push("cache_directory_unreadable");
+      continue;
+    }
+    for (const keyEntry of keyEntries) {
       if (!keyEntry.isDirectory()) continue;
-      const runtimeKey = keyEntry.name;
-      const runtimeDir = join(targetDir, runtimeKey);
-      const canonicalRuntimeDir = existsSync(runtimeDir) ? realpathSync(runtimeDir) : runtimeDir;
-      const inUseByProcess = runningLines.some(
-        (line) => line.includes(runtimeDir) || line.includes(canonicalRuntimeDir)
-      );
-      if (referencedKeys.has(runtimeKey) || inUseByProcess) {
-        kept.push(runtimeKey);
+      if (keyEntry.name === PRIVATE_TMUX_ROLLBACK_COMPAT_DIRNAME) {
+        const compatMetaPath = join(targetDir, keyEntry.name, "compat.json");
+        if (existsSync(compatMetaPath)) {
+          try {
+            const compatMeta = JSON.parse(readFileSync(compatMetaPath, "utf8"));
+            if (!compatMeta || typeof compatMeta !== "object") {
+              uncertainReasons.push("unreadable_rollback_metadata");
+            }
+          } catch {
+            uncertainReasons.push("unreadable_rollback_metadata");
+          }
+        }
         continue;
       }
-      rmSync(runtimeDir, { recursive: true, force: true });
-      removed.push(runtimeKey);
+      allRuntimeEntries.push({
+        targetDir,
+        runtimeKey: keyEntry.name,
+        runtimeDir: join(targetDir, keyEntry.name),
+      });
+    }
+  }
+
+  if (uncertainReasons.length > 0) {
+    return {
+      removed_keys: [],
+      kept_keys: allRuntimeEntries.map((item) => item.runtimeKey),
+      pruningDeferred: true,
+      reasons: [...new Set(uncertainReasons)],
+    };
+  }
+
+  const runningLines = processCheck.lines;
+  const removed = [];
+  const kept = [];
+  const keptByTarget = new Map();
+
+  for (const { targetDir, runtimeKey, runtimeDir } of allRuntimeEntries) {
+    const canonicalRuntimeDir = existsSync(runtimeDir) ? realpathSync(runtimeDir) : runtimeDir;
+    const inUseByProcess = runningLines.some(
+      (line) => line.includes(runtimeDir) || line.includes(canonicalRuntimeDir)
+    );
+    if (referencedKeys.has(runtimeKey) || inUseByProcess) {
+      kept.push(runtimeKey);
+      keptByTarget.set(targetDir, (keptByTarget.get(targetDir) || 0) + 1);
+      continue;
+    }
+    rmSync(runtimeDir, { recursive: true, force: true });
+    removed.push(runtimeKey);
+  }
+
+  for (const targetEntry of targetEntries) {
+    const targetDir = join(cacheRoot, targetEntry.name);
+    const compatDir = join(targetDir, PRIVATE_TMUX_ROLLBACK_COMPAT_DIRNAME);
+    if (existsSync(compatDir) && (keptByTarget.get(targetDir) || 0) === 0) {
+      const canonicalCompatDir = realpathSync(compatDir);
+      const compatInUse = runningLines.some(
+        (line) => line.includes(compatDir) || line.includes(canonicalCompatDir)
+      );
+      if (!compatInUse) {
+        rmSync(compatDir, { recursive: true, force: true });
+      }
     }
     removeDirIfEmpty(targetDir);
   }
   removeDirIfEmpty(cacheRoot);
-  return { removed_keys: removed, kept_keys: kept };
+  return { removed_keys: removed, kept_keys: kept, pruningDeferred: false, reasons: [] };
+}
+
+// P881 Fix 4: When rolling back from a P881 package to an older pre-P881 package
+// whose terminal-session-manager.mjs invokes bare `tmux` (or OYSTERUN_TMUX_COMMAND),
+// preserve verified retained private tmux runtimes under ~/.otx/private-tmux/<target>/
+// and materialize an Oysterun-internal rollback wrapper strictly inside
+// ~/.otx/private-tmux/<target>/rollback-compat/tmux (mode 0700 dir; NEVER in
+// ~/.local/bin or on user terminal PATH). The wrapper routes each `-S <socket>`
+// command to the matching retained runtime generation (supporting multiple
+// generations simultaneously) and strips its own compatDir from PATH before exec.
+export function preparePreP881RollbackTmuxCompat({
+  currentPackageRoot = null,
+  restoredPackageRoot = null,
+  sharedSocketRoot,
+  configDir = null,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  if (!sharedSocketRoot) {
+    return { needed: false, reason: "missing_shared_socket_root", compatDir: null, wrapperPath: null, envPatch: {} };
+  }
+  if (restoredPackageRoot) {
+    const restoredManifest = join(
+      resolve(restoredPackageRoot),
+      PRIVATE_TMUX_ASSETS_REL,
+      PRIVATE_TMUX_MANIFEST_FILENAME
+    );
+    if (existsSync(restoredManifest)) {
+      return {
+        needed: false,
+        reason: "restored_package_supports_private_tmux",
+        compatDir: null,
+        wrapperPath: null,
+        envPatch: {},
+      };
+    }
+  }
+
+  const rootDir = resolve(sharedSocketRoot);
+  const targetKey = privateTmuxTargetKey(platform, arch);
+  let retainedFromCurrent = null;
+
+  if (currentPackageRoot) {
+    const currentManifest = join(
+      resolve(currentPackageRoot),
+      PRIVATE_TMUX_ASSETS_REL,
+      PRIVATE_TMUX_MANIFEST_FILENAME
+    );
+    if (existsSync(currentManifest)) {
+      try {
+        const bundled = resolveBundledPrivateTmux({
+          packageRoot: currentPackageRoot,
+          platform,
+          arch,
+          verifySha256: true,
+        });
+        retainedFromCurrent = ensureRetainedPrivateTmux({
+          bundled,
+          sharedSocketRoot: rootDir,
+        });
+      } catch {
+        retainedFromCurrent = null;
+      }
+    }
+  }
+
+  const protectedKeys = new Set();
+  if (retainedFromCurrent?.runtimeKey) {
+    protectedKeys.add(retainedFromCurrent.runtimeKey);
+  }
+
+  // Collect retained runtime keys referenced by surviving terminals under sharedSocketRoot/hosts/.
+  const hostsDir = join(rootDir, "hosts");
+  if (existsSync(hostsDir)) {
+    const candidateHostDirs = [];
+    if (configDir) {
+      const key = createHash("sha256").update(resolve(configDir)).digest("hex").slice(0, 12);
+      const exactDir = join(hostsDir, key);
+      if (existsSync(exactDir)) candidateHostDirs.push(exactDir);
+    }
+    try {
+      for (const entry of readdirSync(hostsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = join(hostsDir, entry.name);
+        if (!candidateHostDirs.includes(dir)) candidateHostDirs.push(dir);
+      }
+    } catch {
+      // Ignore unreadable sibling host directories when preparing compat wrapper.
+    }
+    for (const hostDir of candidateHostDirs) {
+      try {
+        for (const fileEntry of readdirSync(hostDir, { withFileTypes: true })) {
+          if (!fileEntry.isFile() || !fileEntry.name.endsWith(".terminal.json")) continue;
+          try {
+            const meta = JSON.parse(readFileSync(join(hostDir, fileEntry.name), "utf8"));
+            if (typeof meta?.tmux_runtime_key === "string" && meta.tmux_runtime_key.trim()) {
+              protectedKeys.add(meta.tmux_runtime_key.trim());
+            }
+          } catch {
+            // Skip unreadable entry.
+          }
+        }
+      } catch {
+        // Ignore unreadable host dir.
+      }
+    }
+  }
+
+  // Also discover any verified retained runtimes already present in cacheRoot/<targetKey>/.
+  const targetDir = join(privateTmuxCacheRoot(rootDir), targetKey);
+  if (existsSync(targetDir)) {
+    try {
+      for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === PRIVATE_TMUX_ROLLBACK_COMPAT_DIRNAME) continue;
+        protectedKeys.add(entry.name);
+      }
+    } catch {
+      // Ignore unreadable cache dir.
+    }
+  }
+
+  const verifiedRuntimes = [];
+  for (const key of protectedKeys) {
+    try {
+      const retained = resolveRetainedPrivateTmux({
+        sharedSocketRoot: rootDir,
+        targetKey,
+        runtimeKey: key,
+        verifySha256: true,
+      });
+      if (retained) verifiedRuntimes.push(retained);
+    } catch {
+      // Skip invalid/corrupt runtime entries.
+    }
+  }
+
+  const primary =
+    verifiedRuntimes.find((item) => retainedFromCurrent && item.runtimeKey === retainedFromCurrent.runtimeKey) ||
+    verifiedRuntimes[0] ||
+    null;
+
+  if (!primary) {
+    return {
+      needed: false,
+      reason: "no_private_tmux_runtime_present",
+      compatDir: null,
+      wrapperPath: null,
+      envPatch: {},
+    };
+  }
+
+  const compatDir = join(targetDir, PRIVATE_TMUX_ROLLBACK_COMPAT_DIRNAME);
+  ensureDir0700(rootDir);
+  ensureDir0700(privateTmuxCacheRoot(rootDir));
+  ensureDir0700(targetDir);
+  ensureDir0700(compatDir);
+
+  const canonicalTargetDir = realpathSync(targetDir);
+  const canonicalCompatDir = realpathSync(compatDir);
+  const wrapperPath = join(canonicalCompatDir, "tmux");
+  const primaryBin = primary.binaryPath;
+  const primaryTerminfo = primary.terminfoDir || "";
+
+  // Pure POSIX sh wrapper:
+  // 1. Strips compatDir from PATH so spawned tmux servers/shells never inherit it.
+  // 2. Inspects -S <socket> and looks up matching sibling *.terminal.json to route
+  //    each terminal tab to its exact retained runtime generation (supporting multiple
+  //    generations simultaneously under a restored pre-P881 manager).
+  // 3. Sets TERMINFO_DIRS for the selected retained runtime and execs the binary.
+  const wrapperScript = [
+    "#!/bin/sh",
+    "set -eu",
+    `COMPAT_DIR=${shellSingleQuote(canonicalCompatDir)}`,
+    `TARGET_DIR=${shellSingleQuote(canonicalTargetDir)}`,
+    `TARGET_BIN=${shellSingleQuote(primaryBin)}`,
+    `TARGET_TERMINFO=${shellSingleQuote(primaryTerminfo)}`,
+    "",
+    "# Strip Oysterun internal rollback compatDir from PATH before exec.",
+    'if [ -n "${PATH:-}" ]; then',
+    '  CLEAN_PATH=""',
+    '  OLD_IFS="$IFS"',
+    '  IFS=":"',
+    '  for seg in $PATH; do',
+    '    if [ -n "$seg" ] && [ "$seg" != "$COMPAT_DIR" ]; then',
+    '      CLEAN_PATH="${CLEAN_PATH:+${CLEAN_PATH}:}${seg}"',
+    "    fi",
+    "  done",
+    '  IFS="$OLD_IFS"',
+    '  PATH="$CLEAN_PATH"',
+    "  export PATH",
+    "fi",
+    "",
+    "# Detect -S <socket> or -S<socket> to select the exact retained runtime generation.",
+    'SOCK=""',
+    "NEXT_IS_SOCK=0",
+    'for arg in "$@"; do',
+    '  if [ "$NEXT_IS_SOCK" -eq 1 ]; then',
+    '    SOCK="$arg"',
+    "    break",
+    "  fi",
+    '  case "$arg" in',
+    '    -S) NEXT_IS_SOCK=1 ;;',
+    '    -S*) SOCK="${arg#-S}"; break ;;',
+    "  esac",
+    "done",
+    "",
+    'if [ -n "$SOCK" ]; then',
+    '  SOCK_DIR=$(dirname "$SOCK")',
+    '  if [ -d "$SOCK_DIR" ]; then',
+    '    for meta in "$SOCK_DIR"/*.terminal.json; do',
+    '      [ -f "$meta" ] || continue',
+    '      if grep -Fq "$SOCK" "$meta" 2>/dev/null; then',
+    '        KEY=$(sed -n \'s/.*"tmux_runtime_key"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/p\' "$meta" | head -n 1)',
+    '        if [ -n "$KEY" ] && [ -x "$TARGET_DIR/$KEY/bin/tmux" ]; then',
+    '          TARGET_BIN="$TARGET_DIR/$KEY/bin/tmux"',
+    '          if [ -d "$TARGET_DIR/$KEY/terminfo" ]; then',
+    '            TARGET_TERMINFO="$TARGET_DIR/$KEY/terminfo"',
+    "          fi",
+    "          break",
+    "        fi",
+    "      fi",
+    "    done",
+    "  fi",
+    "fi",
+    "",
+    'if [ -n "$TARGET_TERMINFO" ] && [ -d "$TARGET_TERMINFO" ]; then',
+    '  BASE_TI="${TERMINFO_DIRS:-/etc/terminfo:/lib/terminfo:/usr/share/terminfo}"',
+    '  case ":$BASE_TI:" in',
+    '    *":$TARGET_TERMINFO:"*) TERMINFO_DIRS="$BASE_TI" ;;',
+    '    *) TERMINFO_DIRS="$TARGET_TERMINFO:$BASE_TI" ;;',
+    "  esac",
+    "  export TERMINFO_DIRS",
+    "fi",
+    "",
+    'exec "$TARGET_BIN" "$@"',
+    "",
+  ].join("\n");
+
+  const tmpWrapper = `${wrapperPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpWrapper, wrapperScript, { mode: 0o755 });
+  chmodSync(tmpWrapper, 0o755);
+  renameSync(tmpWrapper, wrapperPath);
+
+  const compatMetadata = {
+    schema_version: 1,
+    target_key: targetKey,
+    primary_runtime_key: primary.runtimeKey,
+    protected_runtime_keys: verifiedRuntimes.map((item) => item.runtimeKey),
+    wrapper_path: wrapperPath,
+    terminfo_dir: primary.terminfoDir || null,
+    restored_package_root: restoredPackageRoot ? resolve(restoredPackageRoot) : null,
+    config_dir: configDir ? resolve(configDir) : null,
+    updated_at: new Date().toISOString(),
+  };
+  const compatMetaPath = join(canonicalCompatDir, "compat.json");
+  const tmpCompatMeta = `${compatMetaPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpCompatMeta, `${JSON.stringify(compatMetadata, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmpCompatMeta, compatMetaPath);
+
+  const envPatch = {
+    OYSTERUN_TMUX_COMMAND: wrapperPath,
+    ...(primary.terminfoDir
+      ? { TERMINFO_DIRS: buildPrivateTmuxEnv({ terminfoDir: primary.terminfoDir }).TERMINFO_DIRS }
+      : {}),
+  };
+
+  return {
+    needed: true,
+    compatDir: canonicalCompatDir,
+    wrapperPath,
+    primaryRuntimeKey: primary.runtimeKey,
+    protectedRuntimeKeys: verifiedRuntimes.map((item) => item.runtimeKey),
+    terminfoDir: primary.terminfoDir || null,
+    envPatch,
+  };
+}
+
+// Build a Host-service-internal child environment for a rolled-back pre-P881 Host.
+// Sets OYSTERUN_TMUX_COMMAND and prepends compatDir strictly on the Host service's
+// own internal child PATH (never user terminal PATH; the wrapper strips compatDir
+// from PATH before exec so spawned shells never inherit it).
+export function buildRollbackHostEnv(baseEnv = process.env, compat = null) {
+  if (!compat?.needed || !compat.wrapperPath) return baseEnv;
+  const env = buildPrivateTmuxEnv({ baseEnv, terminfoDir: compat.terminfoDir || null });
+  env.OYSTERUN_TMUX_COMMAND = compat.wrapperPath;
+  if (compat.compatDir) {
+    const parts = String(env.PATH || "")
+      .split(":")
+      .filter((seg) => seg && seg !== compat.compatDir);
+    env.PATH = [compat.compatDir, ...parts].join(":");
+  }
+  return env;
 }
 
 export function verifyPrivateTmuxExecutable({

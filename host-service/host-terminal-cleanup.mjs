@@ -185,6 +185,9 @@ export function removeHostTerminals({
   const includeExtendedFields = Boolean(preserveBusy || prunePrivateTmux);
 
   if (!existsSync(hostRoot)) {
+    // When the target Host itself is absent, do NOT trigger unsafe pruning if
+    // process or sibling ownership inspection is inconclusive (pruneUnusedPrivateTmuxRuntimes
+    // fails closed with pruningDeferred: true).
     const pruned = prunePrivateTmux
       ? pruneUnusedPrivateTmuxRuntimes({
           sharedSocketRoot: shared,
@@ -194,7 +197,12 @@ export function removeHostTerminals({
       : null;
     const base = { host_root: hostRoot, removed: false, ended_servers: 0, already_ended: 0 };
     return includeExtendedFields
-      ? { ...base, preserved_busy: 0, ...(pruned ? { pruned_private_tmux: pruned } : {}) }
+      ? {
+          ...base,
+          preserved_busy: 0,
+          preserved_uncertain: 0,
+          ...(pruned ? { pruned_private_tmux: pruned, pruning_deferred: Boolean(pruned.pruningDeferred) } : {}),
+        }
       : base;
   }
 
@@ -247,7 +255,11 @@ export function removeHostTerminals({
   let ended = 0;
   let gone = 0;
   let preservedBusy = 0;
+  let preservedUncertain = 0;
   const keptSockets = new Set();
+  const keptRuntimeKeys = new Set(
+    (protectedRuntimeKeys || []).filter((key) => typeof key === "string" && key.trim())
+  );
 
   for (const target of allTargets) {
     const { socket, isLegacyShared } = target;
@@ -261,6 +273,14 @@ export function removeHostTerminals({
     });
 
     if (!client.command) {
+      if (preserveBusy) {
+        // Cannot positively prove server is idle -> preserve socket, metadata & runtime.
+        preservedBusy += 1;
+        preservedUncertain += 1;
+        keptSockets.add(socket);
+        if (metadata?.tmux_runtime_key) keptRuntimeKeys.add(metadata.tmux_runtime_key);
+        continue;
+      }
       if (client.error) {
         throw new Error(
           `tmux was not found or is invalid (${classifyTmuxError(client.error).kind}), so this Host's Terminal sessions in ${hostRoot} cannot be ended: ${client.error.message}`
@@ -302,23 +322,37 @@ export function removeHostTerminals({
       ]);
       const paneOutcome = inspectSpawnOutcome(paneCheck);
       if (paneOutcome.ok) {
-        const busy = String(paneCheck.stdout || "")
+        const lines = String(paneCheck.stdout || "")
           .trim()
           .split(/\r?\n/)
-          .filter(Boolean)
-          .some((line) => {
-            const [deadFlag, cmd] = line.split("|");
-            return deadFlag !== "1" && !isIdleShellCommand(cmd);
-          });
-        if (busy) {
+          .filter(Boolean);
+        // Require positive proof that every pane is idle; empty or malformed output is uncertain -> preserve.
+        const uncertain = lines.length === 0 || lines.some((line) => !line.includes("|"));
+        const busy = !uncertain && lines.some((line) => {
+          const [deadFlag, cmd] = line.split("|");
+          return deadFlag !== "1" && !isIdleShellCommand(cmd);
+        });
+        if (uncertain || busy) {
           preservedBusy += 1;
+          if (uncertain) preservedUncertain += 1;
           keptSockets.add(socket);
+          if (metadata?.tmux_runtime_key) keptRuntimeKeys.add(metadata.tmux_runtime_key);
           continue;
         }
-      } else if (isTmuxControlFailure(paneOutcome.errorObj)) {
-        throw new Error(
-          `tmux control check failed for ${socket} (${paneOutcome.classified.kind}): ${paneOutcome.classified.detail}`
-        );
+      } else if (isTmuxServerConfirmedGone(paneOutcome.errorObj)) {
+        gone += 1;
+        rmSync(socket, { force: true });
+        const regPath = registryPathBySocket.get(socket);
+        if (regPath) rmSync(regPath, { force: true });
+        continue;
+      } else {
+        // Pane/process query failed (permission denied, connection loss, protocol mismatch,
+        // or command error): busy/idle state is unproven -> preserve job, socket, and metadata!
+        preservedBusy += 1;
+        preservedUncertain += 1;
+        keptSockets.add(socket);
+        if (metadata?.tmux_runtime_key) keptRuntimeKeys.add(metadata.tmux_runtime_key);
+        continue;
       }
     }
 
@@ -331,6 +365,7 @@ export function removeHostTerminals({
       gone += 1;
       if (isLegacyShared) rmSync(socket, { force: true });
     } else {
+      // Never unlink socket, delete metadata, or report closed on ambiguous/permission/control errors.
       throw new Error(
         `tmux kill-server failed for ${socket} (${outcome.classified.kind}): ${outcome.classified.detail || `exit ${result.status}`}`
       );
@@ -354,8 +389,9 @@ export function removeHostTerminals({
   const pruned = prunePrivateTmux
     ? pruneUnusedPrivateTmuxRuntimes({
         sharedSocketRoot: shared,
-        protectedRuntimeKeys,
+        protectedRuntimeKeys: [...keptRuntimeKeys],
         listRunningCommandLines,
+        deferReason: preservedUncertain > 0 ? "uncertain_target_terminal_state" : null,
       })
     : null;
 
@@ -370,6 +406,11 @@ export function removeHostTerminals({
     already_ended: gone,
   };
   return includeExtendedFields
-    ? { ...base, preserved_busy: preservedBusy, ...(pruned ? { pruned_private_tmux: pruned } : {}) }
+    ? {
+        ...base,
+        preserved_busy: preservedBusy,
+        preserved_uncertain: preservedUncertain,
+        ...(pruned ? { pruned_private_tmux: pruned, pruning_deferred: Boolean(pruned.pruningDeferred) } : {}),
+      }
     : base;
 }

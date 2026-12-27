@@ -4,13 +4,14 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oysterun_service_common.sh"
 
-# P555 & P881: end the stopped Host's own Terminal tmux servers using the
+# P555 & P881: end only idle Terminal tmux servers owned by this Host using the
 # installation's trusted private bundled tmux (never searching user PATH),
-# remove its ~/.otx/hosts/<id>, and prune unused private-tmux cache copies.
+# preserve busy/uncertain foreground jobs, remove ~/.otx/hosts/<id> only when
+# no preserved sessions remain, and safely prune unused private-tmux cache copies.
 remove_stack_host_terminals() {
   "$(require_node_runtime "Terminal session cleanup")" \
     "${ROOT_DIR}/host-service/cli/remove-host-terminals.mjs" \
-    --config-dir "${CONFIG_DIR}" --home "${HOME}" --package-root "${ROOT_DIR}" --prune-private-tmux
+    --config-dir "${CONFIG_DIR}" --home "${HOME}" --package-root "${ROOT_DIR}" --preserve-busy --prune-private-tmux
 }
 
 TARGET_STACKS=(production)
