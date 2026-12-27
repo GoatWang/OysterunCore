@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { hostStorageArea } from "./storage-layout.mjs";
-import { providerWeek } from "./weekly-provider-updates.mjs";
+import { providerDay } from "./weekly-provider-updates.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const testRoot = mkdtempSync(join(tmpdir(), "oysterun-p336-http-"));
@@ -36,8 +36,10 @@ writeConfig({
 // A first-start weekly report would commit a Mail before the sockets connect.
 const reportsDirectory = hostStorageArea(configDir, "providerUpdates");
 mkdirSync(reportsDirectory, { recursive: true });
+const reportDay = providerDay(new Date());
+const seedDay = reportDay.due ? reportDay.date : providerDay(new Date(Date.now() - 86_400_000)).date;
 writeFileSync(join(reportsDirectory, "reports.json"), JSON.stringify([{
-  week: providerWeek(new Date()).date, batch: "p336-weekly-check", complete: true, mail: "sent", rows: [],
+  day: seedDay, week: seedDay, batch: "p336-daily-check", complete: true, rows: [],
 }]));
 if (originalConfigDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
 else process.env.OYSTERUN_CONFIG_DIR = originalConfigDir;

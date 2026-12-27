@@ -4,13 +4,21 @@ import { accessSync, constants, createWriteStream, existsSync, lstatSync, readFi
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createHash } from "node:crypto";
-import { getHostUserTerminalPath, resolveProviderCommand } from "./provider-command-detection.mjs";
+import {
+  getHostUserTerminalPath,
+  providerVersionProbeEnv,
+  resolveProviderCommand,
+} from "./provider-command-detection.mjs";
+import {
+  agyVersionIsTooOld,
+  MINIMUM_SUPPORTED_AGY_VERSION,
+  parseAgyVersionOutput,
+} from "./agy-version.mjs";
 
 const run = promisify(execFile);
 const registry = "https://registry.npmjs.org/";
 const stable = /^\d+\.\d+\.\d+$/;
 const versionInOutput = /(?:^|\s)v?(\d+\.\d+\.\d+)(?=\s|$)/;
-const changelog = "https://antigravity.google/docs/changelog/";
 // P741: approved versions come from the signed Cloud list (provider-compat-list.mjs).
 export const providerUpdateCatalog = {
   claude: { name: "Claude Code", pkg: "@anthropic-ai/claude-code", install: "https://docs.anthropic.com/en/docs/claude-code/setup" },
@@ -19,6 +27,41 @@ export const providerUpdateCatalog = {
   agy: { name: "Antigravity CLI" },
   opencode: { name: "OpenCode", pkg: "opencode-ai", install: "https://opencode.ai/docs/" },
 };
+
+// P872: assemble manual update prompts strictly locally on the Host from the verified
+// local command path, installed version, signed Cloud-approved version, local reason,
+// and static package reference URLs (never accepting remote prompt or shell text).
+export function buildManualUpdatePrompt({
+  id,
+  name,
+  commandPath = null,
+  installed = null,
+  latest,
+  reason,
+  instructions = null,
+}) {
+  const displayName = name || providerUpdateCatalog[id]?.name || id || "Provider";
+  const targetVersion = String(latest || "").trim();
+  const currentVersion = String(installed || "").trim();
+  const why = String(reason || "Oysterun cannot update this installation in place.").trim();
+  const reference = String(instructions || providerUpdateCatalog[id]?.install || "").trim();
+  const lines = [
+    currentVersion
+      ? `Update my existing ${displayName} CLI in place to version ${targetVersion} (currently ${currentVersion}).`
+      : `Update my existing ${displayName} CLI in place to version ${targetVersion}.`,
+  ];
+  if (commandPath) lines.push(`- Installed copy used by Oysterun: ${commandPath}`);
+  lines.push(`- Why Oysterun could not update it directly: ${why}`);
+  if (reference) lines.push(`- Official reference: ${reference}`);
+  lines.push(
+    "",
+    "Constraints:",
+    "1. Update ONLY this existing installed copy in place; do NOT install a second duplicate copy.",
+    "2. Do NOT modify ~/.npmrc, change global npm prefix, alter shell PATH, or write into Oysterun's own Node folder.",
+    `3. Verify the exact command path above reports version ${targetVersion} (or newer if the native updater only supports latest) with \`--version\` after updating.`
+  );
+  return lines.join("\n");
+}
 
 function compare(a, b) {
   const right = b.split(".").map(Number);
@@ -192,8 +235,12 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
   catalog = providerUpdateCatalog, fallbackDirectories, approvedList = async () => ({ list: null }), hostPrefix,
   userPath = getHostUserTerminalPath } = {}) {
   const locate = id => resolveProviderCommand(id, { config: config(), env, fallbackDirectories });
-  async function version(command) {
-    const { stdout, stderr } = await run(command, ["--version"], { env, timeout: 8000, maxBuffer: 65536 });
+  async function version(id, command) {
+    const { stdout, stderr } = await run(command, ["--version"], {
+      env: providerVersionProbeEnv(id, env),
+      timeout: 8000,
+      maxBuffer: 65536,
+    });
     const value = versionInOutput.exec((stdout || stderr).trim())?.[1];
     if (!value) throw Error("Unrecognized installed version");
     return value;
@@ -207,15 +254,28 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
       const missing = local.status === "invalid_configured_path" && local.intent === "auto";
       return { ...row, status: missing ? "not_installed" : status || "check_failed", reason: missing ? "not_found" : local.status };
     }
-    try { row.installed = await version(local.command); }
+    try { row.installed = await version(id, local.command); }
     catch { return { ...row, status: "check_failed", reason: "Installed version check failed" }; }
+    // P872 (Owner 2026-12-27 Q3a-A): Antigravity CLI updates itself and does not use the
+    // compatibility allowlist. Never fetch Google's changelog; perform local install and
+    // minimum 1.5.1 check only, with explicit self_updating status.
+    if (id === "agy") {
+      const parsed = parseAgyVersionOutput(row.installed);
+      const tooOld = parsed ? agyVersionIsTooOld(parsed.versionParts) : false;
+      return {
+        ...row,
+        status: "self_updating",
+        minimum_version: MINIMUM_SUPPORTED_AGY_VERSION,
+        ...(tooOld ? { update_required: true } : {}),
+        reason: tooOld
+          ? `Antigravity CLI updates itself and does not use the compatibility allowlist. Minimum supported version is ${MINIMUM_SUPPORTED_AGY_VERSION}.`
+          : "Antigravity CLI updates itself and does not use the compatibility allowlist.",
+      };
+    }
     const major = row.installed.split(".")[0];
     let metadata;
     try {
-      if (id === "agy") {
-        const page = await (await fetchSource(changelog)).text();
-        row.latest = [...page.matchAll(/rel-cli-(\d+\.\d+\.\d+)/g)].map(m => m[1]).sort(compare).pop();
-      } else if (id === "opencode" && major !== "1") {
+      if (id === "opencode" && major !== "1") {
         const releases = await (await fetchSource("https://api.github.com/repos/anomalyco/opencode/releases?per_page=100")).json();
         row.latest = releases.filter(r => !r.draft && !r.prerelease).map(r => String(r.tag_name).replace(/^v/, ""))
           .filter(v => stable.test(v) && v.split(".")[0] === major).sort(compare).pop();
@@ -236,18 +296,36 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
     row.official_latest = row.latest;
     row.latest = approved;
     try {
-      if (id === "agy") throw new ManualUpdate("Antigravity CLI updates itself", "agy update");
-      if (!metadata) throw new ManualUpdate(`OpenCode ${major} updates itself`, `opencode upgrade ${row.latest}`);
+      if (!metadata) throw new ManualUpdate(`OpenCode ${major} updates itself`, `opencode upgrade ${row.latest}`, catalog[id]?.install || null);
       const binding = await npmBinding(id, pkg, local.command, row.installed, env, hostPrefix,
         { install: catalog[id].install, userPath: userPath() });
       const previous = artifact(metadata, pkg, row.installed);
       const target = artifact(metadata, pkg, row.latest);
       return { ...row, status: "available", binding, previous, target };
     } catch (error) {
+      const reason = error.manual?.reason || error.message;
+      const instructions = error.manual?.instructions || catalog[id]?.install || null;
+      const prompt = buildManualUpdatePrompt({
+        id,
+        name,
+        commandPath: local.command,
+        installed: row.installed,
+        latest: row.latest,
+        reason,
+        instructions,
+      });
       const manual = error.manual
-        ? { ...error.manual, command: error.manual.command ? error.manual.command.replace("<version>", row.latest) : null }
-        : null;
-      return { ...row, status: "report_only", reason: error.message, ...(manual ? { manual } : {}) };
+        ? {
+            ...error.manual,
+            command: error.manual.command ? error.manual.command.replace("<version>", row.latest) : null,
+            prompt,
+          }
+        : {
+            reason,
+            prompt,
+            ...(instructions ? { instructions } : {}),
+          };
+      return { ...row, status: "report_only", reason, manual };
     }
   }
   async function download(spec, destination) {
@@ -271,7 +349,7 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
   }
   async function readInstalled(row) {
     if (!ownsTarget(row)) throw Error("Installation channel changed");
-    const installed = await version(row.binding.command);
+    const installed = await version(row.id, row.binding.command);
     checkManifest(row.binding.pkg, row.binding.root, row.binding.command, installed,
       { requireVersion: row.binding.sharedExecutable !== true });
     return installed;

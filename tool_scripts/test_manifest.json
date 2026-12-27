@@ -3511,6 +3511,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p872-daily-provider-updates.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p872-upgrade-baseline.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p900-bootstrap-auth.mjs",
       "tier": "landing"
     },

@@ -14,7 +14,6 @@ import {
   verifyProviderCompatList,
 } from "./provider-compat-list.mjs";
 import { createProviderUpdateChannel } from "./provider-update-channel.mjs";
-import { weeklyProviderMail } from "./weekly-provider-mail.mjs";
 
 // P741: the approved provider versions come from a signed Cloud list. A list
 // that fails verification is never used or cached; the last verified list stays
@@ -125,32 +124,20 @@ test("P741 the Host offers the newest approved version of the same line, never a
     ["unapproved", "Compatibility list unavailable"]);
 });
 
-test("P741 weekly Mail: actionable rows in the table, waiting versions in one line, all current in one sentence", () => {
-  const mail = weeklyProviderMail({ week: "2026-12-07", rows: [
-    { id: "codex", name: "Codex", status: "updated", installed: "0.171.0", latest: "0.172.0" },
-    { id: "claude", name: "Claude Code", status: "unapproved", reason: "Awaiting compatibility review", installed: "2.1.296", latest: "2.1.336" },
-    { id: "xai", name: "Grok", status: "unapproved", reason: "Awaiting compatibility review", installed: "1.0.70", latest: "1.0.103" },
-    { id: "opencode", name: "OpenCode", status: "current", installed: "1.19.6" },
-    { id: "agy", name: "Antigravity CLI", status: "not_installed", reason: "not_found" },
-  ] });
-  assert.match(mail.bodyHtml, /<td>Codex<\/td><td>0.171.0<\/td><td>0.172.0<\/td><td>Updated<\/td>/);
-  assert.match(mail.bodyHtml, /<p>Newer versions awaiting approval: Claude Code 2.1.336, Grok 1.0.103<\/p>/);
-  for (const hidden of ["OpenCode", "Antigravity", "<td>Claude Code"]) assert.doesNotMatch(mail.bodyHtml, new RegExp(hidden));
-  assert.equal(mail.severity, "info");
-
-  const current = weeklyProviderMail({ week: "2026-12-07", rows: [
-    { id: "codex", name: "Codex", status: "current", installed: "0.172.0" },
-    { id: "agy", name: "Antigravity CLI", status: "disabled" },
-  ] });
-  assert.equal(current.title, "Weekly provider check: all up to date");
-  assert.equal(current.bodyHtml, "<p>Week of 2026-12-07</p><p>All providers are up to date.</p>");
-
-  const unavailable = weeklyProviderMail({ week: "2026-12-07", rows: [
-    { id: "codex", name: "Codex", status: "unapproved", reason: "Compatibility list unavailable", installed: "0.171.0", latest: "0.173.0" },
-    { id: "xai", name: "Grok", status: "check_failed", reason: "Official version lookup failed" },
-  ] });
-  assert.match(unavailable.bodyHtml, /<p>Compatibility list unavailable; no update was offered for: Codex 0.173.0<\/p>/);
-  assert.match(unavailable.bodyHtml, /<td>Grok<\/td><td>—<\/td><td>—<\/td><td>Check failed · Official version lookup failed<\/td>/);
-  assert.equal(unavailable.severity, "warning");
-  assert.equal(unavailable.title, "Weekly provider check: 1 compatibility list unavailable, 1 check failed");
+test("P741/P872 report_only builds local manual prompt from verified approved version without Cloud prompt text", async () => {
+  const dir = mkdtempSync(join(root, "codex-manual-"));
+  const command = join(dir, "codex");
+  writeFileSync(command, "#!/bin/sh\necho 'codex-cli 0.170.0'\n", { mode: 0o755 });
+  const versions = Object.fromEntries(["0.170.0", "0.175.0"].map((v) => [v, {}]));
+  const channel = createProviderUpdateChannel({
+    env: { ...process.env, PATH: dir }, config: () => ({ codex_command: command }), fallbackDirectories: [],
+    fetchSource: async () => ({ json: async () => ({ versions }) }),
+    approvedList: async () => ({ list: { providers: { codex: ["0.175.0"] } } }),
+  });
+  const row = await channel.inspect("codex");
+  assert.equal(row.status, "report_only");
+  assert.equal(row.latest, "0.175.0");
+  assert.ok(row.manual?.prompt?.includes(command));
+  assert.ok(row.manual?.prompt?.includes("0.175.0"));
+  assert.ok(row.manual?.prompt?.includes("Do NOT modify ~/.npmrc"));
 });
