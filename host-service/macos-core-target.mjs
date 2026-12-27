@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -107,6 +109,41 @@ export function resolveDefaultMacConfigDir({ homeDir = null, env = process.env, 
 export function isDefaultMacHostConfigDir(configDir, { homeDir = null, env = process.env, allowRoot = false } = {}) {
   if (!isNonEmptyString(configDir)) return false;
   return canonicalPath(resolve(configDir)) === canonicalPath(resolveDefaultMacConfigDir({ homeDir, env, allowRoot }));
+}
+
+// Mirrors host-service/config.mjs resolveLocalHostIdentity() exact priority so
+// server.mjs, CoreLauncher, OysterunHostApp, bin/oysterun.mjs, onboard.mjs, and
+// macos-login-preference.mjs ALWAYS resolve the identical Host identity key.
+export function readLocalHostIdFromConfigDir(configDir) {
+  if (!isNonEmptyString(configDir)) return null;
+  let canonicalConfig;
+  try {
+    canonicalConfig = canonicalPath(resolve(configDir));
+  } catch {
+    return null;
+  }
+  const readJson = (filePath) => {
+    if (!existsSync(filePath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const cfg =
+    readJson(join(canonicalConfig, "config", "host.json")) ||
+    readJson(join(canonicalConfig, "config.json")) ||
+    {};
+  if (isNonEmptyString(cfg.local_host_id)) return cfg.local_host_id.trim();
+  const cloud =
+    readJson(join(canonicalConfig, "config", "cloud-identity.json")) ||
+    readJson(join(canonicalConfig, "cloud_identity.json")) ||
+    {};
+  for (const candidate of [cloud.host_id, cloud.device_id, cfg.host_id, cfg.device_id]) {
+    if (isNonEmptyString(candidate)) return candidate.trim();
+  }
+  return null;
 }
 
 export function computeOpaqueHostId({ uid = null, configDir, localHostId = null } = {}) {
@@ -482,12 +519,16 @@ export function resolveHostCoreTarget({
   uid = null,
 } = {}) {
   const canonicalConfig = canonicalPath(resolve(configDir));
-  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const resolvedLocalHostId = isNonEmptyString(localHostId)
+    ? localHostId.trim()
+    : readLocalHostIdFromConfigDir(canonicalConfig);
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: resolvedLocalHostId });
   const catalog = readMacCoreCatalog(coreRoot);
 
-  // Match exact opaqueHostId first; if localHostId was not yet known, match unique config_dir entry.
+  // Match exact opaqueHostId first; if localHostId was not yet present when the binding
+  // was seeded (e.g. clean Mac before setup created local_host_id), match unique config_dir entry.
   let binding = catalog.hosts[opaqueHostId] || null;
-  if (!binding && !localHostId) {
+  if (!binding) {
     const matches = Object.values(catalog.hosts).filter(
       (entry) => entry && entry.config_dir === canonicalConfig
     );
@@ -681,7 +722,10 @@ export function inspectMacCoreUninstallCoexistence({
   expectedCatalogGeneration = null,
 } = {}) {
   const canonicalConfig = canonicalPath(resolve(configDir));
-  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const resolvedLocalHostId = isNonEmptyString(localHostId)
+    ? localHostId.trim()
+    : readLocalHostIdFromConfigDir(canonicalConfig);
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: resolvedLocalHostId });
   const catalog = readMacCoreCatalog(coreRoot);
   const activeTransactions = listActiveMacCoreTransactions(coreRoot);
 
@@ -755,4 +799,222 @@ export function pruneUnreferencedCoreVersions(coreRoot, { keepDigests = [] } = {
     writeMacCoreCatalog(coreRoot, catalog);
   }
   return { removed, skippedReason: null };
+}
+
+// Compute a deterministic 32-hex digest for a bundled/staged Core runtime tree.
+export function computeSeedCoreDigest({ sourceRuntimeDir, version = null } = {}) {
+  const seedManifestPath = join(sourceRuntimeDir, "core-seed-manifest.json");
+  if (existsSync(seedManifestPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(seedManifestPath, "utf8"));
+      if (isNonEmptyString(parsed?.digest) && /^[a-f0-9]{12,64}$/i.test(parsed.digest.trim())) {
+        return parsed.digest.trim().toLowerCase();
+      }
+    } catch {
+      // Fall through to deterministic content hash.
+    }
+  }
+  const appPkgPath = join(sourceRuntimeDir, "app", "package.json");
+  const nodeBinPath = join(sourceRuntimeDir, "bin", "node");
+  const serverPath = join(sourceRuntimeDir, "app", "host-service", "server.mjs");
+  const hash = createHash("sha256");
+  hash.update(`oysterun-macos-core-seed:v1:${version || ""}:`);
+  for (const candidate of [appPkgPath, serverPath, nodeBinPath]) {
+    if (existsSync(candidate)) {
+      const st = statSync(candidate);
+      hash.update(`${basename(candidate)}:${st.size}:`);
+      hash.update(readFileSync(candidate));
+    }
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
+// Atomically provision ~/Library/Application Support/Oysterun/Core/ (0700/0600)
+// from a verified bundled/staged runtime + launcher, adopting any newer compatible
+// Core version already active for this Host without downgrading (§01-03, Q8, Q9-6/8).
+export function provisionStandaloneMacCore({
+  coreRoot,
+  sourceRuntimeDir,
+  sourceLauncherBin = null,
+  configDir,
+  localHostId = null,
+  channel = null,
+  appBundlePath = null,
+  serviceLabel = null,
+  uid = null,
+} = {}) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const resolvedLocalHostId = isNonEmptyString(localHostId)
+    ? localHostId.trim()
+    : readLocalHostIdFromConfigDir(canonicalConfig);
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: resolvedLocalHostId });
+
+  if (!isNonEmptyString(sourceRuntimeDir) || !existsSync(sourceRuntimeDir)) {
+    throw Object.assign(new Error("Source runtime directory is missing for standalone Core provisioning."), {
+      code: "source_runtime_missing",
+    });
+  }
+  const sourceNodeBin = join(sourceRuntimeDir, "bin", "node");
+  const sourceAppDir = join(sourceRuntimeDir, "app");
+  const sourcePkgPath = join(sourceAppDir, "package.json");
+  const sourceCliPath = join(sourceAppDir, "bin", "oysterun.mjs");
+  const sourceServerPath = join(sourceAppDir, "host-service", "server.mjs");
+  for (const requiredPath of [sourceNodeBin, sourcePkgPath, sourceCliPath, sourceServerPath]) {
+    if (!existsSync(requiredPath)) {
+      throw Object.assign(
+        new Error(`Source runtime is incomplete: missing ${basename(requiredPath)}.`),
+        { code: "source_runtime_incomplete" }
+      );
+    }
+  }
+
+  const pkg = JSON.parse(readFileSync(sourcePkgPath, "utf8"));
+  const seedVersion = isNonEmptyString(pkg?.version) ? pkg.version.trim() : "0.0.0";
+  const resolvedChannel = isNonEmptyString(channel)
+    ? channel.trim()
+    : seedVersion.includes("-")
+      ? "beta"
+      : "stable";
+  const seedDigest = computeSeedCoreDigest({ sourceRuntimeDir, version: seedVersion });
+
+  ensurePrivateDir(layout.root);
+  ensurePrivateDir(layout.launcherDir);
+  ensurePrivateDir(layout.versionsDir);
+  ensurePrivateDir(layout.stagingDir);
+  ensurePrivateDir(layout.transactionsDir);
+  ensurePrivateDir(layout.hostsDir);
+
+  const lock = acquireOrderedOperationLocks(layout.root, [
+    { kind: "catalog", key: "account" },
+    { kind: "host", key: opaqueHostId },
+  ]);
+
+  let stagingDir = null;
+  try {
+    // 1. Atomically provision the native CoreLauncher binary if supplied.
+    if (isNonEmptyString(sourceLauncherBin)) {
+      if (!existsSync(sourceLauncherBin)) {
+        throw Object.assign(new Error("Bundled CoreLauncher binary is missing."), {
+          code: "source_launcher_missing",
+        });
+      }
+      const needsLauncherCopy = (() => {
+        if (!existsSync(layout.launcherBin)) return true;
+        try {
+          const srcHash = createHash("sha256").update(readFileSync(sourceLauncherBin)).digest("hex");
+          const dstHash = createHash("sha256").update(readFileSync(layout.launcherBin)).digest("hex");
+          return srcHash !== dstHash;
+        } catch {
+          return true;
+        }
+      })();
+      if (needsLauncherCopy) {
+        const tmpLauncher = join(layout.launcherDir, `.oysterun-core-launcher.tmp.${process.pid}.${randomBytes(4).toString("hex")}`);
+        copyFileSync(sourceLauncherBin, tmpLauncher);
+        chmodSync(tmpLauncher, 0o700);
+        renameSync(tmpLauncher, layout.launcherBin);
+      } else {
+        chmodSync(layout.launcherBin, 0o700);
+      }
+    }
+
+    // 2. Stage & verify versions/<digest>/ atomically if not already verified on disk.
+    const destPaths = getMacCoreVersionPaths(layout.root, seedDigest);
+    const existingVerify = existsSync(destPaths.versionDir)
+      ? verifyMacCoreVersionTree(layout.root, seedDigest, { uid })
+      : { ok: false };
+
+    let newlySeededVersion = false;
+    if (!existingVerify.ok) {
+      stagingDir = join(layout.stagingDir, `seed-${process.pid}-${randomBytes(4).toString("hex")}`);
+      ensurePrivateDir(stagingDir);
+      const stagedRuntimeDir = join(stagingDir, "runtime");
+      const stagedAppDir = join(stagingDir, "app");
+      ensurePrivateDir(join(stagedRuntimeDir, "bin"));
+      copyFileSync(sourceNodeBin, join(stagedRuntimeDir, "bin", "node"));
+      chmodSync(join(stagedRuntimeDir, "bin", "node"), 0o700);
+
+      const sourceNpmDir = join(sourceRuntimeDir, "lib", "node_modules", "npm");
+      if (existsSync(sourceNpmDir)) {
+        mkdirSync(join(stagedRuntimeDir, "lib", "node_modules"), { recursive: true, mode: 0o700 });
+        cpSync(sourceNpmDir, join(stagedRuntimeDir, "lib", "node_modules", "npm"), {
+          recursive: true,
+          dereference: false,
+        });
+      }
+
+      cpSync(sourceAppDir, stagedAppDir, { recursive: true, dereference: false });
+
+      // Remove any forbidden PATH-exposable shims inside private runtime/bin/.
+      for (const forbidden of ["npm", "npx", "tmux"]) {
+        const p = join(stagedRuntimeDir, "bin", forbidden);
+        if (existsSync(p)) rmSync(p, { force: true });
+      }
+
+      const manifest = {
+        schema: MACOS_CORE_MANIFEST_SCHEMA,
+        digest: seedDigest,
+        version: seedVersion,
+        channel: resolvedChannel,
+        arch: process.arch,
+        min_macos: "13.0",
+        sha256: seedDigest,
+        seeded_at: new Date().toISOString(),
+      };
+      writePrivateJsonAtomic(join(stagingDir, "core-manifest.json"), manifest);
+
+      if (existsSync(destPaths.versionDir)) {
+        rmSync(destPaths.versionDir, { recursive: true, force: true });
+      }
+      renameSync(stagingDir, destPaths.versionDir);
+      stagingDir = null;
+
+      const postVerify = verifyMacCoreVersionTree(layout.root, seedDigest, { uid });
+      if (!postVerify.ok) {
+        rmSync(destPaths.versionDir, { recursive: true, force: true });
+        throw Object.assign(new Error(postVerify.message), { code: postVerify.code });
+      }
+      newlySeededVersion = true;
+    }
+
+    // 3. Adopt existing newer compatible Core or bind this Host to the seeded version.
+    const registered = adoptOrRegisterHostCoreVersion({
+      coreRoot: layout.root,
+      configDir: canonicalConfig,
+      localHostId: resolvedLocalHostId,
+      channel: resolvedChannel,
+      serviceLabel,
+      appBundlePath,
+      candidateDigest: seedDigest,
+      candidateMetadata: {
+        version: seedVersion,
+        channel: resolvedChannel,
+        arch: process.arch,
+        min_macos: "13.0",
+        sha256: seedDigest,
+      },
+      forceVersionSwitch: false,
+      uid,
+    });
+
+    return {
+      ok: true,
+      provisioned: newlySeededVersion,
+      adoptedExisting: registered.adoptedExisting,
+      coreRoot: layout.root,
+      launcherBin: existsSync(layout.launcherBin) ? layout.launcherBin : null,
+      opaqueHostId: registered.opaqueHostId,
+      digest: registered.chosenDigest,
+      version: registered.catalog.versions[registered.chosenDigest]?.version || seedVersion,
+      channel: registered.hostBinding.channel,
+      versionPaths: registered.versionPaths,
+      catalogGeneration: registered.catalog.generation,
+    };
+  } finally {
+    if (stagingDir && isPathInside(layout.stagingDir, stagingDir)) {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+    lock.release();
+  }
 }

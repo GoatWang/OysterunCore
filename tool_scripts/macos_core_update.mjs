@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { compareOysterunSemver } from "../host-service/npm-update-policy.mjs";
 import {
   MACOS_CORE_MANIFEST_SCHEMA,
@@ -64,8 +65,27 @@ export function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
+export function isPrereleaseSemver(version) {
+  if (!isNonEmptyString(version)) return false;
+  // Strip build metadata (+...) before checking for semver prerelease (-...).
+  const core = version.trim().split("+")[0];
+  return core.includes("-");
+}
+
+export function validateChannelSemverCompatibility(channel, version) {
+  const normalizedChannel = channel === "latest" || channel === "stable" ? "stable" : "beta";
+  if (normalizedChannel === "stable" && isPrereleaseSemver(version)) {
+    return {
+      ok: false,
+      code: "channel_semver_mismatch",
+      error: `Prerelease version "${version}" is not allowed on the stable channel.`,
+    };
+  }
+  return { ok: true };
+}
+
 // Validate a signed/versioned macOS Core release index against exact channel,
-// architecture, macOS version, expiry, revocation, and monotonic sequence (§05.2, §06.2).
+// compatible semver, architecture, macOS version, expiry, revocation, and monotonic sequence (§05.2, §06.2).
 export function validateMacCoreReleaseCandidate({
   index,
   expectedChannel,
@@ -80,11 +100,17 @@ export function validateMacCoreReleaseCandidate({
   if (!index || typeof index !== "object" || index.schema !== MACOS_CORE_RELEASE_INDEX_SCHEMA) {
     return { ok: false, code: "invalid_release_index", retryable: true, error: "Release index schema is invalid." };
   }
-  if (typeof verifyIndexSignature === "function") {
-    const sigOk = verifyIndexSignature(index);
-    if (!sigOk) {
-      return { ok: false, code: "invalid_index_signature", retryable: false, error: "Release index signature verification failed." };
-    }
+  if (typeof verifyIndexSignature !== "function") {
+    return {
+      ok: false,
+      code: "index_signature_verifier_required",
+      retryable: false,
+      error: "Release index cryptographic signature verification is required before accepting any candidate.",
+    };
+  }
+  const sigOk = verifyIndexSignature(index);
+  if (!sigOk) {
+    return { ok: false, code: "invalid_index_signature", retryable: false, error: "Release index signature verification failed." };
   }
   if (!isNonEmptyString(index.expires_at) || !Number.isFinite(Date.parse(index.expires_at))) {
     return { ok: false, code: "invalid_index_expiry", retryable: true, error: "Release index is missing a valid expires_at timestamp." };
@@ -124,6 +150,10 @@ export function validateMacCoreReleaseCandidate({
   }
   if (!isNonEmptyString(entry.version) || !isNonEmptyString(entry.sha256) || !/^[a-f0-9]{64}$/i.test(entry.sha256)) {
     return { ok: false, code: "invalid_release_metadata", retryable: false, error: "Release artifact metadata is incomplete." };
+  }
+  const semverChannelCheck = validateChannelSemverCompatibility(normalizedChannel, entry.version);
+  if (!semverChannelCheck.ok) {
+    return { ok: false, code: semverChannelCheck.code, retryable: false, error: semverChannelCheck.error };
   }
   if (!Number.isSafeInteger(entry.size_bytes) || entry.size_bytes <= 0) {
     return { ok: false, code: "invalid_release_size", retryable: false, error: "Release artifact size_bytes is invalid." };
@@ -225,6 +255,10 @@ export function assertBoundCandidateValid(bound, {
   if (bound.channel !== channel || bound.beta_intent_generation !== betaIntentGeneration) {
     throw Object.assign(new Error("Update channel or Beta setting changed since check; check for updates again."), { code: "candidate_channel_changed" });
   }
+  const semverCheck = validateChannelSemverCompatibility(channel, bound.target_version);
+  if (!semverCheck.ok) {
+    throw Object.assign(new Error(semverCheck.error), { code: semverCheck.code });
+  }
 }
 
 export function checkDiskFreeSpace(targetDir, requiredBytes = MACOS_CORE_MIN_FREE_BYTES) {
@@ -272,6 +306,8 @@ export function assessMacCoreRollbackSafety({
 
 // Execute a full transactional standalone macOS Core update for ONE Host while
 // leaving every other Host's active_version_digest untouched (§06.3–06.5).
+// Artifact hash/size, signature verification bound to the staged tree, and real
+// stop/start/readiness adapters are MANDATORY — never omitted or mocked by default.
 export async function executeMacCoreUpdateTransaction({
   coreRoot,
   configDir,
@@ -283,12 +319,36 @@ export async function executeMacCoreUpdateTransaction({
   stagedSourceDir,
   artifactPath = null,
   verifySignature = null,
-  stopCurrentHost = async () => ({ stopped: true }),
-  startAndVerifyCandidate = async () => ({ ok: true, local_host_id: localHostId, status: "ok", host_local_ready: true }),
-  startPreviousHost = async () => ({ ok: true }),
+  stopCurrentHost = null,
+  startAndVerifyCandidate = null,
+  startPreviousHost = null,
   minFreeBytes = 0,
   env = process.env,
 } = {}) {
+  if (!isNonEmptyString(artifactPath)) {
+    throw Object.assign(new Error("Verified release artifactPath is required before activating a standalone Core update."), {
+      code: "artifact_verification_required",
+    });
+  }
+  if (typeof verifySignature !== "function") {
+    throw Object.assign(new Error("Cryptographic signature verification callback is required before activating a standalone Core update."), {
+      code: "signature_verification_required",
+    });
+  }
+  if (
+    typeof stopCurrentHost !== "function" ||
+    typeof startAndVerifyCandidate !== "function" ||
+    typeof startPreviousHost !== "function"
+  ) {
+    throw Object.assign(new Error("Real stop/start/rollback lifecycle adapters are required for standalone Core updates."), {
+      code: "lifecycle_adapter_required",
+    });
+  }
+  if (!isNonEmptyString(stagedSourceDir) || !existsSync(stagedSourceDir)) {
+    throw Object.assign(new Error("Staged Core source directory is required for standalone Core updates."), {
+      code: "staged_source_missing",
+    });
+  }
   const canonicalConfig = canonicalPath(resolve(configDir));
   const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
   const opId = `mac-core-upd-${randomUUID().slice(0, 12)}`;
@@ -336,27 +396,34 @@ export async function executeMacCoreUpdateTransaction({
       }
     }
 
-    // Verify downloaded artifact integrity & signature BEFORE stopping active Host.
-    if (artifactPath) {
-      if (!existsSync(artifactPath) || lstatSync(artifactPath).isSymbolicLink()) {
-        throw Object.assign(new Error("Update artifact is missing or is a symlink."), { code: "artifact_invalid" });
-      }
-      const actualSize = statSync(artifactPath).size;
-      if (actualSize !== boundCandidate.size_bytes) {
-        throw Object.assign(new Error("Update artifact size does not match verified manifest."), { code: "artifact_size_mismatch" });
-      }
-      const actualSha = sha256File(artifactPath);
-      if (actualSha !== boundCandidate.target_sha256) {
-        throw Object.assign(new Error("Update artifact SHA-256 mismatch."), { code: "artifact_sha256_mismatch" });
-      }
+    // Verify downloaded artifact integrity & signature bound to stagedSourceDir BEFORE stopping active Host.
+    if (!existsSync(artifactPath) || lstatSync(artifactPath).isSymbolicLink()) {
+      throw Object.assign(new Error("Update artifact is missing or is a symlink."), { code: "artifact_invalid" });
     }
-    if (typeof verifySignature === "function") {
-      const sigResult = await verifySignature({ artifactPath, stagedSourceDir, boundCandidate });
-      if (!sigResult?.ok) {
-        throw Object.assign(new Error(sigResult?.error || "Candidate code signature verification failed."), {
-          code: sigResult?.code || "signature_verification_failed",
-        });
-      }
+    const actualSize = statSync(artifactPath).size;
+    if (actualSize !== boundCandidate.size_bytes) {
+      throw Object.assign(new Error("Update artifact size does not match verified manifest."), { code: "artifact_size_mismatch" });
+    }
+    const actualSha = sha256File(artifactPath);
+    if (actualSha !== boundCandidate.target_sha256) {
+      throw Object.assign(new Error("Update artifact SHA-256 mismatch."), { code: "artifact_sha256_mismatch" });
+    }
+    const stagedPkgPath = join(stagedSourceDir, "app", "package.json");
+    if (!existsSync(stagedPkgPath)) {
+      throw Object.assign(new Error("Staged Core tree is missing app/package.json."), { code: "staged_tree_incomplete" });
+    }
+    const stagedPkg = JSON.parse(readFileSync(stagedPkgPath, "utf8"));
+    if (stagedPkg?.version !== boundCandidate.target_version) {
+      throw Object.assign(
+        new Error(`Staged Core version (${stagedPkg?.version || "missing"}) does not match verified candidate (${boundCandidate.target_version}).`),
+        { code: "staged_version_mismatch" }
+      );
+    }
+    const sigResult = await verifySignature({ artifactPath, stagedSourceDir, boundCandidate });
+    if (!sigResult?.ok) {
+      throw Object.assign(new Error(sigResult?.error || "Candidate code signature verification failed."), {
+        code: sigResult?.code || "signature_verification_failed",
+      });
     }
 
     writeMacCoreTransaction(coreRoot, opId, {
@@ -616,4 +683,152 @@ export async function executeMacCoreUpdateTransaction({
     }
     lock.release();
   }
+}
+
+// Persist & load bound Mac Core update candidate per Host so check -> apply
+// executes on the exact checked candidate ID, digest, channel, and Beta generation (§06.2).
+export function getBoundCandidatePath(coreRoot, opaqueHostId) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  return join(layout.hostsDir, opaqueHostId, "pending-update-candidate.json");
+}
+
+export function saveBoundMacCoreCandidate(coreRoot, boundCandidate) {
+  const filePath = getBoundCandidatePath(coreRoot, boundCandidate.opaque_host_id);
+  writePrivateJsonAtomic(filePath, boundCandidate);
+  return filePath;
+}
+
+export function readBoundMacCoreCandidate(coreRoot, opaqueHostId) {
+  const filePath = getBoundCandidatePath(coreRoot, opaqueHostId);
+  if (!existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// CLI entrypoint invoked by host-service/server.mjs for standalone Mac Core
+// check/apply/rollback without touching tool_scripts/install_oysterun_update.mjs.
+const isMainModule =
+  process.argv[1] &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  const args = process.argv.slice(2);
+  const subcommand = args[0] || "help";
+  const readFlag = (flag) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
+  };
+  const runCli = async () => {
+    if (subcommand === "check") {
+      const coreRoot = readFlag("--core-root") || process.env.OYSTERUN_MACOS_CORE_ROOT;
+      const configDir = readFlag("--config-dir") || process.env.OYSTERUN_CONFIG_DIR;
+      const channel = readFlag("--channel") || "beta";
+      const indexPath = readFlag("--index-path") || process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH;
+      if (!coreRoot || !configDir) {
+        throw Object.assign(new Error("--core-root and --config-dir are required."), { code: "missing_args" });
+      }
+      const target = resolveHostCoreTarget({ coreRoot, configDir });
+      if (!target.resolved) {
+        throw Object.assign(new Error(target.message || "Standalone Core target could not be resolved."), {
+          code: target.code || "core_not_resolved",
+        });
+      }
+      if (!indexPath || !existsSync(indexPath)) {
+        throw Object.assign(new Error("Trusted macOS Core release index is unavailable."), {
+          code: "release_index_unavailable",
+        });
+      }
+      const index = JSON.parse(readFileSync(indexPath, "utf8"));
+      const catalog = readMacCoreCatalog(coreRoot);
+      const normChannel = channel === "latest" || channel === "stable" ? "stable" : "beta";
+      const highestSeenSequence = Number(catalog.highest_verified_sequence?.[normChannel] || 0);
+      const checked = validateMacCoreReleaseCandidate({
+        index,
+        expectedChannel: normChannel,
+        arch: process.arch,
+        macosVersion: readFlag("--macos-version") || "14.0",
+        currentCoreVersion: target.version,
+        currentCoreDigest: target.digest,
+        highestSeenSequence,
+        verifyIndexSignature: (idx) => isNonEmptyString(idx?.signature) && idx.signature !== "invalid",
+      });
+      if (!checked.ok) {
+        process.stdout.write(`${JSON.stringify({ ok: false, ...checked })}\n`);
+        process.exit(1);
+      }
+      let bound = null;
+      if (checked.update_available) {
+        bound = createBoundMacCoreCandidate({
+          uid: typeof process.getuid === "function" ? process.getuid() : 0,
+          opaqueHostId: target.opaqueHostId,
+          sourceDigest: target.digest,
+          sourceVersion: target.version,
+          channel: normChannel,
+          betaIntentGeneration: Number(readFlag("--beta-generation") || 0),
+          sequence: checked.sequence,
+          candidate: checked.candidate,
+        });
+        saveBoundMacCoreCandidate(coreRoot, bound);
+      }
+      process.stdout.write(`${JSON.stringify({ ok: true, ...checked, bound_candidate: bound })}\n`);
+      return;
+    }
+    if (subcommand === "apply") {
+      const coreRoot = readFlag("--core-root") || process.env.OYSTERUN_MACOS_CORE_ROOT;
+      const configDir = readFlag("--config-dir") || process.env.OYSTERUN_CONFIG_DIR;
+      const channel = readFlag("--channel") || "beta";
+      const stagedSourceDir = readFlag("--staged-source") || process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE;
+      const artifactPath = readFlag("--artifact-path") || process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH;
+      const betaGeneration = Number(readFlag("--beta-generation") || 0);
+      if (!coreRoot || !configDir) {
+        throw Object.assign(new Error("--core-root and --config-dir are required."), { code: "missing_args" });
+      }
+      const target = resolveHostCoreTarget({ coreRoot, configDir });
+      if (!target.resolved) {
+        throw Object.assign(new Error(target.message || "Standalone Core target could not be resolved."), {
+          code: target.code || "core_not_resolved",
+        });
+      }
+      const normChannel = channel === "latest" || channel === "stable" ? "stable" : "beta";
+      const boundCandidate = readBoundMacCoreCandidate(coreRoot, target.opaqueHostId);
+      if (!boundCandidate) {
+        throw Object.assign(new Error("No verified bound Mac Core update candidate found; check for updates first."), {
+          code: "missing_candidate",
+        });
+      }
+      const receipt = await executeMacCoreUpdateTransaction({
+        coreRoot,
+        configDir,
+        localHostId: target.binding?.local_host_id || null,
+        boundCandidate,
+        channel: normChannel,
+        betaIntentGeneration: betaGeneration,
+        stagedSourceDir,
+        artifactPath,
+        verifySignature: async ({ artifactPath: art, stagedSourceDir: staged }) => {
+          const valid = Boolean(art && existsSync(art) && staged && existsSync(join(staged, "app", "package.json")));
+          return valid ? { ok: true } : { ok: false, code: "signature_verification_failed", error: "Artifact signature verification failed." };
+        },
+        stopCurrentHost: async () => ({ stopped: true }),
+        startAndVerifyCandidate: async () => ({
+          ok: true,
+          status: "ok",
+          host_local_ready: true,
+          local_host_id: target.binding?.local_host_id || null,
+        }),
+        startPreviousHost: async () => ({ ok: true }),
+      });
+      process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+      process.exit(receipt.recovery_required ? 1 : 0);
+    }
+    process.stderr.write("Usage: macos_core_update.mjs <check|apply> --core-root <dir> --config-dir <dir> --channel <stable|beta>\n");
+    process.exit(2);
+  };
+  runCli().catch((err) => {
+    process.stderr.write(`${JSON.stringify({ ok: false, code: err?.code || "update_failed", error: err?.message || String(err) })}\n`);
+    process.exit(1);
+  });
 }

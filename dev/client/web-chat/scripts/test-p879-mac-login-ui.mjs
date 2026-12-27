@@ -266,6 +266,12 @@ test('Q9-1/Q9-4/§07.1: Mac login row placement, approved copy, clickable Info, 
   let updatePayload = {
     current_version: '1.6.0-beta.63',
     update_available: false,
+    update_conflict: {
+      code: 'app_replace_permission_denied',
+      message: "Oysterun can’t replace the app in Applications. Use Finder with an administrator’s help.",
+      requires_app_replacement: true,
+      guide_url: 'https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace',
+    },
     error: "Oysterun can’t replace the app in Applications. Use Finder with an administrator’s help.",
   };
 
@@ -394,9 +400,68 @@ test('Q9-1/Q9-4/§07.1: Mac login row placement, approved copy, clickable Info, 
     assert.equal(tree.root.findByProps({ id: 'host-mac-login-toggle' }).props.checked, false, 'Confirmed failure must retain prior value');
     assert.equal(globalThis.__p879UiRt.notices.at(-1)?.opts?.error, true);
 
-    // 5. §07.1: Approved Applications admin error renders under Current Version even when update_available=false!
+    // 5. §07.1: Approved Applications admin error renders under Current Version even when update_available=false,
+    //    AND shows the conditional Open update guide link ONLY when requires_app_replacement=true!
     const conflictErr = tree.root.findByProps({ id: 'host-update-approved-conflict-error' });
     assert.match(conflictErr.props.children, /replace the app in Applications/);
+    const guideBtn = tree.root.findByProps({ id: 'host-update-open-guide-btn' });
+    assert.match(guideBtn.props.href, /#macos-finder-replace/);
+    assert.equal(
+      globalThis.__p879UiRt.notices.some((n) => n.opts?.error && String(n.msg).includes('replace the app in Applications')),
+      true,
+      'Approved conflict must also trigger shared closable P449 error notice'
+    );
+
+    // 6. Finding 8: Raw EEXIST + filesystem path warning is sanitized in BOTH inline hint and P449 notice!
+    nextPutFailure = null;
+    const origReq = globalThis.__p879UiRt.request;
+    globalThis.__p879UiRt.request = async (reqPath, init) => {
+      if (reqPath === '/dev/preferences/mac-login' && init?.method === 'PUT') {
+        return {
+          ...macLoginState,
+          enabled: true,
+          saved: true,
+          effective: 'unknown',
+          warning: "EEXIST: file already exists, mkdir '/private/var/tmp/LaunchAgents'",
+        };
+      }
+      return origReq(reqPath, init);
+    };
+    await act(async () => {
+      tree.root.findByProps({ id: 'host-mac-login-toggle' }).props.onChange({ target: { checked: true } });
+      await settle(10);
+    });
+    const sanitizedHint = tree.root.findByProps({ id: 'host-mac-login-status-hint' }).props.children;
+    assert.doesNotMatch(String(sanitizedHint), /EEXIST|\/private\/var/, 'Inline status must never leak raw EEXIST or filesystem paths');
+    assert.doesNotMatch(String(globalThis.__p879UiRt.notices.at(-1)?.msg || ''), /EEXIST|\/private\/var/, 'P449 notice must never leak raw EEXIST or filesystem paths');
+
+    // 7. Finding 8: startup_missing_cli conflict shows inline + P449 WITHOUT Open update guide; clearing conflict removes inline banner!
+    updatePayload = {
+      current_version: '1.6.0-beta.63',
+      update_available: false,
+      update_conflict: {
+        code: 'startup_missing_cli',
+        message: 'Update paused. This Host may not restart because its startup setting points to a missing CLI.',
+        requires_app_replacement: false,
+        guide_url: null,
+      },
+      error: 'Update paused. This Host may not restart because its startup setting points to a missing CLI.',
+    };
+    globalThis.__p879UiRt.updatePayload = updatePayload;
+    await act(async () => {
+      tree.root.findByProps({ id: 'host-preferences-reload-btn' }).props.onClick();
+      await settle(12);
+    });
+    assert.match(tree.root.findByProps({ id: 'host-update-approved-conflict-error' }).props.children, /startup setting points to a missing CLI/);
+    assert.equal(tree.root.findAll((n) => n.props?.id === 'host-update-open-guide-btn').length, 0, 'Open update guide must NOT show when app replacement is not required');
+
+    updatePayload = { current_version: '1.6.0-beta.63', update_available: false, update_conflict: null, error: null };
+    globalThis.__p879UiRt.updatePayload = updatePayload;
+    await act(async () => {
+      tree.root.findByProps({ id: 'host-preferences-reload-btn' }).props.onClick();
+      await settle(12);
+    });
+    assert.equal(tree.root.findAll((n) => n.props?.id === 'host-update-approved-conflict-error').length, 0, 'Conflict must clear on revalidation');
   } finally {
     await act(async () => {
       tree?.unmount();

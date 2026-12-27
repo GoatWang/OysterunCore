@@ -2,7 +2,7 @@
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,11 +15,15 @@ import {
   initializeFreshMacLoginPreference,
   markMacLoginServiceInstalled,
   parseStrictMacLoginPutBody,
+  readCurrentMacBootAndGuiSessionIds,
   readMacLoginState,
+  reconcileMacLoginAgents,
   recordManualHostStop,
   renderMacExecutionServicePlist,
   renderMacLoginTriggerPlist,
+  sanitizeMacLoginErrorMessage,
 } from "./macos-login-preference.mjs";
+import { getMacCoreLayoutPaths } from "./macos-core-target.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 import { getNodeNpmRuntimeIdentityPath, resolveNodeNpmRuntimeIdentity, writeNodeNpmRuntimeIdentity } from "./node-npm-runtime-identity.mjs";
 
@@ -164,12 +168,18 @@ test("1. Strict duplicate-key JSON validation & Q9-2/Q9-3/Q9-11 state transition
 
 test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS preflight, If-Match 412, Idempotency-Key, auth, and general PUT guard", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "p879-live-mac-login-"));
+  const coreRoot = join(scratch, "Core");
   const configDir = join(scratch, "config");
   const agentsDir = join(scratch, "LaunchAgents");
   const workspaceDir = join(scratch, "workspace");
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
   mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+  const launcherDir = getMacCoreLayoutPaths(coreRoot).launcherDir;
+  const launcherBin = getMacCoreLayoutPaths(coreRoot).launcherBin;
+  mkdirSync(launcherDir, { recursive: true, mode: 0o700 });
+  writeFileSync(launcherBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  chmodSync(launcherBin, 0o755);
 
   const port = await pickFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -205,6 +215,7 @@ test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS p
       OYSTERUN_MANAGED_TUNNEL_ENABLED: "0",
       OYSTERUN_LOCAL_ONLY: "1",
       OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE: "1",
+      OYSTERUN_MACOS_CORE_ROOT: coreRoot,
       OYSTERUN_MAC_LAUNCH_AGENTS_DIR: agentsDir,
       OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1",
     },
@@ -307,8 +318,11 @@ test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS p
     assert.equal(onJson.enabled, true);
     assert.equal(onJson.registration, "registered");
     const plistFiles = (await import("node:fs")).readdirSync(agentsDir).filter((f) => f.endsWith(".login-trigger.plist"));
+    const execPlistFiles = (await import("node:fs")).readdirSync(agentsDir).filter((f) => f.endsWith(".plist") && !f.endsWith(".login-trigger.plist"));
     assert.equal(plistFiles.length, 1, "Login trigger plist must be written when enabled=true");
+    assert.equal(execPlistFiles.length, 1, "Execution service plist must also be installed (two-role LaunchAgents)");
     assert.match(readFileSync(join(agentsDir, plistFiles[0]), "utf8"), /LimitLoadToSessionType/);
+    assert.match(readFileSync(join(agentsDir, execPlistFiles[0]), "utf8"), /<key>RunAtLoad<\/key>\s*<false\/>/);
 
     // Same Idempotency-Key + same value replays cleanly
     const replayOn = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
@@ -365,12 +379,141 @@ test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS p
     assert.equal(putOff.status, 200);
     assert.equal((await putOff.json()).enabled, false);
     assert.equal(existsSync(join(agentsDir, plistFiles[0])), false, "Login trigger plist must be removed when disabled");
+    assert.equal(existsSync(join(agentsDir, execPlistFiles[0])), true, "Execution plist must stay intact when login trigger is disabled");
     assert.equal(hostProc.exitCode, null, "Core process must NOT exit or restart when toggling Mac login");
+
+    // Finding 8: Live §07.1 startup_missing_cli conflict producer & clearing on revalidation!
+    const execPlistPath = join(agentsDir, execPlistFiles[0]);
+    const missingCliPath = join(scratch, "missing-cli-bin");
+    writeFileSync(
+      execPlistPath,
+      renderMacExecutionServicePlist({
+        serviceLabel: execPlistFiles[0].replace(/\.plist$/, ""),
+        launcherBin: missingCliPath,
+        configDir,
+        logPath: join(configDir, "logs", "host.log"),
+      }),
+      { mode: 0o600 }
+    );
+    const conflictPrefs = await (await fetch(`${baseUrl}/dev/preferences`, { headers: authHeaders })).json();
+    assert.equal(conflictPrefs.update?.update_conflict?.code, "startup_missing_cli");
+    assert.match(conflictPrefs.update?.update_conflict?.message || "", /startup setting points to a missing CLI/);
+    // Revalidate after restoring the executable -> conflict clears automatically!
+    writeFileSync(missingCliPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const clearedPrefs = await (await fetch(`${baseUrl}/dev/preferences`, { headers: authHeaders })).json();
+    assert.equal(clearedPrefs.update?.update_conflict, null, "Conflict must clear on revalidation once CLI exists");
   } finally {
     if (hostProc.exitCode === null) {
       hostProc.kill("SIGTERM");
       await new Promise((r) => hostProc.once("exit", r));
     }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("3. P879 fix-r2 (Findings 4, 5, 8): Unified Host key across callers, real boot/GUI stop suppression, absent-launcher refusal, and raw OS error sanitization", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr2-unified-"));
+  try {
+    const coreRoot = join(scratch, "Core");
+    const configDir = join(scratch, "cfg");
+    const agentsDir = join(scratch, "LaunchAgents");
+    mkdirSync(coreRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ local_host_id: "unified-host-id-123" }), { mode: 0o600 });
+
+    const env = {
+      ...process.env,
+      OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE: "1",
+      OYSTERUN_MACOS_CORE_ROOT: coreRoot,
+      OYSTERUN_MAC_LAUNCH_AGENTS_DIR: agentsDir,
+      OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1",
+    };
+
+    // Finding 4: Virgin fresh install persisted with forceFresh=true stays enabled=true even after config.json exists!
+    const freshState = initializeFreshMacLoginPreference({
+      configDir,
+      localHostId: "unified-host-id-123",
+      coreRoot,
+      env,
+      forceFresh: true,
+    });
+    assert.equal(freshState.enabled, true);
+    assert.equal(freshState.source, "fresh");
+
+    // Finding 5: Omitting localHostId (like CoreLauncher or CLI stop) resolves the EXACT SAME login.json path!
+    const readWithoutExplicitId = readMacLoginState({ configDir, coreRoot, env });
+    assert.equal(readWithoutExplicitId.state_path, freshState.state_path);
+    assert.equal(readWithoutExplicitId.host_key, freshState.host_key);
+    assert.equal(readWithoutExplicitId.enabled, true);
+
+    // Finding 4: Refuses to write broken trigger plist when launcher binary is absent!
+    const missingLauncherRec = reconcileMacLoginAgents({ state: freshState, configDir, coreRoot, env });
+    assert.equal(missingLauncherRec.applied, false);
+    assert.equal(missingLauncherRec.code, "launcher_binary_missing");
+    assert.equal(existsSync(missingLauncherRec.triggerPlistPath), false, "Must NOT write broken trigger plist for missing launcher");
+
+    // Finding 5: recordManualHostStop auto-captures real boot + GUI IDs (on macOS or env) and suppresses same-session auto-start!
+    const realIds = readCurrentMacBootAndGuiSessionIds({
+      env: { ...env, OYSTERUN_BOOT_ID: "BOOT-UUID-TEST-1", OYSTERUN_GUI_SESSION_ID: "asid:50101" },
+    });
+    assert.equal(realIds.bootId, "BOOT-UUID-TEST-1");
+    assert.equal(realIds.guiSessionId, "asid:50101");
+
+    const stopped = recordManualHostStop({
+      configDir,
+      coreRoot,
+      env: { ...env, OYSTERUN_BOOT_ID: "BOOT-UUID-TEST-1", OYSTERUN_GUI_SESSION_ID: "asid:50101" },
+    });
+    assert.equal(stopped.enabled, true, "Stop must preserve enabled=true");
+    assert.equal(stopped.manual_stop_record.boot_id, "BOOT-UUID-TEST-1");
+    assert.equal(stopped.manual_stop_record.gui_session_id, "asid:50101");
+
+    const sameSession = claimMacLoginStartupEvent({
+      configDir,
+      coreRoot,
+      env,
+      bootId: "BOOT-UUID-TEST-1",
+      guiSessionId: "asid:50101",
+    });
+    assert.equal(sameSession.shouldStart, false);
+    assert.equal(sameSession.reason, "manual_stop_same_session");
+
+    const afterReboot = claimMacLoginStartupEvent({
+      configDir,
+      coreRoot,
+      env,
+      bootId: "BOOT-UUID-TEST-2",
+      guiSessionId: "asid:50102",
+    });
+    assert.equal(afterReboot.shouldStart, true);
+    assert.equal(afterReboot.reason, "claimed_new_login");
+
+    // Finding 8: Raw EEXIST + absolute filesystem path sanitized completely!
+    const eexistFile = join(scratch, "blocked-agents-file");
+    writeFileSync(eexistFile, "not-a-dir");
+    const launcherDir = getMacCoreLayoutPaths(coreRoot).launcherDir;
+    const launcherBin = getMacCoreLayoutPaths(coreRoot).launcherBin;
+    mkdirSync(launcherDir, { recursive: true, mode: 0o700 });
+    writeFileSync(launcherBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    chmodSync(launcherBin, 0o755);
+
+    const sanitizedMsg = sanitizeMacLoginErrorMessage(
+      Object.assign(new Error("EEXIST: file already exists, mkdir '/private/var/folders/foo/LaunchAgents'"), { code: "EEXIST" })
+    );
+    assert.doesNotMatch(sanitizedMsg, /EEXIST|\/private\/var/);
+
+    const failPut = applyMacLoginPreferenceUpdate({
+      configDir,
+      coreRoot,
+      env: { ...env, OYSTERUN_MAC_LAUNCH_AGENTS_DIR: eexistFile },
+      rawBody: '{"enabled":true}',
+    });
+    assert.equal(failPut.status, 200);
+    assert.equal(failPut.body.saved, true);
+    assert.ok(failPut.body.warning);
+    assert.doesNotMatch(failPut.body.warning, /EEXIST|\/private\/|\/var\/|\/tmp\//, "Warning must never leak EEXIST or raw filesystem paths");
+  } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 });

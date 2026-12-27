@@ -23,9 +23,12 @@ import {
   acquireOrderedOperationLocks,
   adoptOrRegisterHostCoreVersion,
   computeOpaqueHostId,
+  getMacCoreLayoutPaths,
   getMacCoreVersionPaths,
   inspectMacCoreUninstallCoexistence,
   isMacCoreRuntimePath,
+  provisionStandaloneMacCore,
+  readMacCoreCatalog,
   resolveHostCoreTarget,
   validateUnixSocketPath,
   verifyMacCoreVersionTree,
@@ -37,6 +40,8 @@ import {
   executeMacCoreUpdateTransaction,
   validateMacCoreReleaseCandidate,
 } from "../tool_scripts/macos_core_update.mjs";
+import { executeCompleteUninstall } from "./complete-cli-uninstall.mjs";
+import { npmRequiredPackagePaths, npmRequiredToolScripts } from "../tool_scripts/oysterun_npm_package_manifest.mjs";
 import { buildSessionCommandPath, isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -257,21 +262,44 @@ test("2. Standalone Mac Core update index validation, per-Host update, partial-r
       ],
     };
 
-    // Release index negative controls: wrong channel (Stable never gets Beta!), expired, sequence rollback, revoked, low macOS
+    const verifyIdx = () => true;
+
+    // Release index negative controls:
+    // - omitted verifier rejected fail-closed (Finding 3)
+    // - Stable channel rejects Beta prerelease even if entry.channel === "stable" (Finding 3)
+    // - wrong channel, expired, sequence rollback, low macOS rejected
     assert.equal(
-      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "stable", currentCoreVersion: "1.6.0-beta.63" }).code,
+      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63" }).code,
+      "index_signature_verifier_required"
+    );
+    const betaLabeledStableIndex = {
+      ...goodIndex,
+      releases: [{ ...goodIndex.releases[0], channel: "stable", version: "1.6.0-beta.64" }],
+    };
+    assert.equal(
+      validateMacCoreReleaseCandidate({
+        index: betaLabeledStableIndex,
+        expectedChannel: "stable",
+        currentCoreVersion: "1.6.0",
+        verifyIndexSignature: verifyIdx,
+      }).code,
+      "channel_semver_mismatch",
+      "Stable channel MUST reject prerelease 1.6.0-beta.64 even when labeled channel='stable'"
+    );
+    assert.equal(
+      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "stable", currentCoreVersion: "1.6.0-beta.63", verifyIndexSignature: verifyIdx }).code,
       "no_compatible_release"
     );
     assert.equal(
-      validateMacCoreReleaseCandidate({ index: { ...goodIndex, expires_at: "2020-01-01T00:00:00Z" }, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63" }).code,
+      validateMacCoreReleaseCandidate({ index: { ...goodIndex, expires_at: "2020-01-01T00:00:00Z" }, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63", verifyIndexSignature: verifyIdx }).code,
       "expired_release_index"
     );
     assert.equal(
-      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63", highestSeenSequence: 11 }).code,
+      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63", highestSeenSequence: 11, verifyIndexSignature: verifyIdx }).code,
       "sequence_rollback_rejected"
     );
     assert.equal(
-      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63", macosVersion: "12.7" }).code,
+      validateMacCoreReleaseCandidate({ index: goodIndex, expectedChannel: "beta", currentCoreVersion: "1.6.0-beta.63", macosVersion: "12.7", verifyIndexSignature: verifyIdx }).code,
       "os_version_unsupported"
     );
 
@@ -279,6 +307,7 @@ test("2. Standalone Mac Core update index validation, per-Host update, partial-r
       index: goodIndex,
       expectedChannel: "beta",
       currentCoreVersion: "1.6.0-beta.63",
+      verifyIndexSignature: verifyIdx,
     });
     assert.equal(validated.ok, true);
     assert.equal(validated.update_available, true);
@@ -294,6 +323,50 @@ test("2. Standalone Mac Core update index validation, per-Host update, partial-r
       sequence: 10,
       candidate: validated.candidate,
     });
+
+    // Finding 3: Transaction MUST fail closed if artifactPath, verifySignature, or lifecycle adapters are omitted!
+    await assert.rejects(
+      () =>
+        executeMacCoreUpdateTransaction({
+          coreRoot,
+          configDir: hostAConfig,
+          localHostId: "host-a-id",
+          boundCandidate: bound,
+          channel: "beta",
+          betaIntentGeneration: 1,
+          stagedSourceDir: stagedV2Dir,
+        }),
+      (err) => err?.code === "artifact_verification_required"
+    );
+    await assert.rejects(
+      () =>
+        executeMacCoreUpdateTransaction({
+          coreRoot,
+          configDir: hostAConfig,
+          localHostId: "host-a-id",
+          boundCandidate: bound,
+          channel: "beta",
+          betaIntentGeneration: 1,
+          stagedSourceDir: stagedV2Dir,
+          artifactPath: artifactV2,
+        }),
+      (err) => err?.code === "signature_verification_required"
+    );
+    await assert.rejects(
+      () =>
+        executeMacCoreUpdateTransaction({
+          coreRoot,
+          configDir: hostAConfig,
+          localHostId: "host-a-id",
+          boundCandidate: bound,
+          channel: "beta",
+          betaIntentGeneration: 1,
+          stagedSourceDir: stagedV2Dir,
+          artifactPath: artifactV2,
+          verifySignature: async () => ({ ok: true }),
+        }),
+      (err) => err?.code === "lifecycle_adapter_required"
+    );
 
     // 2a. Update Host A -> v2 with remote_ready=false (partial remote): MUST commit v2 without local rollback, AND Host B stays on v1!
     const txCommit = await executeMacCoreUpdateTransaction({
@@ -315,6 +388,7 @@ test("2. Standalone Mac Core update index validation, per-Host update, partial-r
         remote_ready: false,
         remote_error: "tunnel_offline",
       }),
+      startPreviousHost: async () => ({ ok: true }),
     });
     assert.equal(txCommit.status, "committed_partial_remote");
     assert.equal(txCommit.rolled_back, false);
@@ -549,7 +623,35 @@ test("4. Q9-6..Q9-9 macOS install.sh placement, adoption, unknown-copy refusal, 
     );
     const rForeign = runDry({ OYSTERUN_INSTALL_TEST_MACOS_SYSTEM_APPS_DIR: sysAppsReadOnly });
     assert.notEqual(rForeign.status, 0, "Foreign Oysterun Host.app must fail closed");
-    assert.match(`${rForeign.stdout}\n${rForeign.stderr}`, /could not be verified\. It was not replaced\./);
+    assert.match(`${rForeign.stdout}\n${rForeign.stderr}`, /could not be verified.*It was not replaced\./);
+    rmSync(validApp, { recursive: true, force: true });
+
+    // 4d-2 (Finding 7): Dual Oysterun Host.app in BOTH /Applications and ~/Applications fails closed!
+    const sysValidApp = join(sysAppsWritable, "Oysterun Host.app");
+    mkdirSync(join(sysValidApp, "Contents"), { recursive: true });
+    mkdirSync(join(validApp, "Contents"), { recursive: true });
+    const validPlist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.oysterun.host</string></dict></plist>\n`;
+    writeFileSync(join(sysValidApp, "Contents", "Info.plist"), validPlist);
+    writeFileSync(join(validApp, "Contents", "Info.plist"), validPlist);
+    const rDual = runDry({ OYSTERUN_INSTALL_TEST_MACOS_SYSTEM_APPS_DIR: sysAppsWritable });
+    assert.notEqual(rDual.status, 0, "Ambiguous dual /Applications + ~/Applications copies must fail closed");
+    assert.match(`${rDual.stdout}\n${rDual.stderr}`, /Multiple Oysterun Host\.app copies exist/);
+    rmSync(sysValidApp, { recursive: true, force: true });
+    rmSync(validApp, { recursive: true, force: true });
+
+    // 4d-3 (Finding 7): With codesign verification enabled, an unsigned or ad-hoc signed bundle
+    // with CFBundleIdentifier=com.oysterun.host MUST be rejected (publisher Developer ID check)!
+    mkdirSync(join(validApp, "Contents", "MacOS"), { recursive: true });
+    writeFileSync(join(validApp, "Contents", "Info.plist"), validPlist);
+    writeFileSync(join(validApp, "Contents", "MacOS", "OysterunHostApp"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(validApp, "Contents", "MacOS", "OysterunHostApp"), 0o755);
+    spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", "com.oysterun.host", validApp], { encoding: "utf8" });
+    const rAdhoc = runDry({
+      OYSTERUN_INSTALL_TEST_MACOS_SYSTEM_APPS_DIR: sysAppsReadOnly,
+      OYSTERUN_INSTALL_TEST_MACOS_SKIP_CODESIGN: "0",
+    });
+    assert.notEqual(rAdhoc.status, 0, "Ad-hoc signed bundle must fail publisher verification");
+    assert.match(`${rAdhoc.stdout}\n${rAdhoc.stderr}`, /could not be verified.*It was not replaced\./);
     rmSync(validApp, { recursive: true, force: true });
 
     // 4e. Q9-7: Intel (x86_64) & macOS < 13 enter explicit CLI-only compatibility mode without installing App!
@@ -578,6 +680,157 @@ test("4. Q9-6..Q9-9 macOS install.sh placement, adoption, unknown-copy refusal, 
     assert.doesNotMatch(rSsh.stdout, /attach menu bar app/);
   } finally {
     chmodSync(join(scratch, "sys-apps-ro"), 0o755);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("5. P879 fix-r2 (Findings 1, 2, 6): Atomic first-install Core seeding, manifest packaging of macos_core_update.mjs, and locked standalone P855 uninstall without npm", async () => {
+  // Finding 2: Manifest packages macos_core_update.mjs and standalone Core modules!
+  assert.ok(npmRequiredToolScripts.includes("macos_core_update.mjs"));
+  assert.ok(npmRequiredPackagePaths.includes("tool_scripts/macos_core_update.mjs"));
+  assert.ok(npmRequiredPackagePaths.includes("host-service/macos-core-target.mjs"));
+  assert.ok(npmRequiredPackagePaths.includes("host-service/macos-login-preference.mjs"));
+  assert.ok(npmRequiredPackagePaths.includes("host-service/cli/provision-macos-core.mjs"));
+
+  // Finding 1: OysterunHostApp/main.swift seeds Core and refuses silent embedded-runtime fallback!
+  const swiftAppSrc = readFileSync(join(repoRoot, "desktop/macos/OysterunHostApp/main.swift"), "utf8");
+  assert.match(swiftAppSrc, /provisionStandaloneCoreFromBundle/);
+  assert.match(swiftAppSrc, /provision-macos-core\.mjs/);
+
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr2-seed-uninstall-"));
+  try {
+    const coreRoot = join(scratch, "Core");
+    const seedSrc = join(scratch, "app-bundle-runtime");
+    const seedLauncher = join(scratch, "bundled-launcher");
+    const hostAConfig = join(scratch, "host-a");
+    const hostBConfig = join(scratch, "host-b");
+    const agentsDir = join(scratch, "LaunchAgents");
+    mkdirSync(hostAConfig, { recursive: true, mode: 0o700 });
+    mkdirSync(hostBConfig, { recursive: true, mode: 0o700 });
+    mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(hostAConfig, "config.json"), JSON.stringify({ local_host_id: "host-a-uuid" }), { mode: 0o600 });
+    writeFileSync(join(hostBConfig, "config.json"), JSON.stringify({ local_host_id: "host-b-uuid" }), { mode: 0o600 });
+
+    // Build seedSrc using the exact Oysterun Host.app/Contents/Resources/runtime/ layout:
+    // runtime/bin/node, runtime/lib/node_modules/npm/bin/npm-cli.js, runtime/app/...
+    mkdirSync(join(seedSrc, "bin"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(seedSrc, "lib", "node_modules", "npm", "bin"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(seedSrc, "app", "bin"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(seedSrc, "app", "host-service"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(seedSrc, "bin", "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    chmodSync(join(seedSrc, "bin", "node"), 0o755);
+    writeFileSync(join(seedSrc, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "// npm\n", { mode: 0o600 });
+    writeFileSync(join(seedSrc, "app", "bin", "oysterun.mjs"), "// cli\n", { mode: 0o755 });
+    writeFileSync(join(seedSrc, "app", "host-service", "server.mjs"), "// server\n", { mode: 0o600 });
+    writeFileSync(
+      join(seedSrc, "app", "package.json"),
+      JSON.stringify({ name: "oysterun", version: "1.6.0-beta.65", bin: { oysterun: "bin/oysterun.mjs" } }, null, 2) + "\n",
+      { mode: 0o600 }
+    );
+    writeFileSync(seedLauncher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    chmodSync(seedLauncher, 0o755);
+
+    // Seed Host A via the real CLI entrypoint (host-service/cli/provision-macos-core.mjs) used by OysterunHostApp & install.sh!
+    const cliSeedA = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, "host-service/cli/provision-macos-core.mjs"),
+        "--core-root", coreRoot,
+        "--source-runtime", seedSrc,
+        "--source-launcher", seedLauncher,
+        "--config-dir", hostAConfig,
+      ],
+      { encoding: "utf8" }
+    );
+    assert.equal(cliSeedA.status, 0, `provision-macos-core.mjs failed: ${cliSeedA.stderr}`);
+    const cliSeedAJson = JSON.parse(cliSeedA.stdout);
+    assert.equal(cliSeedAJson.ok, true);
+    assert.equal(cliSeedAJson.provisioned, true);
+    assert.ok(existsSync(getMacCoreLayoutPaths(coreRoot).catalogPath));
+    assert.ok(existsSync(getMacCoreLayoutPaths(coreRoot).launcherBin));
+    assert.ok(existsSync(cliSeedAJson.node_bin));
+    assert.ok(existsSync(cliSeedAJson.cli_path));
+    const seededA = {
+      digest: cliSeedAJson.digest,
+      versionPaths: getMacCoreVersionPaths(coreRoot, cliSeedAJson.digest),
+    };
+
+    const seededB = provisionStandaloneMacCore({
+      coreRoot,
+      sourceRuntimeDir: seedSrc,
+      sourceLauncherBin: seedLauncher,
+      configDir: hostBConfig,
+    });
+    assert.equal(seededB.ok, true);
+    assert.equal(seededB.digest, seededA.digest);
+
+    // Finding 6: Stale catalog generation fails closed BEFORE deleting config!
+    const npmCalls = [];
+    const fakeSpawn = (cmd, args) => {
+      npmCalls.push([cmd, args]);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const stalePlan = {
+      installMode: "macos_standalone_core",
+      coreRoot,
+      config: hostAConfig,
+      root: seededA.versionPaths.appDir,
+      cli: seededA.versionPaths.cliPath,
+      bin: seededA.versionPaths.cliPath,
+      prefix: coreRoot,
+      services: [],
+      launchers: [],
+      user: { uid: process.getuid(), name: userInfo().username },
+      childEnv: { ...process.env, OYSTERUN_MAC_LAUNCH_AGENTS_DIR: agentsDir, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" },
+      coreCoexistence: { catalogGeneration: 999999 },
+    };
+    const staleRes = await executeCompleteUninstall(stalePlan, {
+      retireCloud: async () => ({ status: "not_registered" }),
+      spawn: fakeSpawn,
+      verifyServices: () => {},
+      log: () => {},
+    });
+    assert.equal(staleRes.exitCode, 1);
+    assert.equal(existsSync(hostAConfig), true, "Failed standalone uninstall MUST NOT delete config");
+    assert.equal(npmCalls.length, 0, "Standalone uninstall MUST NEVER invoke npm");
+
+    // Finding 6: Valid standalone uninstall of Host A with sibling Host B preserves shared Core version & launcher!
+    const validPlanA = {
+      ...stalePlan,
+      coreCoexistence: { catalogGeneration: readMacCoreCatalog(coreRoot).generation },
+    };
+    const resA = await executeCompleteUninstall(validPlanA, {
+      retireCloud: async () => ({ status: "not_registered" }),
+      spawn: fakeSpawn,
+      verifyServices: () => {},
+      log: () => {},
+    });
+    assert.equal(resA.exitCode, 0, resA.error);
+    assert.equal(npmCalls.length, 0, "Standalone uninstall MUST NEVER invoke npm uninstall");
+    assert.equal(existsSync(hostAConfig), false, "Target Host A config removed");
+    assert.equal(existsSync(hostBConfig), true, "Sibling Host B config preserved");
+    assert.equal(resA.steps.cli, "retained_for_sibling_host");
+    assert.equal(existsSync(seededA.versionPaths.versionDir), true, "Shared Core version retained for sibling Host B");
+    assert.equal(existsSync(getMacCoreLayoutPaths(coreRoot).launcherBin), true, "Shared launcher retained for sibling Host B");
+
+    // Removing the last Host (Host B) prunes the now-unreferenced Core version & launcher without calling npm!
+    const validPlanB = {
+      ...validPlanA,
+      config: hostBConfig,
+      coreCoexistence: { catalogGeneration: readMacCoreCatalog(coreRoot).generation },
+    };
+    const resB = await executeCompleteUninstall(validPlanB, {
+      retireCloud: async () => ({ status: "not_registered" }),
+      spawn: fakeSpawn,
+      verifyServices: () => {},
+      log: () => {},
+    });
+    assert.equal(resB.exitCode, 0, resB.error);
+    assert.equal(npmCalls.length, 0, "Last-Host standalone uninstall MUST NEVER invoke npm uninstall");
+    assert.equal(existsSync(hostBConfig), false);
+    assert.equal(existsSync(seededA.versionPaths.versionDir), false, "Unreferenced Core version pruned after last Host removed");
+    assert.equal(existsSync(getMacCoreLayoutPaths(coreRoot).launcherBin), false, "Shared launcher removed after last Host removed");
+  } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 });

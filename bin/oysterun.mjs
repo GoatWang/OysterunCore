@@ -37,8 +37,8 @@ import { preflightCompleteUninstall, executeCompleteUninstall } from "../host-se
 import * as hostConfig from "../host-service/config.mjs";
 import { describeCloudRetirement, retireHostCloudRegistration } from "../host-service/cloud-self-retirement.mjs";
 import { agyHooksPath, removeOysterunAgyHooks } from "../host-service/agy-background-work.mjs";
-import { isMacCoreRuntimePath } from "../host-service/macos-core-target.mjs";
-import { markMacLoginServiceInstalled, reconcileMacLoginTrigger, recordManualHostStop } from "../host-service/macos-login-preference.mjs";
+import { isMacCoreRuntimePath, readLocalHostIdFromConfigDir } from "../host-service/macos-core-target.mjs";
+import { markMacLoginServiceInstalled, reconcileMacLoginAgents, recordManualHostStop } from "../host-service/macos-login-preference.mjs";
 import {
   BIND_USAGE,
   ONBOARD_USAGE,
@@ -136,8 +136,9 @@ function runService(command, args = []) {
   if (process.platform === "darwin" && command === "uninstall" && (result.status ?? 0) === 0) {
     try {
       const configDir = getConfigDir();
-      const updated = markMacLoginServiceInstalled({ configDir, installed: false });
-      reconcileMacLoginTrigger({ state: updated, configDir });
+      const localHostId = readLocalHostIdFromConfigDir(configDir);
+      const updated = markMacLoginServiceInstalled({ configDir, localHostId, installed: false });
+      reconcileMacLoginAgents({ state: updated, configDir });
     } catch {
       // Best-effort post-uninstall trigger cleanup.
     }
@@ -557,7 +558,8 @@ async function runHostStop(args = []) {
     runService("stop", args);
     if (process.platform === "darwin" && (process.exitCode ?? 0) === 0) {
       try {
-        recordManualHostStop({ configDir });
+        const localHostId = readLocalHostIdFromConfigDir(configDir);
+        recordManualHostStop({ configDir, localHostId });
       } catch {
         // Best-effort manual stop recording; never alters enabled preference.
       }
@@ -567,7 +569,8 @@ async function runHostStop(args = []) {
 
   if (stoppedDesktopPid && process.platform === "darwin") {
     try {
-      recordManualHostStop({ configDir });
+      const localHostId = readLocalHostIdFromConfigDir(configDir);
+      recordManualHostStop({ configDir, localHostId });
     } catch {
       // Best-effort manual stop recording; never alters enabled preference.
     }

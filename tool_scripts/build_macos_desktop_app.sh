@@ -412,12 +412,37 @@ rsync -a \
   --exclude '@anthropic-ai/claude-agent-sdk-win32-*' \
   "${REPO_ROOT}/host-service/node_modules/" "${RUNTIME_APP_DIR}/node_modules/"
 
+# Stamp deterministic seed metadata for atomic first-install Core provisioning (P879 §01/§05.1).
+"${SOURCE_NODE_REALPATH}" --input-type=module - "${RUNTIME_DIR}" "${VERSION}" "${MACOS_BUNDLE_TMUX_ARCH}" <<'SEED_MANIFEST'
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [runtimeDir, version, arch] = process.argv.slice(2);
+const mod = await import(pathToFileURL(join(runtimeDir, "app", "host-service", "macos-core-target.mjs")).href);
+const digest = mod.computeSeedCoreDigest({ sourceRuntimeDir: runtimeDir, version });
+const manifest = {
+  schema: "oysterun.macos_core_seed_manifest.v1",
+  digest,
+  version,
+  channel: version.includes("-") ? "beta" : "stable",
+  arch,
+  min_macos: "13.0",
+};
+writeFileSync(join(runtimeDir, "core-seed-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
+SEED_MANIFEST
+
 # Safety assertions: verify bundled runtime is self-contained and contains no forbidden artifacts.
 for must_exist in \
   "${RUNTIME_DIR}/node" \
   "${RUNTIME_DIR}/bin/node" \
+  "${RUNTIME_DIR}/core-seed-manifest.json" \
   "${RUNTIME_DIR}/lib/node_modules/npm/bin/npm-cli.js" \
   "${RUNTIME_APP_DIR}/bin/oysterun.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/macos-core-target.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/macos-login-preference.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/cli/provision-macos-core.mjs" \
+  "${RUNTIME_APP_DIR}/tool_scripts/macos_core_update.mjs" \
   "${RUNTIME_APP_DIR}/host-service/server.mjs" \
   "${RUNTIME_APP_DIR}/dev/client/web-chat/dist/index.html" \
   "${BUNDLED_TMUX_BIN}" \

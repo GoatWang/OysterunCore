@@ -7,7 +7,20 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { userInfo } from "node:os";
 import { resolveNodeNpmRuntimeIdentity, buildNodeNpmChildEnvironment, assertNodeNpmRuntimeIdentityMatches } from "./node-npm-runtime-identity.mjs";
 import { pruneUnusedPrivateTmuxRuntimes } from "./private-tmux-runtime.mjs";
-import { inspectMacCoreUninstallCoexistence, isMacCoreInstallRoot, resolveMacOsCoreRoot } from "./macos-core-target.mjs";
+import {
+  acquireOrderedOperationLocks,
+  computeMacHostServiceLabel,
+  computeMacLoginTriggerLabel,
+  getMacCoreLayoutPaths,
+  inspectMacCoreUninstallCoexistence,
+  isMacCoreInstallRoot,
+  pruneUnreferencedCoreVersions,
+  readLocalHostIdFromConfigDir,
+  readMacCoreCatalog,
+  resolveMacOsCoreRoot,
+  writeMacCoreCatalog,
+} from "./macos-core-target.mjs";
+import { markMacLoginServiceInstalled, reconcileMacLoginAgents } from "./macos-login-preference.mjs";
 
 function inside(parent, child) {
   const r = relative(parent, child);
@@ -207,16 +220,43 @@ export function preflightCompleteUninstall({ cliPath, configDir, stack, env = pr
       if (process.platform === "darwin" && existsSync(service.plist)) {
         const plist = JSON.parse(checkedRun(spawn, "/usr/bin/plutil", ["-convert", "json", "-o", "-", service.plist], { env: installation.probeEnv }));
         const args = plist.ProgramArguments || []; const pe = plist.EnvironmentVariables || {};
-        if (plist.Label !== service.label || canonical(args[0] || "") !== join(installation.root, "tool_scripts", "run_oysterun_host.sh") || args[args.indexOf("--stack") + 1] !== service.name ||
+        if (installation.installMode === "macos_standalone_core") {
+          const launcherBin = getMacCoreLayoutPaths(installation.coreRoot).launcherBin;
+          const matchesStandaloneLauncher =
+            canonical(args[0] || "") === canonical(launcherBin) &&
+            args[1] === "run-host" &&
+            (!pe.OYSTERUN_CONFIG_DIR || canonical(pe.OYSTERUN_CONFIG_DIR) === config);
+          const matchesLegacyScript =
+            canonical(args[0] || "") === join(installation.root, "tool_scripts", "run_oysterun_host.sh") &&
+            args[args.indexOf("--stack") + 1] === service.name;
+          if (plist.Label !== service.label || (!matchesStandaloneLauncher && !matchesLegacyScript)) {
+            throw new Error("Selected service definition belongs to another package/config/user; no changes made.");
+          }
+        } else if (plist.Label !== service.label || canonical(args[0] || "") !== join(installation.root, "tool_scripts", "run_oysterun_host.sh") || args[args.indexOf("--stack") + 1] !== service.name ||
             ![installation.root, join(installation.root, "host-service")].includes(canonical(plist.WorkingDirectory || "")) ||
-            (pe.OYSTERUN_CONFIG_DIR && canonical(pe.OYSTERUN_CONFIG_DIR) !== config) || (pe.HOME && canonical(pe.HOME) !== canonical(userInfo().homedir))) throw new Error("Selected service definition belongs to another package/config/user; no changes made.");
+            (pe.OYSTERUN_CONFIG_DIR && canonical(pe.OYSTERUN_CONFIG_DIR) !== config) || (pe.HOME && canonical(pe.HOME) !== canonical(userInfo().homedir))) {
+          throw new Error("Selected service definition belongs to another package/config/user; no changes made.");
+        }
       }
     }
     if (process.platform === "darwin") writableRemoval(service.plist, installation.user.uid);
   }
   const home = userInfo().homedir;
-  const launchers = findInstallerLaunchers({ home, uid: installation.user.uid,
-    cliModulePaths: [...new Set([installation.cli, join(installation.prefix, "lib", "node_modules", "oysterun", "bin", "oysterun.mjs")])] });
+  const standaloneLauncherBin =
+    installation.installMode === "macos_standalone_core"
+      ? getMacCoreLayoutPaths(installation.coreRoot).launcherBin
+      : null;
+  const launchers = findInstallerLaunchers({
+    home,
+    uid: installation.user.uid,
+    cliModulePaths: [
+      ...new Set([
+        installation.cli,
+        ...(standaloneLauncherBin ? [standaloneLauncherBin] : []),
+        join(installation.prefix, "lib", "node_modules", "oysterun", "bin", "oysterun.mjs"),
+      ]),
+    ],
+  });
   const stacksDir = env.OYSTERUN_STACKS_DIR || join(home, ".oysterun-stacks");
   const installerStaging = join(home, ".local", "share", "oysterun", "bootstrap");
   const kept = [`Node.js/npm ${installation.identity.node_realpath}`, ...(existsSync(installerStaging) ? [`installer staging copies ${installerStaging}`] : [])];
@@ -256,6 +296,167 @@ export async function executeCompleteUninstall(plan, { retireCloud, spawn = spaw
   const steps = { cloud: "incomplete", service: "incomplete", services: Object.fromEntries(plan.services.map(t => [t.name, "incomplete"])), config: "incomplete", cli: "incomplete", launchers: "incomplete", userData: "preserved" };
   let current = "cloud";
   let cloud = null;
+
+  // P879 §09.1–09.2: Dedicated locked standalone macOS Core removal branch.
+  // NEVER invokes `npm uninstall`, NEVER deletes config before lock + coexistence recheck,
+  // rechecks sibling Host references under lock before pruning Core versions, and retains
+  // shared binaries/launchers referenced by sibling Hosts.
+  if (plan.installMode === "macos_standalone_core") {
+    const coreRoot = plan.coreRoot;
+    const localHostId = readLocalHostIdFromConfigDir(plan.config);
+    const expectedCatalogGeneration = plan.coreCoexistence?.catalogGeneration ?? null;
+    const preflightCoexistence = inspectMacCoreUninstallCoexistence({
+      coreRoot,
+      configDir: plan.config,
+      localHostId,
+      uid: plan.user?.uid ?? null,
+      expectedCatalogGeneration,
+    });
+    if (!preflightCoexistence.allowed) {
+      log(`Complete uninstall failed at preflight: ${preflightCoexistence.reason}`);
+      return { exitCode: 1, steps, cloud, error: preflightCoexistence.reason };
+    }
+    const lock = acquireOrderedOperationLocks(coreRoot, [
+      { kind: "catalog", key: "account" },
+      { kind: "host", key: preflightCoexistence.opaqueHostId },
+    ]);
+    try {
+      current = "coexistence_recheck";
+      const lockedCoexistence = inspectMacCoreUninstallCoexistence({
+        coreRoot,
+        configDir: plan.config,
+        localHostId,
+        uid: plan.user?.uid ?? null,
+        expectedCatalogGeneration,
+      });
+      if (!lockedCoexistence.allowed) {
+        throw new Error(lockedCoexistence.reason);
+      }
+
+      current = "cloud";
+      cloud = await retireCloud();
+      steps.cloud = cloud.status;
+      log(cloudRetirementLine(cloud));
+
+      current = "service";
+      const launchAgentsDir = plan.childEnv?.OYSTERUN_MAC_LAUNCH_AGENTS_DIR
+        ? resolve(plan.childEnv.OYSTERUN_MAC_LAUNCH_AGENTS_DIR)
+        : join(userInfo().homedir, "Library", "LaunchAgents");
+      const serviceLabel = computeMacHostServiceLabel({ configDir: plan.config, localHostId, env: plan.childEnv });
+      const triggerLabel = computeMacLoginTriggerLabel(serviceLabel);
+      try {
+        const updatedLogin = markMacLoginServiceInstalled({
+          configDir: plan.config,
+          localHostId,
+          coreRoot,
+          env: plan.childEnv,
+          installed: false,
+        });
+        reconcileMacLoginAgents({ state: updatedLogin, configDir: plan.config, coreRoot, env: plan.childEnv });
+      } catch {
+        // Continue explicit plist cleanup below.
+      }
+      for (const label of [triggerLabel, serviceLabel]) {
+        const plistPath = join(launchAgentsDir, `${label}.plist`);
+        if (process.platform === "darwin" && plan.childEnv?.OYSTERUN_DISABLE_LIVE_LAUNCHCTL !== "1") {
+          spawn("/bin/launchctl", ["bootout", `gui/${plan.user.uid}/${label}`], { encoding: "utf8", env: plan.childEnv });
+        }
+        if (existsSync(plistPath)) {
+          remove(plistPath, { force: true });
+        }
+      }
+      for (const target of plan.services) {
+        if (Number.isInteger(target.pid) && target.pid > 0) {
+          try { process.kill(target.pid, "SIGTERM"); } catch { /* already exited */ }
+        }
+        for (const f of [target.pidFile, target.originFile, target.plist]) {
+          if (f && existsSync(f)) remove(f, { force: true });
+        }
+        verifyServices({ ...plan, services: [target] }, { spawn });
+        steps.services[target.name] = "removed/absent";
+      }
+      steps.service = "removed/absent";
+
+      // Remove this Host binding from catalog.json under lock before removing config.
+      current = "config";
+      const catalog = readMacCoreCatalog(coreRoot);
+      const nextHosts = {};
+      for (const [k, entry] of Object.entries(catalog.hosts || {})) {
+        if (!entry) continue;
+        if (k === lockedCoexistence.opaqueHostId || entry.config_dir === plan.config) continue;
+        nextHosts[k] = entry;
+      }
+      const remainingHosts = Object.values(nextHosts);
+      const nextDefaultDigest = remainingHosts.length > 0
+        ? (remainingHosts.some((h) => h.active_version_digest === catalog.default_version_digest)
+            ? catalog.default_version_digest
+            : remainingHosts[0].active_version_digest || null)
+        : null;
+      writeMacCoreCatalog(coreRoot, {
+        ...catalog,
+        default_version_digest: nextDefaultDigest,
+        hosts: nextHosts,
+      });
+      const hostMetaDir = join(getMacCoreLayoutPaths(coreRoot).hostsDir, lockedCoexistence.opaqueHostId);
+      if (existsSync(hostMetaDir)) {
+        remove(hostMetaDir, { recursive: true, force: true });
+      }
+      remove(plan.config, { recursive: true, force: true });
+      if (existsSync(plan.config)) throw new Error("Selected config directory remains.");
+      steps.config = "removed/absent";
+
+      // Recheck sibling references under lock: prune ONLY unreferenced Core versions;
+      // retain shared Core versions & launcher whenever any sibling Host remains.
+      current = "cli";
+      const siblingCoexistence = inspectMacCoreUninstallCoexistence({
+        coreRoot,
+        configDir: plan.config,
+        localHostId,
+        uid: plan.user?.uid ?? null,
+      });
+      const pruned = pruneUnreferencedCoreVersions(coreRoot, {
+        keepDigests: siblingCoexistence.retainedDigests || [],
+      });
+      if (remainingHosts.length > 0 || siblingCoexistence.sharedCoreRetained) {
+        steps.cli = "retained_for_sibling_host";
+        steps.launchers = "retained_for_sibling_host";
+      } else {
+        const layout = getMacCoreLayoutPaths(coreRoot);
+        if (existsSync(layout.launcherBin)) remove(layout.launcherBin, { force: true });
+        steps.cli = "removed/absent";
+        current = "launchers";
+        const leftovers = removeInstallerLeftovers(plan, { remove });
+        steps.launchers = leftovers.needsAdmin.length ? "needs administrator" : "removed/absent";
+      }
+      try {
+        pruneUnusedPrivateTmuxRuntimes({ sharedSocketRoot: join(userInfo().homedir, ".otx") });
+      } catch {
+        // Best-effort post-uninstall cache prune.
+      }
+      log(
+        `Complete standalone uninstall succeeded: service removed, configuration removed, ` +
+          `Core=${steps.cli} (pruned=${pruned.removed.length}); user data preserved. ${cloudRetirementLine(cloud)}`
+      );
+      return {
+        exitCode: 0,
+        steps,
+        cloud,
+        standalone: {
+          sharedCoreRetained: remainingHosts.length > 0,
+          retainedDigests: siblingCoexistence.retainedDigests || [],
+          prunedDigests: pruned.removed,
+        },
+      };
+    } catch (error) {
+      log(`Complete uninstall failed at ${current}: ${error.message}`);
+      log(`Services: ${Object.entries(steps.services).map(([name, status]) => `${name}=${status}`).join("; ")}.`);
+      log(`Completed/incomplete steps: Cloud registration=${steps.cloud}; service=${steps.service}; config=${steps.config}; CLI=${steps.cli}; launchers=${steps.launchers}; user data=${steps.userData}.`);
+      return { exitCode: 1, steps, cloud, error: error.message };
+    } finally {
+      lock.release();
+    }
+  }
+
   try {
     cloud = await retireCloud();
     steps.cloud = cloud.status;

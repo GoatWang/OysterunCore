@@ -21,8 +21,17 @@ updated: 2026-12-25
 
 請依安裝方式選擇更新途徑。
 
-- **Mac 應用程式（.dmg）與 macOS 官方腳本（共用獨立 Core）** — 兩種方式共用該 macOS 帳號的獨立 Core（`~/Library/Application Support/Oysterun/Core/`）。日常請到 **Host Preferences → Update**（或在 **Oysterun Host.app** 選單列點選 **Update Available**）更新獨立 Core，不會改寫已簽署的 App 套件。若確需透過 Finder 替換 `Oysterun Host.app` 本體（已確認 Core 與工具獨立執行、無其他帳號占用且無進行中的更新或復原），請選擇 **Quit Oysterun App（`⌘Q`）** 僅退出選單列介面（維持 Core 持續運作），再從 DMG 拖曳取代原 Applications 位置的 App（管理員認證由 macOS 處理），最後重開 App 核對版本、簽章並接回同一個 Core。
+- **Mac 應用程式（.dmg）與 macOS 官方腳本（共用獨立 Core）** — 兩種方式共用該 macOS 帳號的獨立 Core（`~/Library/Application Support/Oysterun/Core/`）。日常請到 **Host Preferences → Update**（或在 **Oysterun Host.app** 選單列點選 **Update Available**）更新獨立 Core，不會改寫已簽署的 App 套件。
 - **終端機安裝（Linux／CLI/npm）** — 到 **Host Preferences → Update** 更新 Host 套件。也可以在終端機執行 `oysterun service:update --channel latest` 更新正式版，或用 `oysterun service:update --channel beta` 更新測試版。
+
+## 必要時透過 Finder 替換 Oysterun Host.app {#macos-finder-replace}
+
+僅當系統明確提示需要替換 Applications 內的 `Oysterun Host.app` 且需要 macOS 管理員授權時，才依下列步驟操作：
+
+1. 確認目前執行中的 Core 與工具位於獨立的 `~/Library/Application Support/Oysterun/Core/`、無其他 macOS 帳號占用，且沒有進行中的更新或復原（若舊版仍從 App 套件內執行，請改看下方[舊版 macOS 安裝遷移指南](#macos-legacy-migration)）。
+2. 在選單列選擇 **Quit Oysterun App（`⌘Q`）**，只退出選單列介面並讓獨立 Core 持續運作。
+3. 開啟已驗簽的 `.dmg` 映像檔，將 **Oysterun Host.app** 拖曳至原本的 Applications 位置並選擇**取代**，管理員認證完全交由 macOS 系統視窗完成。
+4. 退出映像檔後從 Applications 重開 **Oysterun Host.app**，核對新版 App 版本、簽章，並確認接回同一個執行中的 Core 與 Host 身分。
 
 ## 舊版 macOS 安裝遷移指南（Agent Migration Guide） {#macos-legacy-migration}
 

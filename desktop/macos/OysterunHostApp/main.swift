@@ -1065,82 +1065,119 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     button.toolTip = "Oysterun Host · Update Available"
   }
 
-  private func resolveHostLauncherCommand(subcommand: String = "start") -> HostLauncherSpec? {
-    // 1. P879 §01.1: Shared per-account standalone Core at ~/Library/Application Support/Oysterun/Core/
-    //    Resolves one fixed immutable version directory via catalog.json (never mutating signed .app).
-    let sharedCoreRoot = resolveSharedCoreRoot()
+  private func resolvePinnedSharedCoreLauncherSpec(sharedCoreRoot: URL, subcommand: String) -> HostLauncherSpec? {
+    let launcherBin = sharedCoreRoot
+      .appendingPathComponent("launcher", isDirectory: true)
+      .appendingPathComponent("oysterun-core-launcher")
     let catalogUrl = sharedCoreRoot.appendingPathComponent("catalog.json")
-    if let data = try? Data(contentsOf: catalogUrl),
-       let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       (catalog["schema"] as? String) == "oysterun.macos_core_catalog.v1" {
-      let canonicalCfg = configDir.standardizedFileURL.resolvingSymlinksInPath().path
-      let hosts = (catalog["hosts"] as? [String: Any]) ?? [:]
-      let matchedBinding = hosts.values.compactMap { $0 as? [String: Any] }.first {
-        ($0["config_dir"] as? String) == canonicalCfg
-      }
-      if let digest = (matchedBinding?["active_version_digest"] as? String) ?? (catalog["default_version_digest"] as? String),
-         !digest.isEmpty {
-        let versionDir = sharedCoreRoot
-          .appendingPathComponent("versions", isDirectory: true)
-          .appendingPathComponent(digest, isDirectory: true)
-        let coreNode = versionDir.appendingPathComponent("runtime/bin/node")
-        let coreCli = versionDir.appendingPathComponent("app/bin/oysterun.mjs")
-        if FileManager.default.isExecutableFile(atPath: coreNode.path),
-           FileManager.default.fileExists(atPath: coreCli.path) {
-          let resolvedNode = coreNode.resolvingSymlinksInPath().path
-          let appDir = versionDir.appendingPathComponent("app", isDirectory: true).path
-          var extraEnv: [String: String] = [
-            "OYSTERUN_NODE_BIN": resolvedNode,
-            "OYSTERUN_REPO_ROOT": appDir,
-            "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
-            "OYSTERUN_MACOS_CORE_ROOT": sharedCoreRoot.path,
-          ]
-          let npmCli = versionDir.appendingPathComponent("runtime/lib/node_modules/npm/bin/npm-cli.js")
-          if FileManager.default.fileExists(atPath: npmCli.path) {
-            extraEnv["OYSTERUN_NPM_CLI"] = npmCli.resolvingSymlinksInPath().path
-          }
-          return HostLauncherSpec(
-            executablePath: resolvedNode,
-            arguments: [coreCli.path, subcommand],
-            extraEnv: extraEnv
-          )
-        }
-      }
+    guard FileManager.default.fileExists(atPath: catalogUrl.path),
+          FileManager.default.isExecutableFile(atPath: launcherBin.path) else {
+      return nil
+    }
+    let resolveProc = Process()
+    resolveProc.executableURL = launcherBin
+    resolveProc.arguments = ["resolve", "--config-dir", configDir.path]
+    var env = ProcessInfo.processInfo.environment
+    env["OYSTERUN_MACOS_CORE_ROOT"] = sharedCoreRoot.path
+    env["OYSTERUN_CONFIG_DIR"] = configDir.path
+    resolveProc.environment = env
+    let outPipe = Pipe()
+    resolveProc.standardOutput = outPipe
+    resolveProc.standardError = FileHandle.nullDevice
+    do {
+      try resolveProc.run()
+      resolveProc.waitUntilExit()
+    } catch {
+      return nil
+    }
+    guard resolveProc.terminationStatus == 0 else { return nil }
+    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+    guard let json = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
+          (json["resolved"] as? Bool) == true,
+          let resolvedNode = json["node_bin"] as? String,
+          let resolvedCli = json["cli_path"] as? String,
+          let resolvedAppDir = json["app_dir"] as? String,
+          FileManager.default.isExecutableFile(atPath: resolvedNode),
+          FileManager.default.fileExists(atPath: resolvedCli) else {
+      return nil
+    }
+    var extraEnv: [String: String] = [
+      "OYSTERUN_NODE_BIN": resolvedNode,
+      "OYSTERUN_REPO_ROOT": resolvedAppDir,
+      "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
+      "OYSTERUN_MACOS_CORE_ROOT": sharedCoreRoot.path,
+    ]
+    let npmCli = URL(fileURLWithPath: resolvedNode)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("lib/node_modules/npm/bin/npm-cli.js")
+    if FileManager.default.fileExists(atPath: npmCli.path) {
+      extraEnv["OYSTERUN_NPM_CLI"] = npmCli.resolvingSymlinksInPath().path
+    }
+    return HostLauncherSpec(
+      executablePath: launcherBin.path,
+      arguments: ["cli", "--config-dir", configDir.path, subcommand],
+      extraEnv: extraEnv
+    )
+  }
+
+  private func provisionStandaloneCoreFromBundle(sharedCoreRoot: URL) -> Bool {
+    guard let resourceURL = Bundle.main.resourceURL else { return false }
+    let runtimeDir = resourceURL.appendingPathComponent("runtime", isDirectory: true)
+    let bundledNode = runtimeDir.appendingPathComponent("bin/node")
+    let bundledCli = runtimeDir.appendingPathComponent("app/bin/oysterun.mjs")
+    let provisionCli = runtimeDir.appendingPathComponent("app/host-service/cli/provision-macos-core.mjs")
+    let bundledLauncher = resourceURL.appendingPathComponent("launcher/oysterun-core-launcher")
+    guard FileManager.default.isExecutableFile(atPath: bundledNode.path),
+          FileManager.default.fileExists(atPath: bundledCli.path),
+          FileManager.default.fileExists(atPath: provisionCli.path),
+          FileManager.default.isExecutableFile(atPath: bundledLauncher.path) else {
+      return false
+    }
+    let proc = Process()
+    proc.executableURL = bundledNode
+    proc.arguments = [
+      provisionCli.path,
+      "--core-root", sharedCoreRoot.path,
+      "--source-runtime", runtimeDir.path,
+      "--source-launcher", bundledLauncher.path,
+      "--config-dir", configDir.path,
+      "--app-bundle", Bundle.main.bundlePath,
+    ]
+    var env = ProcessInfo.processInfo.environment
+    env["OYSTERUN_PRIVATE_BUNDLED_RUNTIME"] = "1"
+    env["OYSTERUN_MACOS_CORE_ROOT"] = sharedCoreRoot.path
+    env["OYSTERUN_CONFIG_DIR"] = configDir.path
+    proc.environment = env
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = FileHandle.nullDevice
+    do {
+      try proc.run()
+      proc.waitUntilExit()
+      return proc.terminationStatus == 0
+    } catch {
+      return false
+    }
+  }
+
+  private func resolveHostLauncherCommand(subcommand: String = "start") -> HostLauncherSpec? {
+    // P879 §01-03 / Q8 / Q9-6/8/10:
+    // 1. Resolve one pinned immutable standalone Core version at ~/Library/Application Support/Oysterun/Core/
+    //    via the provisioned oysterun-core-launcher (shared across App, CLI, and LaunchAgent).
+    let sharedCoreRoot = resolveSharedCoreRoot()
+    if let pinned = resolvePinnedSharedCoreLauncherSpec(sharedCoreRoot: sharedCoreRoot, subcommand: subcommand) {
+      return pinned
     }
 
-    // 2. Initial bundled private runtime inside .app/Contents/Resources/runtime/
-    //    (NEVER modifies user ~/.npmrc, global npm prefix, user shell PATH, or user AI providers).
-    if let resourceURL = Bundle.main.resourceURL {
-      let runtimeDir = resourceURL.appendingPathComponent("runtime", isDirectory: true)
-      let nodeCandidates = [
-        runtimeDir.appendingPathComponent("bin/node"),
-        runtimeDir.appendingPathComponent("node"),
-      ]
-      let cliCandidates = [
-        runtimeDir.appendingPathComponent("app/bin/oysterun.mjs"),
-        runtimeDir.appendingPathComponent("bin/oysterun.mjs"),
-      ]
-      if let bundledNode = nodeCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }),
-         let bundledCli = cliCandidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-        let resolvedNode = bundledNode.resolvingSymlinksInPath().path
-        let appDir = bundledCli.deletingLastPathComponent().deletingLastPathComponent().path
-        var extraEnv: [String: String] = [
-          "OYSTERUN_NODE_BIN": resolvedNode,
-          "OYSTERUN_REPO_ROOT": appDir,
-          "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
-          "OYSTERUN_MACOS_CORE_ROOT": sharedCoreRoot.path,
-        ]
-        let npmCli = runtimeDir.appendingPathComponent("lib/node_modules/npm/bin/npm-cli.js")
-        if FileManager.default.fileExists(atPath: npmCli.path) {
-          extraEnv["OYSTERUN_NPM_CLI"] = npmCli.resolvingSymlinksInPath().path
-        }
-        return HostLauncherSpec(
-          executablePath: resolvedNode,
-          arguments: [bundledCli.path, subcommand],
-          extraEnv: extraEnv
-        )
-      }
+    // 2. Clean first-install provisioning: atomically seed ~/Library/Application Support/Oysterun/Core/
+    //    (0700/0600, versions/<digest>/, launcher/oysterun-core-launcher, catalog.json) from the signed
+    //    app seed without ever downgrading a newer active version, then resolve via standalone Core.
+    //    NEVER silently fall back to launching the Host out of .app/Contents/Resources/runtime/.
+    if provisionStandaloneCoreFromBundle(sharedCoreRoot: sharedCoreRoot),
+       let pinnedAfterSeed = resolvePinnedSharedCoreLauncherSpec(sharedCoreRoot: sharedCoreRoot, subcommand: subcommand) {
+      return pinnedAfterSeed
     }
+
     return nil
   }
 

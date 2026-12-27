@@ -64,6 +64,21 @@ function getHttpStatus(error: unknown): number | null {
   return typeof status === 'number' && Number.isFinite(status) ? status : null;
 }
 
+function sanitizeMacLoginUserText(
+  raw: unknown,
+  fallback = 'Saved preference, but macOS login registration could not be updated on this Mac.'
+): string {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return '';
+  if (
+    /\bE(?:EXIST|ACCES|PERM|ROFS|NOENT|NOTDIR|NOSPC|ISDIR|BUSY)\b/.test(text) ||
+    /(?:^|[\s'"(])\/(?:Users|private|var|tmp|Library|Applications|opt|usr)\//.test(text)
+  ) {
+    return fallback;
+  }
+  return text;
+}
+
 function deriveInlineStatus(
   snapshot: MacLoginPreferenceSnapshot | null,
   saving: boolean,
@@ -80,7 +95,7 @@ function deriveInlineStatus(
   }
   if (!snapshot) return { text: '', warning: false };
   if (snapshot.warning) {
-    return { text: snapshot.warning, warning: true };
+    return { text: sanitizeMacLoginUserText(snapshot.warning), warning: true };
   }
   if (snapshot.enabled === null) {
     return {
@@ -208,15 +223,18 @@ export function useMacLoginPreference({
           setLoaded(true);
           setUnknown(false);
           if (result.warning) {
-            showOysterunShellNotice(result.warning, { error: true });
+            showOysterunShellNotice(sanitizeMacLoginUserText(result.warning), { error: true });
           }
         }
       } catch (reason) {
         if (scopeRef.current !== targetScope || writeSeqRef.current !== writeSeq) return;
         const status = getHttpStatus(reason);
-        const msg = oysterunHostPageErrorText(reason, {
-          fallback: "Couldn't update Mac login preference.",
-        });
+        const msg = sanitizeMacLoginUserText(
+          oysterunHostPageErrorText(reason, {
+            fallback: "Couldn't update Mac login preference.",
+          }),
+          "Couldn't update Mac login preference."
+        );
         showOysterunShellNotice(msg, { error: true });
         if (status === 412) {
           // Stale revision: re-read authoritative Host state without overwriting.

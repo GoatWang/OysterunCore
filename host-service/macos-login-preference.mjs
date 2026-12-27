@@ -1,8 +1,7 @@
-import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   canonicalPath,
   computeMacHostServiceLabel,
@@ -10,6 +9,7 @@ import {
   computeOpaqueHostId,
   ensurePrivateDir,
   getMacCoreLayoutPaths,
+  readLocalHostIdFromConfigDir,
   resolveMacOsCoreRoot,
   writePrivateJsonAtomic,
 } from "./macos-core-target.mjs";
@@ -25,6 +25,76 @@ const IDEMPOTENCY_CACHE_LIMIT = 32;
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+// Sanitize raw OS / filesystem errors (e.g. EEXIST, EACCES, absolute paths)
+// before returning them to P449 or inline Host Preferences UI (§04.4, Finding 8).
+export function sanitizeMacLoginErrorMessage(
+  err,
+  fallback = "Saved preference, but macOS login registration could not be updated on this Mac."
+) {
+  const code = typeof err?.code === "string" ? err.code : "";
+  const raw = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "";
+  if (code === "launcher_binary_missing") {
+    return "Saved preference, but the Oysterun background launcher is not installed on this Mac yet.";
+  }
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+    return "Saved preference, but macOS did not allow updating Login Items on this Mac. Check folder permissions and try again.";
+  }
+  if (code === "EEXIST" || code === "ENOTDIR") {
+    return "Saved preference, but the macOS LaunchAgents folder could not be prepared on this Mac.";
+  }
+  if (code === "ENOSPC") {
+    return "Saved preference, but there is not enough free disk space to update macOS login registration.";
+  }
+  if (code === "ENOENT") {
+    return "Saved preference, but a required macOS login registration file was not found on this Mac.";
+  }
+  // Never leak raw POSIX error codes or absolute filesystem paths into UI text.
+  if (
+    /\bE(?:EXIST|ACCES|PERM|ROFS|NOENT|NOTDIR|NOSPC|ISDIR|BUSY)\b/.test(raw) ||
+    /(?:^|[\s'"(])\/(?:Users|private|var|tmp|Library|Applications|opt|usr)\//.test(raw)
+  ) {
+    return fallback;
+  }
+  return isNonEmptyString(raw) ? raw.trim() : fallback;
+}
+
+// Read real macOS boot UUID (kern.bootsessionuuid) and real Aqua GUI login session ID
+// (launchctl print gui/<uid> asid or SECURITYSESSIONID) so CoreLauncher, App, and CLI
+// stop share exact matching boot+GUI identity without hardcoded fallback constants (Finding 5).
+export function readCurrentMacBootAndGuiSessionIds({ env = process.env, spawn = spawnSync } = {}) {
+  let bootId = isNonEmptyString(env?.OYSTERUN_BOOT_ID) ? env.OYSTERUN_BOOT_ID.trim() : null;
+  let guiSessionId = isNonEmptyString(env?.OYSTERUN_GUI_SESSION_ID)
+    ? env.OYSTERUN_GUI_SESSION_ID.trim()
+    : isNonEmptyString(env?.SECURITYSESSIONID)
+      ? env.SECURITYSESSIONID.trim()
+      : null;
+
+  if (process.platform === "darwin") {
+    if (!bootId) {
+      const bootRes = spawn("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], { encoding: "utf8" });
+      if (!bootRes.error && bootRes.status === 0 && isNonEmptyString(bootRes.stdout)) {
+        bootId = bootRes.stdout.trim();
+      }
+    }
+    if (!guiSessionId && typeof process.getuid === "function") {
+      const uid = process.getuid();
+      const guiRes = spawn("/bin/launchctl", ["print", `gui/${uid}`], { encoding: "utf8" });
+      if (!guiRes.error && guiRes.status === 0) {
+        const match = /\basid\s*=\s*([0-9]+)\b/.exec(String(guiRes.stdout || ""));
+        if (match && match[1]) {
+          guiSessionId = `asid:${match[1]}`;
+        }
+      }
+    }
+  }
+  return { bootId, guiSessionId };
+}
+
+function resolveUnifiedLocalHostId(canonicalConfig, localHostId) {
+  if (isNonEmptyString(localHostId)) return localHostId.trim();
+  return readLocalHostIdFromConfigDir(canonicalConfig);
 }
 
 // Strict JSON parser that detects duplicate keys (including Unicode-escaped
@@ -153,7 +223,8 @@ export function parseStrictMacLoginPutBody(rawText, { maxBytes = MAC_LOGIN_PUT_M
 
 export function resolveMacLoginStatePath({ configDir, localHostId = null, coreRoot = null, env = process.env, uid = null } = {}) {
   const canonicalConfig = canonicalPath(resolve(configDir));
-  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const effectiveLocalHostId = resolveUnifiedLocalHostId(canonicalConfig, localHostId);
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: effectiveLocalHostId });
   const effectiveCoreRoot = coreRoot || env?.OYSTERUN_MACOS_CORE_ROOT || null;
   if (effectiveCoreRoot && existsSync(resolve(effectiveCoreRoot))) {
     const layout = getMacCoreLayoutPaths(effectiveCoreRoot);
@@ -208,12 +279,19 @@ export function readMacLoginState({
   serviceLabel = null,
 } = {}) {
   const canonicalConfig = canonicalPath(resolve(configDir));
-  const hostKey = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
-  const statePath = resolveMacLoginStatePath({ configDir: canonicalConfig, localHostId, coreRoot, env, uid });
+  const effectiveLocalHostId = resolveUnifiedLocalHostId(canonicalConfig, localHostId);
+  const hostKey = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: effectiveLocalHostId });
+  const statePath = resolveMacLoginStatePath({
+    configDir: canonicalConfig,
+    localHostId: effectiveLocalHostId,
+    coreRoot,
+    env,
+    uid,
+  });
   const resolvedServiceLabel =
     isNonEmptyString(serviceLabel)
       ? serviceLabel.trim()
-      : computeMacHostServiceLabel({ configDir: canonicalConfig, localHostId, env });
+      : computeMacHostServiceLabel({ configDir: canonicalConfig, localHostId: effectiveLocalHostId, env });
   const triggerLabel = computeMacLoginTriggerLabel(resolvedServiceLabel);
 
   if (existsSync(statePath)) {
@@ -274,10 +352,14 @@ export function initializeFreshMacLoginPreference({
   env = process.env,
   uid = null,
   serviceLabel = null,
+  forceFresh = false,
 } = {}) {
   const existing = readMacLoginState({ configDir, localHostId, coreRoot, env, uid, serviceLabel });
   if (existsSync(existing.state_path)) {
     // Q9-2: Adding a second entry, updating, or repairing NEVER resets an existing choice.
+    return existing;
+  }
+  if (!forceFresh && existing.source === "unknown_legacy") {
     return existing;
   }
   const next = {
@@ -292,8 +374,68 @@ export function initializeFreshMacLoginPreference({
   return next;
 }
 
+// Q9-11: Persist verified legacy login intent from existing LaunchAgent / disabled state
+// without guessing ON from running status or overwriting any existing login.json.
+export function migrateLegacyMacLoginPreference({
+  configDir,
+  localHostId = null,
+  coreRoot = null,
+  homeDir = null,
+  env = process.env,
+  uid = null,
+  serviceLabel = null,
+  spawn = spawnSync,
+} = {}) {
+  const existing = readMacLoginState({ configDir, localHostId, coreRoot, env, uid, serviceLabel });
+  if (existsSync(existing.state_path)) {
+    return existing;
+  }
+  const launchAgentsDir = defaultLaunchAgentsDir({ homeDir, env });
+  const legacyPlistPath = join(launchAgentsDir, `${existing.service_label}.plist`);
+  const servicePlistExists = existsSync(legacyPlistPath);
+  let serviceRunAtLoad = null;
+  if (servicePlistExists) {
+    try {
+      const content = readFileSync(legacyPlistPath, "utf8");
+      if (/<key>RunAtLoad<\/key>\s*<true\s*\/>/i.test(content)) serviceRunAtLoad = true;
+      else if (/<key>RunAtLoad<\/key>\s*<false\s*\/>/i.test(content)) serviceRunAtLoad = false;
+    } catch {
+      serviceRunAtLoad = null;
+    }
+  }
+  let serviceDisabledOverride = null;
+  if (process.platform === "darwin" && env?.OYSTERUN_DISABLE_LIVE_LAUNCHCTL !== "1" && typeof process.getuid === "function") {
+    const res = spawn("/bin/launchctl", ["print-disabled", `gui/${process.getuid()}`], { encoding: "utf8" });
+    if (!res.error && res.status === 0) {
+      const escaped = existing.service_label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = new RegExp(`"${escaped}"\\s*=>\\s*(disabled|enabled|true|false)`, "i").exec(String(res.stdout || ""));
+      if (m) {
+        serviceDisabledOverride = m[1].toLowerCase() === "disabled" || m[1].toLowerCase() === "true";
+      }
+    }
+  }
+  const classified = classifyLegacyMacLoginIntent({
+    servicePlistExists,
+    serviceRunAtLoad,
+    serviceDisabledOverride,
+    existingLoginState: null,
+  });
+  const next = {
+    ...existing,
+    enabled: classified.enabled,
+    source: classified.source,
+    updated_at: new Date().toISOString(),
+  };
+  if (!classified.indeterminate) {
+    const { state_path, ...persisted } = next;
+    writePrivateJsonAtomic(state_path, persisted);
+  }
+  return next;
+}
+
 // Q9-3: Manual Stop records current-login-session stop intent ONLY — NEVER disables
-// next-login auto-start preference.
+// next-login auto-start preference. Automatically binds unified localHostId and real
+// OS boot UUID + Aqua GUI login session ID when not explicitly provided.
 export function recordManualHostStop({
   configDir,
   localHostId = null,
@@ -302,14 +444,23 @@ export function recordManualHostStop({
   uid = null,
   bootId = null,
   guiSessionId = null,
+  spawn = spawnSync,
 } = {}) {
   const state = readMacLoginState({ configDir, localHostId, coreRoot, env, uid });
+  const observedIds =
+    !isNonEmptyString(bootId) || !isNonEmptyString(guiSessionId)
+      ? readCurrentMacBootAndGuiSessionIds({ env, spawn })
+      : { bootId: null, guiSessionId: null };
+  const resolvedBootId = isNonEmptyString(bootId) ? bootId.trim() : observedIds.bootId;
+  const resolvedGuiSessionId = isNonEmptyString(guiSessionId)
+    ? guiSessionId.trim()
+    : observedIds.guiSessionId;
   const next = {
     ...state,
     manual_stop_record: {
       stopped_at: new Date().toISOString(),
-      boot_id: isNonEmptyString(bootId) ? bootId.trim() : null,
-      gui_session_id: isNonEmptyString(guiSessionId) ? guiSessionId.trim() : null,
+      boot_id: resolvedBootId || null,
+      gui_session_id: resolvedGuiSessionId || null,
     },
     updated_at: new Date().toISOString(),
   };
@@ -592,7 +743,11 @@ export function observeMacLoginSystemState({
   };
 }
 
-export function reconcileMacLoginTrigger({
+// Reconcile BOTH LaunchAgent roles (§03.2, Finding 4):
+// 1. Execution service plist (RunAtLoad=false, KeepAlive=false) referencing verified launcherBin
+// 2. Login trigger plist (Aqua, RunAtLoad=true, KeepAlive=false) ONLY when enabled=true & launcher exists
+// Refuses to write broken plists referencing a non-existent launcher executable (prevents launchd exit 78).
+export function reconcileMacLoginAgents({
   state,
   configDir,
   coreRoot = null,
@@ -604,26 +759,81 @@ export function reconcileMacLoginTrigger({
     return systemAdapter.apply(state);
   }
   const launchAgentsDir = defaultLaunchAgentsDir({ homeDir, env });
+  const executionPlistPath = join(launchAgentsDir, `${state.service_label}.plist`);
   const triggerPlistPath = join(launchAgentsDir, `${state.trigger_label}.plist`);
-  if (state.enabled === true && state.service_installed !== false) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const effectiveCoreRoot = resolveMacOsCoreRoot({ homeDir, coreRoot, env, allowRoot: true });
+  const launcherBin = getMacCoreLayoutPaths(effectiveCoreRoot).launcherBin;
+
+  const launcherExecutableExists = (() => {
+    if (!existsSync(launcherBin)) return false;
+    try {
+      accessSync(launcherBin, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  if (state.service_installed === false) {
+    if (existsSync(triggerPlistPath)) rmSync(triggerPlistPath, { force: true });
+    if (existsSync(executionPlistPath)) rmSync(executionPlistPath, { force: true });
+    return { applied: true, executionPlistPath, triggerPlistPath, error: null };
+  }
+
+  if (state.enabled === true) {
+    if (!launcherExecutableExists) {
+      return {
+        applied: false,
+        code: "launcher_binary_missing",
+        executionPlistPath,
+        triggerPlistPath,
+        error: "Saved preference, but the Oysterun background launcher is not installed on this Mac yet.",
+      };
+    }
     ensurePrivateDir(launchAgentsDir);
-    const effectiveCoreRoot = resolveMacOsCoreRoot({ homeDir, coreRoot, env, allowRoot: true });
-    const launcherBin = getMacCoreLayoutPaths(effectiveCoreRoot).launcherBin;
-    const logPath = join(canonicalPath(resolve(configDir)), "logs", "oysterun-login-trigger.log");
-    const plist = renderMacLoginTriggerPlist({
+    const execLogPath = join(canonicalConfig, "logs", "oysterun-host-service.log");
+    const triggerLogPath = join(canonicalConfig, "logs", "oysterun-login-trigger.log");
+    const executionPlist = renderMacExecutionServicePlist({
+      serviceLabel: state.service_label,
+      launcherBin,
+      configDir: canonicalConfig,
+      logPath: execLogPath,
+      env: { OYSTERUN_MACOS_CORE_ROOT: effectiveCoreRoot },
+    });
+    const triggerPlist = renderMacLoginTriggerPlist({
       triggerLabel: state.trigger_label,
       launcherBin,
-      configDir: canonicalPath(resolve(configDir)),
+      configDir: canonicalConfig,
       hostKey: state.host_key,
-      logPath,
+      logPath: triggerLogPath,
     });
-    writeFileSync(triggerPlistPath, plist, { mode: 0o600 });
-    return { applied: true, triggerPlistPath, error: null };
+    writeFileSync(executionPlistPath, executionPlist, { mode: 0o600 });
+    writeFileSync(triggerPlistPath, triggerPlist, { mode: 0o600 });
+    return { applied: true, executionPlistPath, triggerPlistPath, error: null };
   }
+
+  // Disabled: remove ONLY login trigger plist; keep execution plist (and running Core!) intact.
   if (existsSync(triggerPlistPath)) {
     rmSync(triggerPlistPath, { force: true });
   }
-  return { applied: true, triggerPlistPath, error: null };
+  if (launcherExecutableExists && !existsSync(executionPlistPath)) {
+    ensurePrivateDir(launchAgentsDir);
+    const execLogPath = join(canonicalConfig, "logs", "oysterun-host-service.log");
+    const executionPlist = renderMacExecutionServicePlist({
+      serviceLabel: state.service_label,
+      launcherBin,
+      configDir: canonicalConfig,
+      logPath: execLogPath,
+      env: { OYSTERUN_MACOS_CORE_ROOT: effectiveCoreRoot },
+    });
+    writeFileSync(executionPlistPath, executionPlist, { mode: 0o600 });
+  }
+  return { applied: true, executionPlistPath, triggerPlistPath, error: null };
+}
+
+export function reconcileMacLoginTrigger(options = {}) {
+  return reconcileMacLoginAgents(options);
 }
 
 export function buildMacLoginApiPayload({
@@ -761,7 +971,7 @@ export function applyMacLoginPreferenceUpdate({
 
   let reconcileError = null;
   try {
-    const rec = reconcileMacLoginTrigger({
+    const rec = reconcileMacLoginAgents({
       state: nextState,
       configDir,
       coreRoot,
@@ -772,13 +982,19 @@ export function applyMacLoginPreferenceUpdate({
     if (rec && rec.applied === false) {
       reconcileError = {
         code: rec.code || "system_reconcile_failed",
-        message: rec.error || "Saved preference, but macOS login registration could not be updated.",
+        message: sanitizeMacLoginErrorMessage(
+          { code: rec.code, message: rec.error },
+          "Saved preference, but macOS login registration could not be updated."
+        ),
       };
     }
   } catch (err) {
     reconcileError = {
       code: err?.code || "system_reconcile_failed",
-      message: err?.message || "Saved preference, but macOS login registration failed.",
+      message: sanitizeMacLoginErrorMessage(
+        err,
+        "Saved preference, but macOS login registration failed."
+      ),
     };
   }
 

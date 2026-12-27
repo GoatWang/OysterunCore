@@ -21,8 +21,17 @@ updated: 2026-12-25
 
 Choose the update method for your installation.
 
-- **Mac app (.dmg) and macOS installer (Shared Standalone Core)** — Both the Mac app and official macOS installer share the per-account Host Core at `~/Library/Application Support/Oysterun/Core/`. Use **Host Preferences → Update** (or click **Update Available** in the **Oysterun Host.app** menu bar) to update the shared Core without touching the signed app bundle. When replacing `Oysterun Host.app` itself in Finder (after confirming Core runs independently and no update/recovery is active), choose **Quit Oysterun App (`⌘Q`)** so your running Core keeps working, drag the new app into Applications (confirming macOS administrator authorization if prompted), and reopen the app to verify the updated app version and signature while reattaching to the same Core.
+- **Mac app (.dmg) and macOS installer (Shared Standalone Core)** — Both the Mac app and official macOS installer share the per-account Host Core at `~/Library/Application Support/Oysterun/Core/`. Use **Host Preferences → Update** (or click **Update Available** in the **Oysterun Host.app** menu bar) to update the shared Core without touching the signed app bundle.
 - **Terminal installation (Linux / CLI/npm)** — Use **Host Preferences → Update** to update the installed Host package. The terminal equivalent is `oysterun service:update --channel latest` for stable releases or `oysterun service:update --channel beta` for beta releases.
+
+## Replacing Oysterun Host.app in Finder (When Required) {#macos-finder-replace}
+
+Only when an update explicitly requires replacing `Oysterun Host.app` in Applications and macOS administrator authorization is needed:
+
+1. Confirm the active Core runs independently at `~/Library/Application Support/Oysterun/Core/`, no other macOS user account is using the app, and no update or recovery is in progress. (If your Host still runs from inside an older app bundle, follow the [Agent Migration Guide](#macos-legacy-migration) below instead.)
+2. Choose **Quit Oysterun App (`⌘Q`)** from the menu bar so only the menu bar UI closes while your independent Core keeps running.
+3. Open the verified downloaded `.dmg`, drag **Oysterun Host.app** into the original Applications folder, confirm **Replace**, and complete macOS administrator authorization in the system prompt.
+4. Eject the disk image, reopen **Oysterun Host.app** from Applications, verify the updated app version and signature, and confirm it reattaches to the same running Core and Host identity.
 
 ## Migrating a Legacy macOS Installation (Agent Migration Guide) {#macos-legacy-migration}
 

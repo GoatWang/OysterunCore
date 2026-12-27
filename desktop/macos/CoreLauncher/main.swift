@@ -67,18 +67,79 @@ func computeOpaqueHostId(uid: uid_t, configDir: String, localHostId: String?) ->
 }
 
 func readLocalHostId(configDir: String) -> String? {
-  let candidates = [
-    URL(fileURLWithPath: configDir).appendingPathComponent("config/host.json"),
-    URL(fileURLWithPath: configDir).appendingPathComponent("config.json"),
-  ]
-  for path in candidates {
-    if let data = try? Data(contentsOf: path),
-       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-      for key in ["local_host_id", "host_id", "device_id"] {
-        if let val = obj[key] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          return val.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-      }
+  // Exact priority order matching host-service/config.mjs resolveLocalHostIdentity()
+  // and host-service/macos-core-target.mjs readLocalHostIdFromConfigDir().
+  let readJson = { (url: URL) -> [String: Any]? in
+    guard let data = try? Data(contentsOf: url),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return nil
+    }
+    return obj
+  }
+  let base = URL(fileURLWithPath: configDir, isDirectory: true)
+  let cfg = readJson(base.appendingPathComponent("config/host.json"))
+    ?? readJson(base.appendingPathComponent("config.json"))
+    ?? [:]
+  if let val = cfg["local_host_id"] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    return val.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  let cloud = readJson(base.appendingPathComponent("config/cloud-identity.json"))
+    ?? readJson(base.appendingPathComponent("cloud_identity.json"))
+    ?? [:]
+  for candidate in [cloud["host_id"], cloud["device_id"], cfg["host_id"], cfg["device_id"]] {
+    if let val = candidate as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return val.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+  }
+  return nil
+}
+
+func readCurrentBootSessionId() -> String? {
+  if let override = ProcessInfo.processInfo.environment["OYSTERUN_BOOT_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+     !override.isEmpty {
+    return override
+  }
+  var size: size_t = 0
+  guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else {
+    return nil
+  }
+  var buf = [CChar](repeating: 0, count: size)
+  guard sysctlbyname("kern.bootsessionuuid", &buf, &size, nil, 0) == 0 else {
+    return nil
+  }
+  let uuid = String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+  return uuid.isEmpty ? nil : uuid
+}
+
+func readCurrentGuiSessionId() -> String? {
+  let env = ProcessInfo.processInfo.environment
+  if let override = env["OYSTERUN_GUI_SESSION_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+     !override.isEmpty {
+    return override
+  }
+  if let secId = env["SECURITYSESSIONID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+     !secId.isEmpty {
+    return secId
+  }
+  let proc = Process()
+  proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+  proc.arguments = ["print", "gui/\(getuid())"]
+  let pipe = Pipe()
+  proc.standardOutput = pipe
+  proc.standardError = FileHandle.nullDevice
+  do {
+    try proc.run()
+    proc.waitUntilExit()
+  } catch {
+    return nil
+  }
+  guard proc.terminationStatus == 0 else { return nil }
+  let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+  for line in out.components(separatedBy: .newlines) {
+    let trimmed = line.trimmingCharacters(in: .whitespaces)
+    if trimmed.hasPrefix("asid = ") {
+      let val = trimmed.dropFirst("asid = ".count).trimmingCharacters(in: .whitespaces)
+      if !val.isEmpty { return "asid:\(val)" }
     }
   }
   return nil
@@ -264,6 +325,12 @@ case "login-trigger":
   guard target.resolved, let nodeBin = target.node_bin, let appDir = target.app_dir else {
     exit(0)
   }
+  let localHostId = readLocalHostId(configDir: target.config_dir)
+  guard let bootId = readCurrentBootSessionId(),
+        let guiSessionId = readCurrentGuiSessionId() else {
+    // Fail closed if real OS boot UUID or Aqua GUI session ID cannot be observed.
+    exit(0)
+  }
   // Delegate login-claim evaluation cleanly to macos-login-preference.mjs inside the pinned Core version
   // so boot/GUI session claim, manual-stop suppression, and single-instance start stay unified.
   let helperScript = """
@@ -271,14 +338,17 @@ import { claimMacLoginStartupEvent } from './host-service/macos-login-preference
 import { isDefaultMacHostConfigDir } from './host-service/macos-core-target.mjs';
 const claim = claimMacLoginStartupEvent({
   configDir: process.env.OYSTERUN_CONFIG_DIR,
+  localHostId: process.env.OYSTERUN_LOCAL_HOST_ID || null,
   coreRoot: process.env.OYSTERUN_MACOS_CORE_ROOT,
-  bootId: process.env.OYSTERUN_BOOT_ID || 'boot-current',
-  guiSessionId: process.env.SECURITYSESSIONID || process.env.OYSTERUN_GUI_SESSION_ID || 'aqua-current',
+  bootId: process.env.OYSTERUN_BOOT_ID || null,
+  guiSessionId: process.env.OYSTERUN_GUI_SESSION_ID || null,
   approval: 'approved',
 });
 console.log(JSON.stringify({
   shouldStart: claim.shouldStart,
   reason: claim.reason,
+  hostKey: claim.state?.host_key || null,
+  statePath: claim.state?.state_path || null,
   isDefaultHost: isDefaultMacHostConfigDir(process.env.OYSTERUN_CONFIG_DIR),
 }));
 """
@@ -290,6 +360,13 @@ console.log(JSON.stringify({
   env["OYSTERUN_CONFIG_DIR"] = target.config_dir
   env["OYSTERUN_MACOS_CORE_ROOT"] = target.core_root
   env["OYSTERUN_PRIVATE_BUNDLED_RUNTIME"] = "1"
+  env["OYSTERUN_BOOT_ID"] = bootId
+  env["OYSTERUN_GUI_SESSION_ID"] = guiSessionId
+  if let localHostId = localHostId {
+    env["OYSTERUN_LOCAL_HOST_ID"] = localHostId
+  } else {
+    env.removeValue(forKey: "OYSTERUN_LOCAL_HOST_ID")
+  }
   proc.environment = env
   let pipe = Pipe()
   proc.standardOutput = pipe

@@ -67,6 +67,7 @@ import { showOysterunShellNotice } from '../../OysterunShellNotice';
 import { SharedHostFrame } from '../shared/SharedHostFrame';
 
 const UPDATE_MEMORY_HELP_URL = 'https://oysterun.com/getting-started/en/index.html#add-linux-swap';
+const MACOS_FINDER_UPDATE_GUIDE_URL = 'https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace';
 const MANAGED_RELAY_USAGE_DOC_URL = 'https://oysterun.com/guides/managed-relay-usage/en/index.html';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
 const OYSTERUN_SKILLS_TUTORIAL_URL = 'https://oysterun.com/guides/install-and-use-a-skill/en/index.html#skills-video-walkthrough';
@@ -1340,6 +1341,58 @@ export function HostPreferencesSurface() {
     const guard = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = UNSAVED_MESSAGE; } };
     window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
   }, [dirty]);
+
+  const updateConflict = (() => {
+    const structured = (update as (UpdatePayload & {
+      update_conflict?: {
+        code?: string;
+        message?: string;
+        requires_app_replacement?: boolean;
+        guide_url?: string | null;
+      } | null;
+    }) | null)?.update_conflict;
+    if (structured?.message) {
+      return {
+        code: structured.code || 'approved_conflict',
+        message: structured.message,
+        requiresAppReplacement:
+          structured.requires_app_replacement === true ||
+          structured.code === 'app_replace_permission_denied',
+        guideUrl: structured.guide_url || MACOS_FINDER_UPDATE_GUIDE_URL,
+      };
+    }
+    const errText = update?.error || '';
+    if (
+      errText.includes('can’t replace the app in Applications') ||
+      errText.includes("can't replace the app in Applications")
+    ) {
+      return {
+        code: 'app_replace_permission_denied',
+        message: errText,
+        requiresAppReplacement: true,
+        guideUrl: MACOS_FINDER_UPDATE_GUIDE_URL,
+      };
+    }
+    if (errText.includes('startup setting points to a missing CLI')) {
+      return {
+        code: 'startup_missing_cli',
+        message: errText,
+        requiresAppReplacement: false,
+        guideUrl: null,
+      };
+    }
+    return null;
+  })();
+  const lastShownConflictRef = useRef('');
+  useEffect(() => {
+    const nextMsg = updateConflict?.message || '';
+    if (nextMsg && nextMsg !== lastShownConflictRef.current) {
+      lastShownConflictRef.current = nextMsg;
+      showOysterunShellNotice(nextMsg, { error: true });
+    } else if (!nextMsg) {
+      lastShownConflictRef.current = '';
+    }
+  }, [updateConflict?.message]);
 
   const basicUnavailable = !loaded && Boolean(error);
   useEffect(() => { if (error) showOysterunShellNotice(error, { error: true }); }, [error]);
@@ -2680,7 +2733,7 @@ export function HostPreferencesSurface() {
             )}
             pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
           >
-            <Field label="Current Version"><div className="value-stack"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div>{update?.error && (update.error.includes("can’t replace the app in Applications") || update.error.includes("can't replace the app in Applications") || update.error.includes("startup setting points to a missing CLI")) ? <div className="field-hint field-warning" id="host-update-approved-conflict-error" role="alert">{update.error}</div> : null}</div></Field>
+            <Field label="Current Version"><div className="value-stack"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div>{updateConflict ? <div className="field-hint field-warning" id="host-update-approved-conflict-error" role="alert">{updateConflict.message}</div> : null}{updateConflict?.requiresAppReplacement ? <div className="control-cell"><a className="btn-ghost btn-compact" id="host-update-open-guide-btn" href={updateConflict.guideUrl || MACOS_FINDER_UPDATE_GUIDE_URL} target="_blank" rel="noreferrer">Open update guide<ExternalLinkIcon /></a></div> : null}</div></Field>
             {(update?.update_available === true || updateRunning || updateRecoveryVisible) ? (
               <Field label="Newest Version"><div className="value-stack"><div className="mono-path" id="host-update-newest">{update?.update_available === true && update?.current_version && updateNewest ? `${update.current_version} → ${updateNewest}` : updateNewest || '--'}</div><div className="mono-path hidden" id="host-update-latest" data-oysterun-p77-legacy-latest-alias="newest_version">{updateNewest || '--'}</div><div className="field-hint" id="host-update-status">{updateStatusCopy}</div></div></Field>
             ) : null}

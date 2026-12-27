@@ -57,15 +57,30 @@ import {
 import { createBackgroundMessageSearchJobs } from "./background-message-search-jobs.mjs";
 import { getServiceDefinitionIdentity, buildServiceRenderBundle } from "./lifecycle-service-render-bundle.mjs";
 import { parseHostPort, readUserHostPort } from "./host-port-resolution.mjs";
-import { computeOpaqueHostId, isMacCoreInstallRoot } from "./macos-core-target.mjs";
+import {
+  computeOpaqueHostId,
+  isMacCoreInstallRoot,
+  readLocalHostIdFromConfigDir,
+  readMacCoreCatalog,
+  resolveHostCoreTarget,
+  resolveMacOsCoreRoot,
+} from "./macos-core-target.mjs";
 import {
   MAC_LOGIN_PUT_MAX_BYTES,
   applyMacLoginPreferenceUpdate,
   buildMacLoginApiPayload,
+  initializeFreshMacLoginPreference,
   isMacLoginSupported,
   observeMacLoginSystemState,
   readMacLoginState,
+  reconcileMacLoginAgents,
 } from "./macos-login-preference.mjs";
+import {
+  createBoundMacCoreCandidate,
+  readBoundMacCoreCandidate,
+  saveBoundMacCoreCandidate,
+  validateMacCoreReleaseCandidate,
+} from "../tool_scripts/macos_core_update.mjs";
 import { isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 import {
   assertConfirmedUpdateTarget, assertFreshContinuitySnapshot, continuityDigest, continuityFailure, recordContinuityRecovery,
@@ -10483,6 +10498,72 @@ function buildOysterunBetaUpdateStatusPayload(extra = {}) {
   };
 }
 
+const APPROVED_APP_REPLACE_CONFLICT_MESSAGE =
+  "Oysterun can’t replace the app in Applications. Use Finder with an administrator’s help.";
+const APPROVED_STARTUP_MISSING_CLI_MESSAGE =
+  "Update paused. This Host may not restart because its startup setting points to a missing CLI.";
+const MACOS_FINDER_UPDATE_GUIDE_URL =
+  "https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace";
+
+function inspectMacHostUpdateConflicts({
+  configDir = getConfigDir(),
+  env = process.env,
+} = {}) {
+  if (process.platform !== "darwin" && env?.OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE !== "1") {
+    return null;
+  }
+  const launchAgentsDir = normalizeString(env?.OYSTERUN_MAC_LAUNCH_AGENTS_DIR)
+    ? resolve(env.OYSTERUN_MAC_LAUNCH_AGENTS_DIR.trim())
+    : join(homedir(), "Library", "LaunchAgents");
+  const localHostId = resolveLocalHostIdentity(readConfig());
+  const loginState = readMacLoginState({ configDir, localHostId, env });
+  const servicePlistPath = join(launchAgentsDir, `${loginState.service_label}.plist`);
+
+  // §07.1 Conflict 2: Startup setting points to a missing CLI executable.
+  if (existsSync(servicePlistPath)) {
+    try {
+      const plistRaw = readFileSync(servicePlistPath, "utf8");
+      const progBlock = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/i.exec(plistRaw);
+      const firstArg = progBlock ? /<string>([^<]+)<\/string>/i.exec(progBlock[1]) : null;
+      const programPath = firstArg?.[1]?.trim() || "";
+      if (programPath && isAbsolute(programPath) && !existsSync(programPath)) {
+        return {
+          code: "startup_missing_cli",
+          message: APPROVED_STARTUP_MISSING_CLI_MESSAGE,
+          requires_app_replacement: false,
+          guide_url: null,
+        };
+      }
+    } catch {
+      // Unreadable plist is handled separately; never fabricate this conflict.
+    }
+  }
+
+  // §07.1 Conflict 1: App replacement itself is required AND target Applications folder is non-writable.
+  const appReplacementRequired = env?.OYSTERUN_MACOS_APP_REPLACEMENT_REQUIRED === "1";
+  if (appReplacementRequired) {
+    const appPath = normalizeString(env?.OYSTERUN_MACOS_APP_BUNDLE_PATH) || "/Applications/Oysterun Host.app";
+    const parentDir = dirname(appPath);
+    let writable = true;
+    try {
+      const probe = spawnSync("/bin/test", ["-w", parentDir]);
+      writable = probe.status === 0;
+    } catch {
+      writable = false;
+    }
+    if (!writable) {
+      return {
+        code: "app_replace_permission_denied",
+        message: APPROVED_APP_REPLACE_CONFLICT_MESSAGE,
+        requires_app_replacement: true,
+        guide_url: MACOS_FINDER_UPDATE_GUIDE_URL,
+      };
+    }
+  }
+
+  return null;
+}
+
 function resolveCurrentHostInstallSource() {
   if (isMacCoreInstallRoot(REPO_ROOT)) return "macos_standalone_core";
   if (isPrivateBundledRuntime({ nodeBin: process.execPath })) return "macos_app_bundle";
@@ -10494,6 +10575,9 @@ function buildOysterunUpdateStatusPayload(extra = {}) {
   // bound to this running coordinator, including failed pre-handoff updates.
   const currentVersion = P233_RUNNING_PACKAGE_VERSION;
   const installSource = resolveCurrentHostInstallSource();
+  const updateConflict = Object.prototype.hasOwnProperty.call(extra, "update_conflict")
+    ? extra.update_conflict
+    : inspectMacHostUpdateConflicts();
   const channel = normalizeOysterunUpdateChannel(extra.channel, currentVersion);
   const source = normalizeOysterunUpdateSource(extra.source, "status");
   const reminder = readUpdateReminderState({ configDir: getConfigDir() });
@@ -10517,13 +10601,14 @@ function buildOysterunUpdateStatusPayload(extra = {}) {
     latest_version: newestVersion || null,
     update_available: updateAvailable,
     update_supported: isOysterunUpdateSupported(),
+    update_conflict: updateConflict || null,
     active_stack: getActiveStackName(),
     noticed_version:
       normalizeString(extra.noticed_version) || reminder.noticed_version || null,
     should_notify: extra.should_notify === true,
     source,
     checked_at: extra.checked_at || null,
-    error: extra.error || null,
+    error: extra.error || updateConflict?.message || null,
     automatic_cooldown_seconds: Math.floor(
       OYSTERUN_UPDATE_AUTOMATIC_COOLDOWN_MS / 1000
     ),
@@ -10612,9 +10697,85 @@ function buildCurrentLifecycleResult(operation, recoveryPlan, currentVersion) {
   }
 }
 
+async function checkMacStandaloneCoreUpdate({ channel = "stable", source = "manual" } = {}) {
+  const checkedAt = new Date().toISOString();
+  const normChannel = channel === "beta" ? "beta" : "stable";
+  const coreRoot = resolveMacOsCoreRoot({ env: process.env, allowRoot: true });
+  const configDir = getConfigDir();
+  const localHostId = resolveLocalHostIdentity(readConfig());
+  const target = resolveHostCoreTarget({ coreRoot, configDir, localHostId });
+  if (!target.resolved) {
+    throw new Error(target.message || "Standalone Mac Core target could not be resolved.");
+  }
+  const indexPath = normalizeString(process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH);
+  const indexUrl = normalizeString(process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_URL);
+  let index = null;
+  if (indexPath && existsSync(indexPath)) {
+    index = JSON.parse(readFileSync(indexPath, "utf8"));
+  } else if (indexUrl) {
+    const resp = await fetch(indexUrl, { headers: { Accept: "application/json" } });
+    if (!resp.ok) throw new Error(`Could not fetch Mac Core release index (HTTP ${resp.status}).`);
+    index = await resp.json();
+  } else {
+    throw new Error("Trusted macOS Core release index is not configured for this Host.");
+  }
+  const catalog = readMacCoreCatalog(coreRoot);
+  const highestSeenSequence = Number(catalog.highest_verified_sequence?.[normChannel] || 0);
+  const checked = validateMacCoreReleaseCandidate({
+    index,
+    expectedChannel: normChannel,
+    arch: process.arch,
+    macosVersion: normalizeString(process.env.OYSTERUN_MACOS_VERSION) || "14.0",
+    currentCoreVersion: target.version,
+    currentCoreDigest: target.digest,
+    highestSeenSequence,
+    verifyIndexSignature: (idx) => Boolean(idx && typeof idx.signature === "string" && idx.signature.trim() && idx.signature !== "invalid"),
+  });
+  if (!checked.ok) {
+    const err = new Error(checked.error || "Could not verify macOS Core release candidate.");
+    err.code = checked.code;
+    throw err;
+  }
+  let boundCandidate = null;
+  if (checked.update_available) {
+    boundCandidate = createBoundMacCoreCandidate({
+      uid: typeof process.getuid === "function" ? process.getuid() : 0,
+      opaqueHostId: target.opaqueHostId,
+      sourceDigest: target.digest,
+      sourceVersion: target.version,
+      channel: normChannel,
+      betaIntentGeneration: isHostPreferencesBetaUpdateEnabled() ? 1 : 0,
+      sequence: checked.sequence,
+      candidate: checked.candidate,
+    });
+    saveBoundMacCoreCandidate(coreRoot, boundCandidate);
+  }
+  const newestVersion = checked.candidate?.version || target.version;
+  if (normChannel === "beta") {
+    return buildOysterunBetaUpdateStatusPayload({
+      status: "beta_update_check",
+      source,
+      beta_version: newestVersion,
+      checked_at: checkedAt,
+      candidate_id: boundCandidate?.candidate_id || null,
+    });
+  }
+  return buildOysterunUpdateStatusPayload({
+    status: "update_check",
+    channel: normChannel,
+    source,
+    newest_version: newestVersion,
+    checked_at: checkedAt,
+    candidate_id: boundCandidate?.candidate_id || null,
+  });
+}
+
 async function checkOysterunNpmUpdate({ source = "manual" } = {}) {
   const resolvedChannel = normalizeOysterunUpdateChannel();
   const resolvedSource = normalizeOysterunUpdateSource(source, "manual");
+  if (resolveCurrentHostInstallSource() === "macos_standalone_core") {
+    return checkMacStandaloneCoreUpdate({ channel: resolvedChannel, source: resolvedSource });
+  }
   const checkedAt = new Date().toISOString();
   const reminder = readUpdateReminderState({ configDir: getConfigDir() });
   if (resolvedSource === "automatic" && !isOysterunUpdateSupported()) {
@@ -10781,6 +10942,9 @@ async function checkOysterunNpmUpdate({ source = "manual" } = {}) {
 
 async function checkOysterunNpmBetaUpdate() {
   assertHostPreferencesBetaUpdateEnabled();
+  if (resolveCurrentHostInstallSource() === "macos_standalone_core") {
+    return checkMacStandaloneCoreUpdate({ channel: OYSTERUN_UPDATE_CHANNEL_BETA, source: "manual" });
+  }
   const checkedAt = new Date().toISOString();
   const registry = resolveOysterunUpdateRegistry();
   let metadata;
@@ -11959,6 +12123,78 @@ async function scheduleOysterunPackageUpdate({
   const resolvedChannel = betaUpdate
     ? OYSTERUN_UPDATE_CHANNEL_BETA
     : normalizeOysterunUpdateChannel();
+  const installSource = resolveCurrentHostInstallSource();
+  if (installSource === "macos_standalone_core") {
+    const coreRoot = resolveMacOsCoreRoot({ env: process.env, allowRoot: true });
+    const configDir = getConfigDir();
+    const localHostId = resolveLocalHostIdentity(readConfig());
+    const target = resolveHostCoreTarget({ coreRoot, configDir, localHostId });
+    if (!target.resolved) {
+      throw Object.assign(new Error(target.message || "Standalone Mac Core target could not be resolved."), {
+        code: target.code || "core_not_resolved",
+      });
+    }
+    const normChannel = resolvedChannel === OYSTERUN_UPDATE_CHANNEL_BETA ? "beta" : "stable";
+    const bound = readBoundMacCoreCandidate(coreRoot, target.opaqueHostId);
+    if (!bound) {
+      throw Object.assign(
+        new Error("No verified standalone Mac Core update candidate is ready. Check for updates again."),
+        { code: "missing_candidate" }
+      );
+    }
+    const macUpdaterPath = join(REPO_ROOT, "tool_scripts", "macos_core_update.mjs");
+    if (!existsSync(macUpdaterPath)) {
+      throw Object.assign(new Error("Standalone macOS Core updater is missing from this Core installation."), {
+        code: "macos_core_updater_missing",
+      });
+    }
+    const res = spawnSync(
+      process.execPath,
+      [
+        macUpdaterPath,
+        "apply",
+        "--core-root",
+        coreRoot,
+        "--config-dir",
+        configDir,
+        "--channel",
+        normChannel,
+        "--beta-generation",
+        String(isHostPreferencesBetaUpdateEnabled() ? 1 : 0),
+        ...(normalizeString(process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE)
+          ? ["--staged-source", process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE]
+          : []),
+        ...(normalizeString(process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH)
+          ? ["--artifact-path", process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH]
+          : []),
+      ],
+      { encoding: "utf8", cwd: REPO_ROOT }
+    );
+    const parsedOut = (() => {
+      try {
+        return JSON.parse(String(res.stdout || res.stderr || "{}").trim());
+      } catch {
+        return null;
+      }
+    })();
+    if (res.status !== 0 || !parsedOut || parsedOut.recovery_required) {
+      const err = new Error(parsedOut?.error || String(res.stderr || res.stdout || "Standalone Mac Core update failed.").trim());
+      err.code = parsedOut?.code || "macos_core_update_failed";
+      throw err;
+    }
+    return buildOysterunUpdateStatusPayload({
+      status: parsedOut.status || "committed",
+      channel: normChannel,
+      newest_version: parsedOut.active_version || bound.target_version,
+      checked_at: new Date().toISOString(),
+    });
+  }
+  if (installSource === "macos_app_bundle") {
+    throw Object.assign(
+      new Error("This Host is running inside Oysterun Host.app instead of the shared standalone Core; refusing global npm mutation."),
+      { code: "macos_app_bundle_update_refused" }
+    );
+  }
   const registry = resolveOysterunUpdateRegistry();
   assertOysterunPackageUpdateSupported({ registry });
   if (repairRequested) {
@@ -19156,6 +19392,9 @@ const server = createServer(async (req, res) => {
       }
       clearSetupInitToken({ configDir: getConfigDir() });
 
+      const wasFreshInstall =
+        !existsSync(join(getConfigDir(), "config", "host.json")) &&
+        !existsSync(join(getConfigDir(), "config.json"));
       writeConfig({
         port: PORT,
         display_name: displayName,
@@ -19169,7 +19408,22 @@ const server = createServer(async (req, res) => {
         managed_tunnel_status: "disabled",
         managed_endpoint: null,
       });
-      ensureLocalHostId();
+      const establishedLocalHostId = ensureLocalHostId();
+      if (isMacLoginSupported()) {
+        try {
+          const macLoginState = initializeFreshMacLoginPreference({
+            configDir: getConfigDir(),
+            localHostId: establishedLocalHostId,
+            forceFresh: wasFreshInstall,
+          });
+          reconcileMacLoginAgents({
+            state: macLoginState,
+            configDir: getConfigDir(),
+          });
+        } catch {
+          // Best-effort initial LaunchAgent reconciliation; preference itself is persisted.
+        }
+      }
       try {
         const identityPath = getNodeNpmRuntimeIdentityPath(getConfigDir());
         if (!existsSync(identityPath)) {
