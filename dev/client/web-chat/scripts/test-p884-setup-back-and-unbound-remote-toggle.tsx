@@ -406,8 +406,20 @@ try {
     '/app/mail/thread-1'
   );
   assert.equal(
-    normalizeSetupReturnPath('/app/settings#host-preferences-account-section', 'http://localhost:8802'),
-    '/app/settings#host-preferences-account-section'
+    normalizeSetupReturnPath('/app/mail?view=inbox', 'http://localhost:8802'),
+    '/app/mail?view=inbox'
+  );
+  assert.equal(
+    normalizeSetupReturnPath('/app/explorer?path=%2FUsers%2Fdemo', 'http://localhost:8802'),
+    '/app/explorer?path=%2FUsers%2Fdemo'
+  );
+  assert.equal(
+    normalizeSetupReturnPath('/app/usage?range=30d', 'http://localhost:8802'),
+    '/app/usage?range=30d'
+  );
+  assert.equal(
+    normalizeSetupReturnPath('/app/sessions#section-1', 'http://localhost:8802'),
+    '/app/sessions#section-1'
   );
 
   const rejectedPaths: unknown[] = [
@@ -427,13 +439,20 @@ try {
     '/app/setup/phone',
     '/app/settings?tab=1',
     '/app/settings?',
+    '/app/settings#',
+    '/app/settings#host-preferences-account-section',
+    '/app/settings?tab=x#hash',
     '/app/host-preferences?x=1',
     '/app/host-preferences?',
+    '/app/host-preferences#section',
+    '/app/host-preferences?bind_code=fixture',
+    '/app/settings?password=fixture',
     '/app/settings/../login',
     '/app/setup/../settings',
     '/app/settings/%2e%2e/login',
     '/app/sessions/a%2fb/chat',
     '/app/settings%5cfoo',
+    '/app//mail',
     '/login',
     '/app/login',
     '/auth/login',
@@ -454,6 +473,33 @@ try {
     '/app/settings\u2060',
     '/app/settings#javascript:alert(1)',
     '/app/settings#bad/hash',
+    // P884 fix-r2: All 9 Verifier Astra deep probes + same-class edge permutations
+    '/app/mail?view=ok%26token%3Dfixture',
+    '/app/mail?x=%2Fapp%2Fsettings%3Fpassword%3Dfixture',
+    '/app/mail?token%5B0%5D=fixture',
+    '/app/mail?x=%00',
+    '/app/mail?return_path%5B%5D=fixture',
+    '/app/usage?ref=%2Fapp%2Fmail%3Fbind_code%3Dfixture',
+    '/app/mail/%E2%80%8B',
+    '/app/mail/%252e%252e',
+    '/app/mail/a\u034fb',
+    '/app/mail/%25%32%65%25%32%65',
+    '/app/mail/%C0%AF',
+    '/app/mail/%EF%BB%BF',
+    '/app/mail/%E2%80%AE',
+    '/app/mail/..',
+    '/app/mail?view=ok%00',
+    '/app/mail?view=ok%E2%80%8B',
+    '/app/mail?view=%2Fapp%2Fsettings',
+    '/app/mail?view=https%3A%2F%2Fevil.example',
+    '/app/mail?view=ok%2526token%253D1',
+    '/app/mail?token[0]=fixture',
+    '/app/mail?return_path[a]=fixture',
+    '/app/mail?a[token]=1',
+    '/app/mail?user.password=1',
+    '/app/explorer?path=%2FUsers%2Fdemo%2F..%2Fsecret',
+    '/app/explorer?path=%2Fapp%2Fsettings',
+    '/app/sessions?tab=ok#bad%20hash',
   ];
   for (const bad of rejectedPaths) {
     assert.equal(
@@ -529,7 +575,100 @@ try {
     }),
     { action: 'navigate_replace', to: '/app/sessions' }
   );
+  // Duplicate return_path parameters must fail closed to /app/sessions.
+  assert.deepEqual(
+    resolveSetupStep2aBackDecision({
+      enteredFromStep2: false,
+      locationState: null,
+      search: '?step=phone&return_path=%2Fapp%2Fsettings&return_path=%2Fapp%2Fmail',
+      historyIdx: 1,
+      currentTabSessionId: 't1',
+      origin: 'http://localhost:8802',
+    }),
+    { action: 'navigate_replace', to: '/app/sessions' }
+  );
   console.log('PASS 1/8: setupReturnPath unit allowlist, security rejections & decision precedence');
+
+  // ---------------------------------------------------------------------------
+  // 2b. P884 fix-r2: Query/fragment-bearing Preferences origins NEVER grant history_back
+  //     and Back replaces safely with /app/sessions; all 9 Astra crafted probes replace with /app/sessions.
+  // ---------------------------------------------------------------------------
+  for (const dirtyOrigin of [
+    '/app/host-preferences?bind_code=fixture',
+    '/app/settings?password=fixture',
+    '/app/settings?tab=1',
+    '/app/settings?return_path=fixture',
+    '/app/settings?tab=x#hash',
+    '/app/settings#section',
+  ]) {
+    fetchLog = [];
+    currentResponder = makeDefaultResponder();
+    const app = renderApp([dirtyOrigin]);
+    await flush(24);
+    const enableBtn = document.getElementById('host-account-enable-remote-btn') as HTMLButtonElement | null;
+    assert.ok(enableBtn, `Expected Enable Remote Access button on ${dirtyOrigin}`);
+    act(() => {
+      enableBtn.click();
+    });
+    await flush(24);
+    assert.equal(app.router.state.location.pathname, '/app/setup');
+    assert.equal(
+      app.router.state.location.search,
+      '?step=phone',
+      `Dirty preferences origin ${dirtyOrigin} must NOT propagate return_path`
+    );
+    const dirtyState = app.router.state.location.state as { oysterunSetupReturn?: unknown } | null;
+    assert.equal(
+      dirtyState?.oysterunSetupReturn,
+      undefined,
+      `Dirty preferences origin ${dirtyOrigin} must NOT grant oysterunSetupReturn / history_back`
+    );
+    const backBtn = document.getElementById('setup-phone-back-btn') as HTMLButtonElement | null;
+    assert.ok(backBtn, 'Expected #setup-phone-back-btn');
+    act(() => {
+      backBtn.click();
+    });
+    await flush(24);
+    assert.equal(
+      app.router.state.location.pathname,
+      '/app/sessions',
+      `Back from dirty origin ${dirtyOrigin} must replace safely with /app/sessions`
+    );
+    assert.equal(app.router.state.location.search, '', 'Must never copy disallowed query parameters');
+    assert.equal(app.router.state.location.hash, '', 'Must never copy disallowed fragment');
+    app.unmount();
+  }
+
+  for (const craftedProbe of [
+    '/app/mail?view=ok%26token%3Dfixture',
+    '/app/mail?x=%2Fapp%2Fsettings%3Fpassword%3Dfixture',
+    '/app/mail?token%5B0%5D=fixture',
+    '/app/mail?x=%00',
+    '/app/mail?return_path%5B%5D=fixture',
+    '/app/usage?ref=%2Fapp%2Fmail%3Fbind_code%3Dfixture',
+    '/app/mail/%E2%80%8B',
+    '/app/mail/%252e%252e',
+    '/app/mail/a\u034fb',
+  ]) {
+    fetchLog = [];
+    currentResponder = makeDefaultResponder();
+    const app = renderApp([`/app/setup?step=phone&return_path=${encodeURIComponent(craftedProbe)}`]);
+    await flush(24);
+    const backBtn = document.getElementById('setup-phone-back-btn') as HTMLButtonElement | null;
+    assert.ok(backBtn, `Expected #setup-phone-back-btn for probe ${craftedProbe}`);
+    act(() => {
+      backBtn.click();
+    });
+    await flush(24);
+    assert.equal(
+      app.router.state.location.pathname,
+      '/app/sessions',
+      `Crafted probe ${craftedProbe} must fall back directly to /app/sessions`
+    );
+    assert.equal(app.router.state.location.search, '');
+    app.unmount();
+  }
+  console.log('PASS 2b: Dirty Preferences origins & all 9 Astra crafted probes fail closed to /app/sessions');
 
   // ---------------------------------------------------------------------------
   // 2. Host Preferences (/app/settings & /app/host-preferences) -> 2A -> Back

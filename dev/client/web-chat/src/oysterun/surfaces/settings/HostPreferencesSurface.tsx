@@ -2283,15 +2283,34 @@ export function HostPreferencesSurface() {
     if (isAccountBound) resolveOysterunShellNotice?.(REMOTE_ACCESS_ACCOUNT_REQUIRED_NOTICE_KEY);
   }, [isAccountBound]);
   const openRemoteSetup = () => {
-    const normalizedCurrentPath = location.pathname.replace(/\/+$/, '') || '/';
-    const callerPath =
-      normalizedCurrentPath === '/app/host-preferences'
-        ? '/app/host-preferences'
-        : '/app/settings';
     const win =
       typeof window !== 'undefined'
         ? (window as Window & { __oysterunSetupTabSessionId?: string })
         : null;
+    const rawBrowserTail =
+      win?.location &&
+      win.location.pathname === location.pathname &&
+      win.location.search === (location.search || '') &&
+      win.location.hash === (location.hash || '')
+        ? win.location.href.slice(win.location.origin.length)
+        : null;
+    const actualOrigin =
+      rawBrowserTail ?? `${location.pathname}${location.search || ''}${location.hash || ''}`;
+    const hasQueryOrHash =
+      Boolean(location.search) ||
+      Boolean(location.hash) ||
+      actualOrigin.includes('?') ||
+      actualOrigin.includes('#');
+    const normalizedCurrentPath = location.pathname.replace(/\/+$/, '') || '/';
+    const isCleanPreferencesOrigin =
+      !hasQueryOrHash &&
+      (normalizedCurrentPath === '/app/settings' ||
+        normalizedCurrentPath === '/app/host-preferences') &&
+      (actualOrigin.replace(/\/+$/, '') || '/') === normalizedCurrentPath;
+    if (!isCleanPreferencesOrigin) {
+      navigate('/app/setup?step=phone');
+      return;
+    }
     let tabSessionId: string | undefined;
     if (win) {
       if (!win.__oysterunSetupTabSessionId) {
@@ -2301,10 +2320,10 @@ export function HostPreferencesSurface() {
     }
     const fromIdx =
       typeof win?.history?.state?.idx === 'number' ? (win.history.state.idx as number) : null;
-    navigate(`/app/setup?step=phone&return_path=${encodeURIComponent(callerPath)}`, {
+    navigate(`/app/setup?step=phone&return_path=${encodeURIComponent(normalizedCurrentPath)}`, {
       state: {
         oysterunSetupReturn: {
-          returnPath: callerPath,
+          returnPath: normalizedCurrentPath,
           tabSessionId,
           fromIdx,
         },
