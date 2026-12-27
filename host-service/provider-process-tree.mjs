@@ -126,7 +126,11 @@ function isZombieStat(stat) {
 //     process-group continuity via an already-verified owned member immediately
 //     before group recruitment or `-validPgid` signalling.
 // - Retains verified previously tracked (pid, lstart) descendants across
-//   reparenting to PID 1.
+//   reparenting to PID 1 and across failed process-table reads, while
+//   immediately retiring any tracked descendant observed absent or replaced in
+//   a valid process-table scan so a later occupant reusing the same PID (even
+//   within the same 1-second lstart resolution) can never be re-admitted on
+//   the stale (pid, lstart) entry alone.
 export function listOwnedProcessTree(
   rootPid,
   {
@@ -222,6 +226,8 @@ export function listOwnedProcessTree(
 
   const owned = new Set();
   const verifiedParentPool = new Set();
+  const retiredPids = new Set();
+  const replacedTrackedPids = new Set();
   let rootOwned = false;
 
   // 1. Verify rootPid identity strictly before adding to owned or verifiedParentPool.
@@ -229,6 +235,9 @@ export function listOwnedProcessTree(
   if (!rootEntry) {
     if (validRoot) {
       ownershipState.rootObservedAbsent = true;
+      if (tracked.delete(validRoot)) {
+        retiredPids.add(validRoot);
+      }
       if (ownershipState.rootStart === null) {
         // First valid snapshot observed rootPid absent before identity was established.
         ownershipState.rootIdentityLost = true;
@@ -240,10 +249,14 @@ export function listOwnedProcessTree(
     if (ownershipState.rootReplaced || ownershipState.rootIdentityLost) {
       ownershipState.rootReplaced = true;
       ownershipState.groupInvalidated = true;
+      if (tracked.delete(validRoot)) retiredPids.add(validRoot);
+      replacedTrackedPids.add(validRoot);
     } else if (ownershipState.rootObservedAbsent) {
       // A previously absent/reaped rootPid can never resurrect; any reappearance is reuse.
       ownershipState.rootReplaced = true;
       ownershipState.groupInvalidated = true;
+      if (tracked.delete(validRoot)) retiredPids.add(validRoot);
+      replacedTrackedPids.add(validRoot);
     } else if (childExited) {
       // Immediate child has already exited/been reaped; any process now at rootPid
       // cannot be trusted as our original root.
@@ -252,15 +265,21 @@ export function listOwnedProcessTree(
       }
       ownershipState.rootReplaced = true;
       ownershipState.groupInvalidated = true;
+      if (tracked.delete(validRoot)) retiredPids.add(validRoot);
+      replacedTrackedPids.add(validRoot);
     } else if (expectedRootStart !== null && rootEntry.start !== expectedRootStart) {
       // Root PID was reused by an unrelated process; reject root and its PGID permanently.
       ownershipState.rootReplaced = true;
       ownershipState.groupInvalidated = true;
+      if (tracked.delete(validRoot)) retiredPids.add(validRoot);
+      replacedTrackedPids.add(validRoot);
     } else if (expectedRootStart === null && ownershipState.initialScanCompleted) {
       // Never learn a first root identity after an earlier valid snapshot.
       ownershipState.rootIdentityLost = true;
       ownershipState.rootReplaced = true;
       ownershipState.groupInvalidated = true;
+      if (tracked.delete(validRoot)) retiredPids.add(validRoot);
+      replacedTrackedPids.add(validRoot);
     } else {
       ownershipState.rootStart = rootEntry.start;
       ownershipState.rootObserved = true;
@@ -275,19 +294,38 @@ export function listOwnedProcessTree(
     }
   }
 
-  // 2. Retain previously tracked verified (pid, lstart) descendants across reparenting to PID 1.
-  for (const [pid, identity] of tracked.entries()) {
-    if (
-      pid === validRoot &&
-      (ownershipState.rootReplaced ||
+  // 2. Retain continuously present verified (pid, lstart) descendants across
+  //    reparenting to PID 1, and immediately retire any tracked descendant
+  //    observed absent or replaced in this valid process-table scan.
+  for (const [pid, identity] of [...tracked.entries()]) {
+    if (pid === validRoot) {
+      if (
+        ownershipState.rootReplaced ||
         ownershipState.rootIdentityLost ||
         ownershipState.rootObservedAbsent ||
-        childExited)
-    ) {
+        childExited
+      ) {
+        tracked.delete(pid);
+        retiredPids.add(pid);
+      }
       continue;
     }
     const entry = byPid.get(pid);
-    if (!entry || entry.start !== identity.start) continue;
+    if (!entry) {
+      // Confirmed absence in a valid scan breaks continuity permanently for this
+      // tracked identity; never re-admit a future occupant on (pid, lstart) alone.
+      tracked.delete(pid);
+      retiredPids.add(pid);
+      continue;
+    }
+    if (entry.start !== identity.start) {
+      // Confirmed replacement in a valid scan; retire the old identity and mark
+      // the PID as replaced for this scan's process-group continuity check.
+      tracked.delete(pid);
+      retiredPids.add(pid);
+      replacedTrackedPids.add(pid);
+      continue;
+    }
     verifiedParentPool.add(pid);
     if (!isZombieStat(entry.stat)) {
       owned.add(pid);
@@ -308,6 +346,8 @@ export function listOwnedProcessTree(
         owned.add(entry.pid);
         verifiedParentPool.add(entry.pid);
         tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
+        retiredPids.delete(entry.pid);
+        replacedTrackedPids.delete(entry.pid);
         grew = true;
       }
     }
@@ -332,7 +372,10 @@ export function listOwnedProcessTree(
     for (const entry of byPid.values()) {
       if (entry.pgid !== validPgid) continue;
       const prev = tracked.get(entry.pid);
-      if (prev && prev.start !== entry.start) {
+      if (
+        (prev && prev.start !== entry.start) ||
+        (replacedTrackedPids.has(entry.pid) && !verifiedParentPool.has(entry.pid))
+      ) {
         groupHasReusedTrackedPid = true;
         break;
       }
@@ -362,10 +405,16 @@ export function listOwnedProcessTree(
         for (const entry of byPid.values()) {
           if (entry.pgid !== validPgid || isZombieStat(entry.stat)) continue;
           const prev = tracked.get(entry.pid);
-          if (prev && prev.start !== entry.start) continue;
+          if (
+            (prev && prev.start !== entry.start) ||
+            (replacedTrackedPids.has(entry.pid) && !verifiedParentPool.has(entry.pid))
+          ) {
+            continue;
+          }
           owned.add(entry.pid);
           verifiedParentPool.add(entry.pid);
           tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
+          retiredPids.delete(entry.pid);
           liveGroupMembers += 1;
         }
         if (liveGroupMembers > 0) {
@@ -387,6 +436,7 @@ export function listOwnedProcessTree(
     status: "verified",
     error: null,
     livePids: [...owned],
+    retiredPids: [...retiredPids],
     groupSignalSafe,
     rootOwned,
     rootReplaced: ownershipState.rootReplaced,
@@ -477,6 +527,12 @@ export async function terminateOwnedProcessTree({
     rootReplaced: false,
     groupInvalidated: false,
   };
+  const termSignalled = new Set();
+  const killSignalled = new Set();
+  let groupTermSignalled = false;
+  let groupKillSignalled = false;
+  let forceKilled = false;
+
   let lastScanError = null;
   const scan = () => {
     const result = listOwnedProcessTree(validRoot, {
@@ -487,17 +543,16 @@ export async function terminateOwnedProcessTree({
       processTableWithIdentityFn,
       processTableFn,
     });
-    if (!result.ok && result.error) {
+    if (result.ok && Array.isArray(result.retiredPids)) {
+      for (const pid of result.retiredPids) {
+        termSignalled.delete(pid);
+        killSignalled.delete(pid);
+      }
+    } else if (!result.ok && result.error) {
       lastScanError = result.error;
     }
     return result;
   };
-
-  const termSignalled = new Set();
-  const killSignalled = new Set();
-  let groupTermSignalled = false;
-  let groupKillSignalled = false;
-  let forceKilled = false;
 
   const signalVerifiedScan = (scanResult, signal) => {
     if (!scanResult?.ok) return;

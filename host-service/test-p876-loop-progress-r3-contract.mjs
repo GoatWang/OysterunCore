@@ -2901,6 +2901,9 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
     }) => {
       const signals = [];
       let childPid = null;
+      let spawnedChild = null;
+      let rawChildKill = null;
+      let childExitPromise = Promise.resolve();
       let childExitedNormally = false;
       const controller = new AbortController();
       const fakeScript = join(dir, `child-${mode}-${Math.random().toString(16).slice(2)}.mjs`);
@@ -2925,11 +2928,16 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
           signal: mode === "abort" ? controller.signal : null,
           spawnFn: (_cmd, _args, opts) => {
             const c = spawn(process.execPath, [fakeScript], opts);
+            spawnedChild = c;
             childPid = c.pid;
-            c.on("exit", () => {
-              childExitedNormally = true;
+            childExitPromise = new Promise((resolveExit) => {
+              c.once("exit", () => {
+                childExitedNormally = true;
+                resolveExit();
+              });
             });
             const origKill = c.kill.bind(c);
+            rawChildKill = origKill;
             c.kill = (sig) => {
               signals.push(["child.kill", c.pid, sig]);
               return origKill(sig);
@@ -2945,9 +2953,18 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
         return { res, signals, childPid };
       } finally {
         if (timer) clearTimeout(timer);
-        if (Number.isInteger(childPid) && childPid > 1) {
-          try { process.kill(-childPid, "SIGKILL"); } catch {}
-          try { process.kill(childPid, "SIGKILL"); } catch {}
+        if (
+          spawnedChild &&
+          spawnedChild.exitCode === null &&
+          spawnedChild.signalCode === null
+        ) {
+          try {
+            rawChildKill?.("SIGKILL");
+          } catch {}
+          await Promise.race([
+            childExitPromise,
+            new Promise((resolveWait) => setTimeout(resolveWait, 1_000)),
+          ]);
         }
       }
     };
@@ -3054,6 +3071,9 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
         let killed860002 = false;
         const signals = [];
         let childPid = null;
+        let spawnedChild = null;
+        let rawChildKill = null;
+        let childExitPromise = Promise.resolve();
         let childExitedNormally = false;
         const controller = new AbortController();
         const fakeScript = join(dir, "child-abort-prior-tracked.mjs");
@@ -3072,11 +3092,16 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
             signal: controller.signal,
             spawnFn: (_cmd, _args, opts) => {
               const c = spawn(process.execPath, [fakeScript], opts);
+              spawnedChild = c;
               childPid = c.pid;
-              c.on("exit", () => {
-                childExitedNormally = true;
+              childExitPromise = new Promise((resolveExit) => {
+                c.once("exit", () => {
+                  childExitedNormally = true;
+                  resolveExit();
+                });
               });
               const origKill = c.kill.bind(c);
+              rawChildKill = origKill;
               c.kill = (sig) => {
                 signals.push(["child.kill", c.pid, sig]);
                 // Let the real child exit on its own timer so we test post-exit replacement
@@ -3124,14 +3149,244 @@ test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled
           assert.ok(signals.some(([, t, s]) => t === 860002 && s === "SIGKILL"), "verified reparented 860002/B escalated individually");
         } finally {
           clearTimeout(timer);
-          if (Number.isInteger(childPid) && childPid > 1) {
-            try { process.kill(-childPid, "SIGKILL"); } catch {}
-            try { process.kill(childPid, "SIGKILL"); } catch {}
+          if (
+            spawnedChild &&
+            spawnedChild.exitCode === null &&
+            spawnedChild.signalCode === null
+          ) {
+            try {
+              rawChildKill?.("SIGKILL");
+            } catch {}
+            await Promise.race([
+              childExitPromise,
+              new Promise((resolveWait) => setTimeout(resolveWait, 1_000)),
+            ]);
           }
         }
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+// =============================================================================
+// 22. P876 Verifier r4 Safety Hardening: Descendant absence retirement blocks
+//     same-second (PID, lstart) re-admission after a confirmed absent scan,
+//     while preserving continuous reparented survivors, fresh verified ancestry,
+//     and tracked identities across transient process-table read errors.
+// =============================================================================
+
+test("P876-22 (Verifier r4 fix-r5): retire absent/replaced descendants on valid scan; block same-second reuse in new or recycled leaderless group; preserve continuous survivor, fresh ancestry & transient ps outage", async () => {
+  const A = 850001;
+  const B = 850002;
+  const C = 850003;
+  const D = 850004;
+  const sameSecond = "Sun Dec 27 14:14:15 2026";
+  const row = (pid, ppid, pgid, start = sameSecond, stat = "S") => ({
+    pid,
+    ppid,
+    pgid,
+    start,
+    stat,
+  });
+
+  // 22a. Both same-second negative variants (independent new group & recycled leaderless group)
+  //      plus differing-start control, verified at both short and longer grace windows:
+  //      - Scan 1: root A, member B (pgid A), detached survivor D (pgid D).
+  //      - Scan 2: root A exited & B absent (only D remains, reparented to PID 1) -> B retired & group A invalidated.
+  //      - Scan 3+: unrelated occupant reuses B with same 1-second lstart, ppid=1, and spawns unrelated child C.
+  //      MUST emit ZERO post-absence signals to B, C, or -A, while continuous survivor D escalates to SIGKILL.
+  for (const timing of [
+    { label: "short", gracefulMs: 18, forcedMs: 12, pollMs: 2 },
+    { label: "longer", gracefulMs: 60, forcedMs: 30, pollMs: 5 },
+  ]) {
+    for (const mode of ["same-second-new-group", "same-second-leaderless", "different-start"]) {
+      let scanIdx = 0;
+      let dKilled = false;
+      const calls = [];
+      const result = await terminateOwnedProcessTree({
+        rootPid: A,
+        processGroupId: A,
+        initialRootStart: sameSecond,
+        gracefulMs: timing.gracefulMs,
+        forcedMs: timing.forcedMs,
+        pollMs: timing.pollMs,
+        isChildExited: () => scanIdx >= 1,
+        killFn: (target, sig) => {
+          calls.push([scanIdx, target, sig]);
+          if (target === D && sig === "SIGKILL") dKilled = true;
+        },
+        processTableWithIdentityFn: () => {
+          scanIdx += 1;
+          const reusedGroup = mode === "same-second-new-group" ? B : A;
+          const reusedStart = mode === "different-start" ? "Sun Dec 27 14:14:16 2026" : sameSecond;
+          if (scanIdx === 1) {
+            return [row(A, 100, A), row(B, A, A), row(D, A, D)];
+          }
+          if (scanIdx === 2) {
+            return [row(D, 1, D)];
+          }
+          const rows = [
+            row(B, 1, reusedGroup, reusedStart),
+            row(C, B, reusedGroup, reusedStart),
+          ];
+          if (!dKilled) rows.push(row(D, 1, D));
+          return rows;
+        },
+      });
+      const postGapInvalid = calls.filter(([idx, target]) => idx >= 3 && target !== D);
+      assert.deepEqual(
+        postGapInvalid,
+        [],
+        `${mode} (${timing.label}): zero post-absence signals may target reused B, unrelated C, or recycled -A`
+      );
+      assert.ok(
+        calls.some(([idx, target, sig]) => idx >= 3 && target === D && sig === "SIGKILL"),
+        `${mode} (${timing.label}): continuous detached survivor D (850004) must still escalate to SIGKILL`
+      );
+      assert.equal(result.exited, true);
+      assert.equal(result.forceKilled, true);
+      assert.equal(result.verificationStatus, "verified");
+    }
+  }
+
+  // 22b. Direct stateful listOwnedProcessTree check: valid scan retires absent descendant from `tracked`
+  //      and never re-admits same-second occupant on stale (pid, lstart) alone.
+  {
+    const tracked = new Map();
+    const state = {
+      initialScanCompleted: false,
+      rootStart: sameSecond,
+      rootObserved: false,
+      rootObservedAbsent: false,
+      rootIdentityLost: false,
+      rootReplaced: false,
+      groupInvalidated: false,
+    };
+    const s1 = listOwnedProcessTree(A, {
+      processGroupId: A,
+      tracked,
+      state,
+      childExited: false,
+      processTableWithIdentityFn: () => [row(A, 100, A), row(B, A, A), row(D, A, D)],
+    });
+    assert.equal(s1.ok, true);
+    assert.deepEqual(s1.livePids.sort((x, y) => x - y), [A, B, D]);
+    assert.ok(tracked.has(B) && tracked.has(D));
+
+    const s2 = listOwnedProcessTree(A, {
+      processGroupId: A,
+      tracked,
+      state,
+      childExited: true,
+      processTableWithIdentityFn: () => [row(D, 1, D)],
+    });
+    assert.equal(s2.ok, true);
+    assert.deepEqual(s2.livePids, [D]);
+    assert.equal(tracked.has(B), false, "confirmed absent descendant B must be retired from tracked immediately");
+    assert.equal(tracked.has(D), true, "continuous survivor D must stay tracked");
+    assert.equal(state.groupInvalidated, true);
+
+    const s3 = listOwnedProcessTree(A, {
+      processGroupId: A,
+      tracked,
+      state,
+      childExited: true,
+      processTableWithIdentityFn: () => [
+        row(D, 1, D),
+        row(B, 1, B, sameSecond),
+        row(C, B, B, sameSecond),
+      ],
+    });
+    assert.equal(s3.ok, true);
+    assert.deepEqual(s3.livePids, [D], "reused same-second B and its child C must NOT be re-admitted");
+    assert.equal(tracked.has(B), false);
+    assert.equal(tracked.has(C), false);
+  }
+
+  // 22c. Fresh verified ancestry control: after B is retired on Scan 2, continuous verified
+  //      survivor D genuinely spawns a new child at PID B (ppid=D) -> freshly admitted & signalled.
+  {
+    let scanIdx = 0;
+    let dKilled = false;
+    let newBKilled = false;
+    const calls = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: A,
+      processGroupId: A,
+      initialRootStart: sameSecond,
+      gracefulMs: 30,
+      forcedMs: 25,
+      pollMs: 3,
+      isChildExited: () => scanIdx >= 1,
+      killFn: (target, sig) => {
+        calls.push([scanIdx, target, sig]);
+        if (target === D && sig === "SIGKILL") dKilled = true;
+        if (target === B && sig === "SIGKILL") newBKilled = true;
+      },
+      processTableWithIdentityFn: () => {
+        scanIdx += 1;
+        if (scanIdx === 1) return [row(A, 100, A), row(B, A, A), row(D, A, D)];
+        if (scanIdx === 2) return [row(D, 1, D)];
+        const rows = [];
+        if (!dKilled) rows.push(row(D, 1, D));
+        if (!newBKilled) rows.push(row(B, D, D, "Sun Dec 27 14:14:16 2026"));
+        return rows;
+      },
+    });
+    assert.ok(
+      calls.some(([idx, target, sig]) => idx >= 3 && target === B && sig === "SIGTERM"),
+      "genuine new child of verified survivor D reusing PID B must be freshly admitted and receive SIGTERM"
+    );
+    assert.ok(
+      calls.some(([idx, target, sig]) => idx >= 3 && target === B && sig === "SIGKILL"),
+      "genuine new child of verified survivor D reusing PID B must escalate to SIGKILL"
+    );
+    assert.equal(result.exited, true);
+  }
+
+  // 22d. Transient ps outage preservation: failed reads MUST NOT retire tracked descendants;
+  //      both continuously reparented survivors B and D survive the outage in tracked and escalate cleanly.
+  {
+    let scanIdx = 0;
+    const killed = new Set();
+    const calls = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: A,
+      processGroupId: A,
+      initialRootStart: sameSecond,
+      gracefulMs: 45,
+      forcedMs: 35,
+      pollMs: 4,
+      isChildExited: () => scanIdx >= 1,
+      killFn: (target, sig) => {
+        calls.push([scanIdx, target, sig]);
+        if (sig === "SIGKILL") killed.add(target);
+      },
+      processTableWithIdentityFn: () => {
+        scanIdx += 1;
+        if (scanIdx === 1) {
+          return [row(A, 100, A), row(B, A, B), row(D, A, D)];
+        }
+        if (scanIdx === 2 || scanIdx === 3) {
+          throw new Error("transient ps read error");
+        }
+        const rows = [];
+        if (!killed.has(B)) rows.push(row(B, 1, B, sameSecond));
+        if (!killed.has(D)) rows.push(row(D, 1, D, sameSecond));
+        return rows;
+      },
+    });
+    assert.ok(
+      calls.some(([idx, target, sig]) => idx >= 4 && target === B && sig === "SIGKILL"),
+      "tracked survivor B must be preserved across failed ps reads and escalated after recovery"
+    );
+    assert.ok(
+      calls.some(([idx, target, sig]) => idx >= 4 && target === D && sig === "SIGKILL"),
+      "tracked survivor D must be preserved across failed ps reads and escalated after recovery"
+    );
+    assert.equal(result.exited, true);
+    assert.equal(result.verificationStatus, "verified");
   }
 });
