@@ -261,6 +261,30 @@ function main() {
 
   copyDirRelative("host-service", "host-service", hostServiceFilter);
   copyDirRelative("host-service/assets", "host-service/assets");
+  // P881: guarantee +x on every bundled private tmux target inside the npm staging tree.
+  const privateTmuxManifestPath = join(
+    stagingRoot,
+    "host-service",
+    "assets",
+    "private-tmux",
+    "manifest.json"
+  );
+  ensureFile(privateTmuxManifestPath);
+  const privateTmuxManifest = readJson(privateTmuxManifestPath);
+  for (const [targetKey, targetSpec] of Object.entries(privateTmuxManifest.targets || {})) {
+    const targetBin = join(
+      stagingRoot,
+      "host-service",
+      "assets",
+      "private-tmux",
+      targetSpec.relative_path
+    );
+    ensureFile(targetBin);
+    chmodSync(targetBin, 0o755);
+    if (!targetSpec.sha256) {
+      throw new Error(`private tmux manifest missing sha256 for ${targetKey}`);
+    }
+  }
   for (const packageName of bundledClaudeBridgePackages) {
     copyBundledRuntimePackage(packageName, hostPackageLock);
   }

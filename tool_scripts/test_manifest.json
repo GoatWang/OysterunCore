@@ -3511,6 +3511,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p881-before-after-path.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p881-private-tmux-contract.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p900-bootstrap-auth.mjs",
       "tier": "landing"
     },

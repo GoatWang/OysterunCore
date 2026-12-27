@@ -1,13 +1,26 @@
-// P555 (B29/B43): uninstall ends this Host's own Terminal tmux servers and
-// removes its own ~/.otx/hosts/<id> folder. The id is the Terminal manager's
-// own hostSocketKey, so another Host's or the user's own tmux is never touched.
+// P555 (B29/B43) & P881: scoped uninstall ends only this Host's own Terminal tmux
+// servers (including verified retained private-tmux versions and verified adopted
+// legacy sockets owned by this configDir), removes its own ~/.otx/hosts/<id> folder
+// when no preserved/busy/incompatible sockets remain, and optionally prunes unused
+// private-tmux cache copies without disturbing sibling Hosts, user tmux, or active
+// rollback dependencies.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { hostSocketKey } from "./terminal-session-manager.mjs";
+import {
+  buildPrivateTmuxEnv,
+  classifyTmuxError,
+  isTmuxControlFailure,
+  isTmuxServerConfirmedGone,
+  privateTmuxTargetKey,
+  pruneUnusedPrivateTmuxRuntimes,
+  resolveBundledPrivateTmux,
+  resolveRetainedPrivateTmux,
+} from "./private-tmux-runtime.mjs";
 
-// tmux answers these when the socket's server is already gone.
-const SERVER_GONE = /no server running|error connecting to|Connection refused|No such file or directory/i;
+const REGISTRY_SUFFIX = ".terminal.json";
+const IDLE_SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash"]);
 
 function removeIfEmpty(path) {
   try {
@@ -19,27 +32,344 @@ function removeIfEmpty(path) {
   }
 }
 
-export function removeHostTerminals({ configDir, homePath, tmuxCommand, spawn = spawnSync }) {
-  if (!configDir || !homePath) throw new Error("Host terminal cleanup requires the config folder and home folder.");
-  const shared = join(homePath, ".otx");
-  const hostRoot = join(shared, "hosts", hostSocketKey(resolve(configDir)));
-  if (!existsSync(hostRoot)) return { host_root: hostRoot, removed: false, ended_servers: 0, already_ended: 0 };
-  const sockets = readdirSync(hostRoot).map((name) => join(hostRoot, name)).filter((path) => lstatSync(path).isSocket());
-  if (sockets.length && !tmuxCommand) {
-    throw new Error(`tmux was not found, so this Host's Terminal sessions in ${hostRoot} cannot be ended.`);
+function parseTmuxEnv(output) {
+  const values = {};
+  for (const line of String(output || "").split(/\r?\n/)) {
+    if (!line || line.startsWith("-")) continue;
+    const at = line.indexOf("=");
+    if (at > 0) values[line.slice(0, at)] = line.slice(at + 1);
   }
+  return values;
+}
+
+function isIdleShellCommand(command) {
+  const name = basename(String(command || "")).replace(/^-/, "");
+  return !name || IDLE_SHELLS.has(name);
+}
+
+function resolveDefaultCleanupClient({ packageRoot, tmuxCommand, platform, arch }) {
+  // Explicit tmuxCommand string (including "" in P555/P571 tests) takes precedence
+  // when packageRoot is not supplied. Never search PATH.
+  if (typeof tmuxCommand === "string" && tmuxCommand.trim()) {
+    return { command: tmuxCommand.trim(), env: process.env, error: null };
+  }
+  if (packageRoot) {
+    try {
+      const bundled = resolveBundledPrivateTmux({
+        packageRoot,
+        platform: platform || process.platform,
+        arch: arch || process.arch,
+      });
+      return {
+        command: bundled.binaryPath,
+        env: buildPrivateTmuxEnv({ terminfoDir: bundled.terminfoDir }),
+        error: null,
+      };
+    } catch (error) {
+      return { command: "", env: process.env, error };
+    }
+  }
+  return { command: "", env: process.env, error: null };
+}
+
+function resolveClientForSocket({
+  metadata,
+  defaultClient,
+  sharedRoot,
+  platform,
+  arch,
+}) {
+  if (metadata?.tmux_runtime_key) {
+    try {
+      const retained = resolveRetainedPrivateTmux({
+        sharedSocketRoot: sharedRoot,
+        targetKey: metadata.tmux_target_key || privateTmuxTargetKey(platform, arch),
+        runtimeKey: metadata.tmux_runtime_key,
+      });
+      if (retained) {
+        return {
+          command: retained.binaryPath,
+          env: buildPrivateTmuxEnv({ terminfoDir: retained.terminfoDir }),
+          legacyFallback: metadata.legacy_tmux_command || null,
+        };
+      }
+    } catch (error) {
+      return { command: "", env: process.env, error, legacyFallback: null };
+    }
+  }
+  if (defaultClient.command) {
+    return {
+      command: defaultClient.command,
+      env: defaultClient.env,
+      legacyFallback: metadata?.legacy_tmux_command || null,
+    };
+  }
+  if (
+    metadata?.legacy_tmux_command &&
+    isAbsolute(metadata.legacy_tmux_command) &&
+    existsSync(metadata.legacy_tmux_command)
+  ) {
+    return {
+      command: metadata.legacy_tmux_command,
+      env: process.env,
+      legacyFallback: null,
+    };
+  }
+  return {
+    command: "",
+    env: process.env,
+    error: defaultClient.error || null,
+    legacyFallback: null,
+  };
+}
+
+function runTmuxSync(spawn, client, socket, args) {
+  const result = spawn(client.command, ["-f", "/dev/null", "-S", socket, ...args], {
+    encoding: "utf8",
+    env: client.env,
+  });
+  const errObj = result.error || (result.status !== 0 ? {
+    message: String(result.stderr || result.stdout || `exit ${result.status}`).trim(),
+    stderr: String(result.stderr || ""),
+    stdout: String(result.stdout || ""),
+  } : null);
+  if (
+    errObj &&
+    classifyTmuxError(errObj).kind === "protocol_mismatch" &&
+    client.legacyFallback &&
+    isAbsolute(client.legacyFallback) &&
+    existsSync(client.legacyFallback)
+  ) {
+    return spawn(client.legacyFallback, ["-f", "/dev/null", "-S", socket, ...args], {
+      encoding: "utf8",
+      env: client.env,
+    });
+  }
+  return result;
+}
+
+function inspectSpawnOutcome(result) {
+  if (result.error) {
+    return { ok: false, errorObj: result.error, classified: classifyTmuxError(result.error) };
+  }
+  if (result.status === 0) {
+    return { ok: true, errorObj: null, classified: { kind: "none", detail: "" } };
+  }
+  const errorObj = {
+    message: String(result.stderr || result.stdout || `exit ${result.status}`).trim(),
+    stderr: String(result.stderr || ""),
+    stdout: String(result.stdout || ""),
+  };
+  return { ok: false, errorObj, classified: classifyTmuxError(errorObj) };
+}
+
+export function removeHostTerminals({
+  configDir,
+  homePath,
+  tmuxCommand,
+  packageRoot = null,
+  preserveBusy = false,
+  prunePrivateTmux = false,
+  protectedRuntimeKeys = [],
+  listRunningCommandLines,
+  platform = process.platform,
+  arch = process.arch,
+  spawn = spawnSync,
+} = {}) {
+  if (!configDir || !homePath) {
+    throw new Error("Host terminal cleanup requires the config folder and home folder.");
+  }
+  const resolvedConfigDir = resolve(configDir);
+  const shared = join(homePath, ".otx");
+  const hostRoot = join(shared, "hosts", hostSocketKey(resolvedConfigDir));
+  const includeExtendedFields = Boolean(preserveBusy || prunePrivateTmux);
+
+  if (!existsSync(hostRoot)) {
+    const pruned = prunePrivateTmux
+      ? pruneUnusedPrivateTmuxRuntimes({
+          sharedSocketRoot: shared,
+          protectedRuntimeKeys,
+          listRunningCommandLines,
+        })
+      : null;
+    const base = { host_root: hostRoot, removed: false, ended_servers: 0, already_ended: 0 };
+    return includeExtendedFields
+      ? { ...base, preserved_busy: 0, ...(pruned ? { pruned_private_tmux: pruned } : {}) }
+      : base;
+  }
+
+  const defaultClient = resolveDefaultCleanupClient({ packageRoot, tmuxCommand, platform, arch });
+
+  // Index registry metadata inside hostRoot (including any P451 adopted legacy sockets
+  // whose socket_path lives in shared root ~/.otx/<8hex>.sock and explicitly belongs to this configDir).
+  const metadataBySocket = new Map();
+  const registryPathBySocket = new Map();
+  const ownedLegacySockets = [];
+  for (const name of readdirSync(hostRoot)) {
+    if (!name.endsWith(REGISTRY_SUFFIX)) continue;
+    const regPath = join(hostRoot, name);
+    try {
+      const meta = JSON.parse(readFileSync(regPath, "utf8"));
+      if (meta && typeof meta.socket_path === "string" && meta.socket_path) {
+        const normalizedSock = resolve(meta.socket_path);
+        metadataBySocket.set(normalizedSock, meta);
+        registryPathBySocket.set(normalizedSock, regPath);
+        if (
+          meta.host_config_dir &&
+          resolve(meta.host_config_dir) === resolvedConfigDir &&
+          !normalizedSock.startsWith(`${resolve(hostRoot)}/`) &&
+          existsSync(normalizedSock) &&
+          lstatSync(normalizedSock).isSocket()
+        ) {
+          ownedLegacySockets.push(normalizedSock);
+        }
+      }
+    } catch {
+      // Malformed metadata will still be cleaned if hostRoot is removed after all sockets are handled.
+    }
+  }
+
+  const directSockets = readdirSync(hostRoot)
+    .map((name) => resolve(join(hostRoot, name)))
+    .filter((path) => {
+      try {
+        return lstatSync(path).isSocket();
+      } catch {
+        return false;
+      }
+    });
+
+  const allTargets = [
+    ...directSockets.map((socket) => ({ socket, isLegacyShared: false })),
+    ...ownedLegacySockets.map((socket) => ({ socket, isLegacyShared: true })),
+  ];
+
   let ended = 0;
   let gone = 0;
-  for (const socket of sockets) {
-    const result = spawn(tmuxCommand, ["-f", "/dev/null", "-S", socket, "kill-server"], { encoding: "utf8" });
-    if (result.error) throw new Error(`tmux kill-server failed for ${socket}: ${result.error.message}`);
-    if (result.status === 0) ended += 1;
-    else if (SERVER_GONE.test(String(result.stderr))) gone += 1;
-    else throw new Error(`tmux kill-server failed for ${socket}: ${String(result.stderr || `exit ${result.status}`).trim()}`);
+  let preservedBusy = 0;
+  const keptSockets = new Set();
+
+  for (const target of allTargets) {
+    const { socket, isLegacyShared } = target;
+    const metadata = metadataBySocket.get(socket) || null;
+    const client = resolveClientForSocket({
+      metadata,
+      defaultClient,
+      sharedRoot: shared,
+      platform,
+      arch,
+    });
+
+    if (!client.command) {
+      if (client.error) {
+        throw new Error(
+          `tmux was not found or is invalid (${classifyTmuxError(client.error).kind}), so this Host's Terminal sessions in ${hostRoot} cannot be ended: ${client.error.message}`
+        );
+      }
+      throw new Error(`tmux was not found, so this Host's Terminal sessions in ${hostRoot} cannot be ended.`);
+    }
+
+    // For adopted legacy sockets living outside hostRoot (in shared ~/.otx/),
+    // verify the live server's OYSTERUN_CONFIG_DIR still proves ownership before killing.
+    if (isLegacyShared) {
+      const envCheck = runTmuxSync(spawn, client, socket, ["show-environment", "-g"]);
+      const envOutcome = inspectSpawnOutcome(envCheck);
+      if (!envOutcome.ok) {
+        if (isTmuxServerConfirmedGone(envOutcome.errorObj)) {
+          rmSync(socket, { force: true });
+          const regPath = registryPathBySocket.get(socket);
+          if (regPath) rmSync(regPath, { force: true });
+          gone += 1;
+          continue;
+        }
+        throw new Error(
+          `Cannot verify ownership of adopted legacy socket ${socket} (${envOutcome.classified.kind}): ${envOutcome.classified.detail}`
+        );
+      }
+      const envMap = parseTmuxEnv(envCheck.stdout);
+      if (!envMap.OYSTERUN_CONFIG_DIR || resolve(envMap.OYSTERUN_CONFIG_DIR) !== resolvedConfigDir) {
+        // Ownership unproven -> do NOT kill or unlink the shared-root socket.
+        continue;
+      }
+    }
+
+    if (preserveBusy) {
+      const paneCheck = runTmuxSync(spawn, client, socket, [
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_dead}|#{pane_current_command}",
+      ]);
+      const paneOutcome = inspectSpawnOutcome(paneCheck);
+      if (paneOutcome.ok) {
+        const busy = String(paneCheck.stdout || "")
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .some((line) => {
+            const [deadFlag, cmd] = line.split("|");
+            return deadFlag !== "1" && !isIdleShellCommand(cmd);
+          });
+        if (busy) {
+          preservedBusy += 1;
+          keptSockets.add(socket);
+          continue;
+        }
+      } else if (isTmuxControlFailure(paneOutcome.errorObj)) {
+        throw new Error(
+          `tmux control check failed for ${socket} (${paneOutcome.classified.kind}): ${paneOutcome.classified.detail}`
+        );
+      }
+    }
+
+    const result = runTmuxSync(spawn, client, socket, ["kill-server"]);
+    const outcome = inspectSpawnOutcome(result);
+    if (outcome.ok) {
+      ended += 1;
+      if (isLegacyShared) rmSync(socket, { force: true });
+    } else if (isTmuxServerConfirmedGone(outcome.errorObj)) {
+      gone += 1;
+      if (isLegacyShared) rmSync(socket, { force: true });
+    } else {
+      throw new Error(
+        `tmux kill-server failed for ${socket} (${outcome.classified.kind}): ${outcome.classified.detail || `exit ${result.status}`}`
+      );
+    }
+
+    if (preserveBusy) {
+      rmSync(socket, { force: true });
+      const regPath = registryPathBySocket.get(socket);
+      if (regPath) rmSync(regPath, { force: true });
+    }
   }
-  rmSync(hostRoot, { recursive: true, force: true });
-  if (existsSync(hostRoot)) throw new Error(`Host terminal folder remains: ${hostRoot}`);
-  removeIfEmpty(join(shared, "hosts"));
-  removeIfEmpty(shared);
-  return { host_root: hostRoot, removed: true, ended_servers: ended, already_ended: gone };
+
+  let removedHostRoot = false;
+  if (keptSockets.size === 0) {
+    rmSync(hostRoot, { recursive: true, force: true });
+    if (existsSync(hostRoot)) throw new Error(`Host terminal folder remains: ${hostRoot}`);
+    removedHostRoot = true;
+    removeIfEmpty(join(shared, "hosts"));
+  }
+
+  const pruned = prunePrivateTmux
+    ? pruneUnusedPrivateTmuxRuntimes({
+        sharedSocketRoot: shared,
+        protectedRuntimeKeys,
+        listRunningCommandLines,
+      })
+    : null;
+
+  if (removedHostRoot) {
+    removeIfEmpty(shared);
+  }
+
+  const base = {
+    host_root: hostRoot,
+    removed: removedHostRoot,
+    ended_servers: ended,
+    already_ended: gone,
+  };
+  return includeExtendedFields
+    ? { ...base, preserved_busy: preservedBusy, ...(pruned ? { pruned_private_tmux: pruned } : {}) }
+    : base;
 }

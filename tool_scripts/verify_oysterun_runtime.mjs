@@ -14,6 +14,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { verifyOysterunPackageLayout } from "./verify_oysterun_package_layout.mjs";
+import { verifyPrivateTmuxExecutable } from "../host-service/private-tmux-runtime.mjs";
 
 const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_ACP_TRANSITIVE_PACKAGES = [
@@ -383,6 +384,10 @@ export async function verifyOysterunRuntime({
     ? await probeClaudeAcpRunner(runnerPath)
     : null;
 
+  const privateTmux = verifyPrivateTmuxExecutable({
+    packageRoot: resolvedPackageRoot,
+  });
+
   return {
     status: "ok",
     package_name: packageJson.name,
@@ -392,6 +397,10 @@ export async function verifyOysterunRuntime({
     node_datachannel_version: installedWebRtcPackage.version,
     libdatachannel_version: nativeWebRtcVersion,
     package_layout: packageLayout.status,
+    private_tmux_verified: privateTmux.verified === true,
+    private_tmux_version: privateTmux.version,
+    private_tmux_target: privateTmux.targetKey,
+    private_tmux_sha256: privateTmux.sha256,
     host_connectivity_import: true,
     claude_acp_version: acpPackageJson.version,
     claude_acp_runner_executable: true,

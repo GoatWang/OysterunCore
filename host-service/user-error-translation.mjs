@@ -264,6 +264,8 @@ export const EXACT_ERROR_MESSAGES = Object.freeze({
   "Telegram Test Send failed.": "Couldn't send the Telegram test message. Check your Bot Token and chat ID.",
   "Searching all Sessions requires a verified live Session actor":
     "Couldn't search all Sessions right now. Try again.",
+  "Bundled private tmux is unavailable.":
+    "Terminal couldn't start because Oysterun's built-in terminal runtime is missing. Reinstall or repair Oysterun and try again.",
 });
 
 /** Patterns identifying raw technical/internal errors that should never leak to users. */
@@ -535,6 +537,49 @@ export function classifyHostErrorForUser(
       standalone: mapped,
       shortTag: "",
       category: mapped === GENERIC_USER_ERROR_MESSAGE ? "generic" : "specific",
+    };
+  }
+
+  // 2b. P881: Structured private tmux runtime errors (no raw paths or POSIX codes).
+  if (
+    /^TMUX_PRIVATE_(?:MANIFEST_MISSING|BINARY_MISSING|BINARY_NOT_EXECUTABLE|INTEGRITY_FAILED|MANIFEST_INVALID|UNSUPPORTED_PLATFORM|PATH_ESCAPE)$/.test(
+      code
+    ) ||
+    /^Bundled private tmux\b/i.test(rawMessage) ||
+    /^Retained private tmux\b/i.test(rawMessage)
+  ) {
+    return {
+      standalone:
+        "Terminal couldn't start because Oysterun's built-in terminal runtime is unavailable or damaged. Reinstall or repair Oysterun and try again.",
+      shortTag: "",
+      category: "specific",
+    };
+  }
+  if (/protocol version mismatch/i.test(rawMessage) || code === "TMUX_PROTOCOL_MISMATCH") {
+    return {
+      standalone:
+        "This Terminal tab was started by a different terminal version and couldn't be controlled right now. Its running process was kept intact.",
+      shortTag: "",
+      category: "specific",
+    };
+  }
+  if (/Bad CPU type in executable|Exec format error/i.test(rawMessage) || code === "TMUX_WRONG_ARCHITECTURE") {
+    return {
+      standalone:
+        "Terminal couldn't start because Oysterun's built-in terminal runtime doesn't match this machine's architecture. Reinstall Oysterun for this platform.",
+      shortTag: "",
+      category: "specific",
+    };
+  }
+  if (
+    /Library not loaded|cannot open shared object file|error while loading shared libraries/i.test(rawMessage) ||
+    code === "TMUX_MISSING_LIBRARY"
+  ) {
+    return {
+      standalone:
+        "Terminal couldn't start because a required terminal runtime library is missing. Reinstall or repair Oysterun and try again.",
+      shortTag: "",
+      category: "specific",
     };
   }
 
