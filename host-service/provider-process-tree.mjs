@@ -80,80 +80,208 @@ function isZombieStat(stat) {
 }
 
 // Snapshot all currently live verified owned PIDs for a spawned provider process:
-// - rootPid itself (if still live and non-zombie)
-// - any process in processGroupId (if detached into its own PGID > 1)
-// - any previously tracked PID whose (pid, start) identity still matches (survives reparenting to PID 1)
-// - transitive closure of all children/grandchildren of any owned PID
+// - Fails closed on process-table read errors (`ok: false, status: "unknown"`),
+//   never treating a failed `ps` read as proof of exit.
+// - Verifies (pid, lstart) identity BEFORE expanding descendants or trusting PGID:
+//   * If rootPid is replaced by an unrelated process with a different lstart,
+//     rejects the replacement root AND permanently invalidates its PGID.
+//   * Never adds an unverified or absent rootPid to the parent expansion pool.
+//   * Validates PGID continuity (no leader reuse, no identity contradiction, and
+//     verified owned live membership) immediately before group recruitment or
+//     group signalling; once group continuity is lost, falls back to signalling
+//     only individually verified (pid, lstart) survivors.
+// - Retains verified previously tracked (pid, lstart) descendants across
+//   reparenting to PID 1.
 export function listOwnedProcessTree(
   rootPid,
-  { processGroupId = null, tracked = new Map(), processTableWithIdentityFn, processTableFn } = {}
+  {
+    processGroupId = null,
+    tracked = new Map(),
+    state = null,
+    processTableWithIdentityFn,
+    processTableFn,
+  } = {}
 ) {
   const selfPid = process.pid;
-  let table;
-  try {
-    table = readProcessTableWithIdentity({ processTableWithIdentityFn, processTableFn });
-  } catch {
-    return { livePids: [], tracked };
-  }
-  const byPid = new Map();
-  for (const entry of table) {
-    if (entry.pid > 1 && entry.pid !== selfPid) byPid.set(entry.pid, entry);
-  }
-  const owned = new Set();
-  const rootEntry =
+  const validRoot =
     Number.isInteger(rootPid) && rootPid > 1 && rootPid !== selfPid
-      ? byPid.get(rootPid)
+      ? rootPid
       : null;
-  if (rootEntry && !isZombieStat(rootEntry.stat)) {
-    const prev = tracked.get(rootEntry.pid);
-    if (!prev || prev.start === rootEntry.start) {
-      owned.add(rootEntry.pid);
-      tracked.set(rootEntry.pid, { pid: rootEntry.pid, start: rootEntry.start });
-    }
-  }
   const validPgid =
     Number.isInteger(processGroupId) &&
     processGroupId > 1 &&
     processGroupId !== selfPid
       ? processGroupId
       : null;
-  if (validPgid) {
-    for (const entry of byPid.values()) {
-      if (entry.pgid === validPgid && !isZombieStat(entry.stat)) {
+  const ownershipState = state || {
+    initialScanCompleted: false,
+    rootStart: validRoot ? tracked.get(validRoot)?.start ?? null : null,
+    rootReplaced: false,
+    groupInvalidated: false,
+  };
+
+  let table;
+  try {
+    table = readProcessTableWithIdentity({ processTableWithIdentityFn, processTableFn });
+  } catch (error) {
+    return {
+      ok: false,
+      status: "unknown",
+      error: error?.message || String(error),
+      livePids: [],
+      groupSignalSafe: false,
+      rootOwned: false,
+      rootReplaced: ownershipState.rootReplaced,
+      tracked,
+    };
+  }
+  if (!Array.isArray(table)) {
+    return {
+      ok: false,
+      status: "unknown",
+      error: "process table reader returned non-array",
+      livePids: [],
+      groupSignalSafe: false,
+      rootOwned: false,
+      rootReplaced: ownershipState.rootReplaced,
+      tracked,
+    };
+  }
+
+  const byPid = new Map();
+  for (const entry of table) {
+    if (entry && Number.isInteger(entry.pid) && entry.pid > 1 && entry.pid !== selfPid) {
+      byPid.set(entry.pid, entry);
+    }
+  }
+
+  const owned = new Set();
+  const verifiedParentPool = new Set();
+  let rootOwned = false;
+
+  // 1. Verify rootPid identity strictly before adding to owned or verifiedParentPool.
+  const rootEntry = validRoot ? byPid.get(validRoot) : null;
+  if (rootEntry) {
+    const expectedRootStart = ownershipState.rootStart ?? tracked.get(validRoot)?.start ?? null;
+    if (ownershipState.rootReplaced) {
+      ownershipState.groupInvalidated = true;
+    } else if (expectedRootStart !== null && rootEntry.start !== expectedRootStart) {
+      // Root PID was reused by an unrelated process; reject root and its PGID permanently.
+      ownershipState.rootReplaced = true;
+      ownershipState.groupInvalidated = true;
+    } else {
+      ownershipState.rootStart = rootEntry.start;
+      tracked.set(validRoot, { pid: validRoot, start: rootEntry.start });
+      // Verified (pid, lstart) root (even if transiently zombie) is a verified parent;
+      // only live non-zombie root belongs in owned.
+      verifiedParentPool.add(validRoot);
+      if (!isZombieStat(rootEntry.stat)) {
+        owned.add(validRoot);
+        rootOwned = true;
+      }
+    }
+  }
+
+  // 2. Retain previously tracked verified (pid, lstart) descendants across reparenting to PID 1.
+  for (const [pid, identity] of tracked.entries()) {
+    if (pid === validRoot && ownershipState.rootReplaced) continue;
+    const entry = byPid.get(pid);
+    if (!entry || entry.start !== identity.start) continue;
+    verifiedParentPool.add(pid);
+    if (!isZombieStat(entry.stat)) {
+      owned.add(pid);
+    }
+  }
+
+  // Helper: transitive closure strictly from verifiedParentPool (every parent has
+  // confirmed (pid, lstart) identity in the current process table).
+  const expandVerifiedDescendants = () => {
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const entry of byPid.values()) {
+        if (!verifiedParentPool.has(entry.ppid) || owned.has(entry.pid) || isZombieStat(entry.stat)) {
+          continue;
+        }
         const prev = tracked.get(entry.pid);
-        if (!prev || prev.start === entry.start) {
-          owned.add(entry.pid);
-          tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
+        if (prev && prev.start !== entry.start) continue;
+        owned.add(entry.pid);
+        verifiedParentPool.add(entry.pid);
+        tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
+        grew = true;
+      }
+    }
+  };
+
+  expandVerifiedDescendants();
+
+  // 3. Validate process-group continuity strictly before recruiting group members or
+  //    allowing -validPgid signalling.
+  let groupSignalSafe = false;
+  if (validPgid && !ownershipState.rootReplaced && !ownershipState.groupInvalidated) {
+    const groupLeaderEntry = byPid.get(validPgid);
+    const groupLeaderReplaced = Boolean(
+      groupLeaderEntry && !verifiedParentPool.has(validPgid)
+    );
+    let groupHasReusedTrackedPid = false;
+    for (const entry of byPid.values()) {
+      if (entry.pgid !== validPgid) continue;
+      const prev = tracked.get(entry.pid);
+      if (prev && prev.start !== entry.start) {
+        groupHasReusedTrackedPid = true;
+        break;
+      }
+    }
+    if (groupLeaderReplaced || groupHasReusedTrackedPid) {
+      ownershipState.groupInvalidated = true;
+    } else {
+      let hasVerifiedGroupMember = false;
+      for (const pid of owned) {
+        if (byPid.get(pid)?.pgid === validPgid) {
+          hasVerifiedGroupMember = true;
+          break;
         }
       }
-    }
-  }
-  // Retain verified tracked PIDs across reparenting (e.g. parent exited and child reparented to PID 1).
-  for (const [pid, identity] of tracked.entries()) {
-    const entry = byPid.get(pid);
-    if (!entry || entry.start !== identity.start || isZombieStat(entry.stat)) continue;
-    owned.add(pid);
-  }
-  // Transitive closure of descendants of every owned PID (also include rootPid as parent even if zombie/exiting).
-  const parentPool = new Set(owned);
-  if (Number.isInteger(rootPid) && rootPid > 1 && rootPid !== selfPid) {
-    parentPool.add(rootPid);
-  }
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const entry of byPid.values()) {
-      if (!parentPool.has(entry.ppid) || owned.has(entry.pid) || isZombieStat(entry.stat)) {
-        continue;
+      // On the very first scan only, if the detached leader already exited just before
+      // snapshot 1 (leader absent, not replaced), any live processes still holding our
+      // dedicated PGID are surviving group members. Once any scan has completed, require
+      // at least one already-verified live member in validPgid to prove continuity.
+      const allowInitialOrphanGroupCapture =
+        !ownershipState.initialScanCompleted && !rootEntry && !groupLeaderEntry;
+      if (hasVerifiedGroupMember || allowInitialOrphanGroupCapture) {
+        let liveGroupMembers = 0;
+        for (const entry of byPid.values()) {
+          if (entry.pgid !== validPgid || isZombieStat(entry.stat)) continue;
+          const prev = tracked.get(entry.pid);
+          if (prev && prev.start !== entry.start) continue;
+          owned.add(entry.pid);
+          verifiedParentPool.add(entry.pid);
+          tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
+          liveGroupMembers += 1;
+        }
+        if (liveGroupMembers > 0) {
+          groupSignalSafe = true;
+          expandVerifiedDescendants();
+        } else {
+          ownershipState.groupInvalidated = true;
+        }
+      } else {
+        // Zero verified live members remain in validPgid; the kernel may now recycle it.
+        ownershipState.groupInvalidated = true;
       }
-      const prev = tracked.get(entry.pid);
-      if (prev && prev.start !== entry.start) continue;
-      owned.add(entry.pid);
-      parentPool.add(entry.pid);
-      tracked.set(entry.pid, { pid: entry.pid, start: entry.start });
-      grew = true;
     }
   }
-  return { livePids: [...owned], tracked };
+
+  ownershipState.initialScanCompleted = true;
+  return {
+    ok: true,
+    status: "verified",
+    error: null,
+    livePids: [...owned],
+    groupSignalSafe,
+    rootOwned,
+    rootReplaced: ownershipState.rootReplaced,
+    tracked,
+  };
 }
 
 function safeSignal(killFn, target, signal) {
@@ -171,10 +299,14 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Terminate a spawned direct provider process along with its dedicated process group
 // and all verified owned descendants (including setsid/reparented grandchildren):
 // 1. Snapshot verified (pid, lstart) tree BEFORE signalling.
-// 2. Send SIGTERM strictly within owned process group & tracked tree.
-// 3. Poll up to gracefulMs (re-scanning for late-spawned children and tracking reparented PIDs).
-// 4. Escalate to SIGKILL strictly within owned process group & still-live verified tracked PIDs.
-// 5. Poll up to forcedMs and verify ALL owned PIDs + immediate child have exited.
+// 2. Send SIGTERM strictly to verified owned PIDs (and -validPgid ONLY when group
+//    continuity is verified in the current scan).
+// 3. Poll up to gracefulMs (re-scanning for late-spawned children, tracking reparented
+//    PIDs, and retrying transient ps errors without ever treating a failed scan as exit).
+// 4. Escalate to SIGKILL strictly to verified live owned PIDs (and -validPgid ONLY when
+//    group continuity is verified); never blindly signal unverified PIDs during ps errors.
+// 5. Poll up to forcedMs and require a confirming ps scan proving zero verified owned
+//    survivors + immediate child exit before returning exited=true.
 export async function terminateOwnedProcessTree({
   rootPid = null,
   processGroupId = null,
@@ -209,65 +341,117 @@ export async function terminateOwnedProcessTree({
       child?.kill?.("SIGKILL");
       exited = waitForChildExit ? await waitForChildExit(forcedMs) : isChildExited();
     }
-    return { exited: Boolean(exited), forceKilled, remainingPids: [] };
+    return {
+      exited: Boolean(exited),
+      forceKilled,
+      remainingPids: [],
+      unverifiedPids: [],
+      verificationStatus: exited ? "verified" : "child_alive",
+      verificationError: null,
+    };
   }
 
   const tracked = new Map();
+  const ownershipState = {
+    initialScanCompleted: false,
+    rootStart: null,
+    rootReplaced: false,
+    groupInvalidated: false,
+  };
   const scan = () =>
     listOwnedProcessTree(validRoot, {
       processGroupId: validPgid,
       tracked,
+      state: ownershipState,
       processTableWithIdentityFn,
       processTableFn,
     });
 
   const termSignalled = new Set();
-  const sendSignalToOwned = (signal, pids) => {
-    if (validPgid) safeSignal(killFn, -validPgid, signal);
-    child?.kill?.(signal);
-    for (const pid of pids) {
-      safeSignal(killFn, pid, signal);
-      if (signal === "SIGTERM") termSignalled.add(pid);
+  const killSignalled = new Set();
+  let groupTermSignalled = false;
+  let groupKillSignalled = false;
+  let forceKilled = false;
+
+  const signalVerifiedScan = (scanResult, signal) => {
+    if (!scanResult?.ok) return;
+    if (validPgid && scanResult.groupSignalSafe) {
+      if (signal === "SIGTERM" && !groupTermSignalled) {
+        safeSignal(killFn, -validPgid, signal);
+        groupTermSignalled = true;
+      } else if (signal === "SIGKILL" && !groupKillSignalled) {
+        safeSignal(killFn, -validPgid, signal);
+        groupKillSignalled = true;
+        forceKilled = true;
+      }
+    }
+    if (scanResult.rootOwned && !isChildExited()) {
+      child?.kill?.(signal);
+      if (signal === "SIGKILL") forceKilled = true;
+    }
+    const sentSet = signal === "SIGTERM" ? termSignalled : killSignalled;
+    for (const pid of scanResult.livePids) {
+      if (!sentSet.has(pid)) {
+        safeSignal(killFn, pid, signal);
+        sentSet.add(pid);
+        if (signal === "SIGKILL") forceKilled = true;
+      }
     }
   };
 
   // Initial pre-signal snapshot so grandchildren are recorded before parent exits/reparents them.
-  let { livePids } = scan();
-  sendSignalToOwned("SIGTERM", livePids);
+  let lastScan = scan();
+  if (lastScan.ok) {
+    signalVerifiedScan(lastScan, "SIGTERM");
+  }
 
-  const waitUntilAllGone = async (budgetMs, sendLateTerm = false) => {
+  const waitUntilAllGone = async (budgetMs, activeSignal) => {
     const deadline = Date.now() + Math.max(0, budgetMs);
     for (;;) {
-      ({ livePids } = scan());
-      if (sendLateTerm) {
-        for (const pid of livePids) {
-          if (!termSignalled.has(pid)) {
-            safeSignal(killFn, pid, "SIGTERM");
-            termSignalled.add(pid);
-          }
+      lastScan = scan();
+      if (lastScan.ok) {
+        if (lastScan.livePids.length > 0) {
+          signalVerifiedScan(lastScan, activeSignal);
+        }
+        if (isChildExited() && lastScan.livePids.length === 0) {
+          return true;
         }
       }
-      if (isChildExited() && livePids.length === 0) return true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
       await delay(Math.min(pollMs, remaining));
     }
   };
 
-  let forceKilled = false;
-  let allExited = await waitUntilAllGone(gracefulMs, true);
+  let allExited = await waitUntilAllGone(gracefulMs, "SIGTERM");
   if (!allExited) {
-    forceKilled = true;
-    ({ livePids } = scan());
-    sendSignalToOwned("SIGKILL", livePids);
-    allExited = await waitUntilAllGone(forcedMs, false);
+    lastScan = scan();
+    if (lastScan.ok && lastScan.livePids.length > 0) {
+      signalVerifiedScan(lastScan, "SIGKILL");
+    }
+    allExited = await waitUntilAllGone(forcedMs, "SIGKILL");
   }
-  ({ livePids } = scan());
-  const exited = Boolean(allExited && isChildExited() && livePids.length === 0);
+  if (!allExited) {
+    lastScan = scan();
+  }
+  if (!lastScan.ok) {
+    return {
+      exited: false,
+      forceKilled,
+      remainingPids: [],
+      unverifiedPids: [...tracked.keys()],
+      verificationStatus: "unverified",
+      verificationError: `process_table_read_failed: ${lastScan.error || "unknown error"}`,
+    };
+  }
+  const exited = Boolean(isChildExited() && lastScan.livePids.length === 0);
   return {
     exited,
     forceKilled,
-    remainingPids: livePids,
+    remainingPids: lastScan.livePids,
+    unverifiedPids: [],
+    verificationStatus: exited ? "verified" : "survivors_present",
+    verificationError: null,
   };
 }
 

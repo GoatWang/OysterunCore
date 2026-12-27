@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { MailStore } from "./mail-store.mjs";
-import { terminateOwnedProcessTree } from "./provider-process-tree.mjs";
+import { listOwnedProcessTree, terminateOwnedProcessTree } from "./provider-process-tree.mjs";
 import { writeProviderModelParams } from "./provider-model-params.mjs";
 import { SchedulerAcpProviderRunner } from "./scheduler-acp-provider-runner.mjs";
 import {
@@ -2385,5 +2385,317 @@ test("18. Audit fix: manual runHostScheduleTestForDashboard blocks post-close DB
     assert.equal(afterClose.reason, "scheduler_stores_closed");
   } finally {
     f.cleanup();
+  }
+});
+
+// =============================================================================
+// 19. P876 Verifier r2 Counterexample 1: PID-reuse & recycled PGID safety.
+//     Require a still-verified (pid, lstart) parent before expanding descendants,
+//     reject replacement root & its group, validate PGID continuity before any
+//     -pgid signal, and preserve verified reparented detached descendants.
+// =============================================================================
+test("19. P876 fix-r3 Counterexample 1: PID reuse & recycled PGID never signal unrelated children or recycled groups while preserving reparented owned descendants", async () => {
+  const row = (pid, ppid, pgid, start, stat = "S") => ({ pid, ppid, pgid, start, stat });
+  const original = [
+    row(850001, 100, 850001, "A"),
+    row(850002, 850001, 850002, "B"),
+  ];
+
+  // 19a. Exact Verifier reused scenario: leader 850001/A & detached 850002/B exit;
+  //      850001/NEW (reused PID) spawns unrelated child 850003 in its own group.
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 25,
+      forcedMs: 25,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        if (!n++) return original;
+        return [
+          row(850001, 1, 850001, "NEW"),
+          row(850003, 850001, 850003, "NOT-OURS"),
+        ];
+      },
+    });
+    assert.equal(result.exited, true);
+    assert.equal(result.forceKilled, false);
+    assert.deepEqual(result.remainingPids, []);
+    assert.equal(result.verificationStatus, "verified");
+    assert.equal(
+      signals.filter(([pid]) => pid === 850003).length,
+      0,
+      "must send ZERO signals to unrelated child 850003 of reused root PID"
+    );
+    assert.equal(
+      signals.filter(([pid, sig]) => pid === -850001 && sig === "SIGKILL").length,
+      0,
+      "must send ZERO SIGKILLs to recycled process group -850001"
+    );
+    assert.deepEqual(
+      signals,
+      [
+        [-850001, "SIGTERM"],
+        [850001, "SIGTERM"],
+        [850002, "SIGTERM"],
+      ],
+      "only initial pre-reuse verified tree may be signalled"
+    );
+  }
+
+  // 19b. Reused root PID + unrelated child 850003 + STILL-ALIVE reparented detached
+  //      descendant 850002/B (with its own verified child 850004/G):
+  //      ZERO signals to 850003, 850001/NEW, or recycled -850001, while BOTH
+  //      850002/B and its verified child 850004/G are terminated by individual PID.
+  {
+    let n = 0;
+    let killed850002 = false;
+    let killed850004 = false;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 25,
+      forcedMs: 40,
+      pollMs: 5,
+      killFn: (target, sig) => {
+        signals.push([target, sig]);
+        if (target === 850002 && sig === "SIGKILL") killed850002 = true;
+        if (target === 850004 && sig === "SIGKILL") killed850004 = true;
+      },
+      processTableWithIdentityFn: () => {
+        if (!n++) return original;
+        const rows = [
+          row(850001, 1, 850001, "NEW"),
+          row(850003, 850001, 850003, "NOT-OURS"),
+        ];
+        if (!killed850002) rows.push(row(850002, 1, 850002, "B"));
+        if (!killed850004) rows.push(row(850004, 850002, 850004, "G"));
+        return rows;
+      },
+    });
+    assert.equal(result.exited, true);
+    assert.equal(result.forceKilled, true);
+    assert.deepEqual(result.remainingPids, []);
+    assert.equal(signals.filter(([pid]) => pid === 850003).length, 0, "zero signals to unrelated 850003");
+    assert.equal(signals.filter(([pid, sig]) => pid === -850001 && sig === "SIGKILL").length, 0, "zero SIGKILL to recycled -850001");
+    assert.equal(signals.filter(([pid, sig]) => pid === 850001 && sig === "SIGKILL").length, 0, "zero SIGKILL to reused 850001");
+    assert.ok(signals.some(([pid, sig]) => pid === 850002 && sig === "SIGKILL"), "reparented 850002/B must be force-killed individually");
+    assert.ok(signals.some(([pid, sig]) => pid === 850004 && sig === "SIGKILL"), "verified descendant 850004/G of 850002/B must be force-killed");
+  }
+
+  // 19c. Stable reparented control + later recycled PGID without leader PID reuse:
+  //      Once all verified members leave PGID 850001, group continuity is permanently
+  //      invalidated so a later unrelated member 850010 in PGID 850001 is never signalled.
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 25,
+      forcedMs: 25,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        const call = n++;
+        if (call === 0) return original;
+        if (call === 1) return [row(850002, 1, 850002, "B")]; // PGID 850001 is now empty!
+        return [
+          row(850002, 1, 850002, "B"),
+          row(850010, 1, 850001, "RECYCLED-PGID-MEMBER"),
+        ];
+      },
+    });
+    assert.equal(result.exited, false);
+    assert.equal(result.forceKilled, true);
+    assert.deepEqual(result.remainingPids, [850002]);
+    assert.equal(signals.filter(([pid]) => pid === 850010).length, 0, "must never signal unrelated recycled-PGID member");
+    assert.equal(signals.filter(([pid, sig]) => pid === -850001 && sig === "SIGKILL").length, 0, "must never SIGKILL invalidated PGID -850001");
+    assert.ok(signals.some(([pid, sig]) => pid === 850002 && sig === "SIGKILL"), "verified survivor 850002 still receives SIGKILL");
+  }
+});
+
+// =============================================================================
+// 20. P876 Verifier r2 Counterexample 2: Failed process-table read must NEVER
+//     be treated as proof of exit. Cover transient recovery, sustained failure
+//     (zero blind signals + unverified diagnostics), and end-to-end runner
+//     surfacing scheduler_provider_cleanup_failed.
+// =============================================================================
+test("20. P876 fix-r3 Counterexample 2: failed ps reads fail closed (transient recovery, sustained unverified failure, and runner scheduler_provider_cleanup_failed)", async () => {
+  const row = (pid, ppid, pgid, start, stat = "S") => ({ pid, ppid, pgid, start, stat });
+  const original = [
+    row(850001, 100, 850001, "A"),
+    row(850002, 850001, 850002, "B"),
+  ];
+
+  // 20a. Direct listOwnedProcessTree check: ps throw returns ok=false, status="unknown"
+  {
+    const scan = listOwnedProcessTree(850001, {
+      processGroupId: 850001,
+      processTableWithIdentityFn: () => {
+        throw new Error("ps EAGAIN");
+      },
+    });
+    assert.equal(scan.ok, false);
+    assert.equal(scan.status, "unknown");
+    assert.match(scan.error, /ps EAGAIN/);
+    assert.equal(scan.groupSignalSafe, false);
+  }
+
+  // 20b. Sustained ps failure after Snapshot 1 (exact Verifier ps-error scenario):
+  //      Must NEVER report exited=true, must NEVER blindly SIGKILL unverified PIDs,
+  //      and must return explicit unverified diagnostics.
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 25,
+      forcedMs: 25,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        if (!n++) return original;
+        throw new Error("transient ps error");
+      },
+    });
+    assert.equal(result.exited, false, "failed ps read must NEVER be treated as proof of exit");
+    assert.equal(result.forceKilled, false, "must NOT blindly SIGKILL unverified PIDs during ps outage");
+    assert.equal(result.verificationStatus, "unverified");
+    assert.match(result.verificationError, /process_table_read_failed: transient ps error/);
+    assert.deepEqual(result.unverifiedPids.sort((a, b) => a - b), [850001, 850002]);
+    assert.deepEqual(
+      signals,
+      [
+        [-850001, "SIGTERM"],
+        [850001, "SIGTERM"],
+        [850002, "SIGTERM"],
+      ],
+      "zero blind signals sent while ps scans are failing"
+    );
+  }
+
+  // 20c. Transient ps failure that recovers on a later confirming scan (both clean
+  //      exit recovery during gracefulMs AND survivor recovery + SIGKILL across forcedMs).
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 60,
+      forcedMs: 40,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        const call = n++;
+        if (call === 0) return original;
+        if (call <= 2) throw new Error("transient ps hiccup");
+        return []; // Confirming scan proves zero owned survivors!
+      },
+    });
+    assert.equal(result.exited, true, "confirming scan after transient ps failure proves clean exit");
+    assert.equal(result.forceKilled, false);
+    assert.equal(result.verificationStatus, "verified");
+    assert.equal(result.verificationError, null);
+    assert.deepEqual(result.remainingPids, []);
+  }
+  {
+    let n = 0;
+    let killed850002 = false;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 850001,
+      processGroupId: 850001,
+      isChildExited: () => n > 1,
+      useOsProcessTree: true,
+      gracefulMs: 20,
+      forcedMs: 60,
+      pollMs: 5,
+      killFn: (target, sig) => {
+        signals.push([target, sig]);
+        if (target === 850002 && sig === "SIGKILL") killed850002 = true;
+      },
+      processTableWithIdentityFn: () => {
+        const call = n++;
+        if (call === 0) return original;
+        if (call <= 4) throw new Error("ps down across graceful boundary");
+        return killed850002 ? [] : [row(850002, 1, 850002, "B")];
+      },
+    });
+    assert.equal(result.exited, true, "recovery during forcedMs kills verified survivor and confirms exit");
+    assert.equal(result.forceKilled, true);
+    assert.equal(result.verificationStatus, "verified");
+    assert.equal(result.verificationError, null);
+    assert.ok(signals.some(([pid, sig]) => pid === 850002 && sig === "SIGKILL"));
+    assert.equal(signals.filter(([pid, sig]) => pid === -850001 && sig === "SIGKILL").length, 0);
+  }
+
+  // 20d. End-to-end runSchedulerDirectProviderCommand with real detached child +
+  //      sustained ps failure must surface scheduler_provider_cleanup_failed with
+  //      verification diagnostics (never scheduler_provider_run_timed_out).
+  if (process.platform !== "win32") {
+    const dir = mkdtempSync(join(tmpdir(), "oysterun-p876-ps-fail-"));
+    const pidFile = join(dir, "child.pid");
+    let spawnedPid = null;
+    try {
+      const fakeCodex = join(dir, "fake-codex.mjs");
+      writeFileSync(
+        fakeCodex,
+        `#!${process.execPath}\n` +
+          `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");\n` +
+          `setInterval(() => {}, 1000);\n`,
+        { mode: 0o755 }
+      );
+      let calls = 0;
+      const res = await runSchedulerDirectProviderCommand({
+        runtime: { provider: "codex", model: "gpt-5.5" },
+        cwd: dir,
+        prompt: "ps fail timeout probe",
+        messageId: "msg-ps-fail-timeout",
+        env: { OYSTERUN_CODEX_COMMAND: fakeCodex },
+        detectCodexInstallation: () => ({ state: "installed", command_path: fakeCodex }),
+        timeoutMs: 120,
+        gracefulExitMs: 40,
+        forcedExitMs: 40,
+        processTableWithIdentityFn: () => {
+          calls += 1;
+          throw new Error("simulated sustained ps outage");
+        },
+      });
+      if (existsSync(pidFile)) {
+        spawnedPid = Number(readFileSync(pidFile, "utf8").trim());
+      }
+      assert.ok(calls >= 2, "must retry ps scan within bounded budget");
+      assert.equal(res.ok, false);
+      assert.equal(res.error_summary, "scheduler_provider_cleanup_failed");
+      assert.equal(res.provider_process_exited, false);
+      assert.match(
+        res.cleanup_verification_error || "",
+        /process_table_read_failed: simulated sustained ps outage/
+      );
+    } finally {
+      if (Number.isInteger(spawnedPid) && spawnedPid > 1) {
+        try { process.kill(-spawnedPid, "SIGKILL"); } catch {}
+        try { process.kill(spawnedPid, "SIGKILL"); } catch {}
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

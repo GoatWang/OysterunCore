@@ -314,6 +314,8 @@ export async function runSchedulerDirectProviderCommand({
   gracefulExitMs = DEFAULT_GRACEFUL_EXIT_MS,
   forcedExitMs = DEFAULT_FORCED_EXIT_MS,
   signal: abortSignal = null,
+  processTableWithIdentityFn = null,
+  killFn = null,
 } = {}) {
   const provider = requireString(runtime?.provider, "provider");
   const resolvedCwd = requireString(cwd, "cwd");
@@ -458,6 +460,12 @@ export async function runSchedulerDirectProviderCommand({
         ...(Array.isArray(result.remaining_owned_pids) && result.remaining_owned_pids.length > 0
           ? { remaining_owned_pids: result.remaining_owned_pids }
           : {}),
+        ...(Array.isArray(result.unverified_owned_pids) && result.unverified_owned_pids.length > 0
+          ? { unverified_owned_pids: result.unverified_owned_pids }
+          : {}),
+        ...(result.cleanup_verification_error
+          ? { cleanup_verification_error: result.cleanup_verification_error }
+          : {}),
         log_summary: result.log_summary || buildSummary({
           commandLabel,
           exitCode: result.exit_code,
@@ -504,7 +512,13 @@ export async function runSchedulerDirectProviderCommand({
         Number.isInteger(child?.pid) &&
         child.pid > 1 &&
         (spawnFn === spawn || child?.constructor?.name === "ChildProcess");
-      const { exited, forceKilled, remainingPids } = await terminateOwnedProcessTree({
+      const {
+        exited,
+        forceKilled,
+        remainingPids,
+        unverifiedPids = [],
+        verificationError = null,
+      } = await terminateOwnedProcessTree({
         rootPid: child?.pid ?? null,
         processGroupId: isRealChild && spawnOptions.detached ? child.pid : null,
         child,
@@ -513,10 +527,14 @@ export async function runSchedulerDirectProviderCommand({
         useOsProcessTree: isRealChild,
         gracefulMs: gracefulExitMs,
         forcedMs: forcedExitMs,
+        ...(typeof processTableWithIdentityFn === "function"
+          ? { processTableWithIdentityFn }
+          : {}),
+        ...(typeof killFn === "function" ? { killFn } : {}),
       });
       if (!exited) {
         console.warn(
-          `[scheduler-direct] owned process tree cleanup failed for ${provider} (${reason}): child_exited=${childExited} remaining_pids=${JSON.stringify(remainingPids)}`
+          `[scheduler-direct] owned process tree cleanup failed for ${provider} (${reason}): child_exited=${childExited} remaining_pids=${JSON.stringify(remainingPids)}${unverifiedPids.length > 0 ? ` unverified_pids=${JSON.stringify(unverifiedPids)}` : ""}${verificationError ? ` verification_error=${verificationError}` : ""}`
         );
       }
       finish({
@@ -531,6 +549,8 @@ export async function runSchedulerDirectProviderCommand({
         provider_process_exited: exited,
         provider_force_killed: forceKilled,
         ...(remainingPids.length > 0 ? { remaining_owned_pids: remainingPids } : {}),
+        ...(unverifiedPids.length > 0 ? { unverified_owned_pids: unverifiedPids } : {}),
+        ...(verificationError ? { cleanup_verification_error: verificationError } : {}),
       });
     };
     const onAbort = () => {
