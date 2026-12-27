@@ -21795,19 +21795,7 @@ const server = createServer(async (req, res) => {
             });
           }
           const polled = await pollAndApplyPhonePairBindStatus(bindCode);
-          if (
-          Object.prototype.hasOwnProperty.call(body, "mac_login_enabled") ||
-          Object.prototype.hasOwnProperty.call(body, "start_at_login") ||
-          Object.prototype.hasOwnProperty.call(body, "login_start_enabled") ||
-          Object.prototype.hasOwnProperty.call(body, "mac_login")
-        ) {
-          return respond(res, 400, {
-            error: "Mac login auto-start must be updated via PUT /dev/preferences/mac-login.",
-            code: "mac_login_dedicated_endpoint_required",
-            config_mutated: false,
-          });
-        }
-        const currentConfig = readConfig();
+          const currentConfig = readConfig();
           const remoteState = readHostRemoteState(currentConfig);
           const remoteReady = remoteState === "remote_ready";
           const addresses = readHostAddresses();
@@ -24212,19 +24200,7 @@ const server = createServer(async (req, res) => {
           if (url.searchParams.get("sync") === "1") {
             const requireEligibility = url.searchParams.get("require_eligibility") === "1";
             const synced = await refreshHostAccountBindingAndApply({ requireEligibility });
-            if (
-          Object.prototype.hasOwnProperty.call(body, "mac_login_enabled") ||
-          Object.prototype.hasOwnProperty.call(body, "start_at_login") ||
-          Object.prototype.hasOwnProperty.call(body, "login_start_enabled") ||
-          Object.prototype.hasOwnProperty.call(body, "mac_login")
-        ) {
-          return respond(res, 400, {
-            error: "Mac login auto-start must be updated via PUT /dev/preferences/mac-login.",
-            code: "mac_login_dedicated_endpoint_required",
-            config_mutated: false,
-          });
-        }
-        const currentConfig = readConfig();
+            const currentConfig = readConfig();
             const remoteState = readHostRemoteState(currentConfig);
             const remoteReady = remoteState === "remote_ready";
             const remoteUrl = remoteReady

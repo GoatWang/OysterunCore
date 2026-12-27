@@ -284,14 +284,45 @@ test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS p
     const prefsBody = await prefsRes.json();
     assert.equal(prefsBody.login_start_supported, true);
 
-    // PUT /dev/preferences explicitly rejects mac_login fields!
+    // PUT /dev/preferences explicitly rejects mac_login fields with config_mutated=false!
     const badGeneralPut = await fetch(`${baseUrl}/dev/preferences`, {
       method: "PUT",
       headers: { ...authHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ mac_login_enabled: false }),
     });
     assert.equal(badGeneralPut.status, 400);
-    assert.equal((await badGeneralPut.json()).code, "mac_login_dedicated_endpoint_required");
+    const badGeneralPutJson = await badGeneralPut.json();
+    assert.equal(badGeneralPutJson.code, "mac_login_dedicated_endpoint_required");
+    assert.equal(badGeneralPutJson.config_mutated, false);
+
+    // Regression (ROUND_20261227 walk hotfix): GET /dev/preferences/account?sync=1&require_eligibility=1
+    // and GET /dev/setup/phone-pair/status MUST NEVER throw ReferenceError ('body is not defined') / HTTP 500.
+    const accountSyncRes = await fetch(
+      `${baseUrl}/dev/preferences/account?sync=1&require_eligibility=1`,
+      { headers: authHeaders }
+    );
+    const accountSyncText = await accountSyncRes.text();
+    assert.notEqual(
+      accountSyncRes.status,
+      500,
+      `GET /dev/preferences/account?sync=1&require_eligibility=1 must not return 500: ${accountSyncText}`
+    );
+    assert.doesNotMatch(accountSyncText, /body is not defined/i);
+    assert.equal(accountSyncRes.status, 200);
+    const accountSyncJson = JSON.parse(accountSyncText);
+    assert.ok(accountSyncJson && typeof accountSyncJson === "object" && "account" in accountSyncJson);
+
+    const phonePairStatusRes = await fetch(
+      `${baseUrl}/dev/setup/phone-pair/status?bind_code=r1227-hotfix-probe-code`,
+      { headers: authHeaders }
+    );
+    const phonePairStatusText = await phonePairStatusRes.text();
+    assert.notEqual(
+      phonePairStatusRes.status,
+      500,
+      `GET /dev/setup/phone-pair/status must not return 500: ${phonePairStatusText}`
+    );
+    assert.doesNotMatch(phonePairStatusText, /body is not defined/i);
 
     // GET /dev/preferences/mac-login returns Cache-Control: no-store + ETag
     const get1 = await fetch(`${baseUrl}/dev/preferences/mac-login`, { headers: authHeaders });

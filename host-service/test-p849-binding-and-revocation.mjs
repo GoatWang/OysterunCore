@@ -60,9 +60,10 @@ function makeTempConfigPath(prefix = "oysterun-p849-") {
 }
 
 function seedIsolatedCloudIdentity({ hostId = "h-p849test00000001", deviceToken = "dev-secret-token-should-never-appear-in-qr" } = {}) {
+  const backendUrl = (process.env.OYSTERUN_BACKEND_URL || "https://api.oysterun.com").replace(/\/+$/, "");
   writeConfig({
     display_name: "Studio Mac",
-    cloud_backend_url: "https://api.oysterun.com",
+    cloud_backend_url: backendUrl,
     cloud_backend_stage: "prod",
   });
   writeCloudIdentity({
@@ -70,7 +71,7 @@ function seedIsolatedCloudIdentity({ hostId = "h-p849test00000001", deviceToken 
     host_id: hostId,
     device_token: deviceToken,
     host_credential: deviceToken,
-    backend_url: "https://api.oysterun.com",
+    backend_url: backendUrl,
     backend_stage: "prod",
     bound: false,
     bound_provider: null,
@@ -78,10 +79,11 @@ function seedIsolatedCloudIdentity({ hostId = "h-p849test00000001", deviceToken 
     bound_user_id: null,
     claimed_at: null,
   });
+  return backendUrl;
 }
 
 test("P849 T1: startHostAccountBinding({ qrOnly: true }) emits clean 10-min single-use Binding QR with zero Tunnel URL/password/secret", async () => {
-  seedIsolatedCloudIdentity();
+  const expectedBackendUrl = seedIsolatedCloudIdentity();
 
   const calls = [];
   const expiresAt = new Date(Date.now() + 600_000).toISOString();
@@ -94,7 +96,7 @@ test("P849 T1: startHostAccountBinding({ qrOnly: true }) emits clean 10-min sing
         host_display_name: "Studio Mac",
         expires_at: expiresAt,
         expires_in_seconds: 600,
-        login_url: "https://api.oysterun.com/account/login?bind_code=bind-code-abc123",
+        login_url: `${expectedBackendUrl}/account/login?bind_code=bind-code-abc123`,
         qr_payload: {
           type: "oysterun_account_bind",
           version: 1,
@@ -114,7 +116,7 @@ test("P849 T1: startHostAccountBinding({ qrOnly: true }) emits clean 10-min sing
   });
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://api.oysterun.com/v1/account/bind-code");
+  assert.equal(calls[0].url, `${expectedBackendUrl}/v1/account/bind-code`);
   assert.equal(calls[0].headers.Authorization, "Bearer dev-secret-token-should-never-appear-in-qr");
   assert.equal(result.bind_code, "bind-code-abc123");
   assert.equal(result.host_id, "h-p849test00000001");
