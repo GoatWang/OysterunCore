@@ -17,7 +17,10 @@ import {
   ManagedWebRtcSignalingService,
   hashBrowserClientReference,
 } from "./connectivity/webrtc-signaling-service.mjs";
-import { shutdownNodeWebRtcRuntime } from "./connectivity/node-webrtc-runtime.mjs";
+import {
+  getNodeWebRtcRuntimeStatus,
+  shutdownNodeWebRtcRuntime,
+} from "./connectivity/node-webrtc-runtime.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -729,7 +732,36 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   const inactivityHandled = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
   assert.equal(inactivityHandled, true);
   await tabB.waitForSelector('input[type="password"]', { timeout: 10_000 });
-  await new Promise((r) => setTimeout(r, 600));
+
+  // P867 fix-r3: Host signaling service MUST retire the closed peer automatically
+  // (active_peer_count === 0, zero matching peer records, runtime active_peer_count === 0)
+  // WITHOUT calling closeAllClients(), and sustain 0 leaked peers / 0 retries over >5s!
+  const inactivityHostDeadline = Date.now() + 5_000;
+  while (
+    Date.now() < inactivityHostDeadline &&
+    (service.status().active_peer_count > 0 ||
+      service.status(hashB).peers.length > 0 ||
+      getNodeWebRtcRuntimeStatus().active_peer_count > 0)
+  ) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(
+    service.status().active_peer_count,
+    0,
+    "Host active_peer_count must drop to 0 automatically after inactivity_expired (before any manual closeAllClients)"
+  );
+  assert.equal(
+    service.status(hashB).peers.length,
+    0,
+    "Host must retain 0 peer records for expired Tab B after inactivity_expired"
+  );
+  assert.equal(
+    getNodeWebRtcRuntimeStatus().active_peer_count,
+    0,
+    "Node WebRTC runtime activePeers must drop to 0 after inactivity_expired"
+  );
+  // Hold >5s observation window to prove zero leaked peers and zero reconnection retries.
+  await new Promise((r) => setTimeout(r, 5_200));
 
   const inactivityAfter = await tabB.evaluate(() => ({
     sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
@@ -752,6 +784,9 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   assert.equal(inactivityAfter.connClosed, true, "ManagedHostBrowserConnection must close automatically");
   assert.equal(inactivityAfter.capturedPeerStateAfter, "closed", "Real Chromium RTCPeerConnection must be closed");
   assert.equal(inactivityAfter.expiredEvents, inactivityBefore.expiredEvents + 1);
+  assert.equal(service.status().active_peer_count, 0, "Host active_peer_count must remain 0 after 5.2s window");
+  assert.equal(service.status(hashB).peers.length, 0, "Host peer list for Tab B must remain empty after 5.2s window");
+  assert.equal(getNodeWebRtcRuntimeStatus().active_peer_count, 0, "Runtime active_peer_count must remain 0 after 5.2s window");
   assert.equal(
     signalingLogs.filter((l) => l.path === "/connectivity/webrtc/configuration").length,
     configCallsBeforeInactivity,
@@ -769,10 +804,9 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
     await tabB.evaluate(() => window.__p867ExpiredEventCount),
     inactivityAfter.expiredEvents
   );
-  await service.closeAllClients("mock_session_expired");
 
   // VC-3 Direct Rejection Regression 2: Cookie-only generic 401 expiry via expireOysterunHostSessionIfRejected()
-  // WITHOUT any accompanying rejection event -> transitions to Login, bumps epoch, tears down peer, 0 new attempts!
+  // WITHOUT any accompanying rejection event -> transitions to Login, bumps epoch, tears down browser & Host peer, 0 new attempts!
   authStatusMode = "normal";
   await tabB.goto(`${hostOrigin}/p867-set-cookie`, { waitUntil: "domcontentloaded" });
   await tabB.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
@@ -800,10 +834,39 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   const configCallsBeforeGeneric = signalingLogs.filter(
     (l) => l.path === "/connectivity/webrtc/configuration"
   ).length;
+  const ticketCallsBeforeGeneric = signalingLogs.filter(
+    (l) => l.path === "/connectivity/webrtc/browser-ticket"
+  ).length;
   const genericHandled = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
   assert.equal(genericHandled, true);
   await tabB.waitForSelector('input[type="password"]', { timeout: 10_000 });
-  await new Promise((r) => setTimeout(r, 600));
+
+  const genericHostDeadline = Date.now() + 5_000;
+  while (
+    Date.now() < genericHostDeadline &&
+    (service.status().active_peer_count > 0 ||
+      service.status(hashB2).peers.length > 0 ||
+      getNodeWebRtcRuntimeStatus().active_peer_count > 0)
+  ) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(
+    service.status().active_peer_count,
+    0,
+    "Host active_peer_count must drop to 0 automatically after generic 401 expiry (before any manual closeAllClients)"
+  );
+  assert.equal(
+    service.status(hashB2).peers.length,
+    0,
+    "Host must retain 0 peer records for expired Tab B after generic 401 expiry"
+  );
+  assert.equal(
+    getNodeWebRtcRuntimeStatus().active_peer_count,
+    0,
+    "Node WebRTC runtime activePeers must drop to 0 after generic 401 expiry"
+  );
+  // Hold >5s observation window to prove zero leaked peers and zero reconnection retries.
+  await new Promise((r) => setTimeout(r, 5_200));
 
   const genericAfter = await tabB.evaluate(() => ({
     sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
@@ -822,12 +885,19 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   assert.equal(genericAfter.hasActivePeer, false);
   assert.equal(genericAfter.connClosed, true);
   assert.equal(genericAfter.capturedPeerStateAfter, "closed", "Real Chromium RTCPeerConnection must be closed");
+  assert.equal(service.status().active_peer_count, 0, "Host active_peer_count must remain 0 after 5.2s window");
+  assert.equal(service.status(hashB2).peers.length, 0, "Host peer list for Tab B must remain empty after 5.2s window");
+  assert.equal(getNodeWebRtcRuntimeStatus().active_peer_count, 0, "Runtime active_peer_count must remain 0 after 5.2s window");
   assert.equal(
     signalingLogs.filter((l) => l.path === "/connectivity/webrtc/configuration").length,
     configCallsBeforeGeneric,
     "Zero new WebRTC configuration attempts after generic 401 expiry"
   );
-  await service.closeAllClients("mock_session_expired");
+  assert.equal(
+    signalingLogs.filter((l) => l.path === "/connectivity/webrtc/browser-ticket").length,
+    ticketCallsBeforeGeneric,
+    "Zero new WebRTC ticket attempts after generic 401 expiry"
+  );
 
   // VC-3 Direct Rejection Regression 3: Deferred stale 401 response arriving AFTER Cookie-only relogin
   // + unknown/503 preservation!
@@ -914,6 +984,144 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   assert.equal(staleResult.confirmedAuth.auth_epoch, epochAfterRelogin);
   assert.equal(staleResult.activePathKind, "webrtc");
   assert.equal(staleResult.pingStatus, 200);
+
+  // P867 fix-r3 Negative Control 1 (Sibling Tab Preservation):
+  // Open Tab A alongside Tab B (2 live peers), close Tab A with notifyHost=false (no server
+  // /disconnect request), and prove Tab A retires automatically on Host while Tab B stays connected!
+  const tabBClientIdForSibling = await tabB.evaluate(() => window.__conn.clientInstanceId);
+  const hashB3 = hashBrowserClientReference(cookieToken, tabBClientIdForSibling);
+  assert.equal(service.status(hashB3).peers.length, 1);
+
+  await tabA.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
+  await tabA.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
+  await tabA.waitForFunction(
+    () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+    null,
+    { timeout: 15_000 }
+  );
+  const tabAClientId2 = await tabA.evaluate(() => window.__conn.clientInstanceId);
+  const hashA2 = hashBrowserClientReference(cookieToken, tabAClientId2);
+  assert.notEqual(hashA2, hashB3);
+  assert.equal(service.status().active_peer_count, 2, "Both Tab A and Tab B peers must be active");
+
+  // Close Tab A's peer WITHOUT notifying Host (simulating silent browser close / auth drop)
+  await tabA.evaluate(() => {
+    window.__conn.close({ notifyHost: false, reason: "silent_peer_close_control" });
+  });
+  const siblingDeadline = Date.now() + 5_000;
+  while (Date.now() < siblingDeadline && service.status(hashA2).peers.length > 0) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(service.status(hashA2).peers.length, 0, "Silently closed Tab A peer must retire automatically on Host");
+  assert.equal(service.status(hashB3).peers.length, 1, "Surviving sibling Tab B peer must remain intact on Host");
+  assert.equal(service.status().active_peer_count, 1, "Host active_peer_count must drop cleanly from 2 to 1");
+  const tabBPingAfterSilentTabAClose = await tabB.evaluate(async () => {
+    const res = await window.__conn.fetch("/api/ping", { method: "GET" });
+    return { status: res.status, activePathKind: window.__conn.status().active_path_kind };
+  });
+  assert.equal(tabBPingAfterSilentTabAClose.status, 200);
+  assert.equal(tabBPingAfterSilentTabAClose.activePathKind, "webrtc");
+
+  // P867 fix-r3 Negative Control 2 (Replacement Peer Preservation & Transient Disconnected Control):
+  // Trigger a fresh peer replacement on Tab B's same clientInstanceId via page reload / reconnect
+  // and prove the older peer's close retires only itself while the replacement connection stays healthy.
+  const tabBConnIdBeforeReplace = service.status(hashB3).peers[0].connection_id;
+  await tabB.evaluate(() => {
+    window.__oldTabBPeer = window.__conn.peer;
+  });
+  const tabBReplaceRecord = service.activeClients.get(hashB3);
+  // Prove transient "disconnected" does NOT retire the active peer record!
+  service.emitDiagnostic({
+    event_type: "peer_state_changed",
+    connection_id: tabBConnIdBeforeReplace,
+    client_reference_hash: hashB3,
+    state: "disconnected",
+  });
+  assert.equal(service.activeClients.get(hashB3), tabBReplaceRecord, "Transient disconnected must not retire active peer");
+  assert.equal(service.status(hashB3).peers.length, 1);
+
+  // Trigger real reconnect on the same browserReferenceHash (replacement peer)
+  await tabB.evaluate(async () => {
+    const conn = window.__conn;
+    conn.close({ notifyHost: false, reason: "replace_before_reconnect" });
+  });
+  const replaceRetireDeadline = Date.now() + 5_000;
+  while (Date.now() < replaceRetireDeadline && service.status(hashB3).peers.length > 0) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(service.status().active_peer_count, 0, "Silent close on Tab B must also retire automatically to 0");
+  assert.equal(getNodeWebRtcRuntimeStatus().active_peer_count, 0);
+
+  // Also test stale old-record terminal close arriving AFTER a newer replacement record is installed
+  // for the exact same browserReferenceHash -> newer record stays untouched!
+  const fakeHash = hashBrowserClientReference(cookieToken, "replacement-guard-control");
+  let oldPeerClosed = 0;
+  let newPeerClosed = 0;
+  let usageQueued = 0;
+  const oldRecord = {
+    browserReferenceHash: fakeHash,
+    clientInstanceId: "replacement-guard-control",
+    clientKind: "browser",
+    connectionAttemptId: "attempt-old",
+    peer: {
+      connectionId: "conn-old",
+      state: () => "closed",
+      iceState: () => "closed",
+      gatheringState: () => "complete",
+      selectedCandidatePair: () => null,
+      stats: () => ({ bytes_sent: 100, bytes_received: 200, rtt_ms: 5 }),
+      close: () => { oldPeerClosed += 1; },
+    },
+    logicalTransport: { close: async () => {} },
+    createdAt: new Date().toISOString(),
+    connectedAt: new Date().toISOString(),
+    selectedPath: "stun_direct",
+    state: "connected",
+    transportAccounting: { requests: 0, bytes_in: 0, bytes_out: 0 },
+    transportUsageReportTimer: null,
+    transportUsageReportPromise: null,
+    transportUsagePending: null,
+    transportUsagePendingFinal: false,
+    transportUsageLastAcked: null,
+    transportUsageHighWater: { bytes_sent: 1024, bytes_received: 2048 },
+    cleanupComplete: false,
+    staleOwnershipReported: false,
+  };
+  const newRecord = {
+    ...oldRecord,
+    connectionAttemptId: "attempt-new",
+    peer: {
+      connectionId: "conn-new",
+      state: () => "connected",
+      iceState: () => "connected",
+      gatheringState: () => "complete",
+      selectedCandidatePair: () => null,
+      stats: () => ({ bytes_sent: 10, bytes_received: 20, rtt_ms: 2 }),
+      close: () => { newPeerClosed += 1; },
+    },
+    cleanupComplete: false,
+    staleOwnershipReported: false,
+  };
+  const origQueueUsage = service.queueStunDirectUsageReport.bind(service);
+  service.queueStunDirectUsageReport = (rec, opts) => {
+    if (opts?.final) usageQueued += 1;
+    return origQueueUsage(rec, opts);
+  };
+  service.activeClients.set(fakeHash, newRecord);
+  const staleClosed = await service.closeClient(fakeHash, "peer_closed", oldRecord);
+  assert.equal(staleClosed, false, "Terminal close of older peer must NOT retire newer replacement peer");
+  assert.equal(oldPeerClosed, 1, "Older peer local resources must still be closed");
+  assert.equal(newPeerClosed, 0, "Newer replacement peer must NOT be closed");
+  assert.equal(service.activeClients.get(fakeHash), newRecord, "Newer replacement peer must stay active");
+  assert.equal(service.status(fakeHash).peers[0].connection_id, "conn-new");
+
+  // Terminal close of the active replacement peer retires it cleanly and preserves final usage accounting
+  const activeClosed = await service.closeClient(fakeHash, "peer_closed", newRecord);
+  assert.equal(activeClosed, true);
+  assert.equal(newPeerClosed, 1);
+  assert.equal(service.status(fakeHash).peers.length, 0);
+  assert.equal(service.status().active_peer_count, 0);
+  assert.equal(usageQueued, 1, "Final STUN usage report must be queued on terminal peer retirement");
 
   // Final global check: every accepted same-origin POST browser-ticket across the entire run
   // carried HttpOnly Cookie and omitted Authorization Bearer.
