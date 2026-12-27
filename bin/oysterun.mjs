@@ -700,10 +700,12 @@ Chat transcript reads:
   History read authority does not authorize send, loop, profile or lifecycle.
 
 Session tags:
-  sessions start|resume [--tags 'first,second' | --clear-tags]
+  sessions start (--tags 'first,second' | --clear-tags)
+  sessions resume [--tags 'first,second' | --clear-tags]
   sessions profile update [--tags 'first,second' | --clear-tags]
-  --clear-tags creates or saves an untagged Session; empty --tags is invalid.
-  Omitted start tags inside a Session copy the authenticated parent's name.
+  sessions start requires either --tags or --clear-tags; --clear-tags starts
+  or saves an untagged Session, and empty --tags is invalid.
+  Omitted tags on resume or profile update keep the Session's existing tags.
 
 First run:
   If Host config is missing or incomplete, 'oysterun' enters Local-first setup

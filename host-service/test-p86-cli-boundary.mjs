@@ -122,6 +122,7 @@ async function testParserAndApiDispatch() {
       agentId: "cli-agent",
       provider: "codex",
       approvalPolicy: "on-request",
+      clearTags: true,
       // P300: an old caller may still pass the retired confirmation flag; the
       // CLI no longer forwards it (the Debug switch alone enables the value).
       confirmBetaProviderPermissionMode: true,
@@ -1222,7 +1223,7 @@ async function testScopedRuntimeCapabilityAuthRouting() {
       module: "sessions",
       action: "start",
       rest: [],
-      options: { sessionName: "runtime-start" },
+      options: { sessionName: "runtime-start", clearTags: true },
       expectedUrl: "/session/start",
       method: "POST",
       body: { agent_id: "runtime-agent" },

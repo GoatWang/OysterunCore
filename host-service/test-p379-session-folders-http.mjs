@@ -116,7 +116,7 @@ await test('P379 CLI and web folder paths, initialization and Telegram persisten
     token=(await request('/auth/login',{username:'admin',password:'p379-fixture'})).token;
     const cliFolder=join(agents,'Fresh CLI');mkdirSync(cliFolder);
     assert.equal(existsSync(join(cliFolder,'.oysterun')),false);
-    const started=(await cli(['sessions','start','--agent-id','fresh-cli','--provider','debug-fixture','--model','0.5s','--session-name','P379 CLI'])).result;
+    const started=(await cli(['sessions','start','--agent-id','fresh-cli','--provider','debug-fixture','--model','0.5s','--session-name','P379 CLI','--clear-tags'])).result;
     assert.equal(started.agent_folder,cliFolder);
     assert.ok(existsSync(join(cliFolder,'.oysterun/config.json')));
     const sid=started.session_id;
@@ -136,7 +136,7 @@ await test('P379 CLI and web folder paths, initialization and Telegram persisten
     // CLI inferred and explicit paths plus web start all refuse absent folders, without creation.
     for(const explicit of [false,true]) {
       const missing=join(agents,explicit?'missing-explicit':'missing-inferred');
-      const fail=await cli(['sessions','start','--agent-id',explicit?'missing-explicit':'missing-inferred','--provider','debug-fixture','--model','0.5s',...(explicit?['--agent-folder',missing]:[])],false);
+      const fail=await cli(['sessions','start','--agent-id',explicit?'missing-explicit':'missing-inferred','--provider','debug-fixture','--model','0.5s','--clear-tags',...(explicit?['--agent-folder',missing]:[])],false);
       assert.match(fail.error.message,/Agent folder does not exist/);assert.equal(existsSync(missing),false);
     }
     const missing=join(agents,'missing-web');const response=await fetch(origin+'/session/start',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({...payload,agent_folder:missing})});
@@ -144,7 +144,7 @@ await test('P379 CLI and web folder paths, initialization and Telegram persisten
     const list=await request('/sessions');assert.equal(list.sessions.length,2,'failed starts create no Session');
     await cli(['sessions','stop','--session-id',sid,'--confirm']);await cli(['sessions','stop','--session-id',web.session_id,'--confirm']);
     const grokFolder=join(agents,'Fresh Grok');mkdirSync(grokFolder);
-    const grok=(await cli(['sessions','start','--agent-id','fresh-grok','--provider','xai','--model','grok-code-fast-1','--approval-policy','always-approve','--reasoning-effort','auto','--session-name','P379 Grok'])).result;
+    const grok=(await cli(['sessions','start','--agent-id','fresh-grok','--provider','xai','--model','grok-code-fast-1','--approval-policy','always-approve','--reasoning-effort','auto','--session-name','P379 Grok','--clear-tags'])).result;
     const skill=join(grokFolder,'.grok/skills/Oysterun/modules/oysterun-sessions/SKILL.md');assert.ok(existsSync(skill));
     await cli(['chat','send','--session-id',grok.session_id,'--text','P379 fixture']);
     await wait('Grok completion',async()=>{const recent=(await cli(['chat','recent','--session-id',grok.session_id,'--limit','10'])).result;return recent.messages.some(m=>m.provider_completion_state==='turn_completed');});

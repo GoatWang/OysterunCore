@@ -308,7 +308,7 @@ async function runScenario(args, name, index, candidate, registry) {
     report.checks.previous_listener_binding = await waitForPreviousListenerBinding(hostDir, previousHealth);
     cli(["auth", "login", "--host", `http://127.0.0.1:${port}`, "--password", password]);
     const start = (provider, sessionName, extra) => cli(["sessions", "start", "--agent-id", "main", "--agent-folder", agentFolder,
-      "--provider", provider, "--session-name", sessionName, ...extra]).session_id;
+      "--provider", provider, "--session-name", sessionName, "--clear-tags", ...extra]).session_id;
     const codex = ["--model", "gpt-p412", "--approval-policy", "never", "--sandbox-mode", "workspace-write"];
     const source = await startSessionAfterModelRefresh("fake Codex source model refresh", () => start("codex", "p412-source", codex));
     const target = await startSessionAfterModelRefresh("fake Codex target model refresh", () => start("codex", "p412-target", codex));
