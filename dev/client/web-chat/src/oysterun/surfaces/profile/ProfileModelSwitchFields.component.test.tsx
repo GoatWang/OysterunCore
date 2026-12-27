@@ -292,3 +292,197 @@ test('W10C: after a tap the card is open with both lists unchanged and nothing t
   assert.equal(save.disabled, true, 'opening the card changed nothing');
   await mounted.unmount();
 });
+
+// P878: current model removed, hidden, or empty list across Chat and Session Profile.
+const p878Models = [
+  { id: 'gpt-6.3-astra', label: 'gpt-6.3-astra', default_reasoning_effort: 'low', reasoning_effort_options: ['low', 'medium', 'high', 'max'] },
+  { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra', default_reasoning_effort: 'low', reasoning_effort_options: ['low', 'medium', 'high', 'max'] },
+  { id: 'only-low-high-default-high', label: 'Only Low/High (default high)', default_reasoning_effort: 'high', reasoning_effort_options: ['low', 'high'] },
+  { id: 'only-low-high-no-default', label: 'Only Low/High (no default)', reasoning_effort_options: ['low', 'high'] },
+  { id: 'no-effort-model', label: 'No Effort Model', reasoning_effort_options: [] },
+];
+const installCustomView = (
+  view: Record<string, unknown>,
+  onRequest?: (body: Record<string, unknown>) => unknown
+) => {
+  const runtime = {
+    view,
+    requests: [] as Array<{ kind: string; body?: Record<string, unknown> }>,
+    notices: [] as Array<{ text: string; error: boolean }>,
+    onRequest: onRequest ?? ((body) => ({
+      ...(view.model_switch as Record<string, unknown>),
+      state: 'stable',
+      current: { model: body.model, reasoning_effort: body.reasoning_effort ?? null },
+      changed: true,
+    })),
+    listeners: new Set<(data: { session_rows: unknown[] }) => void>(),
+  };
+  globalThis.__p516ModelSwitchTestRuntime = runtime as never;
+  return runtime;
+};
+
+test('P878 Profile: removed current model shows unavailable disabled option, blocks tick-only save, preserves medium on direct first pick', async () => {
+  const view = {
+    provider: 'codex',
+    models: p878Models,
+    model_switch: {
+      ...stable,
+      current: { model: 'gpt-5.6-sol', reasoning_effort: 'medium' },
+    },
+  };
+  const runtime = installCustomView(view);
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(<ProfileModelSwitchFields sessionId={sessionId} />);
+    await settle();
+  });
+  const modelSelect = marked(tree, 'data-oysterun-model-switch-model');
+  assert.equal(modelSelect.props.value, 'gpt-5.6-sol', 'react value stays on unavailable current model');
+  const options = modelSelect.findAllByType('option');
+  assert.equal(options[0].props.value, 'gpt-5.6-sol');
+  assert.equal(options[0].props.disabled, true, 'unavailable current option is disabled');
+  assert.equal(options[0].children.join(''), 'gpt-5.6-sol (unavailable)');
+  assert.equal(options[1].props.value, 'gpt-6.3-astra', 'first available model follows at index 1');
+  assert.equal(options[1].props.disabled, undefined);
+  assert.equal(save(tree).props.disabled, true, 'Save disabled on open');
+
+  // Checking ONLY Update .oysterun/config.json MUST keep Save disabled and send 0 requests.
+  await tick(tree, true);
+  assert.equal(save(tree).props.disabled, true, 'tick-only on unavailable current model must keep Save disabled');
+  await press(tree);
+  assert.equal(runtime.requests.length, 0, 'defensive save guard sends 0 requests when model is unavailable');
+
+  // Selecting first available model preserves medium and enables Save.
+  await choose(tree, 'data-oysterun-model-switch-model', 'gpt-6.3-astra');
+  assert.equal(marked(tree, 'data-oysterun-model-switch-effort').props.value, 'medium', 'medium preserved');
+  assert.equal(save(tree).props.disabled, false, 'Save enabled after picking valid model');
+  await press(tree);
+  assert.equal(runtime.requests.length, 1);
+  assert.deepEqual(runtime.requests[0].body, {
+    model: 'gpt-6.3-astra',
+    reasoning_effort: 'medium',
+    persist_config: true,
+  });
+  tree.unmount();
+});
+
+test('P878 Chat & Profile: hidden current model uses display label as disabled option and never enters selectable options', async () => {
+  const view = {
+    provider: 'codex',
+    models: p878Models,
+    hidden_model_labels: { 'gpt-5.6-sol': 'GPT-5.6 Sol' },
+    model_switch: {
+      ...stable,
+      current: { model: 'gpt-5.6-sol', reasoning_effort: 'medium' },
+    },
+  };
+  installCustomView(view);
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(<OysterunModelSwitchChip sessionId={sessionId} />);
+    await settle();
+  });
+  const chip = host.querySelector('[data-oysterun-model-switch-chip="true"]') as HTMLElement;
+  assert.match(chip.textContent ?? '', /GPT-5\.6 Sol · medium/);
+  await act(async () => {
+    chip.click();
+    await settle();
+  });
+  const card = document.querySelector('[data-oysterun-model-switch-card="true"]') as HTMLElement;
+  const select = card.querySelector('[data-oysterun-model-switch-model="true"]') as HTMLSelectElement;
+  assert.equal(select.value, 'gpt-5.6-sol');
+  assert.equal(select.options[0].value, 'gpt-5.6-sol');
+  assert.equal(select.options[0].disabled, true);
+  assert.equal(select.options[0].textContent, 'GPT-5.6 Sol (unavailable)');
+  assert.equal(select.options[1].value, 'gpt-6.3-astra');
+  assert.equal(select.options[1].disabled, false);
+  const selectableValues = [...select.options].filter((o) => !o.disabled).map((o) => o.value);
+  assert.equal(selectableValues.includes('gpt-5.6-sol'), false, 'hidden model is never selectable');
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test('P878 Reasoning Effort: unsupported fallback to default or first, no-effort round-trip preserves baseline, explicit user choice wins', async () => {
+  const view = {
+    provider: 'codex',
+    models: p878Models,
+    model_switch: {
+      ...stable,
+      current: { model: 'gpt-5.6-sol', reasoning_effort: 'medium' },
+    },
+  };
+  const runtime = installCustomView(view);
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(<ProfileModelSwitchFields sessionId={sessionId} />);
+    await settle();
+  });
+  // Unsupported medium -> falls back to valid default_reasoning_effort ('high').
+  await choose(tree, 'data-oysterun-model-switch-model', 'only-low-high-default-high');
+  assert.equal(marked(tree, 'data-oysterun-model-switch-effort').props.value, 'high');
+  // Unsupported medium with no default -> falls back to options[0] ('low').
+  await choose(tree, 'data-oysterun-model-switch-model', 'only-low-high-no-default');
+  assert.equal(marked(tree, 'data-oysterun-model-switch-effort').props.value, 'low');
+  // Model with no effort options -> effort select disappears.
+  await choose(tree, 'data-oysterun-model-switch-model', 'no-effort-model');
+  assert.equal(
+    tree.root.findAll((node) => typeof node.type === 'string' && node.props['data-oysterun-model-switch-effort'] === 'true').length,
+    0
+  );
+  // Switching back to a model that supports medium still preserves baseline medium!
+  await choose(tree, 'data-oysterun-model-switch-model', 'gpt-6.3-astra');
+  assert.equal(marked(tree, 'data-oysterun-model-switch-effort').props.value, 'medium');
+  // Explicit user selection ('max') takes precedence when switching to another model supporting 'max'.
+  await choose(tree, 'data-oysterun-model-switch-effort', 'max');
+  await choose(tree, 'data-oysterun-model-switch-model', 'gpt-6.2-astra');
+  assert.equal(marked(tree, 'data-oysterun-model-switch-effort').props.value, 'max');
+  await press(tree);
+  assert.deepEqual(runtime.requests.at(-1)?.body, {
+    model: 'gpt-6.2-astra',
+    reasoning_effort: 'max',
+    persist_config: false,
+  });
+  tree.unmount();
+});
+
+test('P878 Empty model list & failed/pending unavailable states never submit invalid values', async () => {
+  // Empty catalog with unavailable current model
+  const emptyRuntime = installCustomView({
+    provider: 'codex',
+    models: [],
+    model_switch: { ...stable, current: { model: 'gpt-5.6-sol', reasoning_effort: 'medium' } },
+  });
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(<ProfileModelSwitchFields sessionId={sessionId} />);
+    await settle();
+  });
+  assert.equal(marked(tree, 'data-oysterun-model-switch-model').props.disabled, true);
+  assert.equal(save(tree).props.disabled, true);
+  await tick(tree, true);
+  assert.equal(save(tree).props.disabled, true, 'Save stays disabled on empty list even with folder tick');
+  await press(tree);
+  assert.equal(emptyRuntime.requests.length, 0);
+  tree.unmount();
+
+  // Failed state with unavailable current model keeps failure line & disables Save until valid pick
+  installCustomView({
+    provider: 'codex',
+    models: p878Models,
+    model_switch: {
+      ...failed,
+      current: { model: 'gpt-5.6-sol', reasoning_effort: 'medium' },
+      requested: { model: 'gpt-6.3-astra', reasoning_effort: 'medium' },
+    },
+  });
+  await act(async () => {
+    tree = TestRenderer.create(<ProfileModelSwitchFields sessionId={sessionId} />);
+    await settle();
+  });
+  assert.match(text(tree), /Could not switch to .*gpt-6\.3-astra · medium.*Still on gpt-5\.6-sol · medium\./);
+  assert.equal(marked(tree, 'data-oysterun-model-switch-model').props.value, 'gpt-5.6-sol');
+  assert.equal(save(tree).props.disabled, true);
+  tree.unmount();
+});

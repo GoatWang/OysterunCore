@@ -32,6 +32,10 @@ const view = (modelSwitch: Record<string, unknown>) => ({
 test('P516 chip label uses the catalog label and the effort', () => {
   assert.equal(modelSelectionLabel({ model: 'claude-opus-5-5', reasoning_effort: 'high' }, models), 'Opus 5.5 · high');
   assert.equal(modelSelectionLabel({ model: 'unlisted', reasoning_effort: null }, models), 'unlisted');
+  assert.equal(
+    modelSelectionLabel({ model: 'gpt-5.6-sol', reasoning_effort: 'medium' }, models, { 'gpt-5.6-sol': 'GPT-5.6 Sol' }),
+    'GPT-5.6 Sol · medium'
+  );
   assert.equal(modelSelectionLabel(null, models), 'Default model');
 });
 

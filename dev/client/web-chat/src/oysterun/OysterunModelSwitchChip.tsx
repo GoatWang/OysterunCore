@@ -71,7 +71,7 @@ export function OysterunModelSwitchPicker({
   onDraftDirtyChange,
   onSaved,
 }: ModelSwitchPickerProps) {
-  const { model_switch: modelSwitch, models } = view;
+  const { model_switch: modelSwitch, models, hidden_model_labels: hiddenModelLabels } = view;
   const baseline = modelSwitchBaseline(modelSwitch);
   const effortOptionsFor = (modelId: string | null | undefined) =>
     modelSwitch.reasoning_effort_supported
@@ -86,16 +86,32 @@ export function OysterunModelSwitchPicker({
       ? entry.default_reasoning_effort
       : options[0];
   };
-  const baselineModel = baseline.model ?? models[0]?.id ?? '';
+  const baselineModel = baseline.model ?? '';
+  const baselineModelAvailable =
+    Boolean(baselineModel) && models.some((candidate) => candidate.id === baselineModel);
   const baselineEffort = effortFor(baselineModel, baseline.reasoning_effort);
   const [model, setModel] = useState(baselineModel);
   const [effort, setEffort] = useState(baselineEffort);
+  // P878: preserve the Session's previous (or user-selected) Reasoning Effort across model changes,
+  // even when the baseline model is absent/hidden or an intermediate model has no effort options.
+  const [preferredEffort, setPreferredEffort] = useState(baseline.reasoning_effort ?? '');
   const effortOptions = effortOptionsFor(model);
   const [persistConfig, setPersistConfig] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const applying = modelSwitch.state === 'applying';
-  const changed = model !== baselineModel || (effortOptions.length > 0 && effort !== baselineEffort);
+  const selectedModelAvailable =
+    Boolean(model) && models.some((candidate) => candidate.id === model);
+  const unavailableLabelFor = (modelId: string) =>
+    `${hiddenModelLabels?.[modelId] ?? modelId} (unavailable)`;
+  const unavailableBaselineLabel = baselineModel
+    ? unavailableLabelFor(baselineModel)
+    : models.length > 0
+      ? 'Select a model'
+      : 'No models available';
+  const changed =
+    selectedModelAvailable &&
+    (model !== baselineModel || (effortOptions.length > 0 && effort !== baselineEffort));
   const draftDirty = Boolean(busy || changed || persistConfig);
   useEffect(() => {
     onDraftDirtyChange?.(draftDirty);
@@ -108,6 +124,7 @@ export function OysterunModelSwitchPicker({
   );
   const statusParts = modelSwitchStatusParts(view);
   const save = async () => {
+    if (busy || applying || !selectedModelAvailable) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -147,13 +164,34 @@ export function OysterunModelSwitchPicker({
         <span>Model</span>
         <select
           value={model}
-          disabled={busy || applying}
+          disabled={busy || applying || models.length === 0}
           onChange={(event) => {
-            setModel(event.target.value);
-            setEffort(effortFor(event.target.value, effort));
+            const nextModel = event.target.value;
+            setModel(nextModel);
+            setEffort(effortFor(nextModel, preferredEffort));
           }}
           data-oysterun-model-switch-model="true"
         >
+          {!baselineModelAvailable ? (
+            <option
+              key={baselineModel ? `__unavailable__${baselineModel}` : '__empty__'}
+              value={baselineModel}
+              disabled
+              data-oysterun-model-switch-unavailable-option="true"
+            >
+              {unavailableBaselineLabel}
+            </option>
+          ) : null}
+          {!selectedModelAvailable && model && model !== baselineModel ? (
+            <option
+              key={`__unavailable__${model}`}
+              value={model}
+              disabled
+              data-oysterun-model-switch-unavailable-option="true"
+            >
+              {unavailableLabelFor(model)}
+            </option>
+          ) : null}
           {models.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>{candidate.label}</option>
           ))}
@@ -165,7 +203,10 @@ export function OysterunModelSwitchPicker({
           <select
             value={effort}
             disabled={busy || applying}
-            onChange={(event) => setEffort(event.target.value)}
+            onChange={(event) => {
+              setEffort(event.target.value);
+              setPreferredEffort(event.target.value);
+            }}
             data-oysterun-model-switch-effort="true"
           >
             {effortOptions.map((option) => (
@@ -191,7 +232,7 @@ export function OysterunModelSwitchPicker({
           <div className="oysterun-profile-native-hint oysterun-profile-native-warning" role="alert">{error}</div>
         ) : null}
         <OysterunSaveButton
-          disabled={busy || applying || !model || (!changed && !persistConfig)}
+          disabled={busy || applying || !selectedModelAvailable || (!changed && !persistConfig)}
           onClick={() => void save()}
           data-oysterun-model-switch-apply="true"
         >
@@ -270,18 +311,20 @@ export function OysterunModelSwitchChip({ sessionId }: { sessionId: string }) {
     setAnchor(event.currentTarget.getBoundingClientRect());
   };
   const label = useMemo(
-    () => (view ? modelSelectionLabel(view.model_switch.current, view.models) : ''),
+    () => (view ? modelSelectionLabel(view.model_switch.current, view.models, view.hidden_model_labels) : ''),
     [view]
   );
   const labelParts = useMemo(
-    () => (view ? modelSelectionLabelParts(view.model_switch.current, view.models) : null),
+    () => (view ? modelSelectionLabelParts(view.model_switch.current, view.models, view.hidden_model_labels) : null),
     [view]
   );
   if (!view?.model_switch.supported) return null;
   const { state, requested } = view.model_switch;
   const queued = (state === 'pending' || state === 'applying') && requested?.model;
   const queuedLabel = queued
-    ? view.models.find((entry) => entry.id === requested.model)?.label ?? requested.model
+    ? view.models.find((entry) => entry.id === requested.model)?.label ??
+      view.hidden_model_labels?.[requested.model] ??
+      requested.model
     : '';
   return (
     <>
