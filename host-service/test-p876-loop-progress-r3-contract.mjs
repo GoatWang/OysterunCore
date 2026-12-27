@@ -5,11 +5,12 @@ process.env.TZ = "UTC";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { MailStore } from "./mail-store.mjs";
+import { terminateOwnedProcessTree } from "./provider-process-tree.mjs";
 import { writeProviderModelParams } from "./provider-model-params.mjs";
 import { SchedulerAcpProviderRunner } from "./scheduler-acp-provider-runner.mjs";
 import {
@@ -2071,6 +2072,318 @@ test("P876 Group 6 + P876-02/11/12: real child timeout & throw, P605/P612 mail &
     hostGate.resolve();
     runner.stop();
     await runner.waitForHostScheduleDrain();
+    f.cleanup();
+  }
+});
+
+// =============================================================================
+// 16. P876 Verifier Fix 1 (V3-12 Timeout & V3-13 Shutdown): Real Codex grandchild
+//     process-tree termination (same-pgid + detached SIGTERM-ignoring grandchild)
+//     and cleanup failure reporting when an owned PID persists.
+// =============================================================================
+test("16. V3-12 & V3-13: Codex direct provider timeout and stopAll() terminate immediate child AND real grandchildren (incl. detached SIGTERM-ignoring grandchild)", async () => {
+  if (process.platform === "win32") return;
+  const dir = mkdtempSync(join(tmpdir(), "p876-grandchild-"));
+  const isPidAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code !== "ESRCH";
+    }
+  };
+  const waitForPidFile = async (filePath, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (existsSync(filePath)) {
+        const raw = readFileSync(filePath, "utf8").trim();
+        if (raw) {
+          try {
+            return JSON.parse(raw);
+          } catch {
+            // write in progress
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`Timed out waiting for pid file ${filePath}`);
+  };
+
+  // Fake Codex parent that spawns BOTH a normal grandchild (/bin/sleep 60) AND a
+  // detached SIGTERM-ignoring grandchild (survives parent SIGTERM & reparents to PID 1
+  // unless tracked by verified (pid, lstart) ownership and escalated to SIGKILL).
+  const helperScript = join(dir, "fake-codex-tree.mjs");
+  writeFileSync(
+    helperScript,
+    `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const pidFile = process.env.P876_PID_FILE;
+const gcNormal = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+const gcStubborn = spawn("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 60"], {
+  stdio: "ignore",
+  detached: true,
+});
+writeFileSync(pidFile, JSON.stringify({
+  parent: process.pid,
+  gcNormal: gcNormal.pid,
+  gcStubborn: gcStubborn.pid,
+}));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+`
+  );
+
+  const pidsToForceClean = [];
+  try {
+    // 16a. Automatic timeout kills immediate Codex child AND both real grandchildren
+    const timeoutPidFile = join(dir, "timeout-pids.json");
+    const timeoutResult = await runSchedulerDirectProviderCommand({
+      runtime: { provider: "codex", model: "gpt-5.5" },
+      prompt: "timeout grandchild test",
+      cwd: dir,
+      messageId: "msg-gc-timeout",
+      timeoutMs: 600,
+      gracefulExitMs: 350,
+      forcedExitMs: 1_500,
+      env: { P876_PID_FILE: timeoutPidFile },
+      detectCodexInstallation: async () => ({ version: "0.140.0" }),
+      spawnFn: (_cmd, _args, options) =>
+        spawn(process.execPath, [helperScript], options),
+    });
+    const timeoutPids = await waitForPidFile(timeoutPidFile, 1_000);
+    pidsToForceClean.push(timeoutPids.parent, timeoutPids.gcNormal, timeoutPids.gcStubborn);
+    assert.equal(timeoutResult.ok, false);
+    assert.equal(timeoutResult.signal, "timeout");
+    assert.equal(timeoutResult.error_summary, "scheduler_provider_run_timed_out");
+    assert.equal(timeoutResult.provider_process_exited, true);
+    assert.equal(timeoutResult.provider_force_killed, true);
+    assert.equal(isPidAlive(timeoutPids.parent), false, "Codex child must be gone on timeout");
+    assert.equal(isPidAlive(timeoutPids.gcNormal), false, "Normal grandchild must be gone on timeout");
+    assert.equal(isPidAlive(timeoutPids.gcStubborn), false, "Detached SIGTERM-ignoring reparented grandchild must be gone on timeout");
+
+    // 16b. stopAll() / Host shutdown kills immediate Codex child AND both real grandchildren
+    const shutdownPidFile = join(dir, "shutdown-pids.json");
+    const directRunner = new SchedulerDirectProviderRunner({
+      runCommand: (opts) =>
+        runSchedulerDirectProviderCommand({
+          ...opts,
+          timeoutMs: 30_000,
+          gracefulExitMs: 350,
+          forcedExitMs: 1_500,
+          env: { P876_PID_FILE: shutdownPidFile },
+          detectCodexInstallation: async () => ({ version: "0.140.0" }),
+          spawnFn: (_cmd, _args, options) =>
+            spawn(process.execPath, [helperScript], options),
+        }),
+    });
+    const runPromise = directRunner.run({
+      runtime: { provider: "codex", model: "gpt-5.5" },
+      prompt: "shutdown grandchild test",
+      cwd: dir,
+      messageId: "msg-gc-shutdown",
+    });
+    const shutdownPids = await waitForPidFile(shutdownPidFile, 5_000);
+    pidsToForceClean.push(shutdownPids.parent, shutdownPids.gcNormal, shutdownPids.gcStubborn);
+    assert.equal(isPidAlive(shutdownPids.gcNormal), true, "grandchild alive before shutdown");
+    assert.equal(isPidAlive(shutdownPids.gcStubborn), true, "stubborn grandchild alive before shutdown");
+
+    const stopStatus = await directRunner.stopAll({ timeoutMs: 5_000 });
+    const shutdownResult = await runPromise;
+    assert.equal(stopStatus.settled, true);
+    assert.equal(shutdownResult.ok, false);
+    assert.equal(shutdownResult.signal, "cancelled");
+    assert.equal(shutdownResult.error_summary, "scheduler_provider_run_cancelled");
+    assert.equal(shutdownResult.provider_process_exited, true);
+    assert.equal(isPidAlive(shutdownPids.parent), false, "Codex child must be gone on stopAll()");
+    assert.equal(isPidAlive(shutdownPids.gcNormal), false, "Normal grandchild must be gone on stopAll()");
+    assert.equal(isPidAlive(shutdownPids.gcStubborn), false, "Detached SIGTERM-ignoring reparented grandchild must be gone on stopAll()");
+
+    // 16c. Cleanup failure reporting when an owned PID persists after SIGKILL + forcedMs
+    const stuck = await terminateOwnedProcessTree({
+      rootPid: 99990,
+      processGroupId: 99990,
+      isChildExited: () => true,
+      useOsProcessTree: true,
+      gracefulMs: 40,
+      forcedMs: 40,
+      pollMs: 15,
+      killFn: () => {},
+      processTableWithIdentityFn: () => [
+        { pid: 99991, ppid: 99990, pgid: 99990, stat: "S", start: "Sun Dec 27 04:20:00 2026" },
+      ],
+    });
+    assert.equal(stuck.exited, false);
+    assert.equal(stuck.forceKilled, true);
+    assert.deepEqual(stuck.remainingPids, [99991]);
+  } finally {
+    for (const pid of pidsToForceClean) {
+      if (Number.isInteger(pid) && pid > 1) {
+        try { process.kill(pid, "SIGKILL"); } catch {}
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 17. P876 Verifier Fix 2 (V3-03/04): Serial Job Claim Timestamp must reflect
+//     actual per-row claim time (>= Job 1 finished_at) while scheduled_for
+//     preserves the original due deadline.
+// =============================================================================
+test("17. V3-03/04: serial Job 2 persists actual claimed_at >= Job 1 finished_at while scheduled_for remains original due time", async () => {
+  const f = makeFixture({ startNow: "2026-12-27T04:23:00.000Z" });
+  try {
+    const dueAt = "2026-12-27T04:24:00.000Z";
+    const batchStart = "2026-12-27T04:24:01.006Z";
+    const job1Finish = "2026-12-27T04:24:47.599Z";
+    const job2Claim = "2026-12-27T04:24:47.934Z";
+    const job2Finish = "2026-12-27T04:25:34.850Z";
+
+    const jobA = f.service.createHostScheduleForDashboard({
+      targetBinding: setupTarget(f.hostFolder),
+      agentId: "proj-a-agent",
+      prompt: "TwinA",
+      rule: { type: "daily", time: "04:24", timezone: "UTC" },
+      timezone: "UTC",
+      enabled: true,
+    }).schedule;
+    const jobB = f.service.createHostScheduleForDashboard({
+      targetBinding: setupTarget(f.hostFolder),
+      agentId: "proj-a-agent",
+      prompt: "TwinB",
+      rule: { type: "daily", time: "04:24", timezone: "UTC" },
+      timezone: "UTC",
+      enabled: true,
+    }).schedule;
+
+    f.setNow(batchStart);
+    const dispatchOrder = [];
+    const summary = await f.service.drainDueSchedules({
+      now: batchStart,
+      includeLoopSchedules: false,
+      includeHostSchedules: true,
+      dispatcher: {
+        dispatchHostScheduleDirect: async ({ schedule }) => {
+          dispatchOrder.push(schedule.id);
+          if (dispatchOrder.length === 1) {
+            f.setNow(job1Finish);
+            const completedAt = f.getNow();
+            // Advance slightly so serial Job 2 claims after Job 1 finishes.
+            f.setNow(job2Claim);
+            return {
+              ok: true,
+              provider: "codex",
+              completed_at: completedAt,
+              provider_process_exited: true,
+            };
+          }
+          f.setNow(job2Finish);
+          return {
+            ok: true,
+            provider: "codex",
+            completed_at: f.getNow(),
+            provider_process_exited: true,
+          };
+        },
+      },
+    });
+    assert.equal(summary.dispatched_count, 2);
+    assert.equal(dispatchOrder.length, 2);
+    const run1 = f.service.listHostScheduleRunsForDashboard(dispatchOrder[0])[0];
+    const run2 = f.service.listHostScheduleRunsForDashboard(dispatchOrder[1])[0];
+    const rawRun1 = f.store.listRecentScheduleRuns(dispatchOrder[0])[0];
+    const rawRun2 = f.store.listRecentScheduleRuns(dispatchOrder[1])[0];
+    assert.equal(run1.scheduled_for, dueAt, "Job 1 scheduled_for preserves original due deadline");
+    assert.equal(run2.scheduled_for, dueAt, "Job 2 scheduled_for preserves original due deadline");
+    assert.equal(run1.claimed_at, batchStart);
+    assert.equal(run1.completed_at, job1Finish);
+    assert.ok(
+      run2.claimed_at >= run1.completed_at,
+      `Serial Job 2 claimed_at (${run2.claimed_at}) must be >= Job 1 completed_at (${run1.completed_at})`
+    );
+    assert.equal(run2.claimed_at, job2Claim);
+    assert.equal(rawRun1.claimed_at, batchStart);
+    assert.equal(rawRun1.metadata.actual_triggered_at, batchStart);
+    assert.equal(rawRun2.claimed_at, job2Claim);
+    assert.equal(rawRun2.metadata.actual_triggered_at, job2Claim);
+    assert.notEqual(jobA.id, jobB.id);
+  } finally {
+    f.cleanup();
+  }
+});
+
+// =============================================================================
+// 18. P876 Audit Fix 3: Manual Test Run (runHostScheduleTestForDashboard) must
+//     fence all terminal DB/state writes after markClosingStores()/close() on
+//     BOTH resolve and reject paths.
+// =============================================================================
+test("18. Audit fix: manual runHostScheduleTestForDashboard blocks post-close DB/state writes on late resolve AND late reject", async () => {
+  const f = makeFixture({ startNow: "2026-12-27T05:00:00.000Z" });
+  try {
+    const job = f.service.createHostScheduleForDashboard({
+      targetBinding: setupTarget(f.hostFolder),
+      agentId: "proj-a-agent",
+      prompt: "Manual test close fence",
+      rule: { type: "daily", time: "06:00", timezone: "UTC" },
+      timezone: "UTC",
+      enabled: true,
+    }).schedule;
+
+    const gateResolve = Promise.withResolvers();
+    const gateReject = Promise.withResolvers();
+    const startedResolve = Promise.withResolvers();
+    const startedReject = Promise.withResolvers();
+
+    const pResolve = f.service.runHostScheduleTestForDashboard({
+      scheduleId: job.id,
+      dispatcher: {
+        dispatchHostScheduleDirect: async () => {
+          startedResolve.resolve();
+          await gateResolve.promise;
+          return {
+            ok: true,
+            provider: "codex",
+            completed_at: "2026-12-27T05:01:00.000Z",
+            provider_process_exited: true,
+          };
+        },
+      },
+    });
+    const pReject = f.service.runHostScheduleTestForDashboard({
+      scheduleId: job.id,
+      dispatcher: {
+        dispatchHostScheduleDirect: async () => {
+          startedReject.resolve();
+          await gateReject.promise;
+          throw new Error("late manual test failure after close");
+        },
+      },
+    });
+
+    await Promise.all([startedResolve.promise, startedReject.promise]);
+    // Close stores while BOTH manual Test Runs are still in-flight!
+    f.service.markClosingStores();
+    f.service.close();
+
+    gateResolve.resolve();
+    gateReject.resolve();
+
+    const [resOk, resErr] = await Promise.all([pResolve, pReject]);
+    assert.equal(resOk.post_close_write_blocked, true, "late-resolving manual Test Run must block post-close writes");
+    assert.equal(resOk.reason, "scheduler_stores_closed");
+    assert.equal(resErr.post_close_write_blocked, true, "late-rejecting manual Test Run must block post-close writes");
+    assert.match(resErr.reason, /late manual test failure after close/);
+
+    // Also calling runHostScheduleTestForDashboard after close must return blocked without touching SQLite
+    const afterClose = await f.service.runHostScheduleTestForDashboard({
+      scheduleId: job.id,
+      dispatcher: { dispatchHostScheduleDirect: async () => assert.fail("must not run after close") },
+    });
+    assert.equal(afterClose.post_close_write_blocked, true);
+    assert.equal(afterClose.reason, "scheduler_stores_closed");
+  } finally {
     f.cleanup();
   }
 });

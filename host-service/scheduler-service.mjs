@@ -2109,7 +2109,7 @@ export class SchedulerService {
     const dispatchHostSchedule = dispatcher?.[dispatchPlan.methodName];
     if (typeof dispatchHostSchedule !== "function") {
       return this.recordHostScheduleFailedRun(schedule, {
-        triggeredAt,
+        triggeredAt: effectiveNow,
         reason: dispatchPlan.unavailableReason,
         logSummary: dispatchPlan.unavailableLogSummary,
         dispatchOrigin,
@@ -2132,11 +2132,14 @@ export class SchedulerService {
         reason: "scheduler_runner_stopped",
       };
     }
-    const messageId = buildHostScheduleMessageId(schedule, triggeredAt);
+    // P876 V3-03/04: preserve scheduled_for as the original due deadline, but sample the
+    // actual per-row claim clock right when this serial job is claimed.
+    const claimedAt = latestIsoTimestamp(effectiveNow, nowIso(this.clock));
+    const messageId = buildHostScheduleMessageId(schedule, claimedAt);
     const run = this.store.createScheduleRun({
       scheduleId: schedule.id,
       scheduledFor: schedule.next_run_at || triggeredAt,
-      claimedAt: triggeredAt,
+      claimedAt,
       status: "claimed",
       metadata: {
         trigger_type: "scheduled",
@@ -2150,7 +2153,7 @@ export class SchedulerService {
         },
         claimed_target_binding: structuredClone(targetBinding),
         trigger_basis: "schedule_rule_after_actual_trigger_time",
-        actual_triggered_at: triggeredAt,
+        actual_triggered_at: claimedAt,
         run_timeout_seconds: schedule.run_timeout_seconds,
         run_timeout_source: schedule.run_timeout_source,
         ...buildHostScheduleDispatchProvenance({
@@ -2229,7 +2232,7 @@ export class SchedulerService {
             error_summary: providerUnavailableMessage,
             log_summary: providerUnavailableMessage,
             provider_installation: installation,
-            completed_at: triggeredAt,
+            completed_at: latestIsoTimestamp(claimedAt, nowIso(this.clock)),
           };
         }
         return dispatchHostSchedule.call(dispatcher, {
@@ -2287,10 +2290,12 @@ export class SchedulerService {
           (dispatchPlan.transientAcp
             ? "scheduler_acp_transient_run_failed"
             : "scheduler_direct_provider_run_failed");
-        const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+        const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
         const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
         const failedRun = this.store.updateScheduleRun(run.id, {
-          completedAt: safeProviderRun?.completed_at || triggeredAt,
+          completedAt:
+            safeProviderRun?.completed_at ||
+            latestIsoTimestamp(claimedAt, nowIso(this.clock)),
           status: timedOut ? "timed_out" : "failed",
           error: reason,
           metadata: {
@@ -2332,7 +2337,7 @@ export class SchedulerService {
         });
         if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
           this.recordHostScheduleSkip(schedule, {
-            triggeredAt,
+            triggeredAt: claimedAt,
             nextRunAt,
             status: statusAfter,
             expectedPortableHash: claimedPortableHash,
@@ -2353,16 +2358,18 @@ export class SchedulerService {
         safeProviderRun.message_id.trim()
           ? safeProviderRun.message_id.trim()
           : messageId;
-      const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+      const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
       const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
       const completedRun = this.store.updateScheduleRun(run.id, {
-        completedAt: safeProviderRun?.completed_at || triggeredAt,
+        completedAt:
+          safeProviderRun?.completed_at ||
+          latestIsoTimestamp(claimedAt, nowIso(this.clock)),
         status: "dispatched",
         dispatchedMessageId,
         metadata: {
           ...claimedMetadata,
           trigger_basis: "schedule_rule_after_actual_trigger_time",
-          actual_triggered_at: triggeredAt,
+          actual_triggered_at: claimedAt,
           next_run_at: nextRunAt,
           ...(mailCapability
             ? { mail_capability: mailCapability.metadata }
@@ -2391,7 +2398,7 @@ export class SchedulerService {
       recordHostScheduleRunTelemetry(completedRun.id, "dispatched");
       if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
         this.recordHostScheduleDispatch(schedule, {
-          triggeredAt,
+          triggeredAt: claimedAt,
           nextRunAt,
           dispatchedMessageId,
           status: statusAfter,
@@ -2419,10 +2426,10 @@ export class SchedulerService {
         };
       }
       const reason = err.message || String(err);
-      const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+      const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
       const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
       const failedRun = this.store.updateScheduleRun(run.id, {
-        completedAt: triggeredAt,
+        completedAt: latestIsoTimestamp(claimedAt, nowIso(this.clock)),
         status: "failed",
         error: reason,
         metadata: {
@@ -2460,7 +2467,7 @@ export class SchedulerService {
       });
       if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
         this.recordHostScheduleSkip(schedule, {
-          triggeredAt,
+          triggeredAt: claimedAt,
           nextRunAt,
           status: statusAfter,
           expectedPortableHash: claimedPortableHash,
@@ -2519,6 +2526,14 @@ export class SchedulerService {
   }) {
     if (!dispatcher) {
       throw new Error("Scheduler test run requires dispatcher");
+    }
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: scheduleId,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
     }
     const schedule = this.requireHostSchedule(scheduleId);
     assertOutsideSchedulerTargetBindingAllowed(
@@ -2593,6 +2608,17 @@ export class SchedulerService {
         runId: run.id,
         mailCapability,
       }));
+      // Guard 2 (P876 audit fix): block all post-close DB/state writes on late-settling
+      // manual Test Run promises after markClosingStores()/close().
+      if (this.storesClosed) {
+        return {
+          status: "skipped",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
       const safeProviderRun = this.redactProviderRunWithMailCapability(
         providerRun,
         mailCapability
@@ -2749,6 +2775,15 @@ export class SchedulerService {
         bounded_test_run: true,
       };
     } catch (err) {
+      if (this.storesClosed) {
+        return {
+          status: "test_run_failed",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: err.message || String(err),
+          post_close_write_blocked: true,
+        };
+      }
       const reason = err.message || String(err);
       const failedRun = this.store.updateScheduleRun(run.id, {
         completedAt: triggeredAt,

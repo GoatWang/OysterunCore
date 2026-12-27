@@ -12,7 +12,7 @@ import {
 } from "./provider-command-detection.mjs";
 import { codexAcceptsToolsViewImage, parseCodexCliVersion } from "./codex-legacy-config-keys.mjs";
 import { DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS } from "./scheduler-run-timeout-policy.mjs";
-import { listDescendantPids, terminateProcesses } from "./provider-process-tree.mjs";
+import { terminateOwnedProcessTree } from "./provider-process-tree.mjs";
 
 const DEFAULT_SCHEDULER_DIRECT_RUN_TIMEOUT_MS =
   DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS * 1000;
@@ -450,8 +450,14 @@ export async function runSchedulerDirectProviderCommand({
         lifecycle_state: result.ok
           ? "succeeded"
           : result.error_summary || result.signal || "failed",
-        provider_process_exited: childExited,
+        provider_process_exited:
+          typeof result.provider_process_exited === "boolean"
+            ? result.provider_process_exited
+            : childExited,
         provider_force_killed: result.provider_force_killed === true,
+        ...(Array.isArray(result.remaining_owned_pids) && result.remaining_owned_pids.length > 0
+          ? { remaining_owned_pids: result.remaining_owned_pids }
+          : {}),
         log_summary: result.log_summary || buildSummary({
           commandLabel,
           exitCode: result.exit_code,
@@ -483,21 +489,35 @@ export async function runSchedulerDirectProviderCommand({
         child?.on?.("exit", onExit);
       });
     };
+    const spawnOptions = {
+      cwd: resolvedCwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: childEnv,
+      ...(process.platform !== "win32" ? { detached: true } : {}),
+    };
     const terminate = async (reason) => {
       if (settled || terminalReason) return;
       terminalReason = reason;
-      // agy puts each tool command in its own session (setsid); read its tree
-      // before it exits and end those commands too (P423 item 7).
-      const agyDescendants =
-        provider === "agy" && Number.isInteger(child?.pid) ? listDescendantPids(child.pid) : [];
-      child?.kill?.("SIGTERM");
-      terminateProcesses(agyDescendants);
-      let forceKilled = false;
-      let exited = await waitForExit(gracefulExitMs);
+      if (timeout) clearTimeout(timeout);
+      const isRealChild =
+        process.platform !== "win32" &&
+        Number.isInteger(child?.pid) &&
+        child.pid > 1 &&
+        (spawnFn === spawn || child?.constructor?.name === "ChildProcess");
+      const { exited, forceKilled, remainingPids } = await terminateOwnedProcessTree({
+        rootPid: child?.pid ?? null,
+        processGroupId: isRealChild && spawnOptions.detached ? child.pid : null,
+        child,
+        isChildExited: () => childExited,
+        waitForChildExit: waitForExit,
+        useOsProcessTree: isRealChild,
+        gracefulMs: gracefulExitMs,
+        forcedMs: forcedExitMs,
+      });
       if (!exited) {
-        forceKilled = true;
-        child?.kill?.("SIGKILL");
-        exited = await waitForExit(forcedExitMs);
+        console.warn(
+          `[scheduler-direct] owned process tree cleanup failed for ${provider} (${reason}): child_exited=${childExited} remaining_pids=${JSON.stringify(remainingPids)}`
+        );
       }
       finish({
         ok: false,
@@ -508,18 +528,16 @@ export async function runSchedulerDirectProviderCommand({
             ? "scheduler_provider_run_timed_out"
             : "scheduler_provider_run_cancelled"
           : "scheduler_provider_cleanup_failed",
+        provider_process_exited: exited,
         provider_force_killed: forceKilled,
+        ...(remainingPids.length > 0 ? { remaining_owned_pids: remainingPids } : {}),
       });
     };
     const onAbort = () => {
       void terminate("cancelled");
     };
     try {
-      child = spawnFn(command, args, {
-        cwd: resolvedCwd,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: childEnv,
-      });
+      child = spawnFn(command, args, spawnOptions);
     } catch (err) {
       reject(err);
       return;
