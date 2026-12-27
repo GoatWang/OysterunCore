@@ -71,16 +71,38 @@ export function parseUtcExpiryMs(
   return nowMs + fallbackSec * 1000;
 }
 
+const SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE = /[\u0000-\u0020\u007f-\u009f\s\\]|[\u200b-\u200f\ufeff]/;
+const SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE = /^(https?):\/\/([^/?#\\]+)(.*)$/i;
+
 export function normalizeSetupRemoteUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
+  // Trim only outer ASCII spaces; reject any embedded whitespace, control chars,
+  // zero-width chars, or backslashes so browser URL repair never reinterprets it.
+  const candidate = value.replace(/^ +| +$/g, '');
+  if (!candidate) return null;
+  if (SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE.test(candidate)) return null;
+  const match = SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE.exec(candidate);
+  if (!match) return null;
+  const authority = match[2];
+  const rest = match[3];
+  if (!authority || authority.includes('@') || authority.startsWith(':')) return null;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
-    return trimmed;
+    if (!parsed.hostname || parsed.username || parsed.password) {
+      return null;
+    }
+    // Verify anchor resolution against any local Setup origin yields the exact same URL.
+    const againstBase = new URL(candidate, 'http://localhost:8802/app/setup');
+    if (againstBase.href !== parsed.href) {
+      return null;
+    }
+    if (!rest && parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+      return parsed.origin;
+    }
+    return parsed.href;
   } catch {
     return null;
   }

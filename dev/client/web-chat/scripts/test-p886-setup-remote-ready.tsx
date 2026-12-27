@@ -208,6 +208,29 @@ try {
     'https://studio-mac-mini-2026-engineering-host.tunnel.oysterun.com'
   );
   assert.equal(normalizeSetupRemoteUrl('http://192.168.1.25:8802'), 'http://192.168.1.25:8802');
+  assert.equal(normalizeSetupRemoteUrl('HTTP://EXAMPLE.COM/app'), 'http://example.com/app');
+  assert.equal(
+    normalizeSetupRemoteUrl('https://host.tunnel.oysterun.com/app'),
+    'https://host.tunnel.oysterun.com/app'
+  );
+  assert.equal(
+    normalizeSetupRemoteUrl('https://example.com:8443/path?a=1#h'),
+    'https://example.com:8443/path?a=1#h'
+  );
+  for (const valid of [
+    'https://myhost.tunnel.oysterun.com',
+    'HTTP://EXAMPLE.COM/app',
+    'https://host.tunnel.oysterun.com/app',
+    'https://example.com:8443/path?a=1#h',
+  ]) {
+    const normalized = normalizeSetupRemoteUrl(valid);
+    assert.ok(normalized, `valid URL ${valid} must normalize`);
+    assert.equal(
+      new URL(normalized, 'http://localhost:8802/app/setup').href,
+      new URL(normalized).href,
+      `validated target ${normalized} must resolve identically against localhost Setup base`
+    );
+  }
   for (const invalid of [
     null,
     undefined,
@@ -219,6 +242,32 @@ try {
     'data:text/html,<h1>hi</h1>',
     '//evil.example.com',
     'myhost.tunnel.oysterun.com',
+    'http:foo',
+    'https:foo',
+    'HTTP:foo',
+    'http:/foo',
+    'https:/foo',
+    'https:///foo',
+    'http:///foo',
+    'http://',
+    'https://',
+    'https://   ',
+    'https://:443',
+    'http://exa mple.com',
+    'https://example.com/a b',
+    'http://\tfoo',
+    'https://foo\tbar',
+    'https://example.com/\tfoo',
+    'https://foo\nbar',
+    'https://example.com/\nfoo',
+    'https://example.com/\rfoo',
+    '\thttps://example.com',
+    'https://example.com\n',
+    'https://example.com\\foo',
+    'http:\\\\example.com',
+    'https://user:pass@example.com',
+    'https://user@example.com',
+    'https://\u200bexample.com',
   ]) {
     assert.equal(
       normalizeSetupRemoteUrl(invalid),
@@ -385,8 +434,27 @@ try {
     }
   }
 
-  // ── T5: Missing & invalid/non-HTTP(S) remote URLs hide URL/Copy/Remote Link & never fabricate URLs ──
-  for (const badRemoteUrl of [null, '', '   ', 'javascript:alert(1)', 'ftp://host.example.com']) {
+  // ── T5: Missing & invalid/browser-repaired/non-HTTP(S) remote URLs hide URL/Copy/Remote Link & never fabricate URLs ──
+  for (const badRemoteUrl of [
+    null,
+    '',
+    '   ',
+    'javascript:alert(1)',
+    'ftp://host.example.com',
+    'http:foo',
+    'https:foo',
+    'http:/foo',
+    'https:/foo',
+    'https:///foo',
+    'http://',
+    'https://   ',
+    'https://:443',
+    'http://exa mple.com',
+    'https://example.com/\tfoo',
+    'https://example.com/\nfoo',
+    'https://example.com\\foo',
+    'https://user:pass@example.com',
+  ]) {
     const app = await mountSetup('/app/setup?step=phone', (req) => {
       if (req.pathname === '/setup/status') {
         return jsonResponse(defaultSetupStatus({ remote_url: 'https://should-not-fabricate.example' }));
@@ -518,6 +586,40 @@ try {
       assert.deepEqual(copied, [longUrl], 'T6: Copy copies exact long URL verbatim');
     } finally {
       dom.window.setTimeout = origSetTimeout;
+      await app.unmount();
+    }
+  }
+
+  // ── T7: Single validated canonical target across display, Copy, and <a href> (e.g. HTTP://EXAMPLE.COM/app) ──
+  {
+    const copiedCanonical: string[] = [];
+    clipboardAvailable = true;
+    clipboardWriteImpl = async (text: string) => {
+      copiedCanonical.push(text);
+    };
+    const app = await mountSetup('/app/setup?step=phone', (req) => {
+      if (req.pathname === '/setup/status') return jsonResponse(defaultSetupStatus());
+      if (req.pathname === '/dev/preferences/account') return jsonResponse(defaultUnboundSyncPayload());
+      if (req.pathname === '/setup/phone-pair/start') {
+        return jsonResponse({
+          remote_ready: true,
+          bound_email_display: 'alex@example.com',
+          remote_url: 'HTTP://EXAMPLE.COM/app',
+        });
+      }
+      return jsonResponse({ error: `unexpected ${req.method} ${req.url}` }, 404);
+    });
+    try {
+      await clickById('setup-phone-next-btn');
+      const expectedCanonical = 'http://example.com/app';
+      assert.equal(document.getElementById('setup-pair-remote-url')?.textContent?.trim(), expectedCanonical);
+      assert.equal(
+        document.getElementById('setup-pair-open-remote-link')?.getAttribute('href'),
+        expectedCanonical
+      );
+      await clickById('setup-pair-copy-remote-url-btn');
+      assert.deepEqual(copiedCanonical, [expectedCanonical]);
+    } finally {
       await app.unmount();
     }
   }
