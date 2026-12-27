@@ -4,10 +4,14 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// P851 Step 1: Hardware-backed per-Host ECDSA P-256 key plugin (iOS Secure Enclave).
-/// Keys are non-exportable and bound to this device's Secure Enclave. If Secure Enclave
-/// is unavailable, all enrollment/signing operations fail closed (never falling back to
-/// software keys).
+/// P851 Step 1 (fix-r2): Hardware-backed per-Host ECDSA P-256 key plugin (iOS Secure Enclave)
+/// with MANDATORY OS user authentication (Face ID / Touch ID / device passcode).
+///
+/// Keys are non-exportable, bound to this device's Secure Enclave, and created with
+/// `[.privateKeyUsage, .userPresence]` under a v2 tag so any pre-existing weaker v1 key
+/// created without user presence is purged and requires re-enrollment. If Secure Enclave
+/// or device owner authentication is unavailable, operations fail closed (never falling back
+/// to software or unauthenticated keys). No private key export or key logging occurs.
 @objc(OysterunDeviceKeyPlugin)
 public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "OysterunDeviceKeyPlugin"
@@ -29,10 +33,19 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         0x03, 0x42, 0x00,
     ]
 
-    private static func keyTagData(for hostId: String) -> Data {
+    private static func hostDigestHex(for hostId: String) -> String {
         let digest = SHA256.hash(data: Data(hostId.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return Data("com.oysterun.p851.hostkey.\(hex)".utf8)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// v2 tag strictly designates Secure Enclave keys created with mandatory `.userPresence`.
+    private static func keyTagData(for hostId: String) -> Data {
+        return Data("com.oysterun.p851.hostkey.v2.\(hostDigestHex(for: hostId))".utf8)
+    }
+
+    /// Legacy v1 tag (pre-fix-r2) that may have been created without `.userPresence`.
+    private static func legacyKeyTagData(for hostId: String) -> Data {
+        return Data("com.oysterun.p851.hostkey.\(hostDigestHex(for: hostId))".utf8)
     }
 
     private static func exportSpkiPem(for privateKey: SecKey) -> String? {
@@ -69,16 +82,35 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         return (ref as! SecKey)
     }
 
-    private static func deletePrivateKey(tag: Data) {
+    @discardableResult
+    private static func deletePrivateKey(tag: Data) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: tag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess
     }
 
-    private static func createSecureEnclavePrivateKey(tag: Data, requireUserPresence: Bool) throws -> SecKey {
+    private static func purgeLegacyUnauthenticatedKey(for hostId: String) -> Bool {
+        return deletePrivateKey(tag: legacyKeyTagData(for: hostId))
+    }
+
+    private static func canEvaluateDeviceOwnerAuth() -> (available: Bool, reason: String?) {
+        let context = LAContext()
+        var evalError: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalError) {
+            return (true, nil)
+        }
+        return (
+            false,
+            evalError?.localizedDescription
+                ?? "Device passcode or biometric authentication must be enabled to use hardware-backed keys."
+        )
+    }
+
+    private static func createSecureEnclavePrivateKey(tag: Data) throws -> SecKey {
         guard SecureEnclave.isAvailable else {
             throw NSError(
                 domain: "com.oysterun.devicekey",
@@ -86,10 +118,17 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                 userInfo: [NSLocalizedDescriptionKey: "Secure Enclave hardware key storage is unavailable on this device."]
             )
         }
+        let authCheck = canEvaluateDeviceOwnerAuth()
+        guard authCheck.available else {
+            throw NSError(
+                domain: "com.oysterun.devicekey",
+                code: 1004,
+                userInfo: [NSLocalizedDescriptionKey: authCheck.reason ?? "Device authentication is required."]
+            )
+        }
         var acError: Unmanaged<CFError>?
-        let flags: SecAccessControlCreateFlags = requireUserPresence
-            ? [.privateKeyUsage, .userPresence]
-            : [.privateKeyUsage]
+        // Mandatory OS user presence (biometric or device passcode) on EVERY private key use.
+        let flags: SecAccessControlCreateFlags = [.privateKeyUsage, .userPresence]
         guard let accessControl = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault,
             kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
@@ -118,6 +157,18 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         return privateKey
     }
 
+    private static func isCancellationError(_ error: Error?) -> Bool {
+        guard let nsErr = error as NSError? else { return false }
+        if nsErr.domain == LAErrorDomain {
+            let code = LAError.Code(rawValue: nsErr.code)
+            return code == .userCancel || code == .appCancel || code == .systemCancel
+        }
+        if nsErr.domain == NSOSStatusErrorDomain {
+            return OSStatus(nsErr.code) == errSecUserCanceled
+        }
+        return false
+    }
+
     private static func base64UrlEncode(_ data: Data) -> String {
         return data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
@@ -126,12 +177,18 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func isHardwareKeySupported(_ call: CAPPluginCall) {
-        let supported = SecureEnclave.isAvailable
+        let enclaveAvailable = SecureEnclave.isAvailable
+        let authCheck = Self.canEvaluateDeviceOwnerAuth()
+        let supported = enclaveAvailable && authCheck.available
+        let reason: Any = !enclaveAvailable
+            ? "Secure Enclave is not available on this device."
+            : (!authCheck.available ? (authCheck.reason ?? "Device passcode or biometric authentication is required.") : NSNull())
         call.resolve([
             "supported": supported,
             "platform": "ios",
             "backing": supported ? "secure_enclave" : "unsupported",
-            "reason": supported ? NSNull() : "Secure Enclave is not available on this device.",
+            "userAuthenticationRequired": true,
+            "reason": reason,
         ])
     }
 
@@ -140,21 +197,36 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("hostId is required", "invalid_argument")
             return
         }
+        let legacyRemoved = Self.purgeLegacyUnauthenticatedKey(for: hostId)
         guard SecureEnclave.isAvailable else {
-            call.resolve(["exists": false, "hardwareBacked": false, "backing": "unsupported"])
+            call.resolve([
+                "exists": false,
+                "hardwareBacked": false,
+                "backing": "unsupported",
+                "userAuthenticationRequired": true,
+                "legacyKeyRemoved": legacyRemoved,
+            ])
             return
         }
         let tag = Self.keyTagData(for: hostId)
         guard let key = Self.findExistingPrivateKey(tag: tag),
               let pem = Self.exportSpkiPem(for: key) else {
-            call.resolve(["exists": false, "hardwareBacked": true, "backing": "secure_enclave"])
+            call.resolve([
+                "exists": false,
+                "hardwareBacked": true,
+                "backing": "secure_enclave",
+                "userAuthenticationRequired": true,
+                "legacyKeyRemoved": legacyRemoved,
+            ])
             return
         }
         call.resolve([
             "exists": true,
             "hardwareBacked": true,
             "backing": "secure_enclave",
+            "userAuthenticationRequired": true,
             "publicKeyPem": pem,
+            "legacyKeyRemoved": legacyRemoved,
         ])
     }
 
@@ -170,7 +242,16 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             return
         }
-        let requireUserPresence = call.getBool("requireBiometric") ?? false
+        let authCheck = Self.canEvaluateDeviceOwnerAuth()
+        guard authCheck.available else {
+            call.reject(
+                authCheck.reason ?? "Enable Face ID, Touch ID, or a device passcode to use hardware-backed keys, or sign in with your Host password.",
+                "user_authentication_unavailable"
+            )
+            return
+        }
+        // Always purge any pre-existing weaker v1 key that lacked mandatory .userPresence.
+        let legacyRemoved = Self.purgeLegacyUnauthenticatedKey(for: hostId)
         let tag = Self.keyTagData(for: hostId)
         if let existing = Self.findExistingPrivateKey(tag: tag),
            let pem = Self.exportSpkiPem(for: existing) {
@@ -179,12 +260,14 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                 "publicKeyPem": pem,
                 "hardwareBacked": true,
                 "backing": "secure_enclave",
+                "userAuthenticationRequired": true,
                 "created": false,
+                "legacyKeyRemoved": legacyRemoved,
             ])
             return
         }
         do {
-            let created = try Self.createSecureEnclavePrivateKey(tag: tag, requireUserPresence: requireUserPresence)
+            let created = try Self.createSecureEnclavePrivateKey(tag: tag)
             guard let pem = Self.exportSpkiPem(for: created) else {
                 Self.deletePrivateKey(tag: tag)
                 call.reject("Failed to export public key for Secure Enclave key.", "hardware_key_error")
@@ -195,7 +278,9 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                 "publicKeyPem": pem,
                 "hardwareBacked": true,
                 "backing": "secure_enclave",
+                "userAuthenticationRequired": true,
                 "created": true,
+                "legacyKeyRemoved": legacyRemoved,
             ])
         } catch {
             call.reject(error.localizedDescription, "hardware_key_unavailable", error)
@@ -219,12 +304,42 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             return
         }
-        let promptTitle = call.getString("promptTitle") ?? "Authenticate with Oysterun Host"
-        let requireBiometricPrompt = call.getBool("requireBiometric") ?? false
+        let legacyRemoved = Self.purgeLegacyUnauthenticatedKey(for: hostId)
         let tag = Self.keyTagData(for: hostId)
+        // Check v2 key existence before prompting so missing/upgraded keys report cleanly.
+        if Self.findExistingPrivateKey(tag: tag) == nil {
+            if legacyRemoved {
+                call.reject(
+                    "Your previous device key did not enforce OS user authentication and was removed. Pair this phone again or sign in with your Host password.",
+                    "key_upgrade_required"
+                )
+            } else {
+                call.reject("No hardware-backed key found for this Host.", "key_not_found")
+            }
+            return
+        }
 
-        let performSign = { (authContext: LAContext?) in
-            guard let privateKey = Self.findExistingPrivateKey(tag: tag, authContext: authContext),
+        let promptTitle = call.getString("promptTitle") ?? "Authenticate with Oysterun Host"
+        let context = LAContext()
+        context.localizedReason = promptTitle
+        var evalError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalError) else {
+            call.reject(
+                evalError?.localizedDescription
+                    ?? "Enable Face ID, Touch ID, or a device passcode to sign with your hardware key, or use your Host password.",
+                "user_authentication_unavailable"
+            )
+            return
+        }
+
+        // Mandatory OS user authentication on EVERY private-key signature (never bypassed).
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: promptTitle) { ok, err in
+            if !ok {
+                let code = Self.isCancellationError(err) ? "user_cancelled" : "authentication_failed"
+                call.reject(err?.localizedDescription ?? "Authentication was cancelled.", code)
+                return
+            }
+            guard let privateKey = Self.findExistingPrivateKey(tag: tag, authContext: context),
                   let pem = Self.exportSpkiPem(for: privateKey) else {
                 call.reject("No hardware-backed key found for this Host.", "key_not_found")
                 return
@@ -236,8 +351,9 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                 payloadData as CFData,
                 &signError
             ) as Data? else {
-                let err = signError?.takeRetainedValue()
-                call.reject(err?.localizedDescription ?? "Hardware key signing failed.", "signing_failed")
+                let cfErr = signError?.takeRetainedValue()
+                let code = Self.isCancellationError(cfErr as Error?) ? "user_cancelled" : "signing_failed"
+                call.reject(cfErr?.localizedDescription ?? "Hardware key signing failed.", code)
                 return
             }
             call.resolve([
@@ -246,25 +362,9 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                 "publicKeyPem": pem,
                 "hardwareBacked": true,
                 "backing": "secure_enclave",
+                "userAuthenticationRequired": true,
             ])
         }
-
-        if requireBiometricPrompt {
-            let context = LAContext()
-            context.localizedReason = promptTitle
-            var evalError: NSError?
-            if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalError) {
-                context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: promptTitle) { ok, err in
-                    if !ok {
-                        call.reject(err?.localizedDescription ?? "Authentication was cancelled.", "user_cancelled")
-                        return
-                    }
-                    performSign(context)
-                }
-                return
-            }
-        }
-        performSign(nil)
     }
 
     @objc func deleteHostKey(_ call: CAPPluginCall) {
@@ -273,6 +373,7 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         Self.deletePrivateKey(tag: Self.keyTagData(for: hostId))
+        Self.purgeLegacyUnauthenticatedKey(for: hostId)
         call.resolve(["deleted": true, "hostId": hostId])
     }
 }

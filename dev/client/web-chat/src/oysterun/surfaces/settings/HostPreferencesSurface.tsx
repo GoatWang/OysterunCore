@@ -34,7 +34,7 @@ import {
   HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
 } from './AuthorizedDevicesSection';
 import { OysterunOverlay } from '../../OysterunOverlay';
-import { isNonLoopbackHttpUrl } from '../../OysterunZeroTrustAuthHelpers';
+import { isNonLoopbackHttpUrl, resolvePhoneReachablePairingUrl } from '../../OysterunZeroTrustAuthHelpers';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
 import {
   expireOysterunHostSession,
@@ -1321,13 +1321,17 @@ export function HostPreferencesSurface() {
     ['Host DataChannel', 'host-datachannel', diagnostics ? `${count(hostAccounting.datachannel_request_count)} requests · ${formatBytes(Number(hostAccounting.datachannel_response_bytes || 0))}` : '--'],
     ['DataChannel bytes by endpoint', 'endpoint-bytes', diagnostics ? endpointBytes || 'No response bytes' : '--'],
   ];
-  const pairingQrTargetUrl = clean(preferences?.custom_host_url)
-    || (managedStatus === 'ready' ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint) : '')
-    || clean(preferences?.local_url)
-    || (typeof window !== 'undefined' ? window.location.origin : '');
+  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl([
+    clean((preferences as Record<string, unknown> | null)?.self_hosted_dashboard_url),
+    !isLocalOnly ? clean(preferences?.custom_host_url) : '',
+    !isLocalOnly && managedStatus === 'ready'
+      ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)
+      : '',
+    typeof window !== 'undefined' ? window.location.origin : '',
+  ]);
   const directAccessStatus = qrError || (pairingQrTargetUrl
     ? `Pairs a phone to ${pairingQrTargetUrl} with a 10-minute single-use hardware-key enrollment QR.`
-    : 'Host address is unavailable.');
+    : 'Phone pairing requires a phone-reachable address. Turn on Remote Access above or open this Host via a LAN or self-hosted address.');
   const performGenerateQr = async () => {
     if (qrLoading) return;
     setQrLoading(true); setQrError(''); setQr(null);

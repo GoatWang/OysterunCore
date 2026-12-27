@@ -38,7 +38,7 @@ import {
   sign as cryptoSign,
 } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import {
   mkdirSync,
@@ -1596,4 +1596,582 @@ test("P851 T9 (Locked Final UI & Native Fail-Closed): zero 24h option, non-loopb
   assert.match(iosPluginSrc, /SecureEnclave\.isAvailable/);
   assert.match(iosPluginSrc, /kSecAttrTokenIDSecureEnclave/);
   assert.match(iosPluginSrc, /hardware_key_unavailable/);
+});
+
+// ── T10: P851 fix-r2 Finding #5 — Password Rotation Retires Live WebSockets & WebRTC Peers ──
+
+test("P851 T10 (Finding #5): POST /auth/change-password immediately closes live /sessions/collection/stream WebSockets and retires WebRTC peers", async () => {
+  const host = await startIsolatedHost({
+    configExtra: {
+      managed_tunnel_enabled: true,
+      managed_endpoint: "https://h-p851-pwrot.tunnel.oysterun.com",
+    },
+  });
+  try {
+    // Open two independent password sessions (A & B) and live authenticated WebSockets.
+    const login = async (password) => {
+      const res = await fetch(`${host.baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", password }),
+      });
+      assert.equal(res.status, 200);
+      return await res.json();
+    };
+    const sessA = await login(host.password);
+    const sessB = await login(host.password);
+
+    const openCollectionWs = (token) =>
+      new Promise((resolveWs, rejectWs) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${host.port}/sessions/collection/stream`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const closed = new Promise((resolveClose) => {
+          ws.once("close", (code, reason) =>
+            resolveClose({ code, reason: reason ? reason.toString() : "" })
+          );
+        });
+        ws.once("open", () => resolveWs({ ws, closed }));
+        ws.once("error", rejectWs);
+      });
+
+    const streamA = await openCollectionWs(sessA.token);
+    const streamB = await openCollectionWs(sessB.token);
+    assert.equal(streamA.ws.readyState, WebSocket.OPEN);
+    assert.equal(streamB.ws.readyState, WebSocket.OPEN);
+
+    // Logout A -> A closes promptly while B remains OPEN.
+    const logoutA = await fetch(`${host.baseUrl}/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sessA.token}` },
+    });
+    assert.equal(logoutA.status, 200);
+    const closeA = await Promise.race([
+      streamA.closed,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("streamA did not close on logout")), 2000)),
+    ]);
+    assert.equal(closeA.code, 4001);
+    assert.equal(streamB.ws.readyState, WebSocket.OPEN, "unrelated session B stays OPEN after A logs out");
+
+    // Password rotation using B -> B's live WebSocket MUST close promptly (not remain OPEN)!
+    const newPassword = "rotated-p851-password-9876";
+    const rotRes = await fetch(`${host.baseUrl}/auth/change-password`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${sessB.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        old_password: host.password,
+        new_password: newPassword,
+      }),
+    });
+    assert.equal(rotRes.status, 200);
+
+    const closeB = await Promise.race([
+      streamB.closed,
+      new Promise((_, rej) =>
+        setTimeout(() => rej(new Error("streamB stayed OPEN after password rotation!")), 2000)
+      ),
+    ]);
+    assert.equal(closeB.code, 4001, `streamB must close with 4001 after password rotation (got ${closeB.code})`);
+    assert.equal(streamB.ws.readyState, WebSocket.CLOSED);
+
+    // Old token returns 401; old password rejected; new password accepted.
+    const statusOldB = await fetch(`${host.baseUrl}/auth/status`, {
+      headers: { Authorization: `Bearer ${sessB.token}` },
+    });
+    assert.equal(statusOldB.status, 401);
+
+    const oldLoginRes = await fetch(`${host.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: host.password }),
+    });
+    assert.equal(oldLoginRes.status, 401);
+
+    const newLoginRes = await fetch(`${host.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: newPassword }),
+    });
+    assert.equal(newLoginRes.status, 200);
+
+    // Verify ManagedWebRtcSignalingService.closeAllClients + DashboardSessionStore.clear() retirement contract directly.
+    const { ManagedWebRtcSignalingService } = await import(
+      "./connectivity/webrtc-signaling-service.mjs"
+    );
+    const closedReasons = [];
+    const fakeSvc = Object.create(ManagedWebRtcSignalingService.prototype);
+    fakeSvc.activeClients = new Map([
+      ["ref-1", { dashboardTokenHash: "hash-a" }],
+      ["ref-2", { dashboardTokenHash: "hash-b" }],
+    ]);
+    fakeSvc.closeClient = async (ref, reason) => {
+      closedReasons.push({ ref, reason });
+      fakeSvc.activeClients.delete(ref);
+      return true;
+    };
+    const closedByHash = await fakeSvc.closeClientsByDashboardTokenHashes(["hash-a"], "password_changed");
+    assert.equal(closedByHash, 1);
+    const closedRemaining = await fakeSvc.closeAllClients("password_changed");
+    assert.equal(closedRemaining, 1);
+    assert.equal(fakeSvc.activeClients.size, 0);
+    assert.deepEqual(
+      closedReasons.map((r) => `${r.ref}:${r.reason}`),
+      ["ref-1:password_changed", "ref-2:password_changed"]
+    );
+  } finally {
+    await host.stop();
+  }
+});
+
+// ── T11: P851 fix-r2 Finding #6 — cli-account-bind Uncertain State & Missing Identity Matrix ──
+
+test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/reset/arbitrary error and rejects missing Host identity", async () => {
+  const { runCliAccountBind } = await import("./cli-account-bind.mjs");
+  const tempHome = mkdtempSync(join(tmpdir(), "p851-t11-bind-"));
+  const configDir = join(tempHome, "host-cfg");
+  mkdirSync(configDir, { recursive: true });
+  const port = await reserveFreePort();
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({ port, local_host_id: "lh-p851-t11", display_name: "T11 Host" }),
+    "utf8"
+  );
+  // Fixture service-control token present so any accidental fallthrough WOULD reach pairing POST!
+  ensureLocalServiceControlToken({ configDir });
+
+  const prevCfg = process.env.OYSTERUN_CONFIG_DIR;
+  process.env.OYSTERUN_CONFIG_DIR = configDir;
+  try {
+    const cases = [
+      {
+        name: "abort_error",
+        expectedStatus: "probe_timeout",
+        fetchImpl: async () => {
+          const e = new Error("The operation was aborted");
+          e.name = "AbortError";
+          throw e;
+        },
+      },
+      {
+        name: "etimedout",
+        expectedStatus: "probe_timeout",
+        fetchImpl: async () => {
+          const e = new Error("fetch failed");
+          e.cause = { code: "ETIMEDOUT" };
+          throw e;
+        },
+      },
+      {
+        name: "econnreset",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const e = new Error("fetch failed");
+          e.cause = { code: "ECONNRESET" };
+          throw e;
+        },
+      },
+      {
+        name: "arbitrary_probe_error",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          throw new Error("unexpected socket permission error");
+        },
+      },
+      {
+        name: "generic_fetch_failed_without_econnrefused",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+      {
+        name: "status_200_missing_identity",
+        expectedStatus: "identity_missing",
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: "ok", host_local_ready: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      },
+    ];
+
+    for (const c of cases) {
+      let startCalls = 0;
+      const nonHealthUrls = [];
+      const res = await runCliAccountBind({
+        port,
+        configDir,
+        skipAppDownloadPrompt: true,
+        print: () => {},
+        printError: () => {},
+        startHostFn: async () => {
+          startCalls += 1;
+        },
+        fetchFn: async (url, init) => {
+          if (!String(url).endsWith("/health")) {
+            nonHealthUrls.push(`${init?.method || "GET"} ${url}`);
+          }
+          return await c.fetchImpl(url, init);
+        },
+      });
+      assert.equal(res.ok, false, `${c.name}: must fail closed`);
+      assert.equal(res.status, c.expectedStatus, `${c.name}: expected status ${c.expectedStatus}, got ${res.status}`);
+      assert.equal(startCalls, 0, `${c.name}: MUST NOT invoke startHostFn on uncertain/missing identity`);
+      assert.deepEqual(nonHealthUrls, [], `${c.name}: MUST NOT issue any pairing POST`);
+    }
+  } finally {
+    if (prevCfg === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
+    else process.env.OYSTERUN_CONFIG_DIR = prevCfg;
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+// ── T12: P851 fix-r2 Finding #7 — A010 First-Run Ordering (--no-start-service, restart poll, deferred onboard) ──
+
+test("P851 T12 (Finding #7): setup.mjs gates ready banner on final service state, polls across HTTP 202 restarting, and onboard.mjs asks deferred phone-pairing once after health", async () => {
+  const { waitForLocalHostReadyAfterSetup, finalizeLocalFirstSetupPostService } = await import(
+    "./setup.mjs"
+  );
+  const { maybeRunDeferredFirstRunPhonePairing } = await import("./onboard.mjs");
+
+  // 1. --no-start-service prints NO running/ready banner and NEVER prompts or calls bind.
+  {
+    const printed = [];
+    let promptCalls = 0;
+    let bindCalls = 0;
+    const out = await finalizeLocalFirstSetupPostService({
+      opts: { noStartService: true },
+      serviceResult: { handled: false, started: false, deferred: false },
+      port: 8802,
+      localHostUrl: "http://localhost:8802",
+      isInteractive: true,
+      hasTty: true,
+      print: (line) => printed.push(line),
+      promptYesNoFn: async () => {
+        promptCalls += 1;
+        return true;
+      },
+      runBindFn: async () => {
+        bindCalls += 1;
+        return { ok: true };
+      },
+    });
+    assert.equal(out.readyPrinted, false);
+    assert.equal(out.promptedPhonePairing, false);
+    assert.equal(promptCalls, 0);
+    assert.equal(bindCalls, 0);
+    assert.doesNotMatch(printed.join("\n"), /Oysterun Host is running|Local access is ready/);
+  }
+
+  // 2. waitForLocalHostReadyAfterSetup keeps polling across `restarting` (HTTP 202) and `not_ready` until `ready`.
+  {
+    const states = [
+      { state: "restarting", httpStatus: 202 },
+      { state: "restarting", httpStatus: 202 },
+      { state: "not_ready" },
+      { state: "ready", payload: { status: "ok", local_host_id: "lh-1" } },
+    ];
+    let idx = 0;
+    let now = 1000;
+    const res = await waitForLocalHostReadyAfterSetup({
+      port: 8802,
+      expectedLocalHostId: "lh-1",
+      timeoutMs: 10_000,
+      pollIntervalMs: 50,
+      serviceStarted: true,
+      probeFn: async () => states[Math.min(idx++, states.length - 1)],
+      sleepFn: async (ms) => {
+        now += ms;
+      },
+      nowFn: () => now,
+    });
+    assert.equal(res.ready, true, "must NOT break polling on restarting (HTTP 202)");
+    assert.equal(idx, 4);
+  }
+
+  // 3. onboard.mjs resumes deferred first-run phone-pairing question EXACTLY ONCE after health.
+  {
+    let prompts = 0;
+    let bindCalls = 0;
+    const yesRes = await maybeRunDeferredFirstRunPhonePairing({
+      hadReadyConfig: false,
+      setupActivationDeferred: true,
+      hasActiveRemote: false,
+      setupInputFile: null,
+      hasSetupInputFd: false,
+      hasTty: true,
+      port: 8802,
+      print: () => {},
+      promptYesNoFn: async () => {
+        prompts += 1;
+        return true;
+      },
+      runBindFn: async (opts) => {
+        bindCalls += 1;
+        assert.equal(opts.autoStartStoppedHost, false);
+        return { ok: true };
+      },
+    });
+    assert.equal(yesRes.prompted, true);
+    assert.equal(yesRes.paired, true);
+    assert.equal(prompts, 1);
+    assert.equal(bindCalls, 1);
+
+    // Reinstall/repair with existing complete config (hadReadyConfig === true) NEVER re-asks!
+    let reinstallPrompts = 0;
+    const reinstallRes = await maybeRunDeferredFirstRunPhonePairing({
+      hadReadyConfig: true,
+      setupActivationDeferred: true,
+      hasActiveRemote: false,
+      hasTty: true,
+      port: 8802,
+      print: () => {},
+      promptYesNoFn: async () => {
+        reinstallPrompts += 1;
+        return true;
+      },
+    });
+    assert.equal(reinstallRes.prompted, false);
+    assert.equal(reinstallPrompts, 0);
+  }
+});
+
+// ── T13: P851 fix-r2 Findings #1, #2, #3, #4 + UI Issues #1 & #2 ──
+
+test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacitor local_enrollment replay, mandatory OS auth, Password Add Host PoP enrollment, loopback QR rejection & 127.0.0.1 Passkey UI gating", async () => {
+  // 1. Finding #1: CSS selector specificity beats .oysterun-overlay-backdrop (z-index: 300) and sits above .oysterun-host-login (1000).
+  const loginCss = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.css"),
+    "utf8"
+  );
+  assert.match(
+    loginCss,
+    /\.oysterun-overlay-backdrop\.oysterun-host-login-overlay-backdrop\s*\{\s*z-index:\s*1200;/,
+    "Login overlay backdrop selector must have compound specificity > .oysterun-overlay-backdrop"
+  );
+
+  // 2. Finding #2: Replay ACTUAL Capacitor bootstrap parser + activeBindContext + confirmAccountBind handoff!
+  const capHtml = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/capacitor-bootstrap/index.html"),
+    "utf8"
+  );
+  // Extract parseAccountBindQrPayload cleanly from the shipped HTML.
+  const parserStart = capHtml.indexOf("function parseAccountBindQrPayload(");
+  assert.ok(parserStart > 0, "parseAccountBindQrPayload must exist in capacitor-bootstrap/index.html");
+  const parserEnd = capHtml.indexOf("const OYSTERUN_DOWNLOAD_QR_NOTICE", parserStart);
+  assert.ok(parserEnd > parserStart);
+  const parseAccountBindQrPayload = new Function(
+    `${capHtml.slice(parserStart, parserEnd)}\nreturn parseAccountBindQrPayload;`
+  )();
+
+  const sampleC2Qr = JSON.stringify({
+    type: "oysterun_account_bind",
+    version: 2,
+    bind_code: "bind-fix-r2-123",
+    host_id: "host-real-01",
+    host_display_name: "Studio Mac",
+    host_fingerprint: "fp-host-real-01",
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    local_enrollment: {
+      enrollment_id: "enr-fix-r2-01",
+      enrollment_secret: "secret-fix-r2-01",
+      host_fingerprint: "fp-host-real-01",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    },
+  });
+  const parsedBind = parseAccountBindQrPayload(sampleC2Qr);
+  assert.equal(parsedBind.local_enrollment?.enrollment_id, "enr-fix-r2-01");
+  assert.equal(parsedBind.local_enrollment?.enrollment_secret, "secret-fix-r2-01");
+  assert.equal(parsedBind.local_enrollment?.host_fingerprint, "fp-host-real-01");
+  assert.equal(parsedBind.host_fingerprint, "fp-host-real-01");
+  // Verify activeBindContext carries local_enrollment & scanned_host_id and confirmAccountBind preserves it before clearing!
+  assert.match(capHtml, /scanned_host_id:\s*verifiedHostId/);
+  assert.match(capHtml, /local_enrollment:\s*bindQr\.local_enrollment\s*\?\s*\{\s*\.\.\.bindQr\.local_enrollment\s*\}\s*:\s*null/);
+  assert.match(capHtml, /const preservedLocalEnrollment = ctx\.local_enrollment/);
+  assert.match(capHtml, /waitForBoundHostRemoteReady\(\s*boundHostId,\s*ctx\.host_display_name,\s*accountSession,\s*preservedLocalEnrollment\s*\)/);
+
+  // 3. Finding #3: Mandatory OS user authentication across JS bridge, iOS Swift & Android Java!
+  assert.doesNotMatch(
+    capHtml,
+    /requireBiometric:\s*false/,
+    "capacitor-bootstrap/index.html must NEVER pass requireBiometric: false"
+  );
+  const swiftSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/ios/App/App/OysterunDeviceKeyPlugin.swift"),
+    "utf8"
+  );
+  assert.match(swiftSrc, /\[\.privateKeyUsage,\s*\.userPresence\]/);
+  assert.match(swiftSrc, /evaluatePolicy\(\.deviceOwnerAuthentication/);
+  assert.doesNotMatch(swiftSrc, /performSign\(nil\)/, "iOS Swift must NEVER bypass OS authentication");
+  assert.match(swiftSrc, /key_upgrade_required/);
+  assert.match(swiftSrc, /user_cancelled/);
+
+  const javaSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/android/app/src/main/java/com/oysterun/app/OysterunDeviceKeyPlugin.java"),
+    "utf8"
+  );
+  assert.match(javaSrc, /setUserAuthenticationRequired\(true\)/);
+  assert.match(javaSrc, /BiometricPrompt\.CryptoObject/);
+  assert.match(javaSrc, /isUserAuthenticationRequired\(\)/);
+  assert.match(javaSrc, /isDeviceSecure\(\)/);
+  assert.match(javaSrc, /key_upgrade_required/);
+  assert.match(javaSrc, /user_cancelled/);
+
+  // 4. Finding #4: Password Add Host enrolls device key via authenticated PoP + subsequent native login works!
+  assert.match(capHtml, /enrollNativeHardwareKeyWithAuthenticatedSession/);
+  assert.match(capHtml, /fetchHostZeroTrustLoginOptions/);
+
+  // Exercise real live Host Password Add Host PoP enrollment + native login AND UI Issue #1 loopback QR rejection!
+  const localOnlyHost = await startIsolatedHost({
+    configExtra: {
+      managed_tunnel_enabled: false,
+      managed_endpoint: null,
+    },
+  });
+  try {
+    const loginRes = await fetch(`${localOnlyHost.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: localOnlyHost.password }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: pwdToken } = await loginRes.json();
+
+    // UI Issue #1: Local-only Host MUST reject loopback Pairing QR generation (never return localhost/127.0.0.1 target)!
+    const loopbackQrRes = await fetch(`${localOnlyHost.baseUrl}/auth/pairing-qr`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${pwdToken}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(loopbackQrRes.status, 400, "Local-only Host must NOT emit a loopback Pairing QR target");
+    const loopbackQrBody = await loopbackQrRes.json();
+    assert.match(loopbackQrBody.error || "", /phone-reachable/i);
+
+    // Positive control: opening via a LAN Host header (sent via node:http because Fetch forbids Host)
+    // yields a valid phone-reachable Pairing QR!
+    const lanQrRes = await new Promise((resolveReq, rejectReq) => {
+      const bodyStr = "{}";
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: localOnlyHost.port,
+          path: "/auth/pairing-qr",
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${pwdToken}`,
+            Host: `192.168.1.42:${localOnlyHost.port}`,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(bodyStr),
+          },
+        },
+        (res) => {
+          let raw = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => { raw += chunk; });
+          res.on("end", () => resolveReq({ status: res.statusCode, json: JSON.parse(raw) }));
+        }
+      );
+      req.on("error", rejectReq);
+      req.end(bodyStr);
+    });
+    assert.equal(lanQrRes.status, 201);
+    assert.equal(lanQrRes.json.host_url, `http://192.168.1.42:${localOnlyHost.port}`);
+
+    // Finding #4 live Host path: fetch /auth/login-options -> enroll with Bearer token + PoP -> native login!
+    const optsRes = await fetch(`${localOnlyHost.baseUrl}/auth/login-options`);
+    assert.equal(optsRes.status, 200);
+    const opts = await optsRes.json();
+    assert.equal(opts.zero_trust_login, true);
+    assert.ok(opts.host_id && opts.host_fingerprint);
+
+    const pwdPhone = generateEcP256Device();
+    const popNonce = randomBytes(32).toString("base64url");
+    const popExpMs = Date.now() + 60_000;
+    const popSig = pwdPhone.signCanonical(
+      buildCanonicalAuthPayload({
+        operation: "device-enrollment",
+        hostId: opts.host_id,
+        hostFingerprint: opts.host_fingerprint,
+        credentialId: pwdPhone.keyFingerprint,
+        transactionId: popNonce,
+        nonce: popNonce,
+        expiresAtMs: popExpMs,
+        extra: { public_key_fingerprint: pwdPhone.keyFingerprint },
+      })
+    );
+    const enrollRes = await fetch(`${localOnlyHost.baseUrl}/auth/devices/enroll`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${pwdToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        host_id: opts.host_id,
+        host_fingerprint: opts.host_fingerprint,
+        public_key_spki_b64: pwdPhone.spkiB64,
+        signature_b64: popSig,
+        nonce: popNonce,
+        expires_at_ms: popExpMs,
+        label: "Password-Paired Phone",
+        platform: "ios",
+        hardware_backed: true,
+        hardware_attestation_level: "secure_enclave",
+      }),
+    });
+    assert.equal(enrollRes.status, 200);
+    const enrolled = await enrollRes.json();
+    assert.ok(enrolled.credential_id && enrolled.token);
+
+    // Subsequent native challenge-response login works with the password-enrolled key!
+    const chalRes = await fetch(`${localOnlyHost.baseUrl}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: enrolled.credential_id }),
+    });
+    assert.equal(chalRes.status, 200);
+    const chal = await chalRes.json();
+    const verifyRes = await fetch(`${localOnlyHost.baseUrl}/auth/verify-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: chal.challenge_id,
+        credential_id: enrolled.credential_id,
+        host_id: chal.host_id,
+        host_fingerprint: chal.host_fingerprint,
+        signature_b64: pwdPhone.signCanonical(chal.canonical_payload),
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal((await verifyRes.json()).auth_source, "native_hardware_key");
+  } finally {
+    await localOnlyHost.stop();
+  }
+
+  // 5. UI Issue #1 & #2 source/policy verification in HostPreferencesSurface & AuthorizedDevicesSection.
+  const prefsSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx"),
+    "utf8"
+  );
+  assert.match(prefsSrc, /resolvePhoneReachablePairingUrl/);
+  assert.doesNotMatch(
+    prefsSrc,
+    /pairingQrTargetUrl[\s\S]{0,200}preferences\?\.local_url/,
+    "HostPreferencesSurface must NOT fall back to local_url for phone Pairing QR"
+  );
+
+  const authDevicesSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/surfaces/settings/AuthorizedDevicesSection.tsx"),
+    "utf8"
+  );
+  assert.match(authDevicesSrc, /getWebAuthnPasskeyAvailability/);
+  const helpersSrc = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/src/oysterun/OysterunZeroTrustAuthHelpers.ts"),
+    "utf8"
+  );
+  assert.match(helpersSrc, /isRawIpHostname/);
+  assert.match(helpersSrc, /127\.0\.0\.1/);
 });

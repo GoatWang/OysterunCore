@@ -979,6 +979,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p851-ui-gates.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p869-voice-disabled-notice.mjs",
       "tier": "landing"
     },

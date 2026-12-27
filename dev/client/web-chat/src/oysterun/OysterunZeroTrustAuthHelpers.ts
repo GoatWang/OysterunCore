@@ -50,14 +50,126 @@ export function isNonLoopbackHttpUrl(rawUrl: string | null | undefined): boolean
   }
 }
 
-export function isWebAuthnPasskeySupported(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  if (window.isSecureContext !== true) return false;
-  return (
-    typeof window.PublicKeyCredential === 'function' &&
-    typeof navigator.credentials?.get === 'function' &&
-    typeof navigator.credentials?.create === 'function'
-  );
+export function isRawIpHostname(rawHostname: string | null | undefined): boolean {
+  const host = String(rawHostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (host.includes(':')) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split('.').map((part) => Number.parseInt(part, 10));
+    return parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+  }
+  return false;
+}
+
+/**
+ * Shared phone-reachable address check for Pairing QR (P851 UI Issue #1):
+ * A separate phone cannot reach this computer's loopback or unspecified address.
+ */
+export function isPhoneReachablePairingUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || host === '0.0.0.0' || host === '::') return false;
+    if (isLoopbackHostname(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePhoneReachablePairingUrl(
+  candidates: Array<string | null | undefined>
+): string {
+  for (const candidate of candidates) {
+    if (isPhoneReachablePairingUrl(candidate)) {
+      return String(candidate).trim();
+    }
+  }
+  return '';
+}
+
+export function getWebAuthnPasskeyAvailability(rawOrigin?: string | null): {
+  supported: boolean;
+  reason: string | null;
+} {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return {
+      supported: false,
+      reason: 'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.',
+    };
+  }
+  if (
+    window.isSecureContext !== true ||
+    typeof window.PublicKeyCredential !== 'function' ||
+    typeof navigator.credentials?.get !== 'function' ||
+    typeof navigator.credentials?.create !== 'function'
+  ) {
+    return {
+      supported: false,
+      reason: 'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.',
+    };
+  }
+  const originToCheck =
+    typeof rawOrigin === 'string' && rawOrigin.trim()
+      ? rawOrigin.trim()
+      : typeof window.location?.origin === 'string'
+        ? window.location.origin
+        : '';
+  if (!originToCheck) {
+    return {
+      supported: false,
+      reason: 'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(originToCheck);
+  } catch {
+    return {
+      supported: false,
+      reason: 'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.',
+    };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'tunnel.oysterun.com') {
+    return {
+      supported: false,
+      reason: 'Passkeys must be registered on your Host’s own address, not the shared tunnel domain.',
+    };
+  }
+  if (isRawIpHostname(hostname)) {
+    if (isLoopbackHostname(hostname)) {
+      return {
+        supported: false,
+        reason:
+          'Passkeys cannot be used on raw IP addresses such as 127.0.0.1. Open this Host at http://localhost (or over HTTPS on a domain) to use Passkeys.',
+      };
+    }
+    return {
+      supported: false,
+      reason:
+        'Passkeys require HTTPS on a domain name or http://localhost — raw IP addresses are not supported.',
+    };
+  }
+  if (parsed.protocol === 'http:' && hostname === 'localhost') {
+    return { supported: true, reason: null };
+  }
+  if (parsed.protocol === 'https:' && hostname.length > 0) {
+    return { supported: true, reason: null };
+  }
+  return {
+    supported: false,
+    reason: 'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.',
+  };
+}
+
+export function isWebAuthnPasskeySupported(rawOrigin?: string | null): boolean {
+  return getWebAuthnPasskeyAvailability(rawOrigin).supported;
 }
 
 export function base64UrlToUint8Array(value: string): Uint8Array {

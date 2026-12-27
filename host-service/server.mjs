@@ -1869,6 +1869,26 @@ function closeAuthenticatedWebSocketsByTokenHashes(tokenHashes, reason = "Device
   return closed;
 }
 
+function closeAllAuthenticatedWebSockets(reason = "Session invalidated") {
+  let closed = 0;
+  for (const [ws] of [...activeAuthenticatedWsSockets.entries()]) {
+    activeAuthenticatedWsSockets.delete(ws);
+    terminalStreamLogins?.delete?.(ws);
+    closed += 1;
+    try {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: "error", error: reason, code: "credential_revoked" }));
+        ws.close(4001, String(reason).slice(0, 120));
+      } else {
+        ws.terminate?.();
+      }
+    } catch {
+      // Best-effort close
+    }
+  }
+  return closed;
+}
+
 const DASHBOARD_COOKIE_NAME = "oysterun_dashboard_token";
 const DASHBOARD_COOKIE_NAME_HTTPS = "__Host-oysterun_dashboard_token";
 const DASHBOARD_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
@@ -3025,6 +3045,27 @@ function resolveP851OriginContext(req) {
   };
 }
 
+function isPhoneReachablePairingUrl(rawUrl) {
+  const value = normalizeString(rawUrl);
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || host === "0.0.0.0" || host === "::") return false;
+    if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0:0:0:0:0:0:0:1") {
+      return false;
+    }
+    if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+      const parts = host.split(".").map((part) => Number.parseInt(part, 10));
+      if (parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createHostPairingQr(req = null) {
   const cfg = readConfig();
   const addresses = readHostAddresses();
@@ -3036,15 +3077,20 @@ function createHostPairingQr(req = null) {
     tunnelAgent?.publicEndpoint && tunnelAgent.publicEndpoint !== tunnelAgent?.publicUrl
       ? tunnelAgent.publicEndpoint
       : null;
-  const permanentEndpoint =
-    normalizeString(tunnelAgent?.publicUrl) || normalizeString(cfg.managed_endpoint) || null;
   const selfHostedUrl = normalizeString(cfg.self_hosted_dashboard_url) || null;
+  const requestOrigin = req ? resolveP851OriginContext(req).requestOrigin : null;
+  // Shared reachable-address policy (host-addresses.mjs + P851 UI Issue #1):
+  // Never emit a loopback Pairing QR target (localhost / 127.0.0.1 / [::1]) that a
+  // separate phone cannot reach. addresses.host_address is null when remote is disabled.
   const hostUrl =
-    selfHostedUrl ||
-    addresses.host_address ||
-    permanentEndpoint ||
-    (req ? resolveP851OriginContext(req).requestOrigin : null) ||
-    `http://localhost:${PORT}`;
+    [selfHostedUrl, addresses.host_address, requestOrigin].find((candidate) =>
+      isPhoneReachablePairingUrl(candidate)
+    ) || null;
+  if (!hostUrl) {
+    throw new Error(
+      "No phone-reachable Host address is available. Enable Remote Access or open this Host via a LAN or self-hosted address before generating a Pairing QR."
+    );
+  }
   const proof = zeroTrustAuth.createDeviceEnrollmentProof({ source: "pairing_qr" });
   const qrPayload = {
     version: 2,
@@ -21876,14 +21922,28 @@ const server = createServer(async (req, res) => {
         writeConfig({
           dashboard_password_hash: hashDashboardPassword(newPassword),
         });
-        dashboardSessions.clear();
-        closeTerminalStreamsWithoutValidLogin();
+        const clearedSessions = dashboardSessions.clear();
         const chatRevocation = revokeAllRouteCMatrixFacadeTokens();
-        // P539 (P506 G4): every open page, not only a Chat, returns to the login at once; each asks the Host whether
-        // its own sign-in ended (P481).
+        // P539 (P506 G4): notify subscribers, then immediately retire ALL active
+        // authenticated WebSockets, terminal streams, and WebRTC peers (P851 fix-r2 Finding #5).
         notifySessionCollectionSubscribers(["sign_in_ended"]);
+        const closedByHash = closeAuthenticatedWebSocketsByTokenHashes(
+          clearedSessions.revokedHashes,
+          "Password changed"
+        );
+        const closedRemainingWs = closeAllAuthenticatedWebSockets("Password changed");
+        const closedWsCount = closedByHash + closedRemainingWs;
+        closeTerminalStreamsWithoutValidLogin();
+        const closedWebRtcByHash =
+          (await managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
+            clearedSessions.revokedHashes,
+            "password_changed"
+          )) || 0;
+        const closedWebRtcRemaining =
+          (await managedWebRtcSignalingService?.closeAllClients("password_changed")) || 0;
+        const closedWebRtcCount = closedWebRtcByHash + closedWebRtcRemaining;
         console.log(
-          `[dashboard] Password changed for user "${credentials.username}" and dashboard sessions were invalidated; ${chatRevocation.revoked_token_count} chat tokens revoked`
+          `[dashboard] Password changed for user "${credentials.username}" and dashboard sessions were invalidated; ${chatRevocation.revoked_token_count} chat tokens revoked, ${closedWsCount} WebSockets closed, ${closedWebRtcCount} WebRTC peers closed`
         );
         res.writeHead(200, {
           "Content-Type": "application/json",

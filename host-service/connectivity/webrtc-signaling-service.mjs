@@ -2060,6 +2060,15 @@ export class ManagedWebRtcSignalingService {
     return closedCount;
   }
 
+  async closeAllClients(reason = "password_changed") {
+    let closedCount = 0;
+    for (const [browserReferenceHash, record] of [...this.activeClients.entries()]) {
+      const closed = await this.closeClient(browserReferenceHash, reason, record);
+      if (closed) closedCount += 1;
+    }
+    return closedCount;
+  }
+
   status(browserReferenceHash = null) {
     const records = browserReferenceHash
       ? [this.activeClients.get(browserReferenceHash)].filter(Boolean)

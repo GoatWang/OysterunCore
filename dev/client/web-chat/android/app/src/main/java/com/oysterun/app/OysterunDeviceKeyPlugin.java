@@ -1,8 +1,15 @@
 package com.oysterun.app;
 
+import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.StrongBoxUnavailableException;
 import android.util.Base64;
@@ -21,16 +28,23 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
+import java.util.concurrent.Executor;
 
 /**
- * P851 Step 1: Hardware-backed per-Host ECDSA P-256 key plugin (Android Keystore TEE / StrongBox).
+ * P851 Step 1 (fix-r2): Hardware-backed per-Host ECDSA P-256 key plugin (Android Keystore TEE / StrongBox)
+ * with MANDATORY per-use OS user authentication (BiometricPrompt + CryptoObject).
  *
- * Mandatory fail-closed verification (Proposal §2.3 & UAT-08):
- * After key generation and before every signature, verifies KeyInfo.isInsideSecureHardware()
- * and (on API 31+) KeyInfo.getSecurityLevel() in {TRUSTED_ENVIRONMENT, STRONGBOX}.
- * Software-only keys are IMMEDIATELY deleted from AndroidKeyStore and rejected with
- * "hardware_key_unavailable" so the app fails closed to Host password login rather than
- * silently treating a software key as hardware-backed.
+ * Mandatory fail-closed verification (Proposal §2.1, §2.3 & UAT-02):
+ * 1. Requires Android API 28+ (platform BiometricPrompt + CryptoObject) and KeyguardManager.isDeviceSecure().
+ * 2. Generates keys with setUserAuthenticationRequired(true) and per-use CryptoObject authentication
+ *    (API 30+: setUserAuthenticationParameters(0, BIOMETRIC_STRONG | DEVICE_CREDENTIAL);
+ *     API 28-29: setUserAuthenticationValidityDurationSeconds(-1)).
+ * 3. After generation and before every signature, verifies KeyInfo.isInsideSecureHardware(),
+ *    (API 31+) KeyInfo.getSecurityLevel() in {TRUSTED_ENVIRONMENT, STRONGBOX}, AND
+ *    KeyInfo.isUserAuthenticationRequired() == true with per-use validity.
+ *    Software-only or weaker unauthenticated keys are IMMEDIATELY deleted from AndroidKeyStore and rejected.
+ * 4. Every signPayload call unlocks the Signature CryptoObject via OS BiometricPrompt — never signing directly.
+ * No private-key export or key logging occurs.
  */
 @CapacitorPlugin(name = "OysterunDeviceKey")
 public class OysterunDeviceKeyPlugin extends Plugin {
@@ -40,7 +54,6 @@ public class OysterunDeviceKeyPlugin extends Plugin {
 
     /**
      * Pure helper verifying whether a KeyInfo reports genuine hardware-backed key storage.
-     * Kept package-private static for direct JVM verification as well as runtime enforcement.
      */
     static boolean isHardwareBackedSecurityLevel(boolean insideSecureHardware, int sdkInt, int securityLevel) {
         if (!insideSecureHardware) {
@@ -51,6 +64,38 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 || securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX;
         }
         return true;
+    }
+
+    /**
+     * Pure helper verifying both genuine hardware backing AND mandatory per-use OS user authentication.
+     */
+    static boolean isHardwareBackedAndUserAuthProtected(
+        boolean insideSecureHardware,
+        int sdkInt,
+        int securityLevel,
+        boolean userAuthRequired,
+        int validityDurationSeconds
+    ) {
+        if (!isHardwareBackedSecurityLevel(insideSecureHardware, sdkInt, securityLevel)) {
+            return false;
+        }
+        if (!userAuthRequired) {
+            return false;
+        }
+        // Per-use CryptoObject auth reports <= 0 (-1 on API 28-29, 0 on API 30+).
+        return validityDurationSeconds <= 0;
+    }
+
+    private static final class KeyAuditResult {
+        final String backing;
+        final boolean hardwareBacked;
+        final boolean userAuthProtected;
+
+        KeyAuditResult(String backing, boolean hardwareBacked, boolean userAuthProtected) {
+            this.backing = backing;
+            this.hardwareBacked = hardwareBacked;
+            this.userAuthProtected = userAuthProtected;
+        }
     }
 
     private static String aliasForHost(String hostId) throws Exception {
@@ -74,7 +119,19 @@ public class OysterunDeviceKeyPlugin extends Plugin {
         return pem.toString();
     }
 
-    private static String inspectHardwareBacking(PrivateKey privateKey) throws Exception {
+    private boolean isDeviceUserAuthAvailable() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return false;
+        }
+        Context context = getContext();
+        if (context == null) {
+            return false;
+        }
+        KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isDeviceSecure();
+    }
+
+    private static KeyAuditResult inspectHardwareKey(PrivateKey privateKey) throws Exception {
         KeyFactory factory = KeyFactory.getInstance(privateKey.getAlgorithm(), KEYSTORE_PROVIDER);
         KeyInfo keyInfo = factory.getKeySpec(privateKey, KeyInfo.class);
         boolean insideSecureHardware = keyInfo.isInsideSecureHardware();
@@ -82,13 +139,23 @@ public class OysterunDeviceKeyPlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             securityLevel = keyInfo.getSecurityLevel();
         }
-        if (!isHardwareBackedSecurityLevel(insideSecureHardware, Build.VERSION.SDK_INT, securityLevel)) {
-            return null;
+        boolean hwOk = isHardwareBackedSecurityLevel(insideSecureHardware, Build.VERSION.SDK_INT, securityLevel);
+        if (!hwOk) {
+            return new KeyAuditResult(null, false, false);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX) {
-            return "strongbox";
-        }
-        return "tee";
+        String backing =
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX)
+                ? "strongbox"
+                : "tee";
+        boolean authProtected = isHardwareBackedAndUserAuthProtected(
+            insideSecureHardware,
+            Build.VERSION.SDK_INT,
+            securityLevel,
+            keyInfo.isUserAuthenticationRequired(),
+            keyInfo.getUserAuthenticationValidityDurationSeconds()
+        );
+        return new KeyAuditResult(backing, true, authProtected);
     }
 
     private static KeyPair generateEcP256KeyPair(String alias, boolean tryStrongBox) throws Exception {
@@ -98,7 +165,18 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             KeyProperties.PURPOSE_SIGN
         )
             .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256);
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(true);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL
+            );
+        } else {
+            // API 28-29: -1 enforces per-use CryptoObject authentication via BiometricPrompt.
+            builder.setUserAuthenticationValidityDurationSeconds(-1);
+        }
         if (tryStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             builder.setIsStrongBoxBacked(true);
         }
@@ -117,16 +195,12 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 pair = generateEcP256KeyPair(alias, false);
             }
         } else {
-            pair = generateEcP256KeyPair(alias, false);
+            return null;
         }
-        String backing = inspectHardwareBacking(pair.getPrivate());
-        if (backing == null) {
-            // Fail closed: immediately purge any software-only key generated by AndroidKeyStore.
-            try {
-                keyStore.deleteEntry(alias);
-            } catch (Exception ignored) {
-                // Best effort cleanup of rejected software key.
-            }
+        KeyAuditResult audit = inspectHardwareKey(pair.getPrivate());
+        if (!audit.hardwareBacked || !audit.userAuthProtected) {
+            // Fail closed: immediately purge any software-only or unauthenticated key.
+            safeDeleteAlias(keyStore, alias);
             return null;
         }
         return pair;
@@ -142,8 +216,28 @@ public class OysterunDeviceKeyPlugin extends Plugin {
         }
     }
 
+    private static boolean isBiometricCancelCode(int errorCode) {
+        return errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
+    }
+
     @PluginMethod
     public void isHardwareKeySupported(PluginCall call) {
+        if (!isDeviceUserAuthAvailable()) {
+            JSObject res = new JSObject();
+            res.put("supported", false);
+            res.put("platform", "android");
+            res.put("backing", "unsupported");
+            res.put("userAuthenticationRequired", true);
+            res.put(
+                "reason",
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+                    ? "Android 9 (API 28) or newer is required for OS-authenticated hardware keys."
+                    : "Enable a screen lock (biometric, PIN, pattern, or password) to use hardware-backed keys."
+            );
+            call.resolve(res);
+            return;
+        }
         try {
             KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
             keyStore.load(null);
@@ -154,18 +248,24 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 res.put("supported", false);
                 res.put("platform", "android");
                 res.put("backing", "software_only_rejected");
-                res.put("reason", "Android Keystore is software-only on this device; hardware-backed TEE or StrongBox is required.");
+                res.put("userAuthenticationRequired", true);
+                res.put(
+                    "reason",
+                    "Android Keystore could not create a user-authenticated hardware-backed (TEE/StrongBox) key on this device."
+                );
                 call.resolve(res);
                 return;
             }
-            String backing = inspectHardwareBacking(pair.getPrivate());
+            KeyAuditResult audit = inspectHardwareKey(pair.getPrivate());
             safeDeleteAlias(keyStore, PROBE_ALIAS);
+            boolean supported = audit.hardwareBacked && audit.userAuthProtected && audit.backing != null;
             JSObject res = new JSObject();
-            res.put("supported", backing != null);
+            res.put("supported", supported);
             res.put("platform", "android");
-            res.put("backing", backing != null ? backing : "software_only_rejected");
-            if (backing == null) {
-                res.put("reason", "Android Keystore could not verify hardware-backed security level.");
+            res.put("backing", supported ? audit.backing : "software_only_rejected");
+            res.put("userAuthenticationRequired", true);
+            if (!supported) {
+                res.put("reason", "Android Keystore could not verify hardware-backed user-authenticated security level.");
             }
             call.resolve(res);
         } catch (Exception err) {
@@ -173,6 +273,7 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             res.put("supported", false);
             res.put("platform", "android");
             res.put("backing", "software_only_rejected");
+            res.put("userAuthenticationRequired", true);
             res.put("reason", err.getMessage() != null ? err.getMessage() : "Hardware-backed Keystore probe failed.");
             call.resolve(res);
         }
@@ -193,6 +294,7 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 JSObject res = new JSObject();
                 res.put("exists", false);
                 res.put("hardwareBacked", false);
+                res.put("userAuthenticationRequired", true);
                 call.resolve(res);
                 return;
             }
@@ -202,24 +304,29 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 JSObject res = new JSObject();
                 res.put("exists", false);
                 res.put("hardwareBacked", false);
+                res.put("userAuthenticationRequired", true);
                 call.resolve(res);
                 return;
             }
             KeyStore.PrivateKeyEntry pkEntry = (KeyStore.PrivateKeyEntry) entry;
-            String backing = inspectHardwareBacking(pkEntry.getPrivateKey());
-            if (backing == null) {
+            KeyAuditResult audit = inspectHardwareKey(pkEntry.getPrivateKey());
+            if (!audit.hardwareBacked || !audit.userAuthProtected) {
+                // Purge software-only or weaker pre-existing key that lacks OS user auth.
                 safeDeleteAlias(keyStore, alias);
                 JSObject res = new JSObject();
                 res.put("exists", false);
-                res.put("hardwareBacked", false);
-                res.put("backing", "software_only_rejected");
+                res.put("hardwareBacked", audit.hardwareBacked);
+                res.put("backing", audit.hardwareBacked ? audit.backing : "software_only_rejected");
+                res.put("userAuthenticationRequired", true);
+                res.put("legacyKeyRemoved", audit.hardwareBacked && !audit.userAuthProtected);
                 call.resolve(res);
                 return;
             }
             JSObject res = new JSObject();
             res.put("exists", true);
             res.put("hardwareBacked", true);
-            res.put("backing", backing);
+            res.put("backing", audit.backing);
+            res.put("userAuthenticationRequired", true);
             res.put("publicKeyPem", exportSpkiPem(pkEntry.getCertificate().getPublicKey()));
             call.resolve(res);
         } catch (Exception err) {
@@ -234,42 +341,55 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             call.reject("hostId is required", "invalid_argument");
             return;
         }
+        if (!isDeviceUserAuthAvailable()) {
+            call.reject(
+                "Enable a device screen lock (biometric, PIN, pattern, or password) to use hardware-backed keys, or sign in with your Host password.",
+                "user_authentication_unavailable"
+            );
+            return;
+        }
         try {
             KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
             keyStore.load(null);
             String alias = aliasForHost(hostId);
+            boolean legacyKeyRemoved = false;
             if (keyStore.containsAlias(alias)) {
                 KeyStore.Entry entry = keyStore.getEntry(alias, null);
                 if (entry instanceof KeyStore.PrivateKeyEntry) {
                     KeyStore.PrivateKeyEntry pkEntry = (KeyStore.PrivateKeyEntry) entry;
-                    String existingBacking = inspectHardwareBacking(pkEntry.getPrivateKey());
-                    if (existingBacking != null) {
+                    KeyAuditResult audit = inspectHardwareKey(pkEntry.getPrivateKey());
+                    if (audit.hardwareBacked && audit.userAuthProtected && audit.backing != null) {
                         JSObject res = new JSObject();
                         res.put("hostId", hostId);
                         res.put("publicKeyPem", exportSpkiPem(pkEntry.getCertificate().getPublicKey()));
                         res.put("hardwareBacked", true);
-                        res.put("backing", existingBacking);
+                        res.put("backing", audit.backing);
+                        res.put("userAuthenticationRequired", true);
                         res.put("created", false);
                         call.resolve(res);
                         return;
                     }
+                    if (audit.hardwareBacked && !audit.userAuthProtected) {
+                        legacyKeyRemoved = true;
+                    }
                 }
+                // Replace weaker/unauthenticated or invalid entry with a fresh user-auth hardware key.
                 safeDeleteAlias(keyStore, alias);
             }
 
             KeyPair pair = generateVerifiedHardwareKey(keyStore, alias);
             if (pair == null) {
                 call.reject(
-                    "Hardware-backed Android Keystore (TEE/StrongBox) is unavailable on this device; software-only keys are rejected. Sign in with your Host password instead.",
+                    "Hardware-backed Android Keystore (TEE/StrongBox) with OS user authentication is unavailable on this device; software-only keys are rejected. Sign in with your Host password instead.",
                     "hardware_key_unavailable"
                 );
                 return;
             }
-            String backing = inspectHardwareBacking(pair.getPrivate());
-            if (backing == null) {
+            KeyAuditResult audit = inspectHardwareKey(pair.getPrivate());
+            if (!audit.hardwareBacked || !audit.userAuthProtected || audit.backing == null) {
                 safeDeleteAlias(keyStore, alias);
                 call.reject(
-                    "Generated key failed hardware-backed verification and was deleted.",
+                    "Generated key failed hardware-backed user-authentication verification and was deleted.",
                     "hardware_key_unavailable"
                 );
                 return;
@@ -278,8 +398,10 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             res.put("hostId", hostId);
             res.put("publicKeyPem", exportSpkiPem(pair.getPublic()));
             res.put("hardwareBacked", true);
-            res.put("backing", backing);
+            res.put("backing", audit.backing);
+            res.put("userAuthenticationRequired", true);
             res.put("created", true);
+            res.put("legacyKeyRemoved", legacyKeyRemoved);
             call.resolve(res);
         } catch (Exception err) {
             call.reject(
@@ -292,17 +414,34 @@ public class OysterunDeviceKeyPlugin extends Plugin {
 
     @PluginMethod
     public void signPayload(PluginCall call) {
-        String hostId = call.getString("hostId", "").trim();
-        String payloadBase64 = call.getString("payloadBase64", "");
+        final String hostId = call.getString("hostId", "").trim();
+        final String payloadBase64 = call.getString("payloadBase64", "");
+        final String promptTitle = call.getString("promptTitle", "Authenticate with Oysterun Host");
         if (hostId.isEmpty() || payloadBase64.isEmpty()) {
             call.reject("hostId and payloadBase64 are required", "invalid_argument");
             return;
         }
+        if (!isDeviceUserAuthAvailable()) {
+            call.reject(
+                "Enable a device screen lock (biometric, PIN, pattern, or password) to authenticate with your hardware key, or sign in with your Host password.",
+                "user_authentication_unavailable"
+            );
+            return;
+        }
+        final Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) {
+            call.reject("Unable to display OS authentication prompt right now.", "authentication_failed");
+            return;
+        }
         try {
-            byte[] payload = Base64.decode(payloadBase64, Base64.DEFAULT);
-            KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            final byte[] payload = Base64.decode(payloadBase64, Base64.DEFAULT);
+            if (payload == null || payload.length == 0) {
+                call.reject("payloadBase64 is empty", "invalid_argument");
+                return;
+            }
+            final KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
             keyStore.load(null);
-            String alias = aliasForHost(hostId);
+            final String alias = aliasForHost(hostId);
             if (!keyStore.containsAlias(alias)) {
                 call.reject("No hardware-backed key found for this Host.", "key_not_found");
                 return;
@@ -313,9 +452,9 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 call.reject("Invalid host key entry.", "key_not_found");
                 return;
             }
-            KeyStore.PrivateKeyEntry pkEntry = (KeyStore.PrivateKeyEntry) entry;
-            String backing = inspectHardwareBacking(pkEntry.getPrivateKey());
-            if (backing == null) {
+            final KeyStore.PrivateKeyEntry pkEntry = (KeyStore.PrivateKeyEntry) entry;
+            final KeyAuditResult audit = inspectHardwareKey(pkEntry.getPrivateKey());
+            if (!audit.hardwareBacked || audit.backing == null) {
                 safeDeleteAlias(keyStore, alias);
                 call.reject(
                     "Host key is not hardware-backed and was deleted. Sign in with your Host password instead.",
@@ -323,21 +462,117 @@ public class OysterunDeviceKeyPlugin extends Plugin {
                 );
                 return;
             }
-            Signature signer = Signature.getInstance("SHA256withECDSA");
-            signer.initSign(pkEntry.getPrivateKey());
-            signer.update(payload);
-            byte[] signatureDer = signer.sign();
-            String sigBase64Url = Base64.encodeToString(
-                signatureDer,
-                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING
-            );
-            JSObject res = new JSObject();
-            res.put("hostId", hostId);
-            res.put("signatureBase64Url", sigBase64Url);
-            res.put("publicKeyPem", exportSpkiPem(pkEntry.getCertificate().getPublicKey()));
-            res.put("hardwareBacked", true);
-            res.put("backing", backing);
-            call.resolve(res);
+            if (!audit.userAuthProtected) {
+                // Pre-existing weaker key without OS user auth: purge and require re-enrollment.
+                safeDeleteAlias(keyStore, alias);
+                call.reject(
+                    "Your previous device key did not enforce OS user authentication and was removed. Pair this phone again or sign in with your Host password.",
+                    "key_upgrade_required"
+                );
+                return;
+            }
+
+            final Signature signer = Signature.getInstance("SHA256withECDSA");
+            try {
+                signer.initSign(pkEntry.getPrivateKey());
+            } catch (KeyPermanentlyInvalidatedException invalidated) {
+                safeDeleteAlias(keyStore, alias);
+                call.reject(
+                    "Your device hardware key was invalidated after a lock-screen or biometric change. Pair this phone again or sign in with your Host password.",
+                    "key_invalidated",
+                    invalidated
+                );
+                return;
+            }
+
+            final String publicKeyPem = exportSpkiPem(pkEntry.getCertificate().getPublicKey());
+            final String backing = audit.backing;
+            final BiometricPrompt.CryptoObject cryptoObject = new BiometricPrompt.CryptoObject(signer);
+            final Executor mainExecutor = activity.getMainExecutor();
+            final CancellationSignal cancellationSignal = new CancellationSignal();
+
+            activity.runOnUiThread(() -> {
+                try {
+                    BiometricPrompt.Builder promptBuilder = new BiometricPrompt.Builder(activity)
+                        .setTitle(promptTitle != null && !promptTitle.trim().isEmpty() ? promptTitle.trim() : "Authenticate with Oysterun Host")
+                        .setDescription("Confirm your identity to sign with this device's hardware key.");
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        promptBuilder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        );
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        promptBuilder.setDeviceCredentialAllowed(true);
+                    } else {
+                        promptBuilder.setNegativeButton(
+                            "Cancel",
+                            mainExecutor,
+                            (dialog, which) -> call.reject("Authentication was cancelled.", "user_cancelled")
+                        );
+                    }
+
+                    BiometricPrompt prompt = promptBuilder.build();
+                    prompt.authenticate(
+                        cryptoObject,
+                        cancellationSignal,
+                        mainExecutor,
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                try {
+                                    BiometricPrompt.CryptoObject unlocked = result != null ? result.getCryptoObject() : null;
+                                    Signature unlockedSigner = unlocked != null ? unlocked.getSignature() : null;
+                                    if (unlockedSigner == null) {
+                                        call.reject("OS authentication did not unlock the hardware signing key.", "signing_failed");
+                                        return;
+                                    }
+                                    unlockedSigner.update(payload);
+                                    byte[] signatureDer = unlockedSigner.sign();
+                                    String sigBase64Url = Base64.encodeToString(
+                                        signatureDer,
+                                        Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING
+                                    );
+                                    JSObject res = new JSObject();
+                                    res.put("hostId", hostId);
+                                    res.put("signatureBase64Url", sigBase64Url);
+                                    res.put("publicKeyPem", publicKeyPem);
+                                    res.put("hardwareBacked", true);
+                                    res.put("backing", backing);
+                                    res.put("userAuthenticationRequired", true);
+                                    call.resolve(res);
+                                } catch (Exception signErr) {
+                                    call.reject(
+                                        signErr.getMessage() != null ? signErr.getMessage() : "Hardware key signing failed.",
+                                        "signing_failed",
+                                        signErr
+                                    );
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                String code = isBiometricCancelCode(errorCode) ? "user_cancelled" : "authentication_failed";
+                                String msg = errString != null && errString.length() > 0
+                                    ? errString.toString()
+                                    : (isBiometricCancelCode(errorCode) ? "Authentication was cancelled." : "OS authentication failed.");
+                                call.reject(msg, code);
+                            }
+
+                            @Override
+                            public void onAuthenticationFailed() {
+                                // BiometricPrompt stays open for retry until success, cancel, or lockout error.
+                            }
+                        }
+                    );
+                } catch (Exception promptErr) {
+                    call.reject(
+                        promptErr.getMessage() != null ? promptErr.getMessage() : "Could not launch OS authentication prompt.",
+                        "authentication_failed",
+                        promptErr
+                    );
+                }
+            });
         } catch (Exception err) {
             call.reject(err.getMessage() != null ? err.getMessage() : "Hardware key signing failed.", "signing_failed", err);
         }

@@ -6,7 +6,7 @@ import { oysterunHostActionErrorText } from '../../oysterunUserError';
 import {
   buildWebAuthnPublicKeyCreationOptions,
   defaultBrowserPasskeyLabel,
-  isWebAuthnPasskeySupported,
+  getWebAuthnPasskeyAvailability,
   serializeWebAuthnAttestationCredential,
 } from '../../OysterunZeroTrustAuthHelpers';
 
@@ -76,9 +76,11 @@ export function AuthorizedDevicesSection({
 
   const addPasskey = async () => {
     if (disabled || passkeyAdding) return;
-    if (!isWebAuthnPasskeySupported()) {
+    const availability = getWebAuthnPasskeyAvailability();
+    if (!availability.supported) {
       showOysterunShellNotice(
-        'Passkey registration requires HTTPS (or localhost) in a WebAuthn-capable browser.',
+        availability.reason ||
+          'Passkey registration requires HTTPS or http://localhost in a WebAuthn-capable browser.',
         { error: true }
       );
       return;
@@ -157,7 +159,8 @@ export function AuthorizedDevicesSection({
 
   const activeDevices = devices.filter((item) => item.status === 'active');
   const revokedDevices = devices.filter((item) => item.status !== 'active');
-  const passkeySupported = isWebAuthnPasskeySupported();
+  const passkeyAvailability = getWebAuthnPasskeyAvailability();
+  const passkeySupported = passkeyAvailability.supported;
 
   return (
     <section
@@ -203,9 +206,9 @@ export function AuthorizedDevicesSection({
               </button>
             </div>
             {!passkeySupported ? (
-              <div className="field-hint">
-                Open this Host over HTTPS or localhost in a WebAuthn-supported browser to add a
-                Passkey.
+              <div className="field-hint" data-testid="host-add-passkey-unavailable-hint">
+                {passkeyAvailability.reason ||
+                  'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.'}
               </div>
             ) : null}
           </div>

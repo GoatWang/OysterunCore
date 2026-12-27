@@ -4,6 +4,7 @@ export interface OysterunHardwareKeySupportResult {
   supported: boolean;
   platform: 'ios' | 'android' | 'web';
   backing: 'secure_enclave' | 'strongbox' | 'tee' | 'software_only_rejected' | 'unsupported';
+  userAuthenticationRequired?: boolean;
   reason?: string | null;
 }
 
@@ -11,6 +12,8 @@ export interface OysterunHostKeyStatusResult {
   exists: boolean;
   hardwareBacked: boolean;
   backing?: string;
+  userAuthenticationRequired?: boolean;
+  legacyKeyRemoved?: boolean;
   publicKeyPem?: string;
 }
 
@@ -19,6 +22,8 @@ export interface OysterunEnsureHostKeyResult {
   publicKeyPem: string;
   hardwareBacked: boolean;
   backing: string;
+  userAuthenticationRequired?: boolean;
+  legacyKeyRemoved?: boolean;
   created: boolean;
 }
 
@@ -28,6 +33,7 @@ export interface OysterunSignPayloadResult {
   publicKeyPem: string;
   hardwareBacked: boolean;
   backing: string;
+  userAuthenticationRequired?: boolean;
 }
 
 export interface OysterunDeviceKeyPluginInterface {

@@ -267,7 +267,7 @@
   font-size: 13px;
   font-weight: 700;
 }
-.oysterun-host-login-overlay-backdrop {
+.oysterun-overlay-backdrop.oysterun-host-login-overlay-backdrop {
   z-index: 1200;
 }
 /* beta.32 #login-notice: .banner with the green notice colours (showLoginNotice). */

@@ -267,12 +267,23 @@ export class DashboardSessionStore {
   }
 
   clear() {
+    const revokedHashes = new Set();
+    for (const token of this.active.keys()) {
+      revokedHashes.add(dashboardSessionHash(token));
+    }
+    for (const hash of this.recovered.keys()) {
+      revokedHashes.add(hash);
+    }
+    for (const hash of this.pending.keys()) {
+      revokedHashes.add(hash);
+    }
     this.active.clear();
     this.recovered.clear();
     this.pending.clear();
     this.expiredRecovery.clear();
     this.expiredInactivity.clear();
     rmSync(this.path, { force: true });
+    return { count: revokedHashes.size, revokedHashes: [...revokedHashes] };
   }
 
   revokeBySource(source) {

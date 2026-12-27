@@ -186,26 +186,43 @@ export async function probeLocalHostHealth(
     }
     const reportedLocalHostId = normalizeString(payload.local_host_id);
     const reportedDeviceId = normalizeString(payload.device_id);
-    if (
-      expectedLocalHostId &&
-      reportedLocalHostId &&
-      reportedLocalHostId !== expectedLocalHostId
-    ) {
-      return {
-        state: "identity_mismatch",
-        payload,
-        error: `Port ${port} is running a different Oysterun Host (${reportedLocalHostId} != ${expectedLocalHostId}).`,
-      };
+    if (expectedLocalHostId) {
+      if (!reportedLocalHostId) {
+        return {
+          state: "identity_missing",
+          payload,
+          error: `Port ${port} responded on /health without local_host_id identity (expected ${expectedLocalHostId}).`,
+        };
+      }
+      if (reportedLocalHostId !== expectedLocalHostId) {
+        return {
+          state: "identity_mismatch",
+          payload,
+          error: `Port ${port} is running a different Oysterun Host (${reportedLocalHostId} != ${expectedLocalHostId}).`,
+        };
+      }
     }
-    if (
-      expectedDeviceId &&
-      reportedDeviceId &&
-      reportedDeviceId !== expectedDeviceId
-    ) {
+    if (expectedDeviceId) {
+      if (!reportedDeviceId) {
+        return {
+          state: "identity_missing",
+          payload,
+          error: `Port ${port} responded on /health without device_id identity (expected ${expectedDeviceId}).`,
+        };
+      }
+      if (reportedDeviceId !== expectedDeviceId) {
+        return {
+          state: "identity_mismatch",
+          payload,
+          error: `Port ${port} is running a different Cloud-registered Host (${reportedDeviceId} != ${expectedDeviceId}).`,
+        };
+      }
+    }
+    if (!expectedLocalHostId && !expectedDeviceId && !reportedLocalHostId && !reportedDeviceId) {
       return {
-        state: "identity_mismatch",
+        state: "identity_missing",
         payload,
-        error: `Port ${port} is running a different Cloud-registered Host (${reportedDeviceId} != ${expectedDeviceId}).`,
+        error: `Port ${port} responded on /health without verifiable Oysterun Host identity.`,
       };
     }
     if (payload.status === "degraded" || payload.host_local_ready === false) {
@@ -217,17 +234,27 @@ export async function probeLocalHostHealth(
     }
     return { state: "ready", payload };
   } catch (err) {
-    const code = err?.cause?.code || err?.code || "";
+    const code = String(err?.cause?.code || err?.code || "").trim().toUpperCase();
     const msg = String(err?.message || "");
-    if (
-      code === "ECONNREFUSED" ||
-      code === "ECONNRESET" ||
-      err?.name === "AbortError" ||
-      /ECONNREFUSED|fetch failed|connect/i.test(msg)
-    ) {
-      return { state: "stopped", error: msg };
+    if (err?.name === "AbortError" || code === "ABORT_ERR" || code === "ETIMEDOUT") {
+      return {
+        state: "probe_timeout",
+        error: `Timed out probing local Oysterun Host on port ${port}; refusing to guess whether the Host is stopped.`,
+      };
     }
-    return { state: "stopped", error: msg };
+    if (code === "ECONNRESET" || /\bECONNRESET\b/i.test(msg)) {
+      return {
+        state: "probe_uncertain",
+        error: `Connection was reset while probing local Oysterun Host on port ${port}; Host state is uncertain.`,
+      };
+    }
+    if (code === "ECONNREFUSED" || /\bECONNREFUSED\b/i.test(msg)) {
+      return { state: "stopped", error: msg || "ECONNREFUSED" };
+    }
+    return {
+      state: "probe_uncertain",
+      error: `Could not confirm whether local Oysterun Host on port ${port} is stopped (${code || msg || "probe error"}).`,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -309,6 +336,13 @@ export async function runCliAccountBind({
   process.on("SIGINT", onSigint);
 
   try {
+    if (!expectedLocalHostId && !expectedDeviceId) {
+      const message =
+        "No configured local Oysterun Host identity was found. Run `oysterun setup` first before running `oysterun bind`.";
+      printError(`oysterun bind: ${message}`);
+      return { ok: false, mode: "error", status: "host_not_configured", error: message };
+    }
+
     let probe = await probeLocalHostHealth(resolvedPort, fetchFn, {
       expectedLocalHostId,
       expectedDeviceId,
@@ -345,7 +379,11 @@ export async function runCliAccountBind({
         if (probe.state === "ready" && readServiceControlTokenSafe(configDir)) {
           break;
         }
-        if (probe.state === "identity_mismatch" || probe.state === "port_conflict") {
+        if (
+          probe.state === "identity_mismatch" ||
+          probe.state === "identity_missing" ||
+          probe.state === "port_conflict"
+        ) {
           break;
         }
         await delayMs(startPollStepMs, abortController.signal);
