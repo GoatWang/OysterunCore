@@ -58,11 +58,13 @@ Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPho
 
 透過 SSH（遠端登入伺服器）操作時，可在 Host 執行 `oysterun bind`，以支援配對的 App 掃碼或在任何瀏覽器開啟私人登入連結，不必轉送連接埠。過期或取消後重新執行即可。
 
-**重新連上已就緒的 Host（登入 QR）**
+**配對另一支手機或登入已就緒的 Host（Pairing QR 與零信任瀏覽器登入）**
 
-到 [My Hosts](/login/) 選擇這台 Host，或在電腦登入後點左側 **OYSTERUN → Host Preferences → Connection & QR → Generate Login QR**，讓另一支手機登入已就緒的 Host（與首次綁定配對分開），在 15 分鐘內用 App 掃描登入碼。
+從 [My Hosts](/login/) 點開 Host 或在瀏覽器直接開啟 Host 網址時，你的 Host 會直接驗證你的身分——可使用 **Sign in with Passkey**（通行金鑰）、**Approve with Phone App**（已於支援的 Oysterun App 版本完成註冊配對時，可用手機掃描核准碼）或 **Host 密碼**登入，不依賴雲端簽章金鑰。
 
-![產生登入碼的 Generate Login QR 按鈕](media/login-qr-button.webp "手機準備好掃描時，再產生登入碼。"){.small}
+若要將另一支手機直接配對到已就緒的 Host（與首次帳號綁定分開），請在電腦登入後點左側 **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**，於過期前用 Oysterun App 掃描配對。日後隨時可在 **Host Preferences → Authorized Devices** 查看並撤銷已配對手機或瀏覽器 Passkey 的權限。
+
+![Connection & QR 裡的 Generate Pairing QR 控制項](media/login-qr-button.webp "手機準備好掃描時，再產生配對碼。"){.small}
 
 ## 在手機接續你的對話 {#steps}
 
@@ -72,13 +74,14 @@ Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPho
 
 | 注意 | |
 |---|---|
-| 綁定 QR code 10 分鐘後過期；登入 QR code 15 分鐘後過期 | 過期就重新產生一張 |
-| 絕對不要分享有效 QR code | 它含有暫時綁定或登入資訊 |
+| 配對 QR code 為單次使用且有時效限制 | 過期就重新產生一張 |
+| 遺失手機或想撤銷瀏覽器 Passkey | 到 **Host Preferences → Authorized Devices** 即可立即撤銷授權 |
+| 絕對不要分享有效 QR code | 它含有暫時配對或登入核准資訊 |
 
 <details>
 <summary>更多說明</summary>
 
-若 **Generate Login QR** 無法點選，請檢查 **Remote Access**，等 **Managed Tunnel Status** 顯示 **Ready** 後再試。若對話清單是空的，先確認手機登入的是同一台 Host。
+若 **Generate Pairing QR** 無法點選，請依你的遠端連線方式檢查：使用 **Managed Remote Access**（託管遠端連線）時，請開啟 **Remote Access** 並等 **Managed Tunnel Status** 顯示 **Ready**；使用 **Self-Hosted HTTPS Domain / Fixed IP**（自架 HTTPS／固定 IP，不需要 Managed Tunnel）時，請在 **Host Preferences → Connection & QR** 儲存手機可連線的 HTTPS 或區網網址後再試。若對話清單是空的，先確認手機登入的是同一台 Host。
 
 完整的首次瀏覽器與手機登入教學請看[登入並配對手機 App](/getting-started/install/zh/index.html#browser-and-phone)。
 

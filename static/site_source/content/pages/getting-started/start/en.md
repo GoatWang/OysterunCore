@@ -83,9 +83,9 @@ Does your Linux computer have only 1 GB of memory? Follow [Add Linux swap in the
 
 ## 3. Open Oysterun {#open-oysterun}
 
-For local use, sign in with your Host password if prompted. To use your phone, follow the steps below.
+For local or remote browser sign-in, your Host authenticates you directly using **Sign in with Passkey**, **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), or your **Host password**—you can manage or revoke authorized phones and Passkeys anytime in **Host Preferences → Authorized Devices**. To use your phone, follow the steps below.
 
-![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Enter your password, then press Open Oysterun."){.small}
+![The Oysterun browser sign-in screen](media/browser-sign-in.webp "Sign in directly with your Host via Passkey, Approve with Phone App, or Host password."){.small}
 
 **Connect from your phone browser (works on iPhone and Android)**
 

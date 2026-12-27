@@ -775,7 +775,8 @@ async function verifyP132RepositoryBuildAndSharedShell() {
   // +16: P835 added report-a-bug guide (page + headings in en and zh) and sidebar-header-controls heading in get-to-know-oysterun-screen (Owner 2026-12-18).
   // +14: P100 P0 fixes added usage-dashboard guide (page + 4 headings in en and zh) and 2 subsections in set-default-models (Owner 2026-12-19).
   // +18: P852 added self-hosted-https-domain guide (page + 8 headings in en and zh, incl. §2.4 forwarding & HTTPS-vs-HTTP sections).
-  assert.equal(release.search_entries, 204);
+  // +4: P879 added Finder replacement & legacy macOS migration headings in update-and-restart (en and zh).
+  assert.equal(release.search_entries, 208);
   assert.equal(release.tutorial_routes, 0);
   assert.equal(release.drafts_emitted, 0);
 }

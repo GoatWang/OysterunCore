@@ -15,7 +15,7 @@ product_version: 1.6.0-beta.42
 updated: 2026-12-25
 ---
 
-Host 密碼用於在本機、直連或遠端連線時以密碼登入。更改 Host 密碼不會更動你用來登入 Oysterun 帳號的 Apple 或 Google 密碼。
+Host 密碼用於在本機、直連或遠端連線時以密碼登入。你也可以直接透過 **Passkey**（通行金鑰）或 **Approve with Phone App**（已於支援的 Oysterun App 版本完成註冊配對時可使用）向 Host 登入，並隨時在 **Host Preferences → Authorized Devices** 管理或撤銷已配對手機與 Passkey。更改 Host 密碼不會更動你用來登入 Oysterun 帳號的 Apple 或 Google 密碼。
 
 ## 更改密碼 {#change-password}
 
@@ -32,7 +32,7 @@ Host 密碼用於在本機、直連或遠端連線時以密碼登入。更改 Ho
 
 ![Change Password 表單。](media/change-password-form.webp "輸入目前密碼，再輸入並確認新密碼。")
 
-看到登入畫面後，使用 Host 密碼登入的裝置請改用新密碼。若使用帳號登入，請沿用原本的 Apple 或 Google 帳號，在 **My Hosts** 選擇已綁定的 Host。
+看到登入畫面後，使用 Host 密碼登入的裝置請改用新密碼，或改用已註冊的 Passkey／**Approve with Phone App**（已於支援的 App 版本完成註冊時可使用）登入。若需單獨撤銷遺失手機或瀏覽器 Passkey，請到 **Host Preferences → Authorized Devices** 操作。
 
 絕對不要分享密碼，也不要把密碼放進截圖、訊息或診斷檔案。
 

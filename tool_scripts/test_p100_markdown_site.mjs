@@ -31,7 +31,7 @@ const fixturePagesRoot = path.join(repoRoot, "tool_scripts/fixtures/p100_markdow
 const fixtureLoaded = await loadMarkdownPages({ repoRoot, pagesRoot: fixturePagesRoot });
 const contract = await readP132PublicSiteContract({ repoRoot });
 assert.deepEqual(loaded.groups.groups.map((group) => group.id), ["screen", "conversations", "automation", "websites-files", "remote-access", "your-host", "troubleshooting", "advanced"], "Published Markdown groups must be data-driven");
-assert.equal(loaded.pages.length, 36, "Published Markdown pages must contain Getting Started, the screen guide, and the goal-oriented Host Guides in both languages");
+assert.equal(loaded.pages.length, 38, "Published Markdown pages must contain Getting Started, the screen guide, and the goal-oriented Host Guides in both languages");
 assert.equal(fixtureLoaded.pages.length, 6, "The fixture set must exercise Guides, Tutorials, and Reference in both languages");
 assert.match(renderMarkdown('![Clip](media/demo.mp4 "Localized caption")'), /<figure class="tutorial-screenshot publication-figure"><video[^>]+muted loop playsinline preload="none" data-play-when-visible><\/video><figcaption>Localized caption/u);
 assert.match(renderMarkdown('![Walkthrough](media/demo-narrated.mp4 "Narrated")', new Map([["media/demo-narrated.mp4", { poster: "media/demo-narrated-poster.webp" }]])), /<video src="media\/demo-narrated\.mp4" data-poster="media\/demo-narrated-poster\.webp" controls playsinline preload="metadata"><\/video>/u);
@@ -184,7 +184,7 @@ try {
       }
       assert(guide.includes('id="steps"'));
       const controls = {
-        bed: ["Oysterun Managed Endpoint", "Copy", "Managed Tunnel Status", "Ready", "Generate Login QR"],
+        bed: ["Oysterun Managed Endpoint", "Copy", "Managed Tunnel Status", "Ready", "Generate Pairing QR"],
         find: ["DEMO-ROBIN", "Fixer", "Enter", "Open", "Copy Reference", "Message Search", "Full Text Search"],
         report: ["/oysterun_scheduler_skill", "Runs / Logs", "Mail", "Inbox", "20"],
         mom: ["@BotFather", "/newbot", "/mybots", "Bot Settings", "Group Privacy", "Turn off", "@userinfobot", "Allowed Users", "/oysterun_telegram_skill"],
@@ -197,8 +197,8 @@ try {
     "getting-started/install/en/index.html", "getting-started/install/zh/index.html",
     "guides/en/index.html", "guides/zh/index.html", "guides/by-screen/en/index.html", "guides/by-screen/zh/index.html", "tutorials/en/index.html", "tutorials/zh/index.html",
   ]) assert((await fs.stat(path.join(output, route))).isFile(), `Missing rendered route: ${route}`);
-  // D2 UFR & R3 contract for the report-a-bug guide (EN & ZH): scoped to #draft-with-an-agent,
-  // named Skill without slash, send-icon composer path (no unconditional Enter), no overbroad
+  // D2 UFR & R3 + P889 contract for the report-a-bug guide (EN & ZH): scoped to #draft-with-an-agent,
+  // /oysterun_bug_report_skill slash shortcut, send-icon composer path (no unconditional Enter), no overbroad
   // single-conversation claim, ZH Skill gloss strictly before prompt box, step order, and full-size visuals.
   for (const [locale, bugContract] of [
     ["en", {
@@ -211,24 +211,23 @@ try {
         "Running Sessions",
         "Send a message...",
         "select the send icon (Send message)",
-        "Type / to see existing shortcuts; for oysterun-bug-report, write its name without a leading /.",
+        "Type / to see built-in shortcuts including /oysterun_bug_report_skill",
         "only sends your request to the Agent",
         "click Submit Report yourself",
-        "oysterun-bug-report",
+        "/oysterun_bug_report_skill",
         "open the full-size image, then zoom if needed.",
       ],
       forbiddenVisible: [
         "or Enter",
         "only sees its own conversation",
         "cannot read other conversations",
-        "/oysterun_bug_report_skill",
         "/oysterun-bug-report",
       ],
       stepMarkers: [
         "Report a Bug icon next to the notification bell",
         "still running, select it under Running Sessions",
         "Send a message... input box at the bottom",
-        "Using the named oysterun-bug-report Skill",
+        "Using /oysterun_bug_report_skill",
         "If Report a Bug does not open automatically",
       ],
     }],
@@ -243,9 +242,9 @@ try {
         "Running Sessions",
         "Send a message...",
         "按傳送圖示（Send message）",
-        "輸入 / 可查看現有快捷指令",
+        "輸入 / 可查看包含 /oysterun_bug_report_skill 在內的現有快捷指令",
         "按傳送只會把要求送給 AI 助手，不會送出 Bug 回報；你仍須在 Report a Bug 視窗核對後按 Submit Report 送出。",
-        "請用 oysterun-bug-report 技能幫我起草",
+        "/oysterun_bug_report_skill 幫我起草",
         "點圖開啟原圖，必要時再放大。",
       ],
       forbiddenVisible: [
@@ -254,21 +253,20 @@ try {
         "不會自動讀取其他對話",
         "說明檔",
         "SKILL.md",
-        "/oysterun_bug_report_skill",
         "/oysterun-bug-report",
       ],
       stepMarkers: [
         "先在側邊欄通知鈴鐺左側點 Report a Bug",
         "還在執行，請在 Running Sessions",
         "把下方要求貼到該對話底部的 Send a message...",
-        "AI 助手（Agent）會依具名 oysterun-bug-report Skill",
+        "AI 助手（Agent）會依 /oysterun_bug_report_skill",
         "若 Agent 回覆完畢卻未自動彈出視窗",
       ],
       requireSkillGlossBeforePromptBox: "<strong>Skill</strong>（給 AI 助手用的具名技能）",
     }],
   ]) {
     const bugGuide = await fs.readFile(path.join(output, "guides", "report-a-bug", locale, "index.html"), "utf8");
-    assert(!bugGuide.includes("/oysterun_bug_report_skill"), `Nonexistent slash alias leaked into report-a-bug/${locale}`);
+    assert(bugGuide.includes("/oysterun_bug_report_skill"), `P889 slash shortcut missing from report-a-bug/${locale}`);
     const sectionStart = bugGuide.indexOf('id="draft-with-an-agent"');
     const sectionEnd = bugGuide.indexOf('id="when-app-cannot-open"');
     assert(sectionStart >= 0 && sectionEnd > sectionStart, `Missing #draft-with-an-agent section in report-a-bug/${locale}`);

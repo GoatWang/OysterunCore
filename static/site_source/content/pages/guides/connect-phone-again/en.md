@@ -58,11 +58,13 @@ If an older scanner asks for a Host URL or bootstrap token, or you still cannot 
 
 Over SSH, run `oysterun bind` on the Host and follow the QR (with a supported App build) or open the private sign-in link in any browser without forwarding a port. Run it again if the request expires or is cancelled.
 
-**Reconnect when the Host is already Ready (Login QR)**
+**Pair another phone or sign in to a ready Host (Pairing QR & Zero-Trust Browser Sign-In)**
 
-Choose the Host in [My Hosts](/login/), or on your computer open left sidebar **OYSTERUN → Host Preferences → Connection & QR → Generate Login QR** to sign another phone into an already-ready Host (separate from initial pairing). Scan this login code in the app within 15 minutes.
+When you open your Host directly in a browser (or select it from [My Hosts](/login/)), your Host authenticates you directly with **Sign in with Passkey**, **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), or your **Host password**—without relying on Cloud signing keys.
 
-![Generate Login QR button](media/login-qr-button.webp "Generate the login code when your phone is ready to scan."){.small}
+To pair another phone directly with an already-ready Host (separate from initial account binding), sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**, then scan it in the Oysterun App before it expires. You can view and revoke paired phones and browser Passkeys anytime under **Host Preferences → Authorized Devices**.
+
+![Generate Pairing QR control in Connection & QR](media/login-qr-button.webp "Generate a Pairing QR when your phone is ready to scan."){.small}
 
 ## Continue your conversation on your phone {#steps}
 
@@ -72,13 +74,14 @@ Choose the Host in [My Hosts](/login/), or on your computer open left sidebar **
 
 | Keep in mind | |
 |---|---|
-| Binding QR expires after 10 minutes; Login QR after 15 minutes | Generate another one if it expires |
-| Never share a live QR | It contains temporary binding or sign-in information |
+| Pairing QR codes are single-use and time-limited | Generate another one if it expires |
+| Revoke lost phones or Passkeys | Open **Host Preferences → Authorized Devices** to revoke access immediately |
+| Never share a live QR | It contains temporary pairing or sign-in approval information |
 
 <details>
 <summary>More details</summary>
 
-If **Generate Login QR** is unavailable, check **Remote Access** and wait until **Managed Tunnel Status** shows **Ready**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
+If **Generate Pairing QR** is unavailable, check your remote connection setup: for **Managed Remote Access**, enable **Remote Access** and wait until **Managed Tunnel Status** shows **Ready**; for a **Self-Hosted HTTPS Domain / Fixed IP** setup (which does not require Managed Tunnel), save a valid phone-reachable HTTPS or LAN URL in **Host Preferences → Connection & QR**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
 
 For the full first-time browser and phone sign-in walkthrough, see [Sign in and pair the phone App](/getting-started/install/en/index.html#browser-and-phone).
 
