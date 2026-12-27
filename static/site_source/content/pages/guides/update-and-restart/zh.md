@@ -21,8 +21,25 @@ updated: 2026-12-25
 
 請依安裝方式選擇更新途徑。
 
-- **Mac 應用程式（.dmg）** — 在 **Oysterun Host.app** 的選單列看到 **Update Available** 時，點選它開啟 **Update**。若應用程式提示重新安裝，請[下載 Mac 版](/download/zh/)（Apple Silicon，macOS 13 以上）。
-- **終端機安裝（CLI/npm）** — 到 **Host Preferences → Update** 更新 Host 套件。也可以在終端機執行 `oysterun service:update --channel latest` 更新正式版，或用 `oysterun service:update --channel beta` 更新測試版。
+- **Mac 應用程式（.dmg）與 macOS 官方腳本（共用獨立 Core）** — 兩種方式共用該 macOS 帳號的獨立 Core（`~/Library/Application Support/Oysterun/Core/`）。日常請到 **Host Preferences → Update**（或在 **Oysterun Host.app** 選單列點選 **Update Available**）更新獨立 Core，不會改寫已簽署的 App 套件。
+- **終端機安裝（Linux／CLI/npm）** — 到 **Host Preferences → Update** 更新 Host 套件。也可以在終端機執行 `oysterun service:update --channel latest` 更新正式版，或用 `oysterun service:update --channel beta` 更新測試版。
+
+## 必要時透過 Finder 替換 Oysterun Host.app {#macos-finder-replace}
+
+僅當系統明確提示需要替換 Applications 內的 `Oysterun Host.app` 且需要 macOS 管理員授權時，才依下列步驟操作：
+
+1. 確認目前執行中的 Core 與工具位於獨立的 `~/Library/Application Support/Oysterun/Core/`、無其他 macOS 帳號占用，且沒有進行中的更新或復原（若舊版仍從 App 套件內執行，請改看下方[舊版 macOS 安裝遷移指南](#macos-legacy-migration)）。
+2. 在選單列選擇 **Quit Oysterun App（`⌘Q`）**，只退出選單列介面並讓獨立 Core 持續運作。
+3. 開啟已驗簽的 `.dmg` 映像檔，將 **Oysterun Host.app** 拖曳至原本的 Applications 位置並選擇**取代**，管理員認證完全交由 macOS 系統視窗完成。
+4. 退出映像檔後從 Applications 重開 **Oysterun Host.app**，核對新版 App 版本、簽章，並確認接回同一個執行中的 Core 與 Host 身分。
+
+## 舊版 macOS 安裝遷移指南（Agent Migration Guide） {#macos-legacy-migration}
+
+若舊版 macOS Host 仍從舊 `Oysterun Host.app` 內或舊 npm prefix 執行，切換到共用獨立 Core 時請保留原資料根（預設 `~/.oysterun` 或自訂設定根）、原 Host 身分與原有登入自啟動偏好：
+
+1. **先做唯讀盤點：** 從待停 Host 以外的獨立終端或 Agent 記錄 macOS 帳號、資料根、`local_host_id`、已載入的 LaunchAgent（`launchctl print`）、實際埠、Session、排程與原有登入啟動偏好（不以當下是否運行推定，也不因舊版缺欄位套用新裝預設值）。
+2. **安全停機並建立一致備份：** 依官方流程停機並核實資料庫無持有者後，建立涵蓋 Matrix、工具事件、`oysterun.sqlite`（Scheduler）、搜尋快取、附件、外置媒體、設定與服務定義的一致備份（不可在運行中只複製主檔或硬套舊 WAL/SHM）。
+3. **只切換一次並驗收：** 使用同帳號與原資料根部署共用獨立 Core，不得重設或重新註冊 Host。核對 App、CLI 與登入服務解析到同一份 Core 版本與 `local_host_id`，並確認 `status=ok`、`host_local_ready=true`，再逐項核對既有 Session、歷史、附件、排程與遠端連線。若退版時資料不相容，應拒絕不安全回退並保留現有資料與診斷。
 
 ## 更新前先檢查 {#before-update}
 

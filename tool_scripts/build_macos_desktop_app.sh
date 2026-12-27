@@ -15,6 +15,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_SRC_DIR="${REPO_ROOT}/desktop/macos/OysterunHostApp"
+CORE_LAUNCHER_SRC="${REPO_ROOT}/desktop/macos/CoreLauncher/main.swift"
 NODE_RUNTIME_ENTITLEMENTS="${APP_SRC_DIR}/node-runtime.entitlements.plist"
 OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${REPO_ROOT}/host-service/package.json")"
@@ -31,6 +32,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 for required in \
   "${APP_SRC_DIR}/main.swift" \
+  "${CORE_LAUNCHER_SRC}" \
   "${APP_SRC_DIR}/Info.plist" \
   "${NODE_RUNTIME_ENTITLEMENTS}" \
   "${MENU_SVG}" \
@@ -74,13 +76,20 @@ trap 'rm -rf "${WORK_TMP}"' EXIT
 rm -rf "${APP_BUNDLE}" "${DMG_PATH}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
-echo "[1/7] Compiling OysterunHostApp Swift binary..."
+echo "[1/7] Compiling OysterunHostApp & CoreLauncher Swift binaries..."
 swiftc -O \
   -framework AppKit \
   -framework CryptoKit \
   -framework Security \
   -o "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" \
   "${APP_SRC_DIR}/main.swift"
+mkdir -p "${APP_BUNDLE}/Contents/Resources/launcher"
+swiftc -O \
+  -framework CryptoKit \
+  -framework Foundation \
+  -o "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher" \
+  "${CORE_LAUNCHER_SRC}"
+chmod 0755 "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher"
 APP_BIN_ARCH="$(lipo -archs "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" 2>/dev/null || uname -m)"
 echo "OysterunHostApp arch: ${APP_BIN_ARCH}"
 
@@ -403,12 +412,37 @@ rsync -a \
   --exclude '@anthropic-ai/claude-agent-sdk-win32-*' \
   "${REPO_ROOT}/host-service/node_modules/" "${RUNTIME_APP_DIR}/node_modules/"
 
+# Stamp deterministic seed metadata for atomic first-install Core provisioning (P879 §01/§05.1).
+"${SOURCE_NODE_REALPATH}" --input-type=module - "${RUNTIME_DIR}" "${VERSION}" "${MACOS_BUNDLE_TMUX_ARCH}" <<'SEED_MANIFEST'
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [runtimeDir, version, arch] = process.argv.slice(2);
+const mod = await import(pathToFileURL(join(runtimeDir, "app", "host-service", "macos-core-target.mjs")).href);
+const digest = mod.computeSeedCoreDigest({ sourceRuntimeDir: runtimeDir, version });
+const manifest = {
+  schema: "oysterun.macos_core_seed_manifest.v1",
+  digest,
+  version,
+  channel: version.includes("-") ? "beta" : "stable",
+  arch,
+  min_macos: "13.0",
+};
+writeFileSync(join(runtimeDir, "core-seed-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
+SEED_MANIFEST
+
 # Safety assertions: verify bundled runtime is self-contained and contains no forbidden artifacts.
 for must_exist in \
   "${RUNTIME_DIR}/node" \
   "${RUNTIME_DIR}/bin/node" \
+  "${RUNTIME_DIR}/core-seed-manifest.json" \
   "${RUNTIME_DIR}/lib/node_modules/npm/bin/npm-cli.js" \
   "${RUNTIME_APP_DIR}/bin/oysterun.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/macos-core-target.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/macos-login-preference.mjs" \
+  "${RUNTIME_APP_DIR}/host-service/cli/provision-macos-core.mjs" \
+  "${RUNTIME_APP_DIR}/tool_scripts/macos_core_update.mjs" \
   "${RUNTIME_APP_DIR}/host-service/server.mjs" \
   "${RUNTIME_APP_DIR}/dev/client/web-chat/dist/index.html" \
   "${BUNDLED_TMUX_BIN}" \
@@ -511,6 +545,7 @@ console.log("Verified signed bundled private tmux:", res.targetKey, res.reported
 '
 )
 
+sign_macho_file "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher"
 sign_macho_file "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
   codesign --force --sign - "${APP_BUNDLE}"

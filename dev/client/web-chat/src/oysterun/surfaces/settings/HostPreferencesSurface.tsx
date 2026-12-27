@@ -47,6 +47,7 @@ import {
 import { OysterunOverlay } from '../../OysterunOverlay';
 import { isNonLoopbackHttpUrl, resolvePhoneReachablePairingUrl } from '../../OysterunZeroTrustAuthHelpers';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
+import { useMacLoginPreference } from './useMacLoginPreference';
 import {
   expireOysterunHostSession,
   classifyOysterunHostRequestAuthRejection,
@@ -84,6 +85,7 @@ import { resolveOysterunShellNotice, showOysterunShellNotice } from '../../Oyste
 import { SharedHostFrame } from '../shared/SharedHostFrame';
 
 const UPDATE_MEMORY_HELP_URL = 'https://oysterun.com/getting-started/en/index.html#add-linux-swap';
+const MACOS_FINDER_UPDATE_GUIDE_URL = 'https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace';
 const MANAGED_RELAY_USAGE_DOC_URL = 'https://oysterun.com/guides/managed-relay-usage/en/index.html';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
 const OYSTERUN_SKILLS_TUTORIAL_URL = 'https://oysterun.com/guides/install-and-use-a-skill/en/index.html#skills-video-walkthrough';
@@ -210,7 +212,8 @@ type SelfHostedPreferencesState = {
   phone_notifications?: SelfHostedPhoneNotifications | null;
 };
 type Preferences = {
-  platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
+  platform?: string; install_source?: string; login_start_supported?: boolean;
+  display_name?: string; local_url?: string; managed_endpoint?: string;
   host_address?: string; custom_host_url?: string; self_hosted_dashboard_url?: string | null;
   self_hosted?: SelfHostedPreferencesState | null;
   website_sharing_available?: boolean;
@@ -1810,6 +1813,62 @@ export function HostPreferencesSurface() {
     window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
   }, [hasUnsavedChanges]);
 
+  const updateConflict = (() => {
+    const structured = (update as (UpdatePayload & {
+      update_conflict?: {
+        code?: string;
+        message?: string;
+        requires_app_replacement?: boolean;
+        guide_url?: string | null;
+      } | null;
+    }) | null)?.update_conflict;
+    if (structured?.message) {
+      const requiresAppReplacement = structured.requires_app_replacement === true;
+      return {
+        code: structured.code || 'approved_conflict',
+        message: structured.message,
+        requiresAppReplacement,
+        guideUrl: requiresAppReplacement
+          ? (structured.guide_url || MACOS_FINDER_UPDATE_GUIDE_URL)
+          : null,
+      };
+    }
+    if (structured !== undefined) {
+      return null;
+    }
+    const errText = update?.error || '';
+    if (
+      errText.includes('can’t replace the app in Applications') ||
+      errText.includes("can't replace the app in Applications")
+    ) {
+      return {
+        code: 'app_replace_permission_denied',
+        message: errText,
+        requiresAppReplacement: true,
+        guideUrl: MACOS_FINDER_UPDATE_GUIDE_URL,
+      };
+    }
+    if (errText.includes('startup setting points to a missing CLI')) {
+      return {
+        code: 'startup_missing_cli',
+        message: errText,
+        requiresAppReplacement: false,
+        guideUrl: null,
+      };
+    }
+    return null;
+  })();
+  const lastShownConflictRef = useRef('');
+  useEffect(() => {
+    const nextMsg = updateConflict?.message || '';
+    if (nextMsg && nextMsg !== lastShownConflictRef.current) {
+      lastShownConflictRef.current = nextMsg;
+      showOysterunShellNotice(nextMsg, { error: true });
+    } else if (!nextMsg) {
+      lastShownConflictRef.current = '';
+    }
+  }, [updateConflict?.message]);
+
   const basicUnavailable = !loaded && Boolean(error);
   useEffect(() => { if (error) showOysterunShellNotice(error, { error: true }); }, [error]);
   useEffect(() => { if (diagnosticsError) showOysterunShellNotice(diagnosticsError, { error: true }); }, [diagnosticsError]);
@@ -2981,6 +3040,10 @@ export function HostPreferencesSurface() {
   const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
   const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
   const isAccountBound = preferences?.account?.bound === true;
+  const macLogin = useMacLoginPreference({
+    supported: preferences?.login_start_supported === true,
+    hostScopeKey: clean(preferences?.config_path) || clean(preferences?.local_url) || 'default',
+  });
   const hasRemoteOffPersistenceWarning =
     isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;
   const isRemoteSuspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
@@ -3710,6 +3773,41 @@ export function HostPreferencesSurface() {
               </div>
             </Field>
             <Field label="Pairing QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" data-testid="host-pairing-qr-btn" disabled={disabled || qrLoading || !pairingQrTargetUrl} onClick={() => generateQr()}>{qrLoading ? 'Generating...' : 'Generate Pairing QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun pairing QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.{qr?.host_url ? ` Target: ${qr.host_url}` : ''}</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
+            {macLogin.supported ? (
+              <Field label="Mac login" valueClass="settings-checkbox-row-value">
+                <div className="value-stack" data-oysterun-mac-login-row={macLogin.snapshot?.effective || 'loading'}>
+                  <div className="toggle-row">
+                    <span>
+                      <span className="hp-title-with-info">
+                        <strong id="host-mac-login-label">Start Oysterun Host when I log in to this Mac</strong>
+                        {renderInfo(
+                          'host-mac-login-status',
+                          'Mac login',
+                          <p>Saves immediately. Starts in the background without opening a browser.</p>
+                        )}
+                      </span>
+                      {macLogin.inlineStatusText ? (
+                        <div
+                          className={`field-hint${macLogin.inlineStatusWarning ? ' field-warning' : ''}`}
+                          id="host-mac-login-status-hint"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {macLogin.inlineStatusText}
+                        </div>
+                      ) : null}
+                    </span>
+                    <OysterunSwitch
+                      id="host-mac-login-toggle"
+                      aria-label="Start Oysterun Host when I log in to this Mac"
+                      checked={macLogin.enabled}
+                      disabled={disabled || !macLogin.loaded || macLogin.saving}
+                      onChange={(event) => void macLogin.toggle(event.target.checked)}
+                    />
+                  </div>
+                </div>
+              </Field>
+            ) : null}
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
           <AuthorizedDevicesSection
@@ -3746,7 +3844,7 @@ export function HostPreferencesSurface() {
             )}
             pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
           >
-            <Field label="Current Version"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div></Field>
+            <Field label="Current Version"><div className="value-stack"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div>{updateConflict ? <div className="field-hint field-warning" id="host-update-approved-conflict-error" role="alert">{updateConflict.message}</div> : null}{updateConflict?.requiresAppReplacement ? <div className="control-cell"><a className="btn-ghost btn-compact" id="host-update-open-guide-btn" href={updateConflict.guideUrl || MACOS_FINDER_UPDATE_GUIDE_URL} target="_blank" rel="noreferrer">Open update guide<ExternalLinkIcon /></a></div> : null}</div></Field>
             {(update?.update_available === true || updateRunning || updateRecoveryVisible) ? (
               <Field label="Newest Version"><div className="value-stack"><div className="mono-path" id="host-update-newest">{update?.update_available === true && update?.current_version && updateNewest ? `${update.current_version} → ${updateNewest}` : updateNewest || '--'}</div><div className="mono-path hidden" id="host-update-latest" data-oysterun-p77-legacy-latest-alias="newest_version">{updateNewest || '--'}</div><div className="field-hint" id="host-update-status">{updateStatusCopy}</div></div></Field>
             ) : null}

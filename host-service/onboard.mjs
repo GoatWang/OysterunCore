@@ -26,6 +26,13 @@ import { bootAutostartMessage, bootAutostartStatus } from "./linux-boot-autostar
 import { runCliAccountBind } from "./cli-account-bind.mjs";
 import { readSelfHostedConfig } from "./self-hosted.mjs";
 import { createInterface } from "node:readline";
+import { readLocalHostIdFromConfigDir } from "./macos-core-target.mjs";
+import {
+  initializeFreshMacLoginPreference,
+  isMacLoginSupported,
+  migrateLegacyMacLoginPreference,
+  reconcileMacLoginAgents,
+} from "./macos-login-preference.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const setupScript =
@@ -391,9 +398,21 @@ async function main() {
     return;
   }
   const configPath = getConfigPath();
-  let raw = existsSync(configPath) ? { ...readRawConfigSource(), ...readDashboardCredentials() } : {};
+  const hadConfigFileBeforeSetup = existsSync(configPath);
+  let raw = hadConfigFileBeforeSetup ? { ...readRawConfigSource(), ...readDashboardCredentials() } : {};
   let identity = readCloudIdentity();
   const hadReadyConfig = isConfigReady(raw, identity);
+  // Q9-2 vs Q9-11: on macOS, classify pre-existing legacy login intent BEFORE modifying
+  // config/services so existing installations preserve their prior setting, while fresh
+  // installs persist enabled=true once localHostId is created.
+  if (isMacLoginSupported() && hadConfigFileBeforeSetup) {
+    try {
+      const preExistingHostId = readLocalHostIdFromConfigDir(getConfigDir());
+      migrateLegacyMacLoginPreference({ configDir: getConfigDir(), localHostId: preExistingHostId });
+    } catch {
+      // Best-effort legacy classification; never fabricate fresh default on existing config.
+    }
+  }
   if (!hadReadyConfig || options.setupInputFile || process.env.OYSTERUN_SETUP_INPUT_FD !== undefined) readSetupInputFile({file: options.setupInputFile, configDir: getConfigDir(), unattended: !process.stdin.isTTY});
   if (process.env.OYSTERUN_SETUP_INPUT_FD !== undefined && !/^\d+$/.test(process.env.OYSTERUN_SETUP_INPUT_NEXT_FD || "")) throw new Error("Missing internal setup input handoff descriptor");
   const initialService = readServiceStatus();
@@ -504,6 +523,18 @@ async function main() {
     await verifyManagedRoute(config, identity);
   }
   writeConfig({ oysterun_update_channel: options.channel });
+  if (isMacLoginSupported()) {
+    try {
+      const configDir = getConfigDir();
+      const localHostId = readLocalHostIdFromConfigDir(configDir);
+      const macLoginState = !hadConfigFileBeforeSetup
+        ? initializeFreshMacLoginPreference({ configDir, localHostId, forceFresh: true })
+        : migrateLegacyMacLoginPreference({ configDir, localHostId });
+      reconcileMacLoginAgents({ state: macLoginState, configDir });
+    } catch {
+      // Best-effort LaunchAgent reconciliation; never breaks completed setup.
+    }
+  }
 
   console.log("\nOysterun is ready.");
   console.log(`Config: ${configPath}`);

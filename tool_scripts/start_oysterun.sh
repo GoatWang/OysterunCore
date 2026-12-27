@@ -92,6 +92,11 @@ if [[ -n "${PERSISTENT_PLIST}" ]]; then
   bootstrap_launch_agent_plist "${PERSISTENT_PLIST}"
   STARTED_HOST=1
   HOST_PID="$(launchctl_pid_for_label "${HOST_LABEL}")"
+  if [[ -z "${HOST_PID}" ]]; then
+    # P879 two-role execution agents set RunAtLoad=false and start on explicit kickstart.
+    launchctl kickstart "$(launchd_gui_domain)/${HOST_LABEL}" >/dev/null 2>&1 || true
+    HOST_PID="$(launchctl_pid_for_label "${HOST_LABEL}")"
+  fi
   wait_for_http "${HOST_URL}/health" "Host service" "${HOST_PID}" "${HOST_LOG}" "${HOST_LABEL}"
   HOST_PID="$(wait_for_host_identity_files "Host service" "${HOST_DIR}")"
 else

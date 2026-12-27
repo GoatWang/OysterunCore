@@ -37,6 +37,8 @@ import { preflightCompleteUninstall, executeCompleteUninstall } from "../host-se
 import * as hostConfig from "../host-service/config.mjs";
 import { describeCloudRetirement, retireHostCloudRegistration } from "../host-service/cloud-self-retirement.mjs";
 import { agyHooksPath, removeOysterunAgyHooks } from "../host-service/agy-background-work.mjs";
+import { isMacCoreRuntimePath, readLocalHostIdFromConfigDir } from "../host-service/macos-core-target.mjs";
+import { markMacLoginServiceInstalled, reconcileMacLoginAgents, recordManualHostStop } from "../host-service/macos-login-preference.mjs";
 import {
   BIND_USAGE,
   ONBOARD_USAGE,
@@ -131,6 +133,18 @@ function runService(command, args = []) {
     return;
   }
   process.exitCode = result.status ?? 0;
+  // P879 §03.4 / §09.2: After service:uninstall on macOS, mark service_installed=false
+  // and remove the login trigger so next login does not recreate or auto-start the service.
+  if (process.platform === "darwin" && command === "uninstall" && (result.status ?? 0) === 0) {
+    try {
+      const configDir = getConfigDir();
+      const localHostId = readLocalHostIdFromConfigDir(configDir);
+      const updated = markMacLoginServiceInstalled({ configDir, localHostId, installed: false });
+      reconcileMacLoginAgents({ state: updated, configDir });
+    } catch {
+      // Best-effort post-uninstall trigger cleanup.
+    }
+  }
 }
 
 const START_USAGE = `Usage: oysterun start
@@ -241,13 +255,30 @@ function delayMs(ms) {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
+function isDirectHostStartRequested(args = []) {
+  if (args.includes("--direct") || args.includes("--foreground")) return true;
+  if (
+    process.env.OYSTERUN_EXECUTION_AGENT_DIRECT_START === "1" ||
+    process.env.OYSTERUN_DIRECT_START === "1"
+  ) {
+    return true;
+  }
+  const xpcName = typeof process.env.XPC_SERVICE_NAME === "string" ? process.env.XPC_SERVICE_NAME.trim() : "";
+  if (xpcName && xpcName.startsWith("com.oysterun.host") && !xpcName.endsWith(".login-trigger")) {
+    return true;
+  }
+  return false;
+}
+
 async function runHostStart(args = []) {
   if (args.includes("--help") || args.includes("-h")) {
     process.stdout.write(START_USAGE);
     return;
   }
   const configDir = getConfigDir();
-  if (hasInstalledManagedService(configDir)) {
+  const directStart = isDirectHostStartRequested(args);
+  const foregroundMode = args.includes("--foreground");
+  if (!directStart && hasInstalledManagedService(configDir)) {
     runService("start", args);
     return;
   }
@@ -293,19 +324,24 @@ async function runHostStart(args = []) {
     : process.execPath;
   if (
     process.env.OYSTERUN_PRIVATE_BUNDLED_RUNTIME === "1" ||
-    /\.app\/Contents\/Resources\/runtime(?:\/|$)/i.test(spawnNodeBin.replaceAll("\\", "/"))
+    /\.app\/Contents\/Resources\/runtime(?:\/|$)/i.test(spawnNodeBin.replaceAll("\\", "/")) ||
+    isMacCoreRuntimePath(spawnNodeBin)
   ) {
     spawnEnv.OYSTERUN_PRIVATE_BUNDLED_RUNTIME = "1";
   }
   const identityPath = getNodeNpmRuntimeIdentityPath(configDir);
   let pendingIdentityToPersist = null;
+  let forcePersistIdentity = false;
+  const usingMacStandaloneCore = isMacCoreRuntimePath(spawnNodeBin);
   try {
     let identity = null;
     if (existsSync(identityPath)) {
       identity = readNodeNpmRuntimeIdentity(configDir);
-    } else {
+    }
+    if (!identity || (usingMacStandaloneCore && identity.node_path !== spawnNodeBin)) {
       // Resolve in memory first; persist ONLY after server.mjs is healthy and has initialized config.json
       // so host-port-resolution never mistakes an uninitialized Host for an existing service missing config.
+      // For standalone Mac Core, NEVER mix an older persisted node_path with the newly pinned Core version (E02).
       const resolvedIdentity = resolveNodeNpmRuntimeIdentity({
         nodeBin: spawnNodeBin,
         npmCli: isNonEmptyString(process.env.OYSTERUN_NPM_CLI) ? process.env.OYSTERUN_NPM_CLI.trim() : null,
@@ -313,13 +349,16 @@ async function runHostStart(args = []) {
       });
       identity = resolvedIdentity;
       pendingIdentityToPersist = resolvedIdentity;
+      forcePersistIdentity = usingMacStandaloneCore;
     }
     if (identity) {
       spawnEnv.OYSTERUN_NODE_NPM_IDENTITY_PATH = identityPath;
       const persistedNodePath =
-        typeof identity?.node_path === "string" && identity.node_path.trim()
-          ? identity.node_path.trim()
-          : spawnNodeBin;
+        usingMacStandaloneCore
+          ? spawnNodeBin
+          : typeof identity?.node_path === "string" && identity.node_path.trim()
+            ? identity.node_path.trim()
+            : spawnNodeBin;
       spawnEnv.OYSTERUN_NODE_BIN = persistedNodePath;
       if (existsSync(persistedNodePath)) {
         spawnNodeBin = persistedNodePath;
@@ -346,7 +385,7 @@ async function runHostStart(args = []) {
     child = spawn(spawnNodeBin, [hostServerScript], {
       cwd: hostDir,
       env: spawnEnv,
-      detached: true,
+      detached: !foregroundMode,
       stdio: ["ignore", logFd, logFd],
     });
     child.on("exit", (code) => {
@@ -377,7 +416,34 @@ async function runHostStart(args = []) {
     )}\n`,
     { encoding: "utf8", mode: 0o600 }
   );
-  child.unref();
+  if (!foregroundMode) {
+    child.unref();
+  }
+
+  const cleanupIdentityFiles = () => {
+    for (const cleanupPath of [pidPath, stackPidPath, stackOriginPath]) {
+      try {
+        if (existsSync(cleanupPath)) unlinkSync(cleanupPath);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  };
+
+  let forwardSignalHandler = null;
+  if (foregroundMode) {
+    forwardSignalHandler = (signal) => {
+      try {
+        if (!exitedEarly && isPidAlive(child.pid)) {
+          process.kill(child.pid, signal);
+        }
+      } catch {
+        // Child may already be exiting.
+      }
+    };
+    process.on("SIGTERM", forwardSignalHandler);
+    process.on("SIGINT", forwardSignalHandler);
+  }
 
   const writeStackIdentityFiles = () => {
     try {
@@ -422,7 +488,7 @@ async function runHostStart(args = []) {
       stackIdentityWritten = writeStackIdentityFiles();
     }
     if (await isLocalHostHealthy(port)) {
-      if (pendingIdentityToPersist && !existsSync(identityPath)) {
+      if (pendingIdentityToPersist && (forcePersistIdentity || !existsSync(identityPath))) {
         try {
           writeNodeNpmRuntimeIdentity(configDir, pendingIdentityToPersist);
         } catch {
@@ -433,16 +499,32 @@ async function runHostStart(args = []) {
         stackIdentityWritten = writeStackIdentityFiles();
       }
       console.log(`Oysterun Host started (pid ${child.pid}) at http://localhost:${port}`);
+      if (!foregroundMode) {
+        return;
+      }
+      await new Promise((resolveExit) => {
+        if (exitedEarly) {
+          resolveExit();
+          return;
+        }
+        child.once("exit", () => resolveExit());
+      });
+      if (forwardSignalHandler) {
+        process.off("SIGTERM", forwardSignalHandler);
+        process.off("SIGINT", forwardSignalHandler);
+      }
+      cleanupIdentityFiles();
+      if (typeof earlyExitCode === "number" && earlyExitCode !== 0) {
+        process.exitCode = earlyExitCode;
+      }
       return;
     }
     if (exitedEarly || !isPidAlive(child.pid)) {
-      for (const cleanupPath of [pidPath, stackPidPath, stackOriginPath]) {
-        try {
-          if (existsSync(cleanupPath)) unlinkSync(cleanupPath);
-        } catch {
-          // Best-effort cleanup.
-        }
+      if (forwardSignalHandler) {
+        process.off("SIGTERM", forwardSignalHandler);
+        process.off("SIGINT", forwardSignalHandler);
       }
+      cleanupIdentityFiles();
       console.error(
         `oysterun start: Host exited before listening (code=${earlyExitCode ?? "unknown"}). See ${logPath}`
       );
@@ -543,7 +625,24 @@ async function runHostStop(args = []) {
 
   if (hasInstalledManagedService(configDir)) {
     runService("stop", args);
+    if (process.platform === "darwin" && (process.exitCode ?? 0) === 0) {
+      try {
+        const localHostId = readLocalHostIdFromConfigDir(configDir);
+        recordManualHostStop({ configDir, localHostId });
+      } catch {
+        // Best-effort manual stop recording; never alters enabled preference.
+      }
+    }
     return;
+  }
+
+  if (stoppedDesktopPid && process.platform === "darwin") {
+    try {
+      const localHostId = readLocalHostIdFromConfigDir(configDir);
+      recordManualHostStop({ configDir, localHostId });
+    } catch {
+      // Best-effort manual stop recording; never alters enabled preference.
+    }
   }
 
   if (!stoppedDesktopPid) {

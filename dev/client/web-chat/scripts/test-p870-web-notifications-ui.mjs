@@ -359,6 +359,7 @@ test('U2 (CP-07 & N03): HostPreferencesSurface Send test notification obeys SAVE
         };
       }
       if (id === './ManagedCustomAddress') return { ManagedCustomAddressField: () => null };
+      if (id === './useMacLoginPreference') return { useMacLoginPreference: () => ({ supported: false, loaded: false, loading: false, saving: false, unknown: false, enabled: false, indeterminate: false, snapshot: null, inlineStatusText: '', inlineStatusWarning: false, toggle: async () => {}, refresh: async () => {} }) };
       if (id === './HostAccountSection') return { HostAccountSection: () => null };
       if (id === './OysterunSkillsSection') return { OysterunSkillsSection: () => null, useOysterunSkills: () => stableSkills };
       if (id === '../../OysterunHostAuthBoundary') return { expireOysterunHostSession: () => {}, classifyOysterunHostRequestAuthRejection: () => null, isOysterunHostRequestSignInRejected: async () => false, useOysterunHostAuthReconnectState: () => 'connected' };
@@ -1495,6 +1496,7 @@ test('U10 (fix-r3 #1 / CP-07): HostPreferencesSurface + Runtime + WebNotificatio
         if (id.endsWith('managed-host-browser.mjs')) return { getManagedHostConnectionStatus: () => ({ managed_transport_enabled: false }), subscribeManagedHostConnectionStatus: () => () => {} };
         if (id.endsWith('browser-notification-capability.mjs')) return capabilityMod;
         if (id === './ManagedCustomAddress') return { ManagedCustomAddressField: () => null };
+      if (id === './useMacLoginPreference') return { useMacLoginPreference: () => ({ supported: false, loaded: false, loading: false, saving: false, unknown: false, enabled: false, indeterminate: false, snapshot: null, inlineStatusText: '', inlineStatusWarning: false, toggle: async () => {}, refresh: async () => {} }) };
         if (id === './HostAccountSection') return { HostAccountSection: () => null };
         if (id === './OysterunSkillsSection') return { OysterunSkillsSection: () => null, useOysterunSkills: () => stableSkills };
         if (id === '../../OysterunHostAuthBoundary') return { expireOysterunHostSession: () => {}, classifyOysterunHostRequestAuthRejection: () => null, isOysterunHostRequestSignInRejected: async () => false, useOysterunHostAuthReconnectState: () => 'connected' };

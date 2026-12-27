@@ -748,19 +748,33 @@ export function buildProviderLaunchPath({
   return directories.join(":");
 }
 
-const PRIVATE_BUNDLED_RUNTIME_RE = /\.app\/Contents\/Resources\/runtime(?:\/|$)/i;
+const PRIVATE_BUNDLED_RUNTIME_RE =
+  /(?:\.app\/Contents\/Resources\/runtime|\/Library\/Application Support\/Oysterun\/Core\/versions\/[a-f0-9]{12,64}\/runtime)(?:\/|$)/i;
+
+function isConfiguredCoreRuntimeDir(candidatePath, env = process.env) {
+  const coreRoot = normalizeCommand(env?.OYSTERUN_MACOS_CORE_ROOT);
+  if (!coreRoot || !candidatePath) return false;
+  const normCore = coreRoot.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normCandidate = candidatePath.replaceAll("\\", "/");
+  return normCandidate.startsWith(`${normCore}/versions/`) || normCandidate === `${normCore}/launcher`;
+}
 
 export function isPrivateBundledRuntime({ nodeBin = process.execPath, env = process.env } = {}) {
   if (env?.OYSTERUN_PRIVATE_BUNDLED_RUNTIME === "1") return true;
   const normalized = normalizeCommand(nodeBin)?.replaceAll("\\", "/") || "";
-  return Boolean(normalized && PRIVATE_BUNDLED_RUNTIME_RE.test(normalized));
+  return Boolean(
+    normalized &&
+      (PRIVATE_BUNDLED_RUNTIME_RE.test(normalized) || isConfiguredCoreRuntimeDir(normalized, env))
+  );
 }
 
-// P758 (Owner Q2 = A): PATH for Session and provider child processes. The user's
-// terminal PATH comes first, then provider folders the Host resolved that it lacks,
-// then Oysterun's own Node folder (ONLY for non-bundled CLI installs; NEVER for
-// the private .app/Contents/Resources/runtime/ bundle), then the fixed system folders.
-// The Host's own PATH is not used.
+// P758 (Owner Q2 = A) & P879 (E01): PATH for Session and provider child processes.
+// The user's terminal PATH comes first (filtering out any private Oysterun bundle or
+// standalone Core runtime directory that may have leaked from a service definition),
+// then provider folders the Host resolved that it lacks, then Oysterun's own Node
+// folder (ONLY for non-bundled CLI installs; NEVER for .app/Contents/Resources/runtime/
+// or ~/Library/Application Support/Oysterun/Core/versions/.../runtime/), then the fixed
+// system folders. The Host's own PATH is not used.
 export function buildSessionCommandPath({
   userPath,
   config = {},
@@ -777,9 +791,17 @@ export function buildSessionCommandPath({
   }
   const directories = [];
   const seen = new Set();
-  const appendDirectory = (candidate) => {
+  const isPrivateDir = (dir) => {
+    const normalizedDir = dir.replaceAll("\\", "/");
+    return (
+      PRIVATE_BUNDLED_RUNTIME_RE.test(normalizedDir) ||
+      isConfiguredCoreRuntimeDir(normalizedDir, env)
+    );
+  };
+  const appendDirectory = (candidate, { allowPrivate = false } = {}) => {
     const normalized = normalizeCommand(candidate);
     if (!normalized || normalized.includes(":") || seen.has(normalized)) return;
+    if (!allowPrivate && isPrivateDir(normalized)) return;
     seen.add(normalized);
     directories.push(normalized);
   };

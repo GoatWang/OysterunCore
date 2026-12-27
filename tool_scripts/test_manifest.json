@@ -1003,6 +1003,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p879-mac-login-ui.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p884-setup-back-and-unbound-remote-toggle.tsx",
       "tier": "landing"
     },
@@ -3605,6 +3609,14 @@
     },
     {
       "path": "host-service/test-p878-model-switch-missing-current.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p879-mac-login-api-and-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p879-mac-shared-core-and-update.mjs",
       "tier": "landing"
     },
     {

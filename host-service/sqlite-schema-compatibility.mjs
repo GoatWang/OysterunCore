@@ -21,6 +21,8 @@ import { routeCMatrixJsonStoragePath, routeCMatrixSQLiteStoragePath } from "./ro
 // version. Later versions are read from the source package's declaration
 // (SQLITE_SCHEMA_DECLARATION_FIELD) and may leave it null.
 export const SQLITE_SCHEMA_DECLARATION_FIELD = "oysterun_sqlite_schema_versions";
+export const SQLITE_SCHEDULER_FORMAT_DECLARATION_FIELD = "oysterun_scheduler_schema_version";
+export const DEFAULT_SCHEDULER_STORE_FORMAT = 1;
 export const SQLITE_JOURNAL_DECLARATION_FIELD = "oysterun_sqlite_journal_modes";
 export const CURRENT_SQLITE_JOURNAL_MODES = Object.freeze({ routec_matrix: Object.freeze(["delete", "wal"]) });
 export const SQLITE_SCHEMA_BACKUP_TABLE = "oysterun_schema_downgrade_backups";
@@ -392,4 +394,116 @@ export function dropSqliteSchemaDowngradeBackups({ configDir, env = process.env 
     }
   }
   return dropped;
+}
+
+// P879 §06.5: Verify oysterun.sqlite (Scheduler store) can be safely read & written
+// by the target rollback version before downgrading. Refuses unsafe rollback when a
+// newer Core wrote incompatible Scheduler schema versions or unknown task kinds.
+const KNOWN_SCHEDULER_KINDS_V1 = new Set(["once", "interval", "daily", "weekly", "cron", "loop"]);
+const KNOWN_SCHEDULER_STATUSES_V1 = new Set(["draft", "active", "paused", "stopped", "failed"]);
+
+export function inspectSchedulerSqliteRollbackCompatibility({
+  configDir,
+  sourcePackageRoot,
+  env = process.env,
+} = {}) {
+  const dbPath = existsSync(join(configDir, "oysterun.sqlite"))
+    ? join(configDir, "oysterun.sqlite")
+    : hostStoragePath(configDir, "oysterun.sqlite");
+  if (!existsSync(dbPath)) {
+    return { feasible: true, blocked: null, path: dbPath, present: false };
+  }
+  let sourceSupportedVersion = DEFAULT_SCHEDULER_STORE_FORMAT;
+  try {
+    const manifest = JSON.parse(readFileSync(join(sourcePackageRoot, "package.json"), "utf8"));
+    const declared = manifest?.[SQLITE_SCHEDULER_FORMAT_DECLARATION_FIELD];
+    if (Number.isSafeInteger(declared) && declared >= 1) {
+      sourceSupportedVersion = declared;
+    }
+  } catch {
+    // Legacy source without explicit declaration defaults to v1.
+  }
+
+  let db;
+  try {
+    db = openReadOnly(dbPath);
+    const userVersion = Number(db.pragma("user_version", { simple: true }) || 0);
+    let currentSchemaVersion = userVersion > 0 ? userVersion : 1;
+    if (tableExists(db, "scheduler_schema_meta")) {
+      const raw = db.prepare("SELECT value FROM scheduler_schema_meta WHERE key = 'schema_version'").get()?.value;
+      const parsed = Number(raw);
+      if (Number.isSafeInteger(parsed) && parsed >= 1) {
+        currentSchemaVersion = Math.max(currentSchemaVersion, parsed);
+      }
+    }
+    if (currentSchemaVersion > sourceSupportedVersion) {
+      return {
+        feasible: false,
+        blocked: {
+          id: "oysterun_scheduler",
+          code: "scheduler_schema_newer_than_source",
+          message: `oysterun.sqlite Scheduler schema version ${currentSchemaVersion} cannot be safely opened by rollback target (supports v${sourceSupportedVersion}).`,
+        },
+        path: dbPath,
+        present: true,
+        current_version: currentSchemaVersion,
+        source_supported_version: sourceSupportedVersion,
+      };
+    }
+    if (tableExists(db, "schedules")) {
+      const kinds = db.prepare("SELECT DISTINCT schedule_kind FROM schedules").all().map((r) => String(r.schedule_kind || ""));
+      const unknownKind = kinds.find((k) => k && !KNOWN_SCHEDULER_KINDS_V1.has(k));
+      if (unknownKind && sourceSupportedVersion <= 1) {
+        return {
+          feasible: false,
+          blocked: {
+            id: "oysterun_scheduler",
+            code: "scheduler_unknown_kind_for_source",
+            message: `oysterun.sqlite contains newer schedule_kind "${unknownKind}" unsupported by rollback target.`,
+          },
+          path: dbPath,
+          present: true,
+          current_version: currentSchemaVersion,
+          source_supported_version: sourceSupportedVersion,
+        };
+      }
+      const statuses = db.prepare("SELECT DISTINCT status FROM schedules").all().map((r) => String(r.status || ""));
+      const unknownStatus = statuses.find((s) => s && !KNOWN_SCHEDULER_STATUSES_V1.has(s));
+      if (unknownStatus && sourceSupportedVersion <= 1) {
+        return {
+          feasible: false,
+          blocked: {
+            id: "oysterun_scheduler",
+            code: "scheduler_unknown_status_for_source",
+            message: `oysterun.sqlite contains newer schedule status "${unknownStatus}" unsupported by rollback target.`,
+          },
+          path: dbPath,
+          present: true,
+          current_version: currentSchemaVersion,
+          source_supported_version: sourceSupportedVersion,
+        };
+      }
+    }
+    return {
+      feasible: true,
+      blocked: null,
+      path: dbPath,
+      present: true,
+      current_version: currentSchemaVersion,
+      source_supported_version: sourceSupportedVersion,
+    };
+  } catch (err) {
+    return {
+      feasible: false,
+      blocked: {
+        id: "oysterun_scheduler",
+        code: "scheduler_sqlite_unreadable",
+        message: `oysterun.sqlite could not be verified for safe rollback: ${err.message}`,
+      },
+      path: dbPath,
+      present: true,
+    };
+  } finally {
+    if (db) db.close();
+  }
 }
