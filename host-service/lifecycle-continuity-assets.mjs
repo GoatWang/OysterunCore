@@ -8,12 +8,15 @@ import { createHash } from "node:crypto";
 // Namespace access: fs.lchmodSync exists only on macOS, so it cannot be a named import.
 import * as nodeFs from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import {
   assertContinuityFinalizable, advanceContinuity, continuityDigest,
   continuityFailure, readContinuity, writeContinuityAtomic, writeContinuityBytesAtomic,
 } from "./lifecycle-continuity.mjs";
 import { restoreServiceDefinitionSnapshot, inspectServiceDefinition } from "./service-definition-migration.mjs";
 import { removeContinuityProbeGrant } from "./lifecycle-continuity-probe.mjs";
+import { preparePreP881RollbackTmuxCompat } from "./private-tmux-runtime.mjs";
+import { applyRollbackEnvironmentOverridesToBootUnit } from "./linux-boot-autostart.mjs";
 
 import { readCompatibility, installCompatibility, retireUnusedCompatibility } from "./lifecycle-compatibility.mjs";
 import { dropSqliteSchemaDowngradeBackups, planSqliteSchemaDowngrade } from "./sqlite-schema-compatibility.mjs";
@@ -260,8 +263,20 @@ export function copyRetainedPackage(source, prepared) {
   preserveCopiedPackageModes(source, prepared);
 }
 
-export function restoreContinuityAssets({ path, operationId, configDir, activePackageRoot }) {
+export function restoreContinuityAssets({ path, operationId, configDir, activePackageRoot, env = process.env }) {
   const { receipt, r, sourceHash, activeIsSource, snapshot, rendered, bindings, binDir, link } = verifyContinuityAssets({ path, operationId, configDir, activePackageRoot });
+  // P881 fix-r3: before moving a P881 package aside for a pre-P881 continuity rollback,
+  // materialize the Host-internal rollback-compat wrapper so the restored service definition
+  // carries OYSTERUN_TMUX_COMMAND across launchd / systemd restarts.
+  const rollbackHome = env?.HOME || homedir();
+  const rollbackTmuxCompat = !activeIsSource
+    ? preparePreP881RollbackTmuxCompat({
+        currentPackageRoot: r.active,
+        restoredPackageRoot: r.previous_package_root,
+        sharedSocketRoot: join(rollbackHome, ".otx"),
+        configDir,
+      })
+    : { needed: false };
   if (!activeIsSource) {
     const prepared = join(r.root, "restore-oysterun");
     // This copy is disposable; the receipt-bound original is never consumed.
@@ -278,13 +293,62 @@ export function restoreContinuityAssets({ path, operationId, configDir, activePa
   mkdirSync(binDir, { recursive: true });
   rmSync(link, { force: true });
   symlinkSync(relative(binDir, join(r.active, "bin", "oysterun.mjs")), link);
+  let restoredDef = null;
   if (!r.absent_service_definition_bindings) {
-    restoreServiceDefinitionSnapshot({ definitionPath: r.service_definition_path, snapshot, rendered });
+    restoredDef = restoreServiceDefinitionSnapshot({
+      definitionPath: r.service_definition_path,
+      snapshot,
+      rendered,
+      environmentOverrides: rollbackTmuxCompat?.needed ? rollbackTmuxCompat.envPatch : null,
+    });
   }
   for (const binding of bindings) restoreRetainedFile(binding);
+  if (
+    restoredDef?.compat_environment_applied &&
+    restoredDef.restored_sha256 &&
+    r.service_definition_authority_path &&
+    existsSync(r.service_definition_authority_path)
+  ) {
+    try {
+      const authority = JSON.parse(readFileSync(r.service_definition_authority_path, "utf8"));
+      writeContinuityAtomic(r.service_definition_authority_path, {
+        ...authority,
+        service_definition_sha256: restoredDef.restored_sha256,
+        rollback_private_tmux_compat_wrapper: rollbackTmuxCompat.wrapperPath,
+      });
+    } catch {
+      /* leave non-JSON authority untouched */
+    }
+  }
+  if (rollbackTmuxCompat?.needed) {
+    try {
+      applyRollbackEnvironmentOverridesToBootUnit({
+        homeDir: rollbackHome,
+        environmentOverrides: rollbackTmuxCompat.envPatch,
+      });
+    } catch {
+      /* Linux systemd boot unit update is best-effort when absent or non-systemd */
+    }
+  }
   if (receipt.compatibility) installCompatibility(readCompatibility(receipt.compatibility.descriptor_path));
-  writeContinuityAtomic(path, { ...receipt, paired_restore_completed_at: new Date().toISOString() });
-  return { passed: true, source_package_sha256: sourceHash, version: receipt.source.version };
+  writeContinuityAtomic(path, {
+    ...receipt,
+    paired_restore_completed_at: new Date().toISOString(),
+    ...(rollbackTmuxCompat?.needed
+      ? {
+          rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath,
+          ...(restoredDef?.restored_sha256
+            ? { restored_service_definition_sha256: restoredDef.restored_sha256 }
+            : {}),
+        }
+      : {}),
+  });
+  return {
+    passed: true,
+    source_package_sha256: sourceHash,
+    version: receipt.source.version,
+    rollbackTmuxCompat,
+  };
 }
 
 export function finalizeContinuityAssets({ path, operationId, configDir, activePackageRoot, env = process.env }) {

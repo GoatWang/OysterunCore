@@ -43,8 +43,43 @@ function parseTmuxEnv(output) {
 }
 
 function isIdleShellCommand(command) {
-  const name = basename(String(command || "")).replace(/^-/, "");
-  return !name || IDLE_SHELLS.has(name);
+  const trimmed = String(command ?? "").trim();
+  if (!trimmed) return false;
+  const name = basename(trimmed).replace(/^-/, "");
+  return Boolean(name) && IDLE_SHELLS.has(name);
+}
+
+// P881 fix-r3: require positive, unambiguous proof that every pane row is valid
+// (`<0|1>|<non-empty-command>` with exact field count === 2) before inferring idle.
+// Any empty, blank-mixed, missing-field, extra-delimiter, invalid-flag, or empty-command
+// row fails closed as `uncertain` so live jobs are never terminated on ambiguous output.
+export function classifyPaneListOutput(stdout) {
+  const raw = String(stdout ?? "");
+  const normalized = raw.replace(/\r?\n$/, "");
+  if (!normalized) return { state: "uncertain", reason: "empty_pane_list" };
+  const lines = normalized.split(/\r?\n/);
+  if (lines.length === 0) return { state: "uncertain", reason: "empty_pane_list" };
+
+  let anyBusy = false;
+  for (const line of lines) {
+    if (!line) return { state: "uncertain", reason: "empty_pane_row" };
+    const parts = line.split("|");
+    if (parts.length !== 2) return { state: "uncertain", reason: "invalid_pane_field_count" };
+    const [deadFlag, rawCmd] = parts;
+    if (deadFlag !== "0" && deadFlag !== "1") {
+      return { state: "uncertain", reason: "invalid_pane_dead_flag" };
+    }
+    const trimmedCmd = rawCmd.trim();
+    if (!trimmedCmd) {
+      return { state: "uncertain", reason: "empty_pane_command" };
+    }
+    if (deadFlag === "0" && !isIdleShellCommand(trimmedCmd)) {
+      anyBusy = true;
+    }
+  }
+  return anyBusy
+    ? { state: "busy", reason: "active_foreground_command" }
+    : { state: "idle", reason: "all_panes_idle_or_dead" };
 }
 
 function resolveDefaultCleanupClient({ packageRoot, tmuxCommand, platform, arch }) {
@@ -322,19 +357,10 @@ export function removeHostTerminals({
       ]);
       const paneOutcome = inspectSpawnOutcome(paneCheck);
       if (paneOutcome.ok) {
-        const lines = String(paneCheck.stdout || "")
-          .trim()
-          .split(/\r?\n/)
-          .filter(Boolean);
-        // Require positive proof that every pane is idle; empty or malformed output is uncertain -> preserve.
-        const uncertain = lines.length === 0 || lines.some((line) => !line.includes("|"));
-        const busy = !uncertain && lines.some((line) => {
-          const [deadFlag, cmd] = line.split("|");
-          return deadFlag !== "1" && !isIdleShellCommand(cmd);
-        });
-        if (uncertain || busy) {
+        const paneState = classifyPaneListOutput(paneCheck.stdout);
+        if (paneState.state === "uncertain" || paneState.state === "busy") {
           preservedBusy += 1;
-          if (uncertain) preservedUncertain += 1;
+          if (paneState.state === "uncertain") preservedUncertain += 1;
           keptSockets.add(socket);
           if (metadata?.tmux_runtime_key) keptRuntimeKeys.add(metadata.tmux_runtime_key);
           continue;

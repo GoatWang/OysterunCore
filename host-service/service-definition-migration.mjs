@@ -659,23 +659,125 @@ export function commitServiceDefinitionMigration({
   return { state: "target", source_sha256: snapshot.sha256, target_sha256: rendered.sha256 };
 }
 
-export function restoreServiceDefinitionSnapshot({ definitionPath, snapshot, rendered = { sha256: "" } }) {
+// P881 fix-r3: scoped environment keys permitted when injecting pre-P881
+// rollback compatibility into a restored service definition (never PATH or
+// any protected/credential invariant).
+const ROLLBACK_COMPAT_ENVIRONMENT_KEYS = Object.freeze(["OYSTERUN_TMUX_COMMAND", "TERMINFO_DIRS"]);
+
+function validateRollbackCompatEnvironmentOverrides(environmentOverrides) {
+  if (!environmentOverrides || typeof environmentOverrides !== "object") return [];
+  const entries = [];
+  for (const [key, value] of Object.entries(environmentOverrides)) {
+    if (value === null || value === undefined || value === "") continue;
+    if (!ROLLBACK_COMPAT_ENVIRONMENT_KEYS.includes(key)) {
+      throw new Error(`rollback service environment override key is not permitted: ${key}`);
+    }
+    if (typeof value !== "string" || /[\n\r\0]/.test(value)) {
+      throw new Error(`rollback service environment override value must be a single-line string: ${key}`);
+    }
+    if (key === "OYSTERUN_TMUX_COMMAND") {
+      assertAbsolute(value, "OYSTERUN_TMUX_COMMAND");
+    }
+    entries.push([key, value]);
+  }
+  return entries.sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function applyRollbackEnvironmentOverridesToPlistBytes(bytes, environmentOverrides) {
+  const entries = validateRollbackCompatEnvironmentOverrides(environmentOverrides);
+  const sourceBuffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), "utf8");
+  if (entries.length === 0) {
+    return { bytes: sourceBuffer, sha256: sha256(sourceBuffer), appliedKeys: [] };
+  }
+  const xml = sourceBuffer.toString("utf8");
+  const envDictRe = /(<key>EnvironmentVariables<\/key>\s*<dict>)([\s\S]*?)(<\/dict>)/;
+  const match = xml.match(envDictRe);
+  if (!match) {
+    throw new Error("service definition plist is missing EnvironmentVariables dictionary");
+  }
+  const [fullMatch, openTag, innerBody, closeTag] = match;
+  let updatedInner = innerBody;
+  for (const [key, value] of entries) {
+    const escapedKey = xmlEscape(key);
+    const escapedVal = xmlEscape(value);
+    const keyPattern = new RegExp(
+      `([ \\t]*)<key>${escapedKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/key>\\s*<string>[\\s\\S]*?<\\/string>`,
+      "g"
+    );
+    if (keyPattern.test(updatedInner)) {
+      updatedInner = updatedInner.replace(
+        keyPattern,
+        `$1<key>${escapedKey}</key>\n$1<string>${escapedVal}</string>`
+      );
+    } else {
+      const indentMatch = updatedInner.match(/\n([ \t]+)<key>/);
+      const itemIndent = indentMatch ? indentMatch[1] : "    ";
+      const trailingMatch = updatedInner.match(/(\n[ \t]*)$/);
+      const suffix = trailingMatch ? trailingMatch[1] : "\n  ";
+      const prefix = trailingMatch
+        ? updatedInner.slice(0, updatedInner.length - suffix.length)
+        : updatedInner;
+      const inserted = `\n${itemIndent}<key>${escapedKey}</key>\n${itemIndent}<string>${escapedVal}</string>`;
+      updatedInner = `${prefix}${inserted}${suffix}`;
+    }
+  }
+  const updatedXml = xml.replace(fullMatch, `${openTag}${updatedInner}${closeTag}`);
+  const outBytes = Buffer.from(updatedXml, "utf8");
+  return {
+    bytes: outBytes,
+    sha256: sha256(outBytes),
+    appliedKeys: entries.map(([key]) => key),
+  };
+}
+
+export function restoreServiceDefinitionSnapshot({
+  definitionPath,
+  snapshot,
+  rendered = { sha256: "" },
+  environmentOverrides = null,
+}) {
+  let expectedSha256 = snapshot.sha256;
+  let appliedEnvironmentKeys = [];
+  let finalBytes = null;
+  if (snapshot.existed) {
+    const sourceBytes = Buffer.from(snapshot.bytes_base64, "base64");
+    if (sha256(sourceBytes) !== snapshot.sha256) throw new Error("service definition snapshot integrity mismatch");
+    finalBytes = sourceBytes;
+    if (environmentOverrides) {
+      const patched = applyRollbackEnvironmentOverridesToPlistBytes(sourceBytes, environmentOverrides);
+      finalBytes = patched.bytes;
+      expectedSha256 = patched.sha256;
+      appliedEnvironmentKeys = patched.appliedKeys;
+    }
+  }
+  const alreadyMatchesPatchedRestore =
+    snapshot.existed &&
+    appliedEnvironmentKeys.length > 0 &&
+    existsSync(definitionPath) &&
+    lstatSync(definitionPath).isFile() &&
+    !lstatSync(definitionPath).isSymbolicLink() &&
+    sha256(readFileSync(definitionPath)) === expectedSha256;
   const state = observedState({ definitionPath, snapshot, rendered });
-  if (!new Set(["target", "source", "absent"]).has(state)) {
+  if (!alreadyMatchesPatchedRestore && !new Set(["target", "source", "absent"]).has(state)) {
     throw new Error("service definition is unexpectedly modified; refusing rollback overwrite");
   }
   if (snapshot.existed) {
-    const bytes = Buffer.from(snapshot.bytes_base64, "base64");
-    if (sha256(bytes) !== snapshot.sha256) throw new Error("service definition snapshot integrity mismatch");
-    writeAtomic(definitionPath, bytes, snapshot.metadata || { mode: 0o644 });
+    writeAtomic(definitionPath, finalBytes, snapshot.metadata || { mode: 0o644 });
   } else {
     rmSync(definitionPath, { force: true });
   }
   const restored = snapshot.existed
-    ? sha256(readFileSync(definitionPath)) === snapshot.sha256 ? "source" : "unexpected"
+    ? sha256(readFileSync(definitionPath)) === expectedSha256 ? "source" : "unexpected"
     : existsSync(definitionPath) ? "unexpected" : "absent";
   if (!new Set(["source", "absent"]).has(restored)) throw new Error("service definition rollback verification failed");
-  return { state: restored, source_sha256: snapshot.sha256 };
+  return {
+    state: restored,
+    source_sha256: snapshot.sha256,
+    ...(snapshot.existed ? { restored_sha256: expectedSha256 } : {}),
+    ...(appliedEnvironmentKeys.length > 0
+      ? { compat_environment_applied: true, applied_environment_keys: appliedEnvironmentKeys }
+      : {}),
+  };
 }
 
 function runCli(argv) {

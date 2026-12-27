@@ -24,6 +24,7 @@ import {
   buildRollbackHostEnv,
   preparePreP881RollbackTmuxCompat,
 } from "../host-service/private-tmux-runtime.mjs";
+import { applyRollbackEnvironmentOverridesToBootUnit } from "../host-service/linux-boot-autostart.mjs";
 import {
   buildNodeNpmChildEnvironment,
   verifyPersistedNodeNpmRuntimeIdentity,
@@ -752,32 +753,63 @@ function restorePriorPackage({
   } else if (receipt.had_pre_handoff_restart_restore_state !== true) {
     rmSync(paths.restartRestoreStatePath, { force: true });
   }
+  let restoredServiceDef = null;
   if (paths.serviceDefinitionSnapshotPath) {
     const snapshot = readJsonObject(
       paths.serviceDefinitionSnapshotPath,
       "service definition snapshot"
     );
-    restoreServiceDefinitionSnapshot({
+    restoredServiceDef = restoreServiceDefinitionSnapshot({
       definitionPath: paths.serviceDefinitionPath,
       snapshot,
       rendered: { sha256: receipt.target_service_definition_sha256 || "" },
+      environmentOverrides: rollbackTmuxCompat?.needed ? rollbackTmuxCompat.envPatch : null,
     });
     if (receipt.had_service_definition_authority === true) {
       if (!existsSync(paths.savedServiceDefinitionAuthorityPath)) {
         throw new Error("prior service definition authority is unavailable for rollback");
       }
-      copyFileSync(
-        paths.savedServiceDefinitionAuthorityPath,
-        paths.serviceDefinitionAuthorityPath
-      );
+      if (restoredServiceDef?.compat_environment_applied && restoredServiceDef.restored_sha256) {
+        const savedAuthority = readJsonObject(
+          paths.savedServiceDefinitionAuthorityPath,
+          "prior service definition authority"
+        );
+        writeAtomicJsonFile(paths.serviceDefinitionAuthorityPath, {
+          ...savedAuthority,
+          service_definition_sha256: restoredServiceDef.restored_sha256,
+          rollback_private_tmux_compat_wrapper: rollbackTmuxCompat.wrapperPath,
+        });
+      } else {
+        copyFileSync(
+          paths.savedServiceDefinitionAuthorityPath,
+          paths.serviceDefinitionAuthorityPath
+        );
+      }
     } else {
       rmSync(paths.serviceDefinitionAuthorityPath, { force: true });
+    }
+  }
+  if (rollbackTmuxCompat?.needed) {
+    try {
+      applyRollbackEnvironmentOverridesToBootUnit({
+        homeDir: rollbackHome,
+        environmentOverrides: rollbackTmuxCompat.envPatch,
+      });
+    } catch {
+      /* Linux systemd boot unit update is best-effort when absent or non-systemd */
     }
   }
   appendMutationBoundary(receipt, "paired_package_definition_rollback_complete", {
     package_state: "source",
     service_definition_state: receipt.source_service_definition_existed ? "source" : "absent",
-    ...(rollbackTmuxCompat?.needed ? { rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath } : {}),
+    ...(rollbackTmuxCompat?.needed
+      ? {
+          rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath,
+          ...(restoredServiceDef?.restored_sha256
+            ? { restored_service_definition_sha256: restoredServiceDef.restored_sha256 }
+            : {}),
+        }
+      : {}),
   });
   const restoredVersion = readPackageVersion(paths.activeRoot);
   if (restoredVersion !== receipt.previous_version) {

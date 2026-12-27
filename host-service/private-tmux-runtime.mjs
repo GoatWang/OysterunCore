@@ -918,10 +918,12 @@ export function preparePreP881RollbackTmuxCompat({
     "",
   ].join("\n");
 
+  chmodSync(canonicalCompatDir, 0o700);
   const tmpWrapper = `${wrapperPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpWrapper, wrapperScript, { mode: 0o755 });
-  chmodSync(tmpWrapper, 0o755);
+  writeFileSync(tmpWrapper, wrapperScript, { mode: 0o700 });
+  chmodSync(tmpWrapper, 0o700);
   renameSync(tmpWrapper, wrapperPath);
+  chmodSync(wrapperPath, 0o700);
 
   const compatMetadata = {
     schema_version: 1,

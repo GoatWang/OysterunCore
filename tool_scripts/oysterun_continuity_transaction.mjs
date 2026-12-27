@@ -152,7 +152,7 @@ async function continueTransaction(args, overrides, path) {
       serviceLabel: args.stack === "production" ? "com.oysterun.host" : `com.oysterun.host.${args.stack}`,
       sourcePackageRoot: verified.r.previous_package_root });
     path = continuityReceiptPath(args.config_dir, args.operation_id);
-    return restoreContinuityAssets({ path, operationId: args.operation_id, configDir: args.config_dir, activePackageRoot: args.active_package_root });
+    return restoreContinuityAssets({ path, operationId: args.operation_id, configDir: args.config_dir, activePackageRoot: args.active_package_root, env: storageEnv });
   });
   const baseline = get().baseline.host;
   if (baseline.config_dir !== resolve(args.config_dir) || baseline.stack !== args.stack ||

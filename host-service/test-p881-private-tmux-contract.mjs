@@ -51,7 +51,17 @@ import {
   verifyPrivateTmuxExecutable,
 } from "./private-tmux-runtime.mjs";
 import { TerminalSessionManager, hostSocketKey } from "./terminal-session-manager.mjs";
-import { removeHostTerminals } from "./host-terminal-cleanup.mjs";
+import { classifyPaneListOutput, removeHostTerminals } from "./host-terminal-cleanup.mjs";
+import {
+  renderServiceDefinition,
+  snapshotServiceDefinition,
+  restoreServiceDefinitionSnapshot,
+} from "./service-definition-migration.mjs";
+import {
+  applyRollbackEnvironmentOverridesToBootUnit,
+  bootAutostartPaths,
+  renderBootUnit,
+} from "./linux-boot-autostart.mjs";
 import { classifyHostErrorForUser, formatHostActionError } from "./user-error-translation.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -1234,6 +1244,363 @@ console.log(JSON.stringify({ tmuxCommand: mgr.tmuxCommand, count: listed.length,
     // 10c. User's own stripped PATH remains completely unmodified (zero tmux on user PATH!)
     const userWhich = spawnSync("/bin/sh", ["-c", "command -v tmux"], { encoding: "utf8", env: strippedUserEnv });
     assert.notEqual(userWhich.status, 0, "user PATH must remain free of private tmux");
+
+    // 10d. Wrapper file AND rollback-compat directory MUST strictly have mode 0700 (fix-r3 #3)
+    assert.equal(statSync(compat.compatDir).mode & 0o777, 0o700, "rollback-compat dir must be mode 0700");
+    assert.equal(statSync(compat.wrapperPath).mode & 0o777, 0o700, "rollback-compat/tmux wrapper must be mode 0700");
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevOverride !== undefined) process.env.OYSTERUN_TMUX_COMMAND = prevOverride;
+    for (const sock of socketsToCleanup) killSocketBestEffort(bundled.binaryPath, sock);
+  }
+});
+
+// =============================================================================
+// 11. Fix-r3 #1: Strict list-panes Row Validation (Malformed Rows Never Kill Live Jobs)
+// =============================================================================
+test("11. Fix-r3 #1: malformed list-panes rows preserve live jobs, never invoke kill-server, and defer cache pruning", async (t) => {
+  // 11a. Pure classifier matrix across all malformed, idle, and busy variants
+  const malformedCases = [
+    "",
+    "\n",
+    "sh",
+    "0|",
+    "|sh",
+    "2|bash",
+    "-1|bash",
+    "1|",
+    "0|sh|sleep",
+    "0|   ",
+    "0|sh\n0|",
+    "0|sh\n\n0|bash",
+    "0|sleep\n0|",
+  ];
+  for (const sample of malformedCases) {
+    assert.equal(
+      classifyPaneListOutput(sample).state,
+      "uncertain",
+      `expected uncertain for malformed list-panes output: ${JSON.stringify(sample)}`
+    );
+  }
+  assert.equal(classifyPaneListOutput("0|sh\n").state, "idle");
+  assert.equal(classifyPaneListOutput("0|-zsh\n1|sleep\n").state, "idle");
+  assert.equal(classifyPaneListOutput("0|sleep\n").state, "busy");
+  assert.equal(classifyPaneListOutput("0|sh\n0|sleep\n").state, "busy");
+
+  // 11b. Real tmux server confirmation: substitute ONLY list-panes with malformed rows;
+  // real kill-server must NEVER be invoked and the live sleep PID must survive every variant!
+  const root = makeShortTemp(t, "p881p11-");
+  const homePath = join(root, "home");
+  const configDir = join(root, "host-a");
+  const socketRoot = join(homePath, ".otx");
+  for (const d of [homePath, configDir, socketRoot]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  let rec = null;
+  try {
+    const mgr = new TerminalSessionManager({
+      packageRoot: REPO_ROOT,
+      configDir,
+      homePath,
+      socketRoot,
+      shellPath: "/bin/sh",
+      sleepFn: async () => {},
+    });
+    const tab = await mgr.startSession("alice", root);
+    rec = mgr.getSessionRecord(tab.terminal_id, "alice");
+    await mgr.runTmux(rec, ["send-keys", "-t", rec.target, "sleep 120", "C-m"]);
+    await waitFor("tab busy with sleep", async () => (await mgr.refreshSession(tab.terminal_id, "alice"))?.process_running === true);
+    const livePanePid = execFileSync(
+      bundled.binaryPath,
+      ["-f", "/dev/null", "-S", rec.socketPath, "display-message", "-p", "#{pane_pid}"],
+      { encoding: "utf8" }
+    ).trim();
+
+    for (const malformedStdout of ["0|", "|sh", "2|bash", "0|sh|sleep", "0|sh\n0|", "0|   ", "-1|sh", "0|sh\n\n0|bash"]) {
+      let killServerCalls = 0;
+      const res = removeHostTerminals({
+        configDir,
+        homePath,
+        packageRoot: REPO_ROOT,
+        preserveBusy: true,
+        prunePrivateTmux: true,
+        spawn: (cmd, args, opts) => {
+          if (args.includes("list-panes")) {
+            return { status: 0, stdout: `${malformedStdout}\n`, stderr: "" };
+          }
+          if (args.includes("kill-server")) {
+            killServerCalls += 1;
+          }
+          return spawnSync(cmd, args, opts);
+        },
+      });
+      assert.equal(killServerCalls, 0, `kill-server must NEVER run for malformed list-panes ${JSON.stringify(malformedStdout)}`);
+      assert.equal(res.preserved_busy, 1);
+      assert.equal(res.preserved_uncertain, 1);
+      assert.equal(res.pruning_deferred, true);
+      assert.equal(res.removed, false);
+      assert.equal(existsSync(rec.socketPath), true);
+      assert.equal(existsSync(mgr.registryPath(rec)), true);
+      const stillAlivePid = execFileSync(
+        bundled.binaryPath,
+        ["-f", "/dev/null", "-S", rec.socketPath, "display-message", "-p", "#{pane_pid}"],
+        { encoding: "utf8" }
+      ).trim();
+      assert.equal(stillAlivePid, livePanePid, `live pane PID must survive malformed row ${JSON.stringify(malformedStdout)}`);
+    }
+  } finally {
+    if (rec) killSocketBestEffort(bundled.binaryPath, rec.socketPath);
+  }
+});
+
+// =============================================================================
+// 12. Fix-r3 #2 & #3: Restored Service Definition (macOS LaunchAgent plist &
+//     Linux systemd unit) Rollback Handoff Under Stripped PATH + Mode 0700
+// =============================================================================
+test("12. Fix-r3 #2 & #3: restored plist and Linux systemd unit deliver OYSTERUN_TMUX_COMMAND to pre-P881 Host on stripped PATH without polluting user PATH", async (t) => {
+  const root = makeShortTemp(t, "p881sd-");
+  const homePath = join(root, "home");
+  const configDir = join(root, "host-a");
+  const socketRoot = join(homePath, ".otx");
+  const localBin = join(homePath, ".local", "bin");
+  for (const d of [homePath, configDir, socketRoot, localBin]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  const socketsToCleanup = [];
+  const prevPath = process.env.PATH;
+  const prevOverride = process.env.OYSTERUN_TMUX_COMMAND;
+
+  try {
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    delete process.env.OYSTERUN_TMUX_COMMAND;
+
+    const pkgGen1 = join(root, "pkg-gen1");
+    const pkgGen2 = join(root, "pkg-gen2");
+    const pkgPreP881 = join(root, "pkg-pre-p881");
+    for (const pkg of [pkgGen1, pkgGen2]) {
+      cpSync(join(REPO_ROOT, "host-service", "assets", "private-tmux"), join(pkg, "host-service", "assets", "private-tmux"), { recursive: true });
+    }
+    const gen2ManifestPath = join(pkgGen2, "host-service", "assets", "private-tmux", "manifest.json");
+    const gen2Manifest = JSON.parse(readFileSync(gen2ManifestPath, "utf8"));
+    gen2Manifest.tmux_version = "3.8b-sd2";
+    writeFileSync(gen2ManifestPath, `${JSON.stringify(gen2Manifest, null, 2)}\n`);
+
+    mkdirSync(join(pkgPreP881, "host-service"), { recursive: true });
+    const preP881Base = "ccd5c6fa3f387a176b678abb16e59233dccfd276";
+    for (const file of ["terminal-session-manager.mjs", "terminal-bash-init.sh"]) {
+      writeFileSync(
+        join(pkgPreP881, "host-service", file),
+        execFileSync("/usr/bin/git", ["-C", REPO_ROOT, "show", `${preP881Base}:host-service/${file}`])
+      );
+    }
+
+    const mgrGen1 = new TerminalSessionManager({ packageRoot: pkgGen1, configDir, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+    const tab1 = await mgrGen1.startSession("alice", root);
+    const rec1 = mgrGen1.getSessionRecord(tab1.terminal_id, "alice");
+    socketsToCleanup.push(rec1.socketPath);
+    await mgrGen1.runTmux(rec1, ["send-keys", "-t", rec1.target, "sleep 120", "C-m"]);
+
+    const mgrGen2 = new TerminalSessionManager({ packageRoot: pkgGen2, configDir, homePath, socketRoot, shellPath: "/bin/sh", sleepFn: async () => {} });
+    const tab2 = await mgrGen2.startSession("alice", root, { createNew: true });
+    const rec2 = mgrGen2.getSessionRecord(tab2.terminal_id, "alice");
+    socketsToCleanup.push(rec2.socketPath);
+    await mgrGen2.runTmux(rec2, ["send-keys", "-t", rec2.target, "sleep 120", "C-m"]);
+    await waitFor("both gens busy", async () => {
+      const a = await mgrGen2.refreshSession(tab1.terminal_id, "alice");
+      const b = await mgrGen2.refreshSession(tab2.terminal_id, "alice");
+      return a?.process_running === true && b?.process_running === true;
+    });
+
+    const queryPane = async (rec) =>
+      (await mgrGen2.runTmux(rec, ["display-message", "-p", "-t", rec.target, "#{pid}|#{pane_pid}|#{pane_tty}"])).stdout.trim();
+    const before1 = await queryPane(rec1);
+    const before2 = await queryPane(rec2);
+
+    const compat = preparePreP881RollbackTmuxCompat({
+      currentPackageRoot: pkgGen2,
+      restoredPackageRoot: pkgPreP881,
+      sharedSocketRoot: socketRoot,
+      configDir,
+    });
+    assert.equal(compat.needed, true);
+    assert.equal(statSync(compat.compatDir).mode & 0o777, 0o700, "compatDir mode 0700");
+    assert.equal(statSync(compat.wrapperPath).mode & 0o777, 0o700, "wrapper mode 0700");
+
+    // Remove P881 packages to emulate completed rollback swap
+    rmSync(pkgGen1, { recursive: true, force: true });
+    rmSync(pkgGen2, { recursive: true, force: true });
+
+    // 12a. macOS LaunchAgent plist snapshot -> rollback restore with compat overrides
+    const plistBundle = {
+      schema_version: 1,
+      artifact: {
+        package_root: "/opt/task/prefix/lib/node_modules/oysterun",
+        package_realpath: "/opt/task/prefix/lib/node_modules/oysterun",
+        package_version: "1.5.7",
+        integrity_sha256: "b".repeat(64),
+      },
+      host: {
+        launch_domain: "gui/501",
+        user: "fixture-user",
+        stack_name: "test_p881",
+        port: 49881,
+        config_dir: configDir,
+        stack_root: join(root, "stacks", "test_p881"),
+        log_dir: join(root, "stacks", "test_p881", "logs"),
+        host_log: join(root, "stacks", "test_p881", "logs", "host.log"),
+        service_label: "com.oysterun.host.test-p881",
+        stack_kind: "custom",
+        production: false,
+      },
+      runtime: {
+        node_path: "/opt/task/node/bin/node",
+        node_realpath: "/opt/task/node/bin/node-real",
+        node_version: "v22.19.0",
+        node_abi: "127",
+        npm_cli_path: "/opt/task/node/lib/node_modules/npm/bin/npm-cli.js",
+        npm_cli_realpath: "/opt/task/node/lib/node_modules/npm/bin/npm-cli-real.js",
+        npm_version: "10.9.3",
+        platform: "darwin",
+        architecture: "arm64",
+        toolchain_identity_digest: "a".repeat(64),
+      },
+      update: {
+        registry_authority: "task_registry",
+        registry_url: "http://127.0.0.1:49882",
+        state_path: join(configDir, "update-registry.json"),
+      },
+      provider_resolution: { path_entries: ["/opt/task/node/bin", "/usr/bin", "/bin"], environment: {} },
+      version_owned: { environment: {}, top_level: {}, run_at_load: true, keep_alive: true, throttle_interval: 12 },
+    };
+    const definitionPath = join(root, "com.oysterun.host.test-p881.plist");
+    const rendered = renderServiceDefinition(plistBundle);
+    writeFileSync(definitionPath, rendered.bytes);
+    const snapshot = snapshotServiceDefinition({ definitionPath, snapshotPath: join(root, "snapshot.json") });
+
+    // Non-allowlisted override key (PATH) MUST be rejected fail-closed
+    assert.throws(
+      () => restoreServiceDefinitionSnapshot({ definitionPath, snapshot, rendered, environmentOverrides: { PATH: "/bad" } }),
+      /not permitted/
+    );
+
+    const restored = restoreServiceDefinitionSnapshot({
+      definitionPath,
+      snapshot,
+      rendered,
+      environmentOverrides: compat.envPatch,
+    });
+    assert.equal(restored.state, "source");
+    assert.equal(restored.compat_environment_applied, true);
+    assert.ok(restored.applied_environment_keys.includes("OYSTERUN_TMUX_COMMAND"));
+    // Idempotent retry on already-restored compat plist must succeed
+    const restoredAgain = restoreServiceDefinitionSnapshot({
+      definitionPath,
+      snapshot,
+      rendered,
+      environmentOverrides: compat.envPatch,
+    });
+    assert.equal(restoredAgain.restored_sha256, restored.restored_sha256);
+
+    const probeScript = join(root, "probe-restored-host.mjs");
+    writeFileSync(
+      probeScript,
+      `
+import { TerminalSessionManager } from ${JSON.stringify(join(pkgPreP881, "host-service", "terminal-session-manager.mjs"))};
+const mgr = new TerminalSessionManager({ configDir: ${JSON.stringify(configDir)}, homePath: ${JSON.stringify(homePath)}, shellPath: "/bin/sh" });
+const listed = await mgr.listSessions("alice");
+const panes = [];
+for (const item of listed) {
+  const rec = mgr.getSessionRecord(item.terminal_id, "alice");
+  panes.push((await mgr.runTmux(rec, ["display-message", "-p", "-t", rec.target, "#{pid}|#{pane_pid}|#{pane_tty}"])).stdout.trim());
+  await mgr.runTmux(rec, ["set-option", "-t", rec.sessionName, "@p881_restored", "ok"]);
+}
+const shellPath = (await mgr.runTmux(mgr.getSessionRecord(listed[0].terminal_id, "alice"), ["run-shell", "printf %s \\"$PATH\\""])).stdout.trim();
+console.log(JSON.stringify({ tmuxCommand: mgr.tmuxCommand, count: listed.length, panes, shellPath }));
+`
+    );
+
+    const strippedPath = "/usr/bin:/bin:/usr/sbin:/sbin";
+    if (process.platform === "darwin") {
+      execFileSync("/usr/bin/plutil", ["-lint", definitionPath]);
+      const parsedPlist = JSON.parse(
+        execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", definitionPath], { encoding: "utf8" })
+      );
+      const plistEnv = parsedPlist.EnvironmentVariables;
+      assert.equal(plistEnv.OYSTERUN_TMUX_COMMAND, compat.wrapperPath, "restored plist carries OYSTERUN_TMUX_COMMAND");
+      assert.equal(String(plistEnv.PATH).includes(compat.compatDir), false, "restored plist PATH never exposes compatDir");
+
+      // Emulate clean macOS machine with NO external tmux on PATH using ONLY parsed plist env + stripped PATH
+      const cleanMacLaunchEnv = { ...plistEnv, HOME: homePath, PATH: strippedPath };
+      const macRun = spawnSync(process.execPath, [probeScript], { encoding: "utf8", env: cleanMacLaunchEnv });
+      assert.equal(macRun.status, 0, macRun.stderr);
+      const macOut = JSON.parse(macRun.stdout.trim());
+      assert.equal(macOut.tmuxCommand, compat.wrapperPath);
+      assert.equal(macOut.count, 2, "actual pre-P881 manager under parsed plist env + stripped PATH lists 2/2 generations");
+      assert.deepEqual(macOut.panes.sort(), [before1, before2].sort());
+      assert.equal(macOut.shellPath.includes(compat.compatDir), false, "spawned shell PATH stays clean");
+      assert.equal(existsSync(join(localBin, "tmux")), false, "zero ~/.local/bin/tmux link");
+    }
+
+    // 12b. Linux systemd user boot unit rollback handoff (parsed Environment= lines under stripped PATH)
+    const unitPaths = bootAutostartPaths({ homeDir: homePath });
+    mkdirSync(unitPaths.unitDir, { recursive: true });
+    writeFileSync(
+      unitPaths.unitPath,
+      renderBootUnit({
+        nodeBin: "/opt/task/node/bin/node",
+        packageRoot: pkgPreP881,
+        configDir,
+        homeDir: homePath,
+      }),
+      { mode: 0o600 }
+    );
+    let daemonReloads = 0;
+    const unitRes = applyRollbackEnvironmentOverridesToBootUnit({
+      homeDir: homePath,
+      environmentOverrides: compat.envPatch,
+      run: () => {
+        daemonReloads += 1;
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(unitRes.applied, true);
+    assert.equal(unitRes.changed, true);
+    assert.equal(daemonReloads, 1);
+    assert.equal(statSync(unitPaths.unitPath).mode & 0o777, 0o600);
+
+    const unitText = readFileSync(unitPaths.unitPath, "utf8");
+    const systemdEnv = {};
+    for (const line of unitText.split("\n")) {
+      const m = line.match(/^Environment="([^=]+)=(.*)"$/);
+      if (m) systemdEnv[m[1]] = m[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\").replace(/%%/g, "%");
+    }
+    assert.equal(systemdEnv.OYSTERUN_TMUX_COMMAND, compat.wrapperPath, "systemd unit carries OYSTERUN_TMUX_COMMAND");
+    assert.equal(String(systemdEnv.PATH).includes(compat.compatDir), false, "systemd unit PATH never exposes compatDir");
+
+    // Emulate clean Linux machine with NO external tmux on PATH using parsed systemd Environment= + stripped PATH
+    const linuxRun = spawnSync(process.execPath, [probeScript], {
+      encoding: "utf8",
+      env: { ...systemdEnv, HOME: homePath, PATH: strippedPath },
+    });
+    assert.equal(linuxRun.status, 0, linuxRun.stderr);
+    const linuxOut = JSON.parse(linuxRun.stdout.trim());
+    assert.equal(linuxOut.tmuxCommand, compat.wrapperPath);
+    assert.equal(linuxOut.count, 2, "actual pre-P881 manager under parsed systemd unit env + stripped PATH lists 2/2 generations");
+    assert.deepEqual(linuxOut.panes.sort(), [before1, before2].sort());
+
+    // Foreign systemd unit MUST be left completely untouched
+    const foreignHome = join(root, "foreign-home");
+    const foreignPaths = bootAutostartPaths({ homeDir: foreignHome });
+    mkdirSync(foreignPaths.unitDir, { recursive: true });
+    writeFileSync(foreignPaths.unitPath, "[Unit]\nDescription=User Custom\n");
+    const foreignRes = applyRollbackEnvironmentOverridesToBootUnit({
+      homeDir: foreignHome,
+      environmentOverrides: compat.envPatch,
+      run: () => ({ status: 0 }),
+    });
+    assert.equal(foreignRes.applied, false);
+    assert.equal(foreignRes.reason, "foreign");
+    assert.equal(readFileSync(foreignPaths.unitPath, "utf8"), "[Unit]\nDescription=User Custom\n");
   } finally {
     process.env.PATH = prevPath;
     if (prevOverride !== undefined) process.env.OYSTERUN_TMUX_COMMAND = prevOverride;
