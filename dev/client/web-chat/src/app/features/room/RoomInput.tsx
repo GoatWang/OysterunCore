@@ -21,6 +21,11 @@ import {
 } from '../../../oysterun/OysterunVoiceInputSelection';
 import { useReferenceComposer } from '../../../oysterun/OysterunReferenceComposer';
 import {
+  clearVoiceDisabledNoticeDismissal,
+  dismissVoiceDisabledNotice,
+  resolveVoiceRecoveryNoticeAction,
+} from '../../../oysterun/OysterunVoiceDisabledNotice';
+import {
   resolveOysterunShellNotice,
   showOysterunShellNotice,
 } from '../../../oysterun/OysterunShellNotice';
@@ -944,19 +949,99 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [voiceInputPhase, setVoiceInputPhase] = useState<OysterunVoiceInputPhase>(
       voiceInputVisualFixturePhase ?? 'idle'
     );
-    const [voiceInputNotice, setVoiceInputNotice] = useState<string>();
+    const [voiceInputNotice, setVoiceInputNoticeState] = useState<string>();
     const [voiceInputNoticeInformational, setVoiceInputNoticeInformational] = useState(false);
-    const lastSubmitNotifiedErrorRef = useRef(false);
-    const publishVoiceInputNotice = useCallback(
-      (message: string | undefined, informational: boolean, notify = true) => {
-        setVoiceInputNoticeInformational(informational);
-        setVoiceInputNotice(message);
-        if (message && notify) {
-          showOysterunShellNotice(message, { error: !informational });
+    const voiceDisabledScopeKey = routeCComposerDraftScope?.storageKey || roomId;
+    const voiceDisabledAnnouncementSeqRef = useRef(0);
+    const [composerDisabledNotice, setComposerDisabledNotice] = useState<{
+      captureId: string;
+      message: string;
+      visible: boolean;
+      announcementSeq: number;
+    }>();
+    const setVoiceInputNotice = useCallback(
+      (
+        next:
+          | string
+          | undefined
+          | ((prev: string | undefined) => string | undefined)
+      ) => {
+        if (typeof next === 'function') {
+          setVoiceInputNoticeState(next);
+        } else {
+          if (!next) setComposerDisabledNotice(undefined);
+          setVoiceInputNoticeState(next);
         }
       },
       []
     );
+    const lastSubmitNotifiedErrorRef = useRef(false);
+    const publishVoiceInputNotice = useCallback(
+      (
+        message: string | undefined,
+        informational: boolean,
+        notify = true,
+        options?: {
+          captureId?: string;
+          error?: unknown;
+          cause?: string;
+          explicit?: boolean;
+          restored?: boolean;
+          fromVoiceRecovery?: boolean;
+        }
+      ) => {
+        setVoiceInputNoticeInformational(informational);
+        if (message && !informational && options?.fromVoiceRecovery) {
+          const decision = resolveVoiceRecoveryNoticeAction({
+            scopeKey: voiceDisabledScopeKey,
+            captureId: options.captureId,
+            activeCaptureId: retainedVoiceDraftRef.current?.captureId,
+            hasRetainedDraft: Boolean(retainedVoiceDraftRef.current),
+            removedCaptures: removedVoiceCapturesRef.current,
+            error: options.error,
+            cause: options.cause ?? message,
+            message,
+            explicit: options.explicit === true,
+            restored: options.restored === true,
+            fromVoiceRecovery: true,
+          });
+          if (decision.placement === 'composer_disabled') {
+            setVoiceInputNoticeState(decision.message);
+            const nextSeq = decision.announce
+              ? (voiceDisabledAnnouncementSeqRef.current += 1)
+              : 0;
+            setComposerDisabledNotice({
+              captureId: decision.captureId,
+              message: decision.message,
+              visible: decision.visible,
+              announcementSeq: nextSeq,
+            });
+            return;
+          }
+        }
+        setComposerDisabledNotice(undefined);
+        setVoiceInputNoticeState(message);
+        if (message && notify) {
+          showOysterunShellNotice(message, { error: !informational });
+        }
+      },
+      [voiceDisabledScopeKey]
+    );
+    const dismissComposerVoiceDisabledNotice = useCallback(() => {
+      const targetCaptureId =
+        composerDisabledNotice?.captureId || retainedVoiceDraftRef.current?.captureId;
+      if (!targetCaptureId) return;
+      dismissVoiceDisabledNotice(voiceDisabledScopeKey, targetCaptureId);
+      setComposerDisabledNotice((prev) =>
+        prev
+          ? {
+              ...prev,
+              visible: false,
+              announcementSeq: 0,
+            }
+          : undefined
+      );
+    }, [composerDisabledNotice?.captureId, voiceDisabledScopeKey]);
     const publishMediaUploadNotice = useCallback(
       (message: string | undefined, isError: boolean, notify = true) => {
         setMediaUploadNoticeError(isError);
@@ -1011,6 +1096,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const voiceInputBusy = voiceInputPhase !== 'idle';
     useOysterunUploadReadyTiming(roomId, !voiceInputBusy, 'voice_input_busy');
     const setRetainedVoice = (draft: VoiceDraft | undefined) => {
+      const previousCaptureId = retainedVoiceDraftRef.current?.captureId;
+      if (previousCaptureId && previousCaptureId !== draft?.captureId) {
+        clearVoiceDisabledNoticeDismissal(voiceDisabledScopeKey, previousCaptureId);
+        setComposerDisabledNotice((prev) =>
+          prev?.captureId === previousCaptureId ? undefined : prev
+        );
+      }
       retainedVoiceDraftRef.current = draft;
       setRetainedVoiceDraft(draft);
     };
@@ -1731,9 +1823,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               } else {
                 message = `${cause} Saved in this browser.`;
               }
-              // P821 H10: notify directly on manual recording/retry failures without re-firing
-              // on background automatic recovery passes.
-              publishVoiceInputNotice(message, false, explicit || !restored);
+              // P821 H10 & P869: notify directly on manual recording/retry failures without re-firing
+              // on background automatic recovery passes; route retained-draft voice_input_unavailable
+              // to the composer-local notice without calling showOysterunShellNotice.
+              publishVoiceInputNotice(message, false, explicit || !restored, {
+                captureId: saved.captureId,
+                error,
+                cause,
+                explicit,
+                restored,
+                fromVoiceRecovery: true,
+              });
             } finally {
               if (isCurrentComposerDOMLifecycle(composerLifecycleRef.current, lifecycle)) {
                 if (!retainedVoiceDraftRef.current) {
@@ -3559,7 +3659,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   >
                     <Spinner size="100" variant="Secondary" />
                     <span>Transcribing...</span>
-                    {retainedVoiceDraft && !voiceInputNotice && (
+                    {retainedVoiceDraft && (
                       <span className={voiceCss.StatusActions}>
                         <button
                           className={voiceCss.VoiceAction}
@@ -3588,79 +3688,115 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           aria-label="Remove recording"
                           onClick={() => void removeRetainedVoiceInput()}
                         >
-                          <svg
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M6 6l12 12M18 6L6 18" />
-                          </svg>
+                          <Icon src={Icons.Delete} size="50" />
                         </button>
                       </span>
                     )}
                   </div>
                 )}
-                {voiceInputNotice && (voiceInputNoticeInformational || retainedVoiceDraft) && (
-                  <div
-                    className={voiceCss.VoiceNotice}
-                    role={voiceInputNoticeInformational ? 'status' : 'alert'}
-                    aria-live={voiceInputNoticeInformational ? 'polite' : 'assertive'}
-                    data-testid="oysterun-voice-input-error"
-                  >
-                    {voiceInputNoticeInformational ? voiceInputNotice : null}
-                    {retainedVoiceDraft && (
-                      <span className={voiceCss.NoticeActions}>
-                        <button
-                          className={voiceCss.VoiceAction}
-                          type="button"
-                          aria-label="Retry recording"
-                          disabled={voiceInputBusy}
-                          onClick={() => void recoverVoiceInput(true, true)}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                {voiceInputNotice &&
+                  (voiceInputNoticeInformational ||
+                    (retainedVoiceDraft && voiceInputPhase !== 'transcribing')) &&
+                  (() => {
+                    const isActiveComposerDisabledNotice = Boolean(
+                      !voiceInputNoticeInformational &&
+                        retainedVoiceDraft &&
+                        composerDisabledNotice &&
+                        composerDisabledNotice.captureId === retainedVoiceDraft.captureId
+                    );
+                    const showComposerDisabledText = Boolean(
+                      isActiveComposerDisabledNotice && composerDisabledNotice?.visible
+                    );
+                    const shouldAnnounceDisabledNotice = Boolean(
+                      showComposerDisabledText &&
+                        (composerDisabledNotice?.announcementSeq ?? 0) > 0
+                    );
+                    return (
+                      <div
+                        className={voiceCss.VoiceNotice}
+                        role={
+                          voiceInputNoticeInformational
+                            ? 'status'
+                            : isActiveComposerDisabledNotice
+                              ? undefined
+                              : 'alert'
+                        }
+                        aria-live={
+                          voiceInputNoticeInformational
+                            ? 'polite'
+                            : isActiveComposerDisabledNotice
+                              ? undefined
+                              : 'assertive'
+                        }
+                        data-testid="oysterun-voice-input-error"
+                      >
+                        {voiceInputNoticeInformational ? (
+                          <span className={voiceCss.VoiceNoticeText}>{voiceInputNotice}</span>
+                        ) : showComposerDisabledText ? (
+                          <span
+                            className={voiceCss.VoiceNoticeText}
+                            data-testid="oysterun-voice-input-disabled-reason"
                           >
-                            <path fill="currentColor" stroke="none" d={REFRESH_ICON_PATH} />
-                          </svg>
-                        </button>
-                        <button
-                          className={voiceCss.VoiceAction}
-                          type="button"
-                          aria-label="Remove recording"
-                          onClick={() => void removeRetainedVoiceInput()}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                            {composerDisabledNotice?.message}
+                          </span>
+                        ) : null}
+                        {shouldAnnounceDisabledNotice && (
+                          <span
+                            key={composerDisabledNotice?.announcementSeq}
+                            className={voiceCss.VoiceNoticeLiveAnnouncement}
+                            role="alert"
+                            aria-live="assertive"
+                            data-testid="oysterun-voice-input-disabled-alert"
                           >
-                            <path d="M6 6l12 12M18 6L6 18" />
-                          </svg>
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                )}
+                            {composerDisabledNotice?.message}
+                          </span>
+                        )}
+                        {retainedVoiceDraft && (
+                          <span className={voiceCss.NoticeActions}>
+                            {showComposerDisabledText && (
+                              <button
+                                className={voiceCss.VoiceNoticeDismissAction}
+                                type="button"
+                                aria-label="Dismiss voice input error"
+                                onClick={dismissComposerVoiceDisabledNotice}
+                              >
+                                <Icon src={Icons.Cross} size="50" />
+                              </button>
+                            )}
+                            <button
+                              className={voiceCss.VoiceNoticeAction}
+                              type="button"
+                              aria-label="Retry recording"
+                              disabled={voiceInputBusy}
+                              onClick={() => void recoverVoiceInput(true, true)}
+                            >
+                              <svg
+                                viewBox="0 0 24 24"
+                                aria-hidden="true"
+                                width="14"
+                                height="14"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path fill="currentColor" stroke="none" d={REFRESH_ICON_PATH} />
+                              </svg>
+                            </button>
+                            <button
+                              className={voiceCss.VoiceNoticeAction}
+                              type="button"
+                              aria-label="Remove recording"
+                              onClick={() => void removeRetainedVoiceInput()}
+                            >
+                              <Icon src={Icons.Delete} size="50" />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 {mediaUploadNotice && !mediaUploadNoticeError && (
                   <Box
                     direction="Column"
