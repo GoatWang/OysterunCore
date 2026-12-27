@@ -71,13 +71,15 @@ export function parseUtcExpiryMs(
   return nowMs + fallbackSec * 1000;
 }
 
-const SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE = /[\u0000-\u0020\u007f-\u009f\s\\]|[\u200b-\u200f\ufeff]/;
+const SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u180E\s\\]/u;
 const SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE = /^(https?):\/\/([^/?#\\]+)(.*)$/i;
 
 export function normalizeSetupRemoteUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  // Trim only outer ASCII spaces; reject any embedded whitespace, control chars,
-  // zero-width chars, or backslashes so browser URL repair never reinterprets it.
+  // Trim only outer ASCII spaces; reject any control, invisible formatting,
+  // surrogate, separator, default-ignorable, whitespace, or backslash code point
+  // before URL parsing so browser/Node URL normalization never repairs or hides it.
   const candidate = value.replace(/^ +| +$/g, '');
   if (!candidate) return null;
   if (SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE.test(candidate)) return null;

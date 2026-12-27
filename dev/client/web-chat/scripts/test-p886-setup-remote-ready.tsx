@@ -217,11 +217,27 @@ try {
     normalizeSetupRemoteUrl('https://example.com:8443/path?a=1#h'),
     'https://example.com:8443/path?a=1#h'
   );
+  // Positive internationalized controls: ordinary IDN & UTF-8 paths remain valid.
+  assert.equal(
+    normalizeSetupRemoteUrl('https://example.com/café'),
+    'https://example.com/caf%C3%A9'
+  );
+  assert.equal(
+    normalizeSetupRemoteUrl('https://example.com/中文'),
+    'https://example.com/%E4%B8%AD%E6%96%87'
+  );
+  assert.equal(
+    normalizeSetupRemoteUrl('https://bücher.example/app'),
+    'https://xn--bcher-kva.example/app'
+  );
   for (const valid of [
     'https://myhost.tunnel.oysterun.com',
     'HTTP://EXAMPLE.COM/app',
     'https://host.tunnel.oysterun.com/app',
     'https://example.com:8443/path?a=1#h',
+    'https://example.com/café',
+    'https://example.com/中文',
+    'https://bücher.example/app',
   ]) {
     const normalized = normalizeSetupRemoteUrl(valid);
     assert.ok(normalized, `valid URL ${valid} must normalize`);
@@ -231,6 +247,39 @@ try {
       `validated target ${normalized} must resolve identically against localhost Setup base`
     );
   }
+  const invisibleAndDefaultIgnorableInvalidUrls = [
+    // Exact 6 Astra r2 cases
+    'https://foo\u2060bar.example/app',
+    'https://foo\u00ADbar.example/app',
+    'https://foo\u034Fbar.example/app',
+    'https://foo\u180Ebar.example/app',
+    'https://example.com/app\u2060x',
+    'https://example.com/app\u202Ex',
+    // Adjacent Unicode invisible formatting, bidi, variation selectors, and separators
+    'https://foo\u200cbar.example/app',
+    'https://foo\u200dbar.example/app',
+    'https://example.com/app\u202ax',
+    'https://example.com/app\u202bx',
+    'https://example.com/app\u202cx',
+    'https://example.com/app\u202dx',
+    'https://foo\u2061bar.example/app',
+    'https://foo\u2062bar.example/app',
+    'https://foo\u2063bar.example/app',
+    'https://foo\u2064bar.example/app',
+    'https://example.com/app\u2066x',
+    'https://example.com/app\u2067x',
+    'https://example.com/app\u2068x',
+    'https://example.com/app\u2069x',
+    'https://foo\ufe00bar.example/app',
+    'https://foo\ufe0fbar.example/app',
+    'https://example.com/app\u061cx',
+    'https://foo\u00a0bar.example/app',
+    'https://example.com/app\u2028x',
+    'https://example.com/app\u2029x',
+    '\u2060https://example.com/app',
+    'https://example.com/app\u2060',
+    'https://example.com/app\uD800x',
+  ];
   for (const invalid of [
     null,
     undefined,
@@ -268,6 +317,7 @@ try {
     'https://user:pass@example.com',
     'https://user@example.com',
     'https://\u200bexample.com',
+    ...invisibleAndDefaultIgnorableInvalidUrls,
   ]) {
     assert.equal(
       normalizeSetupRemoteUrl(invalid),
@@ -454,6 +504,20 @@ try {
     'https://example.com/\nfoo',
     'https://example.com\\foo',
     'https://user:pass@example.com',
+    // Exact 6 Astra r2 Unicode invisible/default-ignorable cases + adjacent invisibles
+    'https://foo\u2060bar.example/app',
+    'https://foo\u00ADbar.example/app',
+    'https://foo\u034Fbar.example/app',
+    'https://foo\u180Ebar.example/app',
+    'https://example.com/app\u2060x',
+    'https://example.com/app\u202Ex',
+    'https://foo\u200cbar.example/app',
+    'https://foo\u200dbar.example/app',
+    'https://example.com/app\u202ax',
+    'https://foo\u2061bar.example/app',
+    'https://example.com/app\u2066x',
+    'https://foo\ufe0fbar.example/app',
+    'https://example.com/app\u061cx',
   ]) {
     const app = await mountSetup('/app/setup?step=phone', (req) => {
       if (req.pathname === '/setup/status') {
@@ -590,8 +654,12 @@ try {
     }
   }
 
-  // ── T7: Single validated canonical target across display, Copy, and <a href> (e.g. HTTP://EXAMPLE.COM/app) ──
-  {
+  // ── T7: Single validated canonical target across display, Copy, and <a href> (incl. internationalized text) ──
+  for (const [rawValid, expectedCanonical] of [
+    ['HTTP://EXAMPLE.COM/app', 'http://example.com/app'],
+    ['https://example.com/café/中文', 'https://example.com/caf%C3%A9/%E4%B8%AD%E6%96%87'],
+    ['https://bücher.example/app', 'https://xn--bcher-kva.example/app'],
+  ]) {
     const copiedCanonical: string[] = [];
     clipboardAvailable = true;
     clipboardWriteImpl = async (text: string) => {
@@ -604,14 +672,13 @@ try {
         return jsonResponse({
           remote_ready: true,
           bound_email_display: 'alex@example.com',
-          remote_url: 'HTTP://EXAMPLE.COM/app',
+          remote_url: rawValid,
         });
       }
       return jsonResponse({ error: `unexpected ${req.method} ${req.url}` }, 404);
     });
     try {
       await clickById('setup-phone-next-btn');
-      const expectedCanonical = 'http://example.com/app';
       assert.equal(document.getElementById('setup-pair-remote-url')?.textContent?.trim(), expectedCanonical);
       assert.equal(
         document.getElementById('setup-pair-open-remote-link')?.getAttribute('href'),
