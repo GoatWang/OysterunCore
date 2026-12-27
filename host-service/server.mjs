@@ -3066,6 +3066,11 @@ function isPhoneReachablePairingUrl(rawUrl) {
   }
 }
 
+function resolveValidatedSelfHostedDashboardUrl(cfg = readConfig()) {
+  const raw = normalizeString(cfg?.self_hosted_dashboard_url) || null;
+  return isPhoneReachablePairingUrl(raw) ? raw : null;
+}
+
 function createHostPairingQr(req = null) {
   const cfg = readConfig();
   const addresses = readHostAddresses();
@@ -3077,7 +3082,7 @@ function createHostPairingQr(req = null) {
     tunnelAgent?.publicEndpoint && tunnelAgent.publicEndpoint !== tunnelAgent?.publicUrl
       ? tunnelAgent.publicEndpoint
       : null;
-  const selfHostedUrl = normalizeString(cfg.self_hosted_dashboard_url) || null;
+  const selfHostedUrl = resolveValidatedSelfHostedDashboardUrl(cfg);
   const requestOrigin = req ? resolveP851OriginContext(req).requestOrigin : null;
   // Shared reachable-address policy (host-addresses.mjs + P851 UI Issue #1):
   // Never emit a loopback Pairing QR target (localhost / 127.0.0.1 / [::1]) that a
@@ -14116,6 +14121,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     managed_tunnel_status_detail: managedTunnelRuntime.detail,
     managed_tunnel_setup_status: managedTunnelRuntime.persisted_status,
     managed_endpoint: managedTunnelRuntime.endpoint,
+    self_hosted_dashboard_url: resolveValidatedSelfHostedDashboardUrl(config),
     managed_tunnel_quota:
       managedTunnelQuota && typeof managedTunnelQuota === "object"
         ? { ...managedTunnelQuota }

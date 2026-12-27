@@ -1838,6 +1838,44 @@ test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/res
           throw new Error("socket says ECONNREFUSED in free text");
         },
       },
+      // P851 fix-r4: contradictory error codes anywhere in the structured error tree MUST fail closed (0 starts!)
+      {
+        name: "aggregate_outer_eio_with_all_refused_children",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const c1 = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          const c2 = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          const agg = new AggregateError([c1, c2], "outer IO");
+          agg.code = "EIO";
+          throw agg;
+        },
+      },
+      {
+        name: "outer_econnrefused_with_eio_cause",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const cause = Object.assign(new Error("disk/io error"), { code: "EIO" });
+          const err = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", cause });
+          throw err;
+        },
+      },
+      {
+        name: "nested_3_level_mixed_cause_tree",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const leaf = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+          const mid = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", cause: leaf });
+          const outer = new TypeError("fetch failed", { cause: mid });
+          throw outer;
+        },
+      },
+      {
+        name: "empty_aggregate_error",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          throw new AggregateError([], "empty aggregate");
+        },
+      },
       {
         name: "status_200_starting_not_affirmatively_ready",
         expectedStatus: "not_ready",
@@ -1884,6 +1922,48 @@ test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/res
       assert.equal(res.status, c.expectedStatus, `${c.name}: expected status ${c.expectedStatus}, got ${res.status}`);
       assert.equal(startCalls, 0, `${c.name}: MUST NOT invoke startHostFn on uncertain/missing identity`);
       assert.deepEqual(nonHealthUrls, [], `${c.name}: MUST NOT issue any pairing POST`);
+    }
+
+    // Positive controls for consistent ECONNREFUSED trees -> each triggers exactly 1 startHostFn call.
+    for (const pos of [
+      {
+        name: "direct_econnrefused",
+        makeErr: () => Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+      },
+      {
+        name: "cause_econnrefused",
+        makeErr: () => new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }),
+      },
+      {
+        name: "aggregate_all_econnrefused",
+        makeErr: () =>
+          new TypeError("fetch failed", {
+            cause: new AggregateError(
+              [
+                Object.assign(new Error("refused v4"), { code: "ECONNREFUSED" }),
+                Object.assign(new Error("refused v6"), { code: "ECONNREFUSED" }),
+              ],
+              "all refused"
+            ),
+          }),
+      },
+    ]) {
+      let startCalls = 0;
+      await runCliAccountBind({
+        port,
+        configDir,
+        skipAppDownloadPrompt: true,
+        print: () => {},
+        printError: () => {},
+        startHostFn: async () => {
+          startCalls += 1;
+          throw new Error("stop-after-counting-start");
+        },
+        fetchFn: async () => {
+          throw pos.makeErr();
+        },
+      });
+      assert.equal(startCalls, 1, `${pos.name}: consistent ECONNREFUSED tree must trigger startHostFn once`);
     }
   } finally {
     if (prevCfg === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
@@ -2083,13 +2163,11 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
   assert.match(javaSrc, /key_upgrade_required/);
   assert.match(javaSrc, /user_cancelled/);
 
-  // 4. Finding #4 + fix-r3 #3: Password Add Host & QR enrollment verify BOTH host_identity.host_id AND fingerprint!
+  // 4. Finding #4 + fix-r3 #3 + fix-r4 #1: Password Add Host & QR enrollment validate EVERY supplied host_id!
   assert.match(capHtml, /enrollNativeHardwareKeyWithAuthenticatedSession/);
   assert.match(capHtml, /fetchHostZeroTrustLoginOptions/);
-  // Replay ACTUAL enrollNativeHardwareKeyOnHost & enrollNativeHardwareKeyWithAuthenticatedSession
-  // against conflicting/missing host_identity.host_id -> MUST throw & save ZERO credentials!
   {
-    const fnStart = capHtml.indexOf("async function enrollNativeHardwareKeyOnHost(");
+    const fnStart = capHtml.indexOf("function assertEnrollmentHostIdentityMatches(");
     const fnEnd = capHtml.indexOf("async function fetchHostZeroTrustLoginOptions(", fnStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart);
     const savedCreds = [];
@@ -2123,9 +2201,15 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         randomBase64UrlNonce: () => "nonce-test-123",
       });
 
+    // Negative controls: conflicting top-level, conflicting nested, blank/non-string top-level with matching nested, missing both
     for (const badResp of [
       { credential_id: "cred-bad-1", host_identity: { host_id: "host-WRONG", host_fingerprint: "fp-match" } },
       { credential_id: "cred-bad-2", host_identity: { host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-3", host_id: "host-CONFLICT", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-4", host_id: "host-EXPECTED", host_identity: { host_id: "host-CONFLICT", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-5", host_id: "   ", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-6", host_id: 42, host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-7", host_id: null, host_identity: {} },
     ]) {
       const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness(badResp);
       await assert.rejects(
@@ -2149,7 +2233,30 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         /Host identity mismatch during enrollment/
       );
     }
-    assert.deepEqual(savedCreds, [], "conflicting/missing host_id MUST save ZERO credentials");
+    assert.deepEqual(savedCreds, [], "conflicting/missing/blank/non-string host_id MUST save ZERO credentials");
+
+    // Positive controls: matching nested-only, matching top-level-only, and matching dual
+    for (const goodResp of [
+      { credential_id: "cred-ok-1", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-ok-2", host_id: "host-EXPECTED", host_fingerprint: "fp-match" },
+      { credential_id: "cred-ok-3", host_id: "host-EXPECTED", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+    ]) {
+      const beforeCount = savedCreds.length;
+      const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness(goodResp);
+      await enrollNativeHardwareKeyOnHost("https://h-ok.tunnel.oysterun.com", "host-EXPECTED", {
+        enrollment_id: "enr-ok",
+        enrollment_secret: "sec-ok",
+        host_fingerprint: "fp-match",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      await enrollNativeHardwareKeyWithAuthenticatedSession(
+        "https://h-ok.tunnel.oysterun.com",
+        "host-EXPECTED",
+        "fp-match",
+        "tok-pwd"
+      );
+      assert.equal(savedCreds.length, beforeCount + 2, `valid ${goodResp.credential_id} must save in both flows`);
+    }
   }
 
   // Exercise real live Host Password Add Host PoP enrollment + native login AND UI Issue #1 loopback QR rejection!
@@ -2276,6 +2383,67 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
     assert.equal((await verifyRes.json()).auth_source, "native_hardware_key");
   } finally {
     await localOnlyHost.stop();
+  }
+
+  // P851 fix-r4 #3: Configured valid self_hosted_dashboard_url returned by GET /dev/preferences matching POST /auth/pairing-qr;
+  // invalid/loopback self_hosted_dashboard_url returns null!
+  const selfHostedHost = await startIsolatedHost({
+    configExtra: {
+      managed_tunnel_enabled: false,
+      managed_endpoint: null,
+      self_hosted_dashboard_url: "https://fixture.invalid",
+    },
+  });
+  try {
+    const loginRes = await fetch(`${selfHostedHost.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: selfHostedHost.password }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    const prefsRes = await fetch(`${selfHostedHost.baseUrl}/dev/preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(prefsRes.status, 200);
+    const prefs = await prefsRes.json();
+    assert.equal(prefs.self_hosted_dashboard_url, "https://fixture.invalid");
+
+    const qrRes = await fetch(`${selfHostedHost.baseUrl}/auth/pairing-qr`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(qrRes.status, 201);
+    const qrJson = await qrRes.json();
+    assert.equal(qrJson.host_url, "https://fixture.invalid");
+  } finally {
+    await selfHostedHost.stop();
+  }
+
+  const invalidSelfHostedHost = await startIsolatedHost({
+    configExtra: {
+      managed_tunnel_enabled: false,
+      managed_endpoint: null,
+      self_hosted_dashboard_url: "http://localhost:8802",
+    },
+  });
+  try {
+    const loginRes = await fetch(`${invalidSelfHostedHost.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: invalidSelfHostedHost.password }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    const prefsRes = await fetch(`${invalidSelfHostedHost.baseUrl}/dev/preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(prefsRes.status, 200);
+    const prefs = await prefsRes.json();
+    assert.equal(prefs.self_hosted_dashboard_url, null, "loopback self_hosted_dashboard_url must be rejected as null");
+  } finally {
+    await invalidSelfHostedHost.stop();
   }
 
   // 5. UI Issue #1 & #2 source/policy verification in HostPreferencesSurface & AuthorizedDevicesSection.

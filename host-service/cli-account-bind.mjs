@@ -148,19 +148,66 @@ function defaultStartLocalHost({ configDir }) {
   }
 }
 
-function isConfirmedConnectionRefusedError(err, depth = 0) {
-  if (!err || typeof err !== "object" || depth > 5) return false;
-  if (Array.isArray(err.errors) && err.errors.length > 0) {
-    return err.errors.every((inner) => isConfirmedConnectionRefusedError(inner, depth + 1));
+function inspectConnectionRefusedTree(err, depth = 0, seen = new Set()) {
+  if (!err || typeof err !== "object" || depth > 8 || seen.has(err)) {
+    return { valid: false, sawRefused: false };
   }
-  const ownCode = typeof err.code === "string" ? err.code.trim().toUpperCase() : "";
-  if (ownCode) {
-    return ownCode === "ECONNREFUSED";
+  seen.add(err);
+
+  let sawRefused = false;
+  if (
+    Object.prototype.hasOwnProperty.call(err, "code") &&
+    err.code !== undefined &&
+    err.code !== null
+  ) {
+    if (typeof err.code !== "string") {
+      return { valid: false, sawRefused: false };
+    }
+    const ownCode = err.code.trim().toUpperCase();
+    if (ownCode) {
+      if (ownCode !== "ECONNREFUSED") {
+        return { valid: false, sawRefused: false };
+      }
+      sawRefused = true;
+    }
   }
-  if (err.cause && typeof err.cause === "object") {
-    return isConfirmedConnectionRefusedError(err.cause, depth + 1);
+
+  if (Array.isArray(err.errors)) {
+    if (
+      err.errors.length === 0 &&
+      !sawRefused &&
+      !(err.cause && typeof err.cause === "object")
+    ) {
+      return { valid: false, sawRefused: false };
+    }
+    for (const inner of err.errors) {
+      const innerRes = inspectConnectionRefusedTree(inner, depth + 1, seen);
+      if (!innerRes.valid || !innerRes.sawRefused) {
+        return { valid: false, sawRefused: false };
+      }
+      sawRefused = true;
+    }
   }
-  return false;
+
+  if (err.cause !== undefined && err.cause !== null) {
+    if (typeof err.cause !== "object") {
+      return { valid: false, sawRefused: false };
+    }
+    const causeRes = inspectConnectionRefusedTree(err.cause, depth + 1, seen);
+    if (!causeRes.valid) {
+      return { valid: false, sawRefused: false };
+    }
+    if (causeRes.sawRefused) {
+      sawRefused = true;
+    }
+  }
+
+  return { valid: true, sawRefused };
+}
+
+function isConfirmedConnectionRefusedError(err) {
+  const res = inspectConnectionRefusedTree(err, 0, new Set());
+  return res.valid && res.sawRefused;
 }
 
 function extractStructuredErrorCode(err, depth = 0) {

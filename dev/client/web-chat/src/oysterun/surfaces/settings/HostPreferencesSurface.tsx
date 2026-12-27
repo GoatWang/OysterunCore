@@ -124,7 +124,7 @@ type DesiredRestoreSession = {
 };
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
-  host_address?: string; custom_host_url?: string;
+  host_address?: string; custom_host_url?: string; self_hosted_dashboard_url?: string | null;
   managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
@@ -1328,7 +1328,7 @@ export function HostPreferencesSurface() {
       : persistedRemoteEnabled;
   const isLocalOnly = !runtimeRemoteEnabled;
   const pairingQrTargetUrl = resolvePhoneReachablePairingUrl([
-    clean((preferences as Record<string, unknown> | null)?.self_hosted_dashboard_url),
+    clean(preferences?.self_hosted_dashboard_url),
     !isLocalOnly ? clean(preferences?.custom_host_url) : '',
     !isLocalOnly && managedStatus === 'ready'
       ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)

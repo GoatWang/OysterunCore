@@ -1895,6 +1895,39 @@
           return '';
         }
 
+        // P851 fix-r4: Require at least one valid host_id and validate EVERY supplied
+        // host_id (nested host_identity.host_id AND top-level host_id) against expectedHostId.
+        function assertEnrollmentHostIdentityMatches(enrollData, expectedHostId) {
+          const expected = typeof expectedHostId === 'string' ? expectedHostId.trim() : '';
+          if (!expected) {
+            throw new Error('Host identity mismatch during enrollment.');
+          }
+          const supplied = [];
+          const hasNested =
+            enrollData?.host_identity &&
+            typeof enrollData.host_identity === 'object' &&
+            Object.prototype.hasOwnProperty.call(enrollData.host_identity, 'host_id') &&
+            enrollData.host_identity.host_id !== null &&
+            enrollData.host_identity.host_id !== undefined;
+          const hasTopLevel =
+            enrollData &&
+            typeof enrollData === 'object' &&
+            Object.prototype.hasOwnProperty.call(enrollData, 'host_id') &&
+            enrollData.host_id !== null &&
+            enrollData.host_id !== undefined;
+          if (hasNested) supplied.push(enrollData.host_identity.host_id);
+          if (hasTopLevel) supplied.push(enrollData.host_id);
+          if (supplied.length === 0) {
+            throw new Error('Host identity mismatch during enrollment.');
+          }
+          for (const rawId of supplied) {
+            if (typeof rawId !== 'string' || !rawId.trim() || rawId.trim() !== expected) {
+              throw new Error('Host identity mismatch during enrollment.');
+            }
+          }
+          return expected;
+        }
+
         async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
           const plugin = getDeviceKeyPlugin();
           if (!plugin) {
@@ -1951,16 +1984,7 @@
           if (!enrollRes.ok || !enrollData?.credential_id) {
             throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
           }
-          const verifiedHostId =
-            typeof enrollData?.host_identity?.host_id === 'string' &&
-            enrollData.host_identity.host_id.trim()
-              ? enrollData.host_identity.host_id.trim()
-              : typeof enrollData?.host_id === 'string' && enrollData.host_id.trim()
-                ? enrollData.host_id.trim()
-                : '';
-          if (!verifiedHostId || verifiedHostId !== hostId) {
-            throw new Error('Host identity mismatch during enrollment.');
-          }
+          assertEnrollmentHostIdentityMatches(enrollData, hostId);
           const verifiedFingerprint =
             enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;
           if (
@@ -2044,16 +2068,7 @@
           if (!enrollRes.ok || !enrollData?.credential_id) {
             throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
           }
-          const verifiedHostId =
-            typeof enrollData?.host_identity?.host_id === 'string' &&
-            enrollData.host_identity.host_id.trim()
-              ? enrollData.host_identity.host_id.trim()
-              : typeof enrollData?.host_id === 'string' && enrollData.host_id.trim()
-                ? enrollData.host_id.trim()
-                : '';
-          if (!verifiedHostId || verifiedHostId !== hostId) {
-            throw new Error('Host identity mismatch during enrollment.');
-          }
+          assertEnrollmentHostIdentityMatches(enrollData, hostId);
           const verifiedFingerprint =
             enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;
           if (hostFingerprint && verifiedFingerprint && hostFingerprint !== verifiedFingerprint) {
