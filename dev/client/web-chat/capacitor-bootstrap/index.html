@@ -1951,6 +1951,16 @@
           if (!enrollRes.ok || !enrollData?.credential_id) {
             throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
           }
+          const verifiedHostId =
+            typeof enrollData?.host_identity?.host_id === 'string' &&
+            enrollData.host_identity.host_id.trim()
+              ? enrollData.host_identity.host_id.trim()
+              : typeof enrollData?.host_id === 'string' && enrollData.host_id.trim()
+                ? enrollData.host_id.trim()
+                : '';
+          if (!verifiedHostId || verifiedHostId !== hostId) {
+            throw new Error('Host identity mismatch during enrollment.');
+          }
           const verifiedFingerprint =
             enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;
           if (
@@ -2033,6 +2043,16 @@
           const enrollData = await readJson(enrollRes);
           if (!enrollRes.ok || !enrollData?.credential_id) {
             throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+          }
+          const verifiedHostId =
+            typeof enrollData?.host_identity?.host_id === 'string' &&
+            enrollData.host_identity.host_id.trim()
+              ? enrollData.host_identity.host_id.trim()
+              : typeof enrollData?.host_id === 'string' && enrollData.host_id.trim()
+                ? enrollData.host_id.trim()
+                : '';
+          if (!verifiedHostId || verifiedHostId !== hostId) {
+            throw new Error('Host identity mismatch during enrollment.');
           }
           const verifiedFingerprint =
             enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;

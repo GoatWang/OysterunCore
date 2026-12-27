@@ -1321,6 +1321,12 @@ export function HostPreferencesSurface() {
     ['Host DataChannel', 'host-datachannel', diagnostics ? `${count(hostAccounting.datachannel_request_count)} requests · ${formatBytes(Number(hostAccounting.datachannel_response_bytes || 0))}` : '--'],
     ['DataChannel bytes by endpoint', 'endpoint-bytes', diagnostics ? endpointBytes || 'No response bytes' : '--'],
   ];
+  const persistedRemoteEnabled = preferences?.managed_tunnel_enabled === true;
+  const runtimeRemoteEnabled =
+    typeof preferences?.remote_runtime_enabled === 'boolean'
+      ? preferences.remote_runtime_enabled
+      : persistedRemoteEnabled;
+  const isLocalOnly = !runtimeRemoteEnabled;
   const pairingQrTargetUrl = resolvePhoneReachablePairingUrl([
     clean((preferences as Record<string, unknown> | null)?.self_hosted_dashboard_url),
     !isLocalOnly ? clean(preferences?.custom_host_url) : '',
@@ -2068,12 +2074,6 @@ export function HostPreferencesSurface() {
   const activeTocItem = tocItems.find((item) => item.id === activeSectionId) || tocItems[0];
   const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
   const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
-  const persistedRemoteEnabled = preferences?.managed_tunnel_enabled === true;
-  const runtimeRemoteEnabled =
-    typeof preferences?.remote_runtime_enabled === 'boolean'
-      ? preferences.remote_runtime_enabled
-      : persistedRemoteEnabled;
-  const isLocalOnly = !runtimeRemoteEnabled;
   const isAccountBound = preferences?.account?.bound === true;
   const hasRemoteOffPersistenceWarning =
     isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;

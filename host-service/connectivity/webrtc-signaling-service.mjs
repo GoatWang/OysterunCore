@@ -905,13 +905,24 @@ export class ManagedWebRtcSignalingService {
   async closeAllClients(reason = "remote_revoked") {
     this.turnCache = null;
     this.quotaCache = null;
-    const clientHashes = Array.from(this.activeClients.keys());
+    const entries = [...this.activeClients.entries()];
     let closedCount = 0;
-    for (const hash of clientHashes) {
+    for (const [browserReferenceHash, record] of entries) {
       try {
-        if (await this.closeClient(hash, reason)) closedCount += 1;
+        if (await this.closeClient(browserReferenceHash, reason, record)) {
+          closedCount += 1;
+        }
       } catch {
-        // Continue closing remaining clients.
+        // Ensure failed peer cleanup never leaks map membership or stops draining remaining peers.
+        if (this.activeClients.get(browserReferenceHash) === record) {
+          this.activeClients.delete(browserReferenceHash);
+        }
+        try {
+          record?.peer?.close?.();
+        } catch {
+          // Best-effort peer teardown.
+        }
+        closedCount += 1;
       }
     }
     return closedCount;
@@ -2052,19 +2063,23 @@ export class ManagedWebRtcSignalingService {
     if (hashSet.size === 0) return 0;
     let closedCount = 0;
     for (const [browserReferenceHash, record] of [...this.activeClients.entries()]) {
-      if (record.dashboardTokenHash && hashSet.has(record.dashboardTokenHash)) {
-        const closed = await this.closeClient(browserReferenceHash, reason, record);
-        if (closed) closedCount += 1;
+      if (!record.dashboardTokenHash || !hashSet.has(record.dashboardTokenHash)) continue;
+      try {
+        if (await this.closeClient(browserReferenceHash, reason, record)) {
+          closedCount += 1;
+        }
+      } catch {
+        // Ensure failed peer cleanup never leaks map membership or stops draining remaining peers.
+        if (this.activeClients.get(browserReferenceHash) === record) {
+          this.activeClients.delete(browserReferenceHash);
+        }
+        try {
+          record?.peer?.close?.();
+        } catch {
+          // Best-effort peer teardown.
+        }
+        closedCount += 1;
       }
-    }
-    return closedCount;
-  }
-
-  async closeAllClients(reason = "password_changed") {
-    let closedCount = 0;
-    for (const [browserReferenceHash, record] of [...this.activeClients.entries()]) {
-      const closed = await this.closeClient(browserReferenceHash, reason, record);
-      if (closed) closedCount += 1;
     }
     return closedCount;
   }

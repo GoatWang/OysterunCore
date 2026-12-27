@@ -21934,14 +21934,21 @@ const server = createServer(async (req, res) => {
         const closedRemainingWs = closeAllAuthenticatedWebSockets("Password changed");
         const closedWsCount = closedByHash + closedRemainingWs;
         closeTerminalStreamsWithoutValidLogin();
-        const closedWebRtcByHash =
-          (await managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
-            clearedSessions.revokedHashes,
-            "password_changed"
-          )) || 0;
-        const closedWebRtcRemaining =
-          (await managedWebRtcSignalingService?.closeAllClients("password_changed")) || 0;
-        const closedWebRtcCount = closedWebRtcByHash + closedWebRtcRemaining;
+        let closedWebRtcCount = 0;
+        try {
+          const closedWebRtcByHash =
+            (await managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
+              clearedSessions.revokedHashes,
+              "password_changed"
+            )) || 0;
+          const closedWebRtcRemaining =
+            (await managedWebRtcSignalingService?.closeAllClients("password_changed")) || 0;
+          closedWebRtcCount = closedWebRtcByHash + closedWebRtcRemaining;
+        } catch (webrtcCloseErr) {
+          console.warn(
+            `[dashboard] Non-fatal WebRTC peer retirement error after password change: ${webrtcCloseErr?.message || String(webrtcCloseErr)}`
+          );
+        }
         console.log(
           `[dashboard] Password changed for user "${credentials.username}" and dashboard sessions were invalidated; ${chatRevocation.revoked_token_count} chat tokens revoked, ${closedWsCount} WebSockets closed, ${closedWebRtcCount} WebRTC peers closed`
         );

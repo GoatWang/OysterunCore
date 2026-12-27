@@ -1698,30 +1698,64 @@ test("P851 T10 (Finding #5): POST /auth/change-password immediately closes live 
     });
     assert.equal(newLoginRes.status, 200);
 
-    // Verify ManagedWebRtcSignalingService.closeAllClients + DashboardSessionStore.clear() retirement contract directly.
+    // Verify ManagedWebRtcSignalingService has ONE closeAllClients definition, clears caches,
+    // and drains ALL 3 peers even when peer #1 throws during logicalTransport.close().
+    const webrtcSrc = readFileSync(
+      join(__dirname, "connectivity/webrtc-signaling-service.mjs"),
+      "utf8"
+    );
+    const closeAllDefs = webrtcSrc.match(/async\s+closeAllClients\s*\(/g) || [];
+    assert.equal(closeAllDefs.length, 1, "webrtc-signaling-service.mjs must have exactly ONE closeAllClients definition");
+
     const { ManagedWebRtcSignalingService } = await import(
       "./connectivity/webrtc-signaling-service.mjs"
     );
-    const closedReasons = [];
+    const peerCloseCalls = [];
+    const makePeerRec = (id, tokenHash, throwOnTransportClose = false) => ({
+      dashboardTokenHash: tokenHash,
+      clientKind: "browser",
+      connectionAttemptId: `att-${id}`,
+      createdAt: new Date().toISOString(),
+      connectedAt: new Date().toISOString(),
+      cleanupComplete: false,
+      logicalTransport: {
+        close: async () => {
+          if (throwOnTransportClose) throw new Error(`injected transport close failure on ${id}`);
+        },
+      },
+      peer: {
+        connectionId: `conn-${id}`,
+        selectedCandidatePair: () => null,
+        state: () => "closed",
+        iceState: () => "closed",
+        close: () => { peerCloseCalls.push(id); },
+      },
+    });
     const fakeSvc = Object.create(ManagedWebRtcSignalingService.prototype);
+    fakeSvc.emitDiagnostic = () => {};
+    fakeSvc.queueStunDirectUsageReport = () => {};
+    fakeSvc.turnCache = { sentinel: "turn-cache" };
+    fakeSvc.quotaCache = { sentinel: "quota-cache" };
     fakeSvc.activeClients = new Map([
-      ["ref-1", { dashboardTokenHash: "hash-a" }],
-      ["ref-2", { dashboardTokenHash: "hash-b" }],
+      ["ref-1", makePeerRec("p1", "hash-a", true)],
+      ["ref-2", makePeerRec("p2", "hash-a", false)],
+      ["ref-3", makePeerRec("p3", "hash-b", false)],
     ]);
-    fakeSvc.closeClient = async (ref, reason) => {
-      closedReasons.push({ ref, reason });
-      fakeSvc.activeClients.delete(ref);
-      return true;
-    };
+    // Hash-filtered path drains BOTH hash-a peers even when p1's logicalTransport.close rejects!
     const closedByHash = await fakeSvc.closeClientsByDashboardTokenHashes(["hash-a"], "password_changed");
-    assert.equal(closedByHash, 1);
+    assert.equal(closedByHash, 2, "must drain both hash-a peers despite peer #1 error");
+    assert.equal(fakeSvc.activeClients.has("ref-1"), false);
+    assert.equal(fakeSvc.activeClients.has("ref-2"), false);
+    assert.equal(fakeSvc.activeClients.has("ref-3"), true);
+
+    // Re-add a failing peer and invoke closeAllClients -> drains ALL remaining peers AND clears BOTH caches!
+    fakeSvc.activeClients.set("ref-4", makePeerRec("p4", "hash-c", true));
     const closedRemaining = await fakeSvc.closeAllClients("password_changed");
-    assert.equal(closedRemaining, 1);
-    assert.equal(fakeSvc.activeClients.size, 0);
-    assert.deepEqual(
-      closedReasons.map((r) => `${r.ref}:${r.reason}`),
-      ["ref-1:password_changed", "ref-2:password_changed"]
-    );
+    assert.equal(closedRemaining, 2, "closeAllClients must drain all remaining peers despite error");
+    assert.equal(fakeSvc.activeClients.size, 0, "zero leaked peers in activeClients");
+    assert.equal(fakeSvc.turnCache, null, "closeAllClients must invalidate turnCache");
+    assert.equal(fakeSvc.quotaCache, null, "closeAllClients must invalidate quotaCache");
+    assert.deepEqual(peerCloseCalls.sort(), ["p1", "p2", "p3", "p4"]);
   } finally {
     await host.stop();
   }
@@ -1787,6 +1821,34 @@ test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/res
         fetchImpl: async () => {
           throw new TypeError("fetch failed");
         },
+      },
+      {
+        name: "structured_eio_mentioning_econnrefused_in_text",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const e = new Error("EIO: transient read error mentioning ECONNREFUSED");
+          e.code = "EIO";
+          throw e;
+        },
+      },
+      {
+        name: "unstructured_free_text_econnrefused_without_code",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          throw new Error("socket says ECONNREFUSED in free text");
+        },
+      },
+      {
+        name: "status_200_starting_not_affirmatively_ready",
+        expectedStatus: "not_ready",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({ status: "starting", local_host_id: "lh-p851-t11" }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          ),
       },
       {
         name: "status_200_missing_identity",
@@ -2021,9 +2083,74 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
   assert.match(javaSrc, /key_upgrade_required/);
   assert.match(javaSrc, /user_cancelled/);
 
-  // 4. Finding #4: Password Add Host enrolls device key via authenticated PoP + subsequent native login works!
+  // 4. Finding #4 + fix-r3 #3: Password Add Host & QR enrollment verify BOTH host_identity.host_id AND fingerprint!
   assert.match(capHtml, /enrollNativeHardwareKeyWithAuthenticatedSession/);
   assert.match(capHtml, /fetchHostZeroTrustLoginOptions/);
+  // Replay ACTUAL enrollNativeHardwareKeyOnHost & enrollNativeHardwareKeyWithAuthenticatedSession
+  // against conflicting/missing host_identity.host_id -> MUST throw & save ZERO credentials!
+  {
+    const fnStart = capHtml.indexOf("async function enrollNativeHardwareKeyOnHost(");
+    const fnEnd = capHtml.indexOf("async function fetchHostZeroTrustLoginOptions(", fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    const savedCreds = [];
+    const fakePhone = generateEcP256Device();
+    const fakePem = fakePhone.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const buildHarness = (responsePayload) =>
+      new Function(
+        "deps",
+        `const {
+          getDeviceKeyPlugin, pemPublicKeyToSpkiBase64, sha256HexOfBase64, parseUtcTimestampMs,
+          buildP851CanonicalPayload, utf8ToBase64, fetch, readJson, defaultNativeDeviceLabel,
+          window, saveNativeDeviceCredential, randomBase64UrlNonce
+        } = deps;
+        ${capHtml.slice(fnStart, fnEnd)}
+        return { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession };`
+      )({
+        getDeviceKeyPlugin: () => ({
+          ensureHostKey: async () => ({ hardwareBacked: true, publicKeyPem: fakePem, backing: "secure_enclave" }),
+          signPayload: async () => ({ hardwareBacked: true, signatureBase64Url: "sig-test" }),
+        }),
+        pemPublicKeyToSpkiBase64: () => fakePhone.spkiB64,
+        sha256HexOfBase64: async () => fakePhone.keyFingerprint,
+        parseUtcTimestampMs: (v) => Date.parse(v),
+        buildP851CanonicalPayload: () => "canonical",
+        utf8ToBase64: (s) => Buffer.from(s, "utf8").toString("base64"),
+        fetch: async () => ({ ok: true, status: 200, json: async () => responsePayload }),
+        readJson: async (r) => r.json(),
+        defaultNativeDeviceLabel: () => "Test iPhone",
+        window: { Capacitor: { getPlatform: () => "ios" } },
+        saveNativeDeviceCredential: (h, c) => savedCreds.push({ h, c }),
+        randomBase64UrlNonce: () => "nonce-test-123",
+      });
+
+    for (const badResp of [
+      { credential_id: "cred-bad-1", host_identity: { host_id: "host-WRONG", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-2", host_identity: { host_fingerprint: "fp-match" } },
+    ]) {
+      const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness(badResp);
+      await assert.rejects(
+        () =>
+          enrollNativeHardwareKeyOnHost("https://h-ok.tunnel.oysterun.com", "host-EXPECTED", {
+            enrollment_id: "enr-1",
+            enrollment_secret: "sec-1",
+            host_fingerprint: "fp-match",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          }),
+        /Host identity mismatch during enrollment/
+      );
+      await assert.rejects(
+        () =>
+          enrollNativeHardwareKeyWithAuthenticatedSession(
+            "https://h-ok.tunnel.oysterun.com",
+            "host-EXPECTED",
+            "fp-match",
+            "tok-pwd"
+          ),
+        /Host identity mismatch during enrollment/
+      );
+    }
+    assert.deepEqual(savedCreds, [], "conflicting/missing host_id MUST save ZERO credentials");
+  }
 
   // Exercise real live Host Password Add Host PoP enrollment + native login AND UI Issue #1 loopback QR rejection!
   const localOnlyHost = await startIsolatedHost({

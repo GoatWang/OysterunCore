@@ -148,6 +148,31 @@ function defaultStartLocalHost({ configDir }) {
   }
 }
 
+function isConfirmedConnectionRefusedError(err, depth = 0) {
+  if (!err || typeof err !== "object" || depth > 5) return false;
+  if (Array.isArray(err.errors) && err.errors.length > 0) {
+    return err.errors.every((inner) => isConfirmedConnectionRefusedError(inner, depth + 1));
+  }
+  const ownCode = typeof err.code === "string" ? err.code.trim().toUpperCase() : "";
+  if (ownCode) {
+    return ownCode === "ECONNREFUSED";
+  }
+  if (err.cause && typeof err.cause === "object") {
+    return isConfirmedConnectionRefusedError(err.cause, depth + 1);
+  }
+  return false;
+}
+
+function extractStructuredErrorCode(err, depth = 0) {
+  if (!err || typeof err !== "object" || depth > 5) return "";
+  const ownCode = typeof err.code === "string" ? err.code.trim().toUpperCase() : "";
+  if (ownCode) return ownCode;
+  if (err.cause && typeof err.cause === "object") {
+    return extractStructuredErrorCode(err.cause, depth + 1);
+  }
+  return "";
+}
+
 export async function probeLocalHostHealth(
   port,
   fetchFn = globalThis.fetch,
@@ -176,7 +201,8 @@ export async function probeLocalHostHealth(
     }
     if (
       typeof payload.status !== "string" &&
-      typeof payload.host_local_ready !== "boolean"
+      typeof payload.host_local_ready !== "boolean" &&
+      typeof payload.ready !== "boolean"
     ) {
       return {
         state: "port_conflict",
@@ -225,16 +251,25 @@ export async function probeLocalHostHealth(
         error: `Port ${port} responded on /health without verifiable Oysterun Host identity.`,
       };
     }
-    if (payload.status === "degraded" || payload.host_local_ready === false) {
+    // P851 fix-r3: require positive readiness on HTTP 200 (reject status="starting",
+    // status="degraded", host_local_ready=false, or any status lacking affirmative ready proof).
+    const statusLower = normalizeString(payload.status)?.toLowerCase() || "";
+    const statusAffirmsReady = statusLower === "ok" || statusLower === "ready";
+    const flagAffirmsReady = payload.host_local_ready === true || payload.ready === true;
+    const explicitlyNotReady =
+      payload.host_local_ready === false ||
+      payload.ready === false ||
+      (Boolean(statusLower) && !statusAffirmsReady);
+    if (explicitlyNotReady || (!flagAffirmsReady && !statusAffirmsReady)) {
       return {
         state: "not_ready",
         payload,
-        error: `Local Oysterun Host on port ${port} is not ready yet (status=${payload.status || "degraded"}).`,
+        error: `Local Oysterun Host on port ${port} is not ready yet (status=${payload.status || "not_ready"}).`,
       };
     }
     return { state: "ready", payload };
   } catch (err) {
-    const code = String(err?.cause?.code || err?.code || "").trim().toUpperCase();
+    const code = extractStructuredErrorCode(err);
     const msg = String(err?.message || "");
     if (err?.name === "AbortError" || code === "ABORT_ERR" || code === "ETIMEDOUT") {
       return {
@@ -242,13 +277,13 @@ export async function probeLocalHostHealth(
         error: `Timed out probing local Oysterun Host on port ${port}; refusing to guess whether the Host is stopped.`,
       };
     }
-    if (code === "ECONNRESET" || /\bECONNRESET\b/i.test(msg)) {
+    if (code === "ECONNRESET") {
       return {
         state: "probe_uncertain",
         error: `Connection was reset while probing local Oysterun Host on port ${port}; Host state is uncertain.`,
       };
     }
-    if (code === "ECONNREFUSED" || /\bECONNREFUSED\b/i.test(msg)) {
+    if (isConfirmedConnectionRefusedError(err)) {
       return { state: "stopped", error: msg || "ECONNREFUSED" };
     }
     return {
