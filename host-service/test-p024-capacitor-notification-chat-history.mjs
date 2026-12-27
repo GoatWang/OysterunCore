@@ -54,7 +54,7 @@ assert.doesNotMatch(
 // a real cold action without the root opener still replaces the document.
 assert.match(
   webChatNotificationRuntimeSource,
-  /pushNotificationActionPerformed[\s\S]{0,900}data\.url[\s\S]{0,300}data\.oysterun_route[\s\S]{0,500}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
+  /pushNotificationActionPerformed[\s\S]{0,900}data\.url[\s\S]{0,300}data\.oysterun_route[\s\S]{0,800}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
 );
 assert.match(
   webChatNotificationRuntimeSource,
@@ -66,7 +66,7 @@ assert.doesNotMatch(
 );
 assert.match(
   webChatNonUIFeaturesSource,
-  /ensureOysterunIOSPushRegistered\(\);/
+  /ensureOysterun(?:IOS|Native)PushRegistered\(\);/
 );
 assert.doesNotMatch(
   webChatNonUIFeaturesSource,

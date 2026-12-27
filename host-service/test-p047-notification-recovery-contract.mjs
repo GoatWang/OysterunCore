@@ -23,7 +23,7 @@ test("Capacitor reconciliation is repeatable, single-flight, and foreground-awar
   assert.match(runtime, /OYSTERUN_IOS_APNS_INVALID_RETRY_COOLDOWN_MS/);
   assert.match(
     nonUiFeatures,
-    /function OysterunIOSPushLifecycle\(\)[\s\S]*?ensureOysterunIOSPushRegistered\(\);[\s\S]*?\}, \[capacitorIOSRuntime\]\);/
+    /function OysterunIOSPushLifecycle\(\)[\s\S]*?ensureOysterun(?:IOS|Native)PushRegistered\(\);[\s\S]*?\}, \[(?:capacitorIOSRuntime|nativePushRuntime)\]\);/
   );
   const timelineFeature = nonUiFeatures.match(
     /function OysterunCompleteMessageNotifications\(\) \{([\s\S]*?)\n\}\n\ntype ClientNonUIFeaturesProps/
@@ -31,7 +31,7 @@ test("Capacitor reconciliation is repeatable, single-flight, and foreground-awar
   assert.ok(timelineFeature);
   assert.doesNotMatch(
     timelineFeature[1],
-    /ensureOysterunIOSPushRegistered|bindOysterunIOSRemotePushNotificationActions/
+    /ensureOysterun(?:IOS|Native)PushRegistered|bindOysterun(?:IOS|Native)RemotePushNotificationActions/
   );
   assert.doesNotMatch(runtime, /console\.(?:log|warn|error)\([^)]*token\.value/);
 });

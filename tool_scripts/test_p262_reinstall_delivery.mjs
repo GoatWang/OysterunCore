@@ -34,16 +34,22 @@ test('both installer service inspections resolve the selected port with managed 
   // Exercise the actual common-script port resolver. Service/process queries
   // are absent: only the status transport and its read-only binding run here.
   writeFileSync(driver, `import {spawnSync} from 'node:child_process';
-const result=spawnSync('/bin/bash',['-eu','-c',process.env.STATUS_FIXTURE],{env:process.env,encoding:'utf8'});
+const result=spawnSync('/bin/bash',['--noprofile','--norc','-eu','-c',process.env.STATUS_FIXTURE],{env:process.env,encoding:'utf8'});
 process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.exit(result.status??1);`);
   const statusFixture = `source '${root}/tool_scripts/oysterun_service_common.sh'
 resolve_command_path() { printf ''; }
 STACK_NAME=production
 configure_stack_runtime
 printf 'url=%s\\nloaded=yes\\npid=123\\nhealth=yes\\n' "$HOST_URL"`;
-  const commands = source.split('\n').filter(line => line.includes('staged_status=') && line.includes('service:status'));
-  assert.equal(commands.length, 2, 'initial and post-recovery inspections');
-  const run = command => spawnSync('/bin/bash', ['-eu', '-c',
+  const allCommands = source.split('\n').filter(line => line.includes('staged_status=') && line.includes('service:status'));
+  assert.equal(allCommands.length, 3, 'macOS standalone Core + initial and post-recovery npm/Linux inspections');
+  const commands = allCommands.filter(line => line.includes('$driver_cli_module'));
+  const macosCoreCommands = allCommands.filter(line => line.includes('$macos_standalone_launcher_bin'));
+  assert.equal(commands.length, 2, 'initial and post-recovery driver inspections');
+  assert.equal(macosCoreCommands.length, 1, 'P879 standalone macOS Core inspection');
+  assert.match(macosCoreCommands[0], /OYSTERUN_MACOS_CORE_ROOT="\$macos_core_root"/);
+  assert.match(macosCoreCommands[0], /OYSTERUN_NODE_BIN="\$node_bin"/);
+  const run = command => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eu', '-c',
     `capture_user() { "$@"; }\nfail() { printf '%s\\n' "$*" >&2; exit 1; }\nnode_bin="$FIXTURE_NODE"; driver_cli_module="$FIXTURE_DRIVER"; config_dir="$HOME/.oysterun";\n${command}\nprintf '%s' "$staged_status"`], {
     env: { PATH: '/usr/bin:/bin', HOME: dir, FIXTURE_NODE: process.execPath,
       FIXTURE_DRIVER: driver, STATUS_FIXTURE: statusFixture }, encoding: 'utf8',
@@ -64,13 +70,13 @@ printf 'url=%s\\nloaded=yes\\npid=123\\nhealth=yes\\n' "$HOST_URL"`;
 
 test('guarded service status failure emits one contextual error on Bash 3.2', () => {
   const commands = source.split('\n').filter(line => line.includes('staged_status=') && line.includes('service:status') && line.includes('|| fail'));
-  assert.equal(commands.length, 1);
+  assert.equal(commands.length, 2, 'standalone macOS Core and driver guarded service status inspections');
   for (const command of commands) {
-    const r = spawnSync('/bin/bash', ['-c', `set -Eeuo pipefail
+    const r = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', `set -Eeuo pipefail
 trap 'printf "INNER_ERR\\n" >&2; exit 1' ERR
 capture_user(){ printf 'fixture: expected Host PID 18779, listeners 18779,95779\\n' >&2; return 1; }
 fail(){ printf 'CONTEXTUAL_FAIL: %s\\n' "$*" >&2; exit 1; }
-node_bin=/unused; driver_cli_module=/unused; config_dir=/unused
+node_bin=/unused; driver_cli_module=/unused; config_dir=/unused; macos_core_root=/unused; macos_standalone_launcher_bin=/unused
 ${command}
 printf 'UNREACHABLE\\n'`], { encoding: 'utf8' });
     assert.equal(r.status, 1);
@@ -90,7 +96,7 @@ test('onboarding starts durable active package and retains staged live update/re
     ['true', 'true', 'true', '/driver'],
     ['true', 'false', 'false', '/driver'],
   ]) {
-    const result = spawnSync('/bin/bash', ['-eu', '-c',
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eu', '-c',
       `driver_cli_module=/driver; active_cli_module=/active; service_running=${running}; package_changed=${changed}; active_cli_usable=${usable};\n${selection}\nprintf '%s' "$onboard_cli_module"`], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, expected);
@@ -238,11 +244,13 @@ test('published offline reconciliation requires owner death and preserves origin
 test('reinstall ordering preserves config and restores service from active exact package', () => {
   const stage = source.indexOf('stage="verified package staging"');
   const check = source.indexOf('stage="preserve-config reinstall preflight"');
-  const uninstall = source.indexOf('uninstall --stack production --keep-config');
+  const macosUninstall = source.indexOf('uninstall --stack production --keep-config');
+  const uninstall = source.indexOf('uninstall --stack production --keep-config', check);
   const reconcile = source.indexOf('stage="reconcile stopped initial-preflight failure"');
   const install = source.indexOf('stage="active package installation"');
   const service = source.indexOf('stage="restore installed Host service"');
   const onboard = source.indexOf('stage="Oysterun onboarding"');
+  assert.ok(macosUninstall > 0 && macosUninstall < stage, 'P879 standalone macOS Core reinstall preserves config');
   assert.ok(stage < check && check < uninstall && uninstall < reconcile && reconcile < install && install < service && service < onboard);
   assert.match(source, /"\$active_cli_module" service:install --stack production/);
   assert.match(source, /if ! \$reinstall && \[\[ "\$package_changed" == true \]\]/);
@@ -261,11 +269,18 @@ test('real bash reinstall block completes once and stops before replacement when
   writeFileSync(join(f.active, 'bin/oysterun.mjs'), 'console.log("fixture version")');
   writeFileSync(join(f.configDir, 'config.json'), '{"port":49362,"preserved":"config"}');
   writeFileSync(join(f.configDir, 'cloud_identity.json'), '{"preserved":"identity"}');
-  const fragment = source.slice(source.indexOf('if $reinstall; then\n  stage="preserve-config reinstall preflight"'), source.indexOf('stage="command launcher"'));
+  const reinstallStart = source.indexOf('if $reinstall; then\n  stage="preserve-config reinstall preflight"');
+  const restoreStart = source.indexOf('\nif $reinstall; then\n  stage="restore installed Host service"');
+  assert.ok(reinstallStart > 0 && restoreStart > reinstallStart);
+  // Strip the single closing `fi` of the enclosing P879 standalone-vs-npm `if/else` block right before restoreStart.
+  const preRestoreBlock = source.slice(reinstallStart, restoreStart).replace(/\nfi\s*$/, '\n');
+  const restoreBlock = source.slice(restoreStart, source.indexOf('stage="command launcher"'));
+  const fragment = `${preRestoreBlock}${restoreBlock}`;
   const log = join(tempRoot, 'calls');
   const q = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const script = `set -Eeuo pipefail
 reinstall=true; dry_run=false; active_cli_usable=true
+platform=Linux; macos_core_provisioned=false; macos_standalone_launcher_bin=""
 export NODE_OPTIONS=${q(`--import=${f.preload}`)}
 SETUP_CONFIG_PATH=${q(join(f.configDir, "config.json"))}
 node_bin=${q(process.execPath)}; config_dir=${q(f.configDir)}; active_package_root=${q(f.active)}
@@ -290,7 +305,7 @@ run_user() {
 ${fragment}
 [[ "\${#onboard_mode[@]}" == 0 ]]
 `;
-  const run = failReconcile => spawnSync('/bin/bash', ['-c', script], {
+  const run = failReconcile => spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', script], {
     env: { ...process.env, OYSTERUN_CONFIG_DIR: f.configDir, FIXTURE_FAIL_RECONCILE: String(failReconcile) }, encoding: 'utf8',
   });
   const pass = run(false); assert.equal(pass.status, 0, pass.stderr);
@@ -510,9 +525,14 @@ ${action}`;
     assert.doesNotMatch(deferred.stdout, /Reinstall is not currently eligible/);
     if (context.channel.startsWith('exact:')) {
       assert.doesNotMatch(deferred.stdout, /--channel (latest|beta)/, 'public CLI already resolves the retained exact channel from config');
-      const selection = source.slice(source.indexOf('if [[ -n "$requested_channel_override" ]]'), source.indexOf('\nif [[ -n "${OYSTERUN_INSTALL_TEST_PACKAGE:-}" ]]'));
+      const releaseResolutionStart = source.indexOf('stage="release resolution"');
+      assert.ok(releaseResolutionStart > 0);
+      const selection = source.slice(
+        source.indexOf('if [[ -n "$requested_channel_override" ]]', releaseResolutionStart),
+        source.indexOf('\nif [[ -n "${OYSTERUN_INSTALL_TEST_PACKAGE:-}" ]]', releaseResolutionStart)
+      );
       const recorded = JSON.parse(readFileSync(join(f.configDir, 'config.json'), 'utf8')).oysterun_update_channel;
-      const resolved = spawnSync('/bin/bash', ['-eu', '-c', `recorded_channel=${shellQuote(recorded)}; requested_channel_override=''; fail() { exit 1; };\n${selection}\nprintf '%s' "$selected_channel"`], { env, encoding: 'utf8' });
+      const resolved = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eu', '-c', `recorded_channel=${shellQuote(recorded)}; requested_channel_override=''; fail() { exit 1; };\n${selection}\nprintf '%s' "$selected_channel"`], { env, encoding: 'utf8' });
       assert.equal(resolved.status, 0, resolved.stderr);
       assert.equal(resolved.stdout, context.channel);
     } else assert.ok(deferred.stdout.includes(`--channel ${context.channel} --reinstall`));

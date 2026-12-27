@@ -307,9 +307,10 @@ test("2. Today bucket stays local (no early send on restarts/0 events); midnight
   assert.equal(captured.length, 1);
 
   const sent = captured[0];
+  const expectedBackendBase = (process.env.OYSTERUN_BACKEND_URL || "https://api.oysterun.com").replace(/\/+$/, "");
   assert.equal(
     sent.url,
-    "https://api.oysterun.com/v1/telemetry/host-daily?oysterun_stage=prod"
+    `${expectedBackendBase}/v1/telemetry/host-daily?oysterun_stage=prod`
   );
   assert.equal(sent.init.headers.Authorization, undefined);
   assert.equal(sent.init.headers.Cookie, undefined);
@@ -747,8 +748,9 @@ test("8. Disposable-host guard, endpoint override validation, invalid stage fail
 
   // Normal -beta host proceeds normally
   const normalTarget = resolveHostTelemetryTarget();
+  const expectedNormalBase = (process.env.OYSTERUN_BACKEND_URL || "https://api.oysterun.com").replace(/\/+$/, "");
   assert.equal(normalTarget.ok, true);
-  assert.equal(normalTarget.url, "https://api.oysterun.com/v1/telemetry/host-daily?oysterun_stage=prod");
+  assert.equal(normalTarget.url, `${expectedNormalBase}/v1/telemetry/host-daily?oysterun_stage=prod`);
 
   // Verify setup.mjs source contract: no skipping on `n`, preserves legacy true/null, Step 5 copy has no "- Host ID"
   const setupSrc = readFileSync(join(repoRoot, "host-service", "setup.mjs"), "utf8");

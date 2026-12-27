@@ -1903,7 +1903,8 @@ function testSourceContracts() {
     [
       "refresh_config=telegram",
       "telegram_bot_token: telegramBotToken.trim()",
-      "telegram_allowed_users: parseTelegramAllowedUsers(telegramAllowedUsers)",
+      "const parsedUsers = parseTelegramAllowedUsers(telegramAllowedUsers);",
+      "telegram_allowed_users: parsedUsers,",
       "Disable Telegram before clearing the token.",
       "Telegram is active in another live session. Refresh or stop that session before",
       "update_config: true",
