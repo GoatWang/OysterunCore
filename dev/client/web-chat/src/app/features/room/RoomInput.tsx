@@ -3408,6 +3408,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ReactEditor.focus(editor);
     }, [editor]);
 
+    // P857: Memoize editableRef so slate-react's callbackRef never invokes
+    // prevCallbackRef(null) on ordinary RoomInput re-renders (streaming ticks,
+    // 500ms draft debounce, or autocomplete updates).
+    const handleEditableRef = useCallback(
+      (editable: HTMLDivElement | null) => {
+        composerEditableRef.current = editable;
+        const lifecycle = composerLifecycleRef.current;
+        if (lifecycle.editor === editor && lifecycle.roomId === roomId) {
+          lifecycle.editable = editable;
+        }
+      },
+      [editor, roomId]
+    );
+
     const handleEmoticonSelect = (key: string, shortcode: string) => {
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
@@ -3571,13 +3585,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             />
           )}
           <CustomEditor
-            editableRef={(editable) => {
-              composerEditableRef.current = editable;
-              const lifecycle = composerLifecycleRef.current;
-              if (lifecycle.editor === editor && lifecycle.roomId === roomId) {
-                lifecycle.editable = editable;
-              }
-            }}
+            editableRef={handleEditableRef}
             editableName="RoomInput"
             enterKeyHint={phoneComposerMode ? 'enter' : undefined}
             editor={editor}
