@@ -70,9 +70,20 @@ function sanitizeMacLoginUserText(
 ): string {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) return '';
+  const withoutUrls = text.replace(/\bhttps?:\/\/[^\s'"<>)]+/gi, ' ');
   if (
-    /\bE(?:EXIST|ACCES|PERM|ROFS|NOENT|NOTDIR|NOSPC|ISDIR|BUSY)\b/.test(text) ||
-    /(?:^|[\s'"(])\/(?:Users|private|var|tmp|Library|Applications|opt|usr)\//.test(text)
+    /\bE(?:ACCES|AGAIN|BADF|BUSY|DEADLK|EXIST|FAULT|FBIG|ILSEQ|INVAL|IO|ISDIR|LOOP|MFILE|MLINK|NAMETOOLONG|NFILE|NOENT|NOLCK|NOMEM|NOSPC|NOTDIR|NOTEMPTY|NOTSUP|OPNOTSUPP|PERM|PIPE|RANGE|ROFS|SPIPE|SRCH|STALE|TXTBSY|XDEV)\b/.test(
+      withoutUrls
+    ) ||
+    /\bE[A-Z][A-Z0-9_]{1,15}\s*:/.test(withoutUrls) ||
+    /(?:^|[\s'"(=,:])(?:~\/|\/[A-Za-z0-9._-]+\/[A-Za-z0-9._~/@+-]*)/.test(withoutUrls) ||
+    /(?:^|[\s'"(=,:])\/(?:Users|private|var|tmp|Library|Applications|opt|usr|Volumes|etc|System|Network|bin|sbin|dev|home|root|mnt|proc|sys)(?:\/|[\s'".,):;]|$)/.test(
+      withoutUrls
+    ) ||
+    /[A-Za-z]:\\/.test(withoutUrls) ||
+    /\b(?:mkdir|open|unlink|rename|rmdir|chmod|chown|stat|lstat|realpath|symlink|readlink|writeFile|readFile|copyFile|scandir|fsync)\b\s*['"`~\/]/i.test(
+      withoutUrls
+    )
   ) {
     return fallback;
   }

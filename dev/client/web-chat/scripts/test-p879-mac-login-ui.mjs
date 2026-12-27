@@ -412,30 +412,60 @@ test('Q9-1/Q9-4/§07.1: Mac login row placement, approved copy, clickable Info, 
       'Approved conflict must also trigger shared closable P449 error notice'
     );
 
-    // 6. Finding 8: Raw EEXIST + filesystem path warning is sanitized in BOTH inline hint and P449 notice!
+    // 6. Finding 8 + fix-r3: Raw POSIX errors & OS paths (/private, /Volumes, /etc, EIO) are sanitized in BOTH inline hint and P449 notice!
     nextPutFailure = null;
     const origReq = globalThis.__p879UiRt.request;
-    globalThis.__p879UiRt.request = async (reqPath, init) => {
-      if (reqPath === '/dev/preferences/mac-login' && init?.method === 'PUT') {
-        return {
-          ...macLoginState,
-          enabled: true,
-          saved: true,
-          effective: 'unknown',
-          warning: "EEXIST: file already exists, mkdir '/private/var/tmp/LaunchAgents'",
-        };
-      }
-      return origReq(reqPath, init);
-    };
-    await act(async () => {
-      tree.root.findByProps({ id: 'host-mac-login-toggle' }).props.onChange({ target: { checked: true } });
-      await settle(10);
-    });
-    const sanitizedHint = tree.root.findByProps({ id: 'host-mac-login-status-hint' }).props.children;
-    assert.doesNotMatch(String(sanitizedHint), /EEXIST|\/private\/var/, 'Inline status must never leak raw EEXIST or filesystem paths');
-    assert.doesNotMatch(String(globalThis.__p879UiRt.notices.at(-1)?.msg || ''), /EEXIST|\/private\/var/, 'P449 notice must never leak raw EEXIST or filesystem paths');
+    for (const rawWarning of [
+      "EEXIST: file already exists, mkdir '/private/var/tmp/LaunchAgents'",
+      "EIO: i/o error, open '/Volumes/ExternalDisk/oysterun/plist'",
+      "Failed updating /etc/oysterun/launchd.conf",
+    ]) {
+      globalThis.__p879UiRt.request = async (reqPath, init) => {
+        if (reqPath === '/dev/preferences/mac-login' && init?.method === 'PUT') {
+          return {
+            ...macLoginState,
+            enabled: true,
+            saved: true,
+            effective: 'unknown',
+            warning: rawWarning,
+          };
+        }
+        return origReq(reqPath, init);
+      };
+      await act(async () => {
+        tree.root.findByProps({ id: 'host-mac-login-toggle' }).props.onChange({ target: { checked: true } });
+        await settle(10);
+      });
+      const sanitizedHint = String(tree.root.findByProps({ id: 'host-mac-login-status-hint' }).props.children);
+      assert.doesNotMatch(sanitizedHint, /EEXIST|EIO|\/private\/var|\/Volumes|\/etc/, `Inline status leaked OS details: ${sanitizedHint}`);
+      assert.doesNotMatch(String(globalThis.__p879UiRt.notices.at(-1)?.msg || ''), /EEXIST|EIO|\/private\/var|\/Volumes|\/etc/, 'P449 notice leaked OS details');
+    }
 
-    // 7. Finding 8: startup_missing_cli conflict shows inline + P449 WITHOUT Open update guide; clearing conflict removes inline banner!
+    // 7. fix-r3: Open update guide MUST require explicit requires_app_replacement === true even when code === app_replace_permission_denied!
+    for (const falseyCase of [
+      { code: 'app_replace_permission_denied', message: "Oysterun can’t replace the app in Applications. Use Finder with an administrator’s help.", requires_app_replacement: false, guide_url: 'https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace' },
+      { code: 'app_replace_permission_denied', message: "Oysterun can’t replace the app in Applications. Use Finder with an administrator’s help.", guide_url: 'https://oysterun.com/guides/update-and-restart/en/index.html#macos-finder-replace' },
+    ]) {
+      updatePayload = {
+        current_version: '1.6.0-beta.63',
+        update_available: false,
+        update_conflict: falseyCase,
+        error: falseyCase.message,
+      };
+      globalThis.__p879UiRt.updatePayload = updatePayload;
+      await act(async () => {
+        tree.root.findByProps({ id: 'host-preferences-reload-btn' }).props.onClick();
+        await settle(12);
+      });
+      assert.match(tree.root.findByProps({ id: 'host-update-approved-conflict-error' }).props.children, /replace the app in Applications/);
+      assert.equal(
+        tree.root.findAll((n) => n.props?.id === 'host-update-open-guide-btn').length,
+        0,
+        `Open update guide MUST stay hidden when requires_app_replacement=${String(falseyCase.requires_app_replacement)}`
+      );
+    }
+
+    // 8. Finding 8: startup_missing_cli conflict shows inline + P449 WITHOUT Open update guide; clearing conflict removes inline banner!
     updatePayload = {
       current_version: '1.6.0-beta.63',
       update_available: false,

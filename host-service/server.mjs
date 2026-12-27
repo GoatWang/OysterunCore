@@ -77,9 +77,12 @@ import {
 } from "./macos-login-preference.mjs";
 import {
   createBoundMacCoreCandidate,
+  detectRunningMacOsVersion,
   readBoundMacCoreCandidate,
   saveBoundMacCoreCandidate,
   validateMacCoreReleaseCandidate,
+  verifyMacCoreArtifactAndStagedTree,
+  verifySignedMacCoreReleaseIndex,
 } from "../tool_scripts/macos_core_update.mjs";
 import { isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 import {
@@ -825,6 +828,30 @@ try {
 }
 
 // ── Config (env vars take precedence over ~/.oysterun/config.json) ──
+
+// P879 Q9-2 vs Q9-11: Capture genuine virgin first-run state BEFORE readConfig() or
+// ensureLocalHostId() creates config/host.json or config.json, while preserving
+// unknown_legacy for any pre-existing installation that already had a config file.
+const STARTUP_VIRGIN_FIRST_RUN_MARKER = join(getConfigDir(), "runtime", "virgin-first-run.json");
+const STARTUP_HAD_PREEXISTING_CONFIG =
+  existsSync(join(getConfigDir(), "config", "host.json")) ||
+  existsSync(join(getConfigDir(), "config.json")) ||
+  existsSync(join(getConfigDir(), "config", "dashboard-credentials.json")) ||
+  existsSync(join(getConfigDir(), "dashboard_credentials.json"));
+if (!STARTUP_HAD_PREEXISTING_CONFIG) {
+  try {
+    mkdirSync(dirname(STARTUP_VIRGIN_FIRST_RUN_MARKER), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      STARTUP_VIRGIN_FIRST_RUN_MARKER,
+      `${JSON.stringify({ virgin: true, created_at: new Date().toISOString() })}\n`,
+      { mode: 0o600 }
+    );
+  } catch {
+    // Non-fatal if config dir is temporarily unwritable; in-memory flag still tracks this process.
+  }
+}
+const STARTUP_WAS_VIRGIN_FIRST_RUN =
+  !STARTUP_HAD_PREEXISTING_CONFIG || existsSync(STARTUP_VIRGIN_FIRST_RUN_MARKER);
 
 const DEFAULT_HOST_CONFIG = getDefaultConfig();
 const RESOLVED_HOST_PORT = process.env.OYSTERUN_PORT !== undefined
@@ -10540,9 +10567,48 @@ function inspectMacHostUpdateConflicts({
   }
 
   // §07.1 Conflict 1: App replacement itself is required AND target Applications folder is non-writable.
-  const appReplacementRequired = env?.OYSTERUN_MACOS_APP_REPLACEMENT_REQUIRED === "1";
+  // Produced normally from verified bound update candidate metadata (requires_app_replacement or
+  // min_app_version > installed Oysterun Host.app Info.plist version), with explicit env override for tests.
+  let resolvedAppBundlePath = normalizeString(env?.OYSTERUN_MACOS_APP_BUNDLE_PATH) || null;
+  let appReplacementRequired = env?.OYSTERUN_MACOS_APP_REPLACEMENT_REQUIRED === "1";
+  try {
+    const coreRoot = resolveMacOsCoreRoot({ env, allowRoot: true });
+    const target = resolveHostCoreTarget({ coreRoot, configDir, localHostId });
+    if (!resolvedAppBundlePath && normalizeString(target?.binding?.app_bundle_path)) {
+      resolvedAppBundlePath = target.binding.app_bundle_path.trim();
+    }
+    const bound = target?.opaqueHostId ? readBoundMacCoreCandidate(coreRoot, target.opaqueHostId) : null;
+    if (bound) {
+      if (bound.requires_app_replacement === true) {
+        appReplacementRequired = true;
+      } else if (normalizeString(bound.min_app_version)) {
+        const candidateAppPath =
+          resolvedAppBundlePath ||
+          (existsSync("/Applications/Oysterun Host.app")
+            ? "/Applications/Oysterun Host.app"
+            : join(homedir(), "Applications", "Oysterun Host.app"));
+        const infoPlistPath = join(candidateAppPath, "Contents", "Info.plist");
+        if (existsSync(infoPlistPath)) {
+          const verProbe = spawnSync("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", infoPlistPath], {
+            encoding: "utf8",
+          });
+          const installedAppVersion = !verProbe.error && verProbe.status === 0 ? normalizeString(verProbe.stdout) : null;
+          if (installedAppVersion) {
+            const cmp = compareOysterunSemver(installedAppVersion, bound.min_app_version);
+            if (cmp !== null && cmp < 0) {
+              appReplacementRequired = true;
+              resolvedAppBundlePath = candidateAppPath;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if Core catalog or app bundle metadata is unavailable.
+  }
+
   if (appReplacementRequired) {
-    const appPath = normalizeString(env?.OYSTERUN_MACOS_APP_BUNDLE_PATH) || "/Applications/Oysterun Host.app";
+    const appPath = resolvedAppBundlePath || "/Applications/Oysterun Host.app";
     const parentDir = dirname(appPath);
     let writable = true;
     try {
@@ -10725,11 +10791,11 @@ async function checkMacStandaloneCoreUpdate({ channel = "stable", source = "manu
     index,
     expectedChannel: normChannel,
     arch: process.arch,
-    macosVersion: normalizeString(process.env.OYSTERUN_MACOS_VERSION) || "14.0",
+    macosVersion: detectRunningMacOsVersion({ env: process.env }),
     currentCoreVersion: target.version,
     currentCoreDigest: target.digest,
     highestSeenSequence,
-    verifyIndexSignature: (idx) => Boolean(idx && typeof idx.signature === "string" && idx.signature.trim() && idx.signature !== "invalid"),
+    verifyIndexSignature: (idx) => verifySignedMacCoreReleaseIndex(idx, { env: process.env }),
   });
   if (!checked.ok) {
     const err = new Error(checked.error || "Could not verify macOS Core release candidate.");
@@ -12148,44 +12214,56 @@ async function scheduleOysterunPackageUpdate({
         code: "macos_core_updater_missing",
       });
     }
-    const res = spawnSync(
-      process.execPath,
-      [
-        macUpdaterPath,
-        "apply",
-        "--core-root",
-        coreRoot,
-        "--config-dir",
-        configDir,
-        "--channel",
-        normChannel,
-        "--beta-generation",
-        String(isHostPreferencesBetaUpdateEnabled() ? 1 : 0),
-        ...(normalizeString(process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE)
-          ? ["--staged-source", process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE]
-          : []),
-        ...(normalizeString(process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH)
-          ? ["--artifact-path", process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH]
-          : []),
-      ],
-      { encoding: "utf8", cwd: REPO_ROOT }
-    );
-    const parsedOut = (() => {
-      try {
-        return JSON.parse(String(res.stdout || res.stderr || "{}").trim());
-      } catch {
-        return null;
-      }
-    })();
-    if (res.status !== 0 || !parsedOut || parsedOut.recovery_required) {
-      const err = new Error(parsedOut?.error || String(res.stderr || res.stdout || "Standalone Mac Core update failed.").trim());
-      err.code = parsedOut?.code || "macos_core_update_failed";
-      throw err;
+    const stagedSource = normalizeString(process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE);
+    const artifactPath = normalizeString(process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH);
+    if (!artifactPath) {
+      throw Object.assign(
+        new Error("Verified release artifact path is required before applying a standalone Mac Core update."),
+        { code: "artifact_verification_required" }
+      );
     }
+    if (stagedSource) {
+      const preVerify = verifyMacCoreArtifactAndStagedTree({
+        artifactPath,
+        stagedSourceDir: stagedSource,
+        boundCandidate: bound,
+        env: process.env,
+      });
+      if (!preVerify.ok) {
+        throw Object.assign(new Error(preVerify.error || "Standalone Mac Core artifact verification failed."), {
+          code: preVerify.code || "signature_verification_failed",
+        });
+      }
+    }
+    const applyArgs = [
+      macUpdaterPath,
+      "apply",
+      "--core-root",
+      coreRoot,
+      "--config-dir",
+      configDir,
+      "--channel",
+      normChannel,
+      "--beta-generation",
+      String(isHostPreferencesBetaUpdateEnabled() ? 1 : 0),
+      "--artifact-path",
+      artifactPath,
+      ...(stagedSource ? ["--staged-source", stagedSource] : []),
+    ];
+    // Spawn the independent standalone Core updater detached so it can cleanly stop
+    // this running Host process, switch active_version_digest, start & verify the
+    // candidate, and roll back if needed without being terminated when we exit.
+    const updaterChild = spawn(process.execPath, applyArgs, {
+      cwd: REPO_ROOT,
+      env: process.env,
+      detached: true,
+      stdio: "ignore",
+    });
+    updaterChild.unref();
     return buildOysterunUpdateStatusPayload({
-      status: parsedOut.status || "committed",
+      status: "update_started",
       channel: normChannel,
-      newest_version: parsedOut.active_version || bound.target_version,
+      newest_version: bound.target_version,
       checked_at: new Date().toISOString(),
     });
   }
@@ -19181,6 +19259,7 @@ const server = createServer(async (req, res) => {
 
       return respond(res, 200, {
         status: healthy ? "ok" : "degraded",
+        version: P233_RUNNING_PACKAGE_VERSION,
         host_local_ready: healthy,
         setup_required: setupRequired,
         remote_state: remoteState,
@@ -19393,8 +19472,10 @@ const server = createServer(async (req, res) => {
       clearSetupInitToken({ configDir: getConfigDir() });
 
       const wasFreshInstall =
-        !existsSync(join(getConfigDir(), "config", "host.json")) &&
-        !existsSync(join(getConfigDir(), "config.json"));
+        STARTUP_WAS_VIRGIN_FIRST_RUN ||
+        existsSync(STARTUP_VIRGIN_FIRST_RUN_MARKER) ||
+        (!existsSync(join(getConfigDir(), "config", "host.json")) &&
+          !existsSync(join(getConfigDir(), "config.json")));
       writeConfig({
         port: PORT,
         display_name: displayName,
@@ -19423,6 +19504,11 @@ const server = createServer(async (req, res) => {
         } catch {
           // Best-effort initial LaunchAgent reconciliation; preference itself is persisted.
         }
+      }
+      try {
+        rmSync(STARTUP_VIRGIN_FIRST_RUN_MARKER, { force: true });
+      } catch {
+        // Best-effort marker cleanup after setup completes.
       }
       try {
         const identityPath = getNodeNpmRuntimeIdentityPath(getConfigDir());

@@ -1,19 +1,26 @@
 #!/usr/bin/env node
-import { createHash, randomUUID } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
 import {
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   statfsSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareOysterunSemver } from "../host-service/npm-update-policy.mjs";
+import { hostStoragePath } from "../host-service/storage-layout.mjs";
 import {
   MACOS_CORE_MANIFEST_SCHEMA,
   acquireOrderedOperationLocks,
@@ -45,8 +52,291 @@ export const MACOS_CORE_RELEASE_INDEX_SCHEMA = "oysterun.macos_core_release_inde
 export const MACOS_CORE_RECEIPT_SCHEMA = "oysterun.macos_core_update_receipt.v1";
 export const MACOS_CORE_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 
+// Pinned default Ed25519 publisher public key (SPKI PEM). Isolated tests and
+// key-rotation environments may override via publicKeyPem or
+// OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PEM / _PATH.
+export const DEFAULT_MACOS_CORE_RELEASE_PUBLIC_KEY_PEM =
+  "-----BEGIN PUBLIC KEY-----\n" +
+  "MCowBQYDK2VwAyEAcE1mNfqQAnAmcKGSSnJsaWbHkryjJ0QzYzMaesGZUo4=\n" +
+  "-----END PUBLIC KEY-----\n";
+
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+export function detectRunningMacOsVersion({ env = process.env, spawnFn = spawnSync } = {}) {
+  if (isNonEmptyString(env?.OYSTERUN_MACOS_VERSION)) {
+    const raw = env.OYSTERUN_MACOS_VERSION.trim();
+    return /^\d+(?:\.\d+)*$/.test(raw) ? raw : null;
+  }
+  if (process.platform === "darwin") {
+    try {
+      const res = spawnFn("/usr/bin/sw_vers", ["-productVersion"], { encoding: "utf8" });
+      if (!res.error && res.status === 0 && isNonEmptyString(res.stdout)) {
+        const ver = res.stdout.trim();
+        if (/^\d+(?:\.\d+)*$/.test(ver)) return ver;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function stableCanonicalJson(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableCanonicalJson(item)).join(",")}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys
+    .filter((k) => value[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${stableCanonicalJson(value[k])}`)
+    .join(",")}}`;
+}
+
+export function canonicalizeMacCoreReleaseIndex(index) {
+  if (!index || typeof index !== "object") {
+    throw new Error("Release index must be an object.");
+  }
+  const signedBody = {
+    schema: index.schema,
+    sequence: index.sequence,
+    expires_at: index.expires_at,
+    releases: index.releases,
+  };
+  return Buffer.from(`oysterun-macos-core-release-index:v1:${stableCanonicalJson(signedBody)}`, "utf8");
+}
+
+function resolveTrustedReleasePublicKey({ publicKeyPem = null, env = process.env } = {}) {
+  let pem = null;
+  if (isNonEmptyString(publicKeyPem)) {
+    pem = publicKeyPem.trim();
+  } else if (isNonEmptyString(env?.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PEM)) {
+    pem = env.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PEM.trim();
+  } else if (isNonEmptyString(env?.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH)) {
+    const keyPath = resolve(env.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH.trim());
+    if (existsSync(keyPath)) {
+      pem = readFileSync(keyPath, "utf8").trim();
+    } else {
+      return null;
+    }
+  } else {
+    pem = DEFAULT_MACOS_CORE_RELEASE_PUBLIC_KEY_PEM;
+  }
+  try {
+    return createPublicKey(pem);
+  } catch {
+    return null;
+  }
+}
+
+export function signMacCoreReleaseIndex(index, privateKeyPem) {
+  const key = createPrivateKey(privateKeyPem);
+  const payload = canonicalizeMacCoreReleaseIndex(index);
+  const alg = key.asymmetricKeyType === "ed25519" ? null : "sha256";
+  return cryptoSign(alg, payload, key).toString("base64");
+}
+
+export function verifySignedMacCoreReleaseIndex(index, { publicKeyPem = null, env = process.env } = {}) {
+  if (!index || typeof index !== "object" || !isNonEmptyString(index.signature)) {
+    return false;
+  }
+  const key = resolveTrustedReleasePublicKey({ publicKeyPem, env });
+  if (!key) return false;
+  const rawSig = index.signature.trim();
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawSig)) return false;
+  try {
+    const sigBuf = Buffer.from(rawSig, "base64");
+    if (sigBuf.length === 0) return false;
+    const payload = canonicalizeMacCoreReleaseIndex(index);
+    const alg = key.asymmetricKeyType === "ed25519" ? null : "sha256";
+    return cryptoVerify(alg, payload, key, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
+// Compute a deterministic SHA-256 over an entire staged Core directory tree
+// (excluding core-manifest.json which is written at staging time), rejecting
+// any symlink escaping the tree root.
+export function computeMacCoreTreeDigest(treeDir) {
+  const root = canonicalPath(resolve(treeDir));
+  if (!existsSync(root)) {
+    throw Object.assign(new Error("Staged Core tree directory does not exist."), {
+      code: "staged_source_missing",
+    });
+  }
+  const entries = [];
+  const walk = (dir) => {
+    const names = readdirSync(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const name of names) {
+      const fullPath = join(dir, name);
+      const relPath = relative(root, fullPath).replaceAll("\\", "/");
+      if (relPath === "core-manifest.json") continue;
+      const lst = lstatSync(fullPath);
+      if (lst.isSymbolicLink()) {
+        const target = realpathSync(fullPath);
+        if (!isPathInside(root, target)) {
+          throw Object.assign(new Error(`Symlink ${relPath} escapes staged Core tree.`), {
+            code: "symlink_escape",
+          });
+        }
+        entries.push({ relPath, kind: "symlink", target: relative(root, target).replaceAll("\\", "/") });
+      } else if (lst.isDirectory()) {
+        entries.push({ relPath, kind: "dir" });
+        walk(fullPath);
+      } else if (lst.isFile()) {
+        entries.push({ relPath, kind: "file", fullPath, mode: lst.mode & 0o777 });
+      }
+    }
+  };
+  walk(root);
+
+  const hash = createHash("sha256");
+  hash.update("oysterun-macos-core-tree:v1\n");
+  for (const item of entries) {
+    if (item.kind === "dir") {
+      hash.update(`D\t${item.relPath}\n`);
+    } else if (item.kind === "symlink") {
+      hash.update(`L\t${item.relPath}\t${item.target}\n`);
+    } else {
+      const fileSha = sha256File(item.fullPath);
+      hash.update(`F\t${item.relPath}\t${item.mode.toString(8)}\t${fileSha}\n`);
+    }
+  }
+  return hash.digest("hex");
+}
+
+function locateExtractedCoreRoot(extractDir) {
+  if (existsSync(join(extractDir, "runtime", "bin", "node")) && existsSync(join(extractDir, "app", "package.json"))) {
+    return extractDir;
+  }
+  const children = readdirSync(extractDir).filter((n) => !n.startsWith("."));
+  if (children.length === 1) {
+    const nested = join(extractDir, children[0]);
+    if (existsSync(join(nested, "runtime", "bin", "node")) && existsSync(join(nested, "app", "package.json"))) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+export function verifyMacCoreArtifactAndStagedTree({
+  artifactPath,
+  stagedSourceDir,
+  boundCandidate,
+  publicKeyPem = null,
+  env = process.env,
+} = {}) {
+  if (!isNonEmptyString(artifactPath) || !existsSync(artifactPath) || lstatSync(artifactPath).isSymbolicLink()) {
+    return { ok: false, code: "artifact_invalid", error: "Update artifact is missing or is a symlink." };
+  }
+  const actualSize = statSync(artifactPath).size;
+  if (actualSize !== boundCandidate.size_bytes) {
+    return { ok: false, code: "artifact_size_mismatch", error: "Update artifact size does not match verified manifest." };
+  }
+  const actualSha = sha256File(artifactPath);
+  if (actualSha !== boundCandidate.target_sha256) {
+    return { ok: false, code: "artifact_sha256_mismatch", error: "Update artifact SHA-256 mismatch." };
+  }
+  if (isNonEmptyString(boundCandidate.artifact_signature)) {
+    const key = resolveTrustedReleasePublicKey({ publicKeyPem, env });
+    if (!key) {
+      return { ok: false, code: "artifact_signature_key_missing", error: "Trusted publisher key unavailable for artifact signature verification." };
+    }
+    try {
+      const alg = key.asymmetricKeyType === "ed25519" ? null : "sha256";
+      const okSig = cryptoVerify(
+        alg,
+        Buffer.from(`oysterun-macos-core-artifact:v1:${actualSha}`, "utf8"),
+        key,
+        Buffer.from(boundCandidate.artifact_signature.trim(), "base64")
+      );
+      if (!okSig) {
+        return { ok: false, code: "artifact_signature_invalid", error: "Release artifact cryptographic signature verification failed." };
+      }
+    } catch {
+      return { ok: false, code: "artifact_signature_invalid", error: "Release artifact cryptographic signature verification failed." };
+    }
+  }
+
+  if (!isNonEmptyString(stagedSourceDir) || !existsSync(stagedSourceDir)) {
+    return { ok: false, code: "staged_source_missing", error: "Staged Core source directory is missing." };
+  }
+  const stagedNodeBin = join(stagedSourceDir, "runtime", "bin", "node");
+  const stagedCliPath = join(stagedSourceDir, "app", "bin", "oysterun.mjs");
+  const stagedServerPath = join(stagedSourceDir, "app", "host-service", "server.mjs");
+  const stagedPkgPath = join(stagedSourceDir, "app", "package.json");
+  for (const required of [stagedNodeBin, stagedCliPath, stagedServerPath, stagedPkgPath]) {
+    if (!existsSync(required)) {
+      return { ok: false, code: "staged_tree_incomplete", error: `Staged Core tree is missing required file: ${relative(stagedSourceDir, required)}.` };
+    }
+  }
+  // Verify the staged Node binary is genuinely executable and runnable.
+  const nodeProbe = spawnSync(stagedNodeBin, ["-v"], { encoding: "utf8", timeout: 10_000 });
+  if (nodeProbe.error || nodeProbe.status !== 0 || !/^v\d+\.\d+\.\d+/.test(String(nodeProbe.stdout || "").trim())) {
+    return { ok: false, code: "staged_node_unrunnable", error: "Staged Core runtime Node binary failed executability check." };
+  }
+
+  let actualTreeDigest;
+  try {
+    actualTreeDigest = computeMacCoreTreeDigest(stagedSourceDir);
+  } catch (err) {
+    return { ok: false, code: err?.code || "staged_tree_digest_failed", error: err?.message || "Failed to digest staged Core tree." };
+  }
+
+  // Bind stagedSourceDir cryptographically to the verified artifact:
+  // 1) If the signed release index bound an explicit tree_sha256, require an exact match.
+  // 2) Otherwise, require artifactPath to be a valid tar.gz archive whose extracted
+  //    Core tree digest matches stagedSourceDir byte-for-byte.
+  if (isNonEmptyString(boundCandidate.tree_sha256)) {
+    if (actualTreeDigest !== boundCandidate.tree_sha256.trim().toLowerCase()) {
+      return {
+        ok: false,
+        code: "staged_tree_digest_mismatch",
+        error: "Staged Core tree does not match the signed release manifest tree_sha256.",
+      };
+    }
+    return { ok: true, tree_sha256: actualTreeDigest };
+  }
+
+  const verifyTmp = mkdtempSync(join(tmpdir(), "oysterun-core-art-verify-"));
+  try {
+    const extractRes = spawnSync("/usr/bin/tar", ["-xzf", artifactPath, "-C", verifyTmp], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    if (extractRes.error || extractRes.status !== 0) {
+      return {
+        ok: false,
+        code: "artifact_archive_invalid",
+        error: "Release artifact is not a valid Core archive and has no signed tree_sha256 binding.",
+      };
+    }
+    const extractedRoot = locateExtractedCoreRoot(verifyTmp);
+    if (!extractedRoot) {
+      return {
+        ok: false,
+        code: "artifact_archive_incomplete",
+        error: "Extracted release archive does not contain a valid standalone Core tree.",
+      };
+    }
+    const extractedTreeDigest = computeMacCoreTreeDigest(extractedRoot);
+    if (extractedTreeDigest !== actualTreeDigest) {
+      return {
+        ok: false,
+        code: "staged_tree_artifact_mismatch",
+        error: "Staged Core tree does not match the verified release archive contents.",
+      };
+    }
+    return { ok: true, tree_sha256: actualTreeDigest };
+  } finally {
+    rmSync(verifyTmp, { recursive: true, force: true });
+  }
 }
 
 export function compareOsVersions(a, b) {
@@ -90,7 +380,7 @@ export function validateMacCoreReleaseCandidate({
   index,
   expectedChannel,
   arch = process.arch,
-  macosVersion = "14.0",
+  macosVersion = detectRunningMacOsVersion(),
   currentCoreVersion,
   currentCoreDigest = null,
   highestSeenSequence = 0,
@@ -158,13 +448,23 @@ export function validateMacCoreReleaseCandidate({
   if (!Number.isSafeInteger(entry.size_bytes) || entry.size_bytes <= 0) {
     return { ok: false, code: "invalid_release_size", retryable: false, error: "Release artifact size_bytes is invalid." };
   }
-  if (isNonEmptyString(entry.min_macos) && compareOsVersions(macosVersion, entry.min_macos) < 0) {
-    return {
-      ok: false,
-      code: "os_version_unsupported",
-      retryable: false,
-      error: `Release ${entry.version} requires macOS ${entry.min_macos} or later (current: ${macosVersion}).`,
-    };
+  if (isNonEmptyString(entry.min_macos)) {
+    if (!isNonEmptyString(macosVersion)) {
+      return {
+        ok: false,
+        code: "os_version_unreadable",
+        retryable: false,
+        error: "Could not determine the running macOS version to check update compatibility.",
+      };
+    }
+    if (compareOsVersions(macosVersion, entry.min_macos) < 0) {
+      return {
+        ok: false,
+        code: "os_version_unsupported",
+        retryable: false,
+        error: `Release ${entry.version} requires macOS ${entry.min_macos} or later (current: ${macosVersion}).`,
+      };
+    }
   }
   const cmp = compareOysterunSemver(entry.version, currentCoreVersion);
   if (cmp === null) {
@@ -223,6 +523,10 @@ export function createBoundMacCoreCandidate({
     target_version: candidate.version,
     target_digest: candidate.sha256.slice(0, 32),
     target_sha256: candidate.sha256,
+    tree_sha256: isNonEmptyString(candidate.tree_sha256) ? candidate.tree_sha256.trim().toLowerCase() : null,
+    artifact_signature: isNonEmptyString(candidate.artifact_signature) ? candidate.artifact_signature.trim() : null,
+    requires_app_replacement: candidate.requires_app_replacement === true,
+    min_app_version: isNonEmptyString(candidate.min_app_version) ? candidate.min_app_version.trim() : null,
     size_bytes: candidate.size_bytes,
     arch: candidate.arch,
     min_macos: candidate.min_macos || "13.0",
@@ -708,6 +1012,298 @@ export function readBoundMacCoreCandidate(coreRoot, opaqueHostId) {
   }
 }
 
+function resolveTargetHostPort(configDir, env = process.env) {
+  const envPort = Number(env?.OYSTERUN_PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) return envPort;
+  for (const candidate of [join(configDir, "config", "host.json"), join(configDir, "config.json")]) {
+    if (!existsSync(candidate)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, "utf8"));
+      const port = Number(parsed?.port);
+      if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+    } catch {
+      // Fall through to default port.
+    }
+  }
+  return 8802;
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+  // A POSIX zombie process (STAT starts with 'Z') still answers kill(pid, 0)
+  // until reaped by its parent, even though it has already terminated.
+  if (process.platform === "darwin" || process.platform === "linux") {
+    try {
+      const ps = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+      if (!ps.error && ps.status === 0) {
+        const stat = String(ps.stdout || "").trim();
+        if (!stat || stat.startsWith("Z")) return false;
+      }
+    } catch {
+      // Fall back to kill(0) result.
+    }
+  }
+  return true;
+}
+
+function readTargetHostPids(configDir) {
+  const pids = new Set();
+  for (const pidFile of [
+    hostStoragePath(configDir, "run/oysterun-host.pid"),
+    join(configDir, "run", "oysterun-host.pid"),
+  ]) {
+    if (!existsSync(pidFile)) continue;
+    try {
+      const parsed = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+      if (Number.isInteger(parsed) && parsed > 1) pids.add(parsed);
+    } catch {
+      // Ignore unreadable PID file.
+    }
+  }
+  const desktopPidFile = join(configDir, "runtime", "desktop-host.pid");
+  if (existsSync(desktopPidFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(desktopPidFile, "utf8"));
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(pid) && pid > 1) pids.add(pid);
+    } catch {
+      // Ignore unreadable desktop PID JSON.
+    }
+  }
+  return [...pids];
+}
+
+async function fetchLocalHealth(port, timeoutMs = 1500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
+    if (res.status !== 200) return { reachable: true, ok: false, status: res.status, body: null };
+    const body = await res.json().catch(() => null);
+    return { reachable: true, ok: true, status: 200, body };
+  } catch {
+    return { reachable: false, ok: false, status: null, body: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sleepMs(ms) {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+// Real independent stop, candidate launch, live identity+health verification,
+// and previous-Host recovery adapters for standalone macOS Core updates.
+export function createRealMacCoreLifecycleAdapters({
+  coreRoot,
+  configDir,
+  localHostId = null,
+  env = process.env,
+  healthTimeoutMs = 20_000,
+  stopTimeoutMs = 12_000,
+} = {}) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const port = resolveTargetHostPort(canonicalConfig, env);
+
+  const stopTargetProcesses = async ({ opaqueHostId, currentTarget } = {}) => {
+    const preHealth = await fetchLocalHealth(port);
+    if (preHealth.ok && preHealth.body) {
+      const healthLocalId = preHealth.body.local_host_id || null;
+      const healthDirKey = preHealth.body.config_dir_key || null;
+      const expectedKeys = new Set(
+        [opaqueHostId, currentTarget?.migratedFromOpaqueHostId, currentTarget?.binding?.opaque_host_id].filter(Boolean)
+      );
+      if (localHostId && healthLocalId && healthLocalId !== localHostId) {
+        return {
+          stopped: false,
+          error: `Refusing to stop port ${port}: live Host identity (${healthLocalId}) does not match target Host (${localHostId}).`,
+        };
+      }
+      if (healthDirKey && expectedKeys.size > 0 && !expectedKeys.has(healthDirKey)) {
+        return {
+          stopped: false,
+          error: `Refusing to stop port ${port}: live Host config_dir_key does not match target Host.`,
+        };
+      }
+    }
+
+    const serviceLabel = currentTarget?.binding?.service_label || null;
+    if (
+      process.platform === "darwin" &&
+      env?.OYSTERUN_DISABLE_LIVE_LAUNCHCTL !== "1" &&
+      isNonEmptyString(serviceLabel) &&
+      typeof process.getuid === "function"
+    ) {
+      const domainTarget = `gui/${process.getuid()}/${serviceLabel.trim()}`;
+      spawnSync("/bin/launchctl", ["bootout", domainTarget], { encoding: "utf8", timeout: 10_000 });
+    }
+
+    const targetPids = readTargetHostPids(canonicalConfig).filter((pid) => pid !== process.pid);
+    for (const pid of targetPids) {
+      if (isProcessAlive(pid)) {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {
+          // Process may have exited already.
+        }
+      }
+    }
+
+    const deadline = Date.now() + stopTimeoutMs;
+    const forceKillAt = Date.now() + Math.min(6000, Math.floor(stopTimeoutMs / 2));
+    let forceKillSent = false;
+    while (Date.now() < deadline) {
+      const alivePids = targetPids.filter((pid) => isProcessAlive(pid));
+      const health = await fetchLocalHealth(port, 800);
+      if (alivePids.length === 0 && !health.reachable) {
+        return { stopped: true, port, stopped_pids: targetPids };
+      }
+      if (!forceKillSent && alivePids.length > 0 && Date.now() >= forceKillAt) {
+        forceKillSent = true;
+        for (const pid of alivePids) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Ignore ESRCH.
+          }
+        }
+      }
+      await sleepMs(150);
+    }
+
+    const lingeringPids = targetPids.filter((pid) => isProcessAlive(pid));
+    const finalHealth = await fetchLocalHealth(port, 800);
+    if (lingeringPids.length > 0 || finalHealth.reachable) {
+      return {
+        stopped: false,
+        error: `Target Host did not stop cleanly on port ${port} (lingering_pids=${lingeringPids.join(",") || "none"}, port_reachable=${finalHealth.reachable}).`,
+      };
+    }
+    return { stopped: true, port, stopped_pids: targetPids };
+  };
+
+  const launchAndVerifyVersion = async ({ opaqueHostId, versionPaths, expectedVersion }) => {
+    const startEnv = {
+      ...env,
+      OYSTERUN_EXECUTION_AGENT_DIRECT_START: "1",
+      OYSTERUN_PRIVATE_BUNDLED_RUNTIME: "1",
+      OYSTERUN_MACOS_CORE_ROOT: canonicalPath(resolve(coreRoot)),
+      OYSTERUN_CONFIG_DIR: canonicalConfig,
+      OYSTERUN_NODE_BIN: versionPaths.nodeBin,
+      OYSTERUN_REPO_ROOT: versionPaths.appDir,
+      OYSTERUN_PORT: String(port),
+      OYSTERUN_START_HEALTH_TIMEOUT_MS: String(healthTimeoutMs),
+    };
+    const startRes = await new Promise((resolveStart) => {
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const child = spawn(versionPaths.nodeBin, [versionPaths.cliPath, "start", "--direct"], {
+        cwd: versionPaths.appDir,
+        env: startEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore.
+        }
+        resolveStart({ status: -1, timedOut: true, stdout, stderr });
+      }, healthTimeoutMs + 5000);
+      child.stdout?.on("data", (d) => {
+        stdout += d.toString();
+      });
+      child.stderr?.on("data", (d) => {
+        stderr += d.toString();
+      });
+      child.once("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveStart({ status: -1, timedOut: false, stdout, stderr: err.message });
+      });
+      child.once("exit", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveStart({ status: code ?? -1, timedOut: false, stdout, stderr });
+      });
+    });
+
+    if (startRes.timedOut || startRes.status !== 0) {
+      await stopTargetProcesses({ opaqueHostId });
+      return {
+        ok: false,
+        status: "degraded",
+        host_local_ready: false,
+        error: `Candidate Host failed to start (exit=${startRes.status}, timedOut=${startRes.timedOut}): ${(startRes.stderr || startRes.stdout || "").trim().slice(0, 300)}`,
+      };
+    }
+
+    const deadline = Date.now() + healthTimeoutMs;
+    let lastHealth = null;
+    while (Date.now() < deadline) {
+      const probe = await fetchLocalHealth(port, 1500);
+      if (probe.ok && probe.body) {
+        lastHealth = probe.body;
+        const statusOk = probe.body.status === "ok" && probe.body.host_local_ready === true;
+        const idOk = !localHostId || !probe.body.local_host_id || probe.body.local_host_id === localHostId;
+        const versionOk = !expectedVersion || !probe.body.version || probe.body.version === expectedVersion;
+        if (statusOk && idOk && versionOk) {
+          return {
+            ok: true,
+            status: "ok",
+            host_local_ready: true,
+            local_host_id: probe.body.local_host_id || localHostId || null,
+            version: probe.body.version || expectedVersion || null,
+            remote_ready: probe.body.remote_ready,
+            remote_error: probe.body.remote_ready === false ? (probe.body.remote_state || "remote_unavailable") : null,
+          };
+        }
+        if (statusOk && (!idOk || !versionOk)) {
+          await stopTargetProcesses({ opaqueHostId });
+          return {
+            ok: false,
+            status: "degraded",
+            host_local_ready: false,
+            error: !versionOk
+              ? `Candidate health version mismatch: expected ${expectedVersion}, got ${probe.body.version}.`
+              : `Candidate health local_host_id mismatch: expected ${localHostId}, got ${probe.body.local_host_id}.`,
+          };
+        }
+      }
+      await sleepMs(200);
+    }
+
+    await stopTargetProcesses({ opaqueHostId });
+    return {
+      ok: false,
+      status: "degraded",
+      host_local_ready: false,
+      error: `Candidate Host failed live readiness verification on port ${port}${lastHealth?.status ? ` (last status=${lastHealth.status})` : ""}.`,
+    };
+  };
+
+  return {
+    stopCurrentHost: async ({ opaqueHostId, currentTarget }) =>
+      stopTargetProcesses({ opaqueHostId, currentTarget }),
+    startAndVerifyCandidate: async ({ opaqueHostId, versionPaths, targetVersion }) =>
+      launchAndVerifyVersion({ opaqueHostId, versionPaths, expectedVersion: targetVersion }),
+    startPreviousHost: async ({ opaqueHostId, versionPaths, previousVersion }) => {
+      await stopTargetProcesses({ opaqueHostId });
+      return launchAndVerifyVersion({ opaqueHostId, versionPaths, expectedVersion: previousVersion });
+    },
+  };
+}
+
 // CLI entrypoint invoked by host-service/server.mjs for standalone Mac Core
 // check/apply/rollback without touching tool_scripts/install_oysterun_update.mjs.
 const isMainModule =
@@ -727,6 +1323,7 @@ if (isMainModule) {
       const configDir = readFlag("--config-dir") || process.env.OYSTERUN_CONFIG_DIR;
       const channel = readFlag("--channel") || "beta";
       const indexPath = readFlag("--index-path") || process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH;
+      const publicKeyPath = readFlag("--public-key-path") || process.env.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH;
       if (!coreRoot || !configDir) {
         throw Object.assign(new Error("--core-root and --config-dir are required."), { code: "missing_args" });
       }
@@ -745,15 +1342,19 @@ if (isMainModule) {
       const catalog = readMacCoreCatalog(coreRoot);
       const normChannel = channel === "latest" || channel === "stable" ? "stable" : "beta";
       const highestSeenSequence = Number(catalog.highest_verified_sequence?.[normChannel] || 0);
+      const macosVersion = readFlag("--macos-version") || detectRunningMacOsVersion({ env: process.env });
+      const verifyEnv = publicKeyPath
+        ? { ...process.env, OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH: publicKeyPath }
+        : process.env;
       const checked = validateMacCoreReleaseCandidate({
         index,
         expectedChannel: normChannel,
         arch: process.arch,
-        macosVersion: readFlag("--macos-version") || "14.0",
+        macosVersion,
         currentCoreVersion: target.version,
         currentCoreDigest: target.digest,
         highestSeenSequence,
-        verifyIndexSignature: (idx) => isNonEmptyString(idx?.signature) && idx.signature !== "invalid",
+        verifyIndexSignature: (idx) => verifySignedMacCoreReleaseIndex(idx, { env: verifyEnv }),
       });
       if (!checked.ok) {
         process.stdout.write(`${JSON.stringify({ ok: false, ...checked })}\n`);
@@ -780,8 +1381,9 @@ if (isMainModule) {
       const coreRoot = readFlag("--core-root") || process.env.OYSTERUN_MACOS_CORE_ROOT;
       const configDir = readFlag("--config-dir") || process.env.OYSTERUN_CONFIG_DIR;
       const channel = readFlag("--channel") || "beta";
-      const stagedSourceDir = readFlag("--staged-source") || process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE;
+      let stagedSourceDir = readFlag("--staged-source") || process.env.OYSTERUN_MACOS_CORE_STAGED_SOURCE;
       const artifactPath = readFlag("--artifact-path") || process.env.OYSTERUN_MACOS_CORE_ARTIFACT_PATH;
+      const publicKeyPath = readFlag("--public-key-path") || process.env.OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH;
       const betaGeneration = Number(readFlag("--beta-generation") || 0);
       if (!coreRoot || !configDir) {
         throw Object.assign(new Error("--core-root and --config-dir are required."), { code: "missing_args" });
@@ -799,30 +1401,64 @@ if (isMainModule) {
           code: "missing_candidate",
         });
       }
-      const receipt = await executeMacCoreUpdateTransaction({
-        coreRoot,
-        configDir,
-        localHostId: target.binding?.local_host_id || null,
-        boundCandidate,
-        channel: normChannel,
-        betaIntentGeneration: betaGeneration,
-        stagedSourceDir,
-        artifactPath,
-        verifySignature: async ({ artifactPath: art, stagedSourceDir: staged }) => {
-          const valid = Boolean(art && existsSync(art) && staged && existsSync(join(staged, "app", "package.json")));
-          return valid ? { ok: true } : { ok: false, code: "signature_verification_failed", error: "Artifact signature verification failed." };
-        },
-        stopCurrentHost: async () => ({ stopped: true }),
-        startAndVerifyCandidate: async () => ({
-          ok: true,
-          status: "ok",
-          host_local_ready: true,
-          local_host_id: target.binding?.local_host_id || null,
-        }),
-        startPreviousHost: async () => ({ ok: true }),
-      });
-      process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
-      process.exit(receipt.recovery_required ? 1 : 0);
+      const verifyEnv = publicKeyPath
+        ? { ...process.env, OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH: publicKeyPath }
+        : process.env;
+
+      let extractedTmpDir = null;
+      try {
+        if (!isNonEmptyString(stagedSourceDir) && isNonEmptyString(artifactPath) && existsSync(artifactPath)) {
+          extractedTmpDir = mkdtempSync(join(tmpdir(), "oysterun-core-apply-extract-"));
+          const extractRes = spawnSync("/usr/bin/tar", ["-xzf", artifactPath, "-C", extractedTmpDir], {
+            encoding: "utf8",
+            timeout: 30_000,
+          });
+          if (extractRes.error || extractRes.status !== 0) {
+            throw Object.assign(new Error("Release artifact could not be extracted as a valid Core archive."), {
+              code: "artifact_archive_invalid",
+            });
+          }
+          const located = locateExtractedCoreRoot(extractedTmpDir);
+          if (!located) {
+            throw Object.assign(new Error("Extracted release archive does not contain a valid standalone Core tree."), {
+              code: "artifact_archive_incomplete",
+            });
+          }
+          stagedSourceDir = located;
+        }
+
+        const localHostId = target.binding?.local_host_id || null;
+        const lifecycleAdapters = createRealMacCoreLifecycleAdapters({
+          coreRoot,
+          configDir,
+          localHostId,
+          env: verifyEnv,
+        });
+        const receipt = await executeMacCoreUpdateTransaction({
+          coreRoot,
+          configDir,
+          localHostId,
+          boundCandidate,
+          channel: normChannel,
+          betaIntentGeneration: betaGeneration,
+          stagedSourceDir,
+          artifactPath,
+          verifySignature: async ({ artifactPath: art, stagedSourceDir: staged, boundCandidate: bound }) =>
+            verifyMacCoreArtifactAndStagedTree({
+              artifactPath: art,
+              stagedSourceDir: staged,
+              boundCandidate: bound,
+              env: verifyEnv,
+            }),
+          ...lifecycleAdapters,
+        });
+        process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+        process.exit(receipt.recovery_required || receipt.rolled_back ? 1 : 0);
+      } finally {
+        if (extractedTmpDir) {
+          rmSync(extractedTmpDir, { recursive: true, force: true });
+        }
+      }
     }
     process.stderr.write("Usage: macos_core_update.mjs <check|apply> --core-root <dir> --config-dir <dir> --channel <stable|beta>\n");
     process.exit(2);

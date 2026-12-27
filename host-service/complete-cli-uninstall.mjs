@@ -222,13 +222,45 @@ export function preflightCompleteUninstall({ cliPath, configDir, stack, env = pr
         const args = plist.ProgramArguments || []; const pe = plist.EnvironmentVariables || {};
         if (installation.installMode === "macos_standalone_core") {
           const launcherBin = getMacCoreLayoutPaths(installation.coreRoot).launcherBin;
+          let parsedConfigDirArg = null;
+          let configDirArgValid = true;
+          for (let i = 2; i < args.length; i += 1) {
+            const token = args[i];
+            if (token === "--config-dir") {
+              if (parsedConfigDirArg !== null || i + 1 >= args.length || typeof args[i + 1] !== "string" || !args[i + 1].trim()) {
+                configDirArgValid = false;
+                break;
+              }
+              parsedConfigDirArg = canonical(resolve(args[i + 1].trim()));
+              i += 1;
+            } else if (typeof token === "string" && token.startsWith("--config-dir=")) {
+              const rawVal = token.slice("--config-dir=".length).trim();
+              if (parsedConfigDirArg !== null || !rawVal) {
+                configDirArgValid = false;
+                break;
+              }
+              parsedConfigDirArg = canonical(resolve(rawVal));
+            }
+          }
+          const envConfigDir =
+            typeof pe.OYSTERUN_CONFIG_DIR === "string" && pe.OYSTERUN_CONFIG_DIR.trim()
+              ? canonical(resolve(pe.OYSTERUN_CONFIG_DIR.trim()))
+              : null;
+          const defaultUserConfigDir = canonical(resolve(join(userInfo().homedir, ".oysterun")));
+          const configBindingMatches =
+            configDirArgValid &&
+            (parsedConfigDirArg === null || parsedConfigDirArg === config) &&
+            (envConfigDir === null || envConfigDir === config) &&
+            (parsedConfigDirArg !== null || envConfigDir !== null || config === defaultUserConfigDir) &&
+            (!pe.HOME || canonical(pe.HOME) === canonical(userInfo().homedir));
           const matchesStandaloneLauncher =
             canonical(args[0] || "") === canonical(launcherBin) &&
             args[1] === "run-host" &&
-            (!pe.OYSTERUN_CONFIG_DIR || canonical(pe.OYSTERUN_CONFIG_DIR) === config);
+            configBindingMatches;
           const matchesLegacyScript =
             canonical(args[0] || "") === join(installation.root, "tool_scripts", "run_oysterun_host.sh") &&
-            args[args.indexOf("--stack") + 1] === service.name;
+            args[args.indexOf("--stack") + 1] === service.name &&
+            (!pe.OYSTERUN_CONFIG_DIR || canonical(pe.OYSTERUN_CONFIG_DIR) === config);
           if (plist.Label !== service.label || (!matchesStandaloneLauncher && !matchesLegacyScript)) {
             throw new Error("Selected service definition belongs to another package/config/user; no changes made.");
           }

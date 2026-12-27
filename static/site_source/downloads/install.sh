@@ -559,6 +559,10 @@ except Exception:
 }
 
 macos_standalone_launcher_bin=""
+macos_core_node_bin=""
+macos_core_cli_path=""
+macos_core_app_dir=""
+macos_core_version=""
 macos_core_provisioned=false
 was_first_setup=true
 if [[ -f "$config_dir/config/host.json" || -f "$config_dir/config.json" ]]; then
@@ -715,22 +719,29 @@ MAC_MANIFEST
 
     # P879 §01-03: Atomically seed/adopt per-account standalone Core at ~/Library/Application Support/Oysterun/Core/
     # from the verified Oysterun Host.app bundle so App, CLI, and LaunchAgent share one pinned version.
+    macos_core_node_bin=""
+    macos_core_cli_path=""
+    macos_core_app_dir=""
+    macos_core_version=""
     if ! $dry_run && [[ "$macos_app_installed" == true && -n "$macos_app_path" ]]; then
       app_seed_node="$macos_app_path/Contents/Resources/runtime/bin/node"
       app_seed_cli="$macos_app_path/Contents/Resources/runtime/app/host-service/cli/provision-macos-core.mjs"
       app_seed_launcher="$macos_app_path/Contents/Resources/launcher/oysterun-core-launcher"
       if [[ -x "$app_seed_node" && -f "$app_seed_cli" && -x "$app_seed_launcher" ]]; then
-        run_user env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" \
+        macos_core_provision_json="$(capture_user env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" \
           "$app_seed_node" "$app_seed_cli" \
           --core-root "$macos_core_root" \
           --source-runtime "$macos_app_path/Contents/Resources/runtime" \
           --source-launcher "$app_seed_launcher" \
           --config-dir "$config_dir" \
           --channel "$macos_target_channel" \
-          --app-bundle "$macos_app_path" >/dev/null
-        macos_standalone_launcher_bin="$macos_core_root/launcher/oysterun-core-launcher"
+          --app-bundle "$macos_app_path")"
+        IFS=$'\t' read -r macos_core_node_bin macos_core_cli_path macos_core_app_dir macos_core_version macos_standalone_launcher_bin < <(
+          "$app_seed_node" -e 'const d = JSON.parse(process.argv[1]); if (!d.ok || !d.node_bin || !d.cli_path || !d.app_dir) process.exit(1); process.stdout.write([d.node_bin, d.cli_path, d.app_dir, d.version || "", d.launcher_bin || ""].join("\t") + "\n");' "$macos_core_provision_json"
+        ) || fail "Could not parse provisioned standalone macOS Core paths."
+        [[ -x "$macos_standalone_launcher_bin" ]] || macos_standalone_launcher_bin="$macos_core_root/launcher/oysterun-core-launcher"
         macos_core_provisioned=true
-        printf '  ✓ Shared standalone Core ready at %s\n' "$macos_core_root"
+        printf '  ✓ Shared standalone Core ready at %s (%s)\n' "$macos_core_root" "$macos_core_version"
       fi
     fi
   else
@@ -740,6 +751,46 @@ MAC_MANIFEST
   fi
 fi
 
+if ! $dry_run && [[ "$platform" == "Darwin" && "$macos_core_provisioned" == true && -x "$macos_core_node_bin" && -f "$macos_core_cli_path" && -z "${OYSTERUN_INSTALL_TEST_PACKAGE:-}" ]]; then
+  # P879 standalone macOS Core parity: App, CLI launcher, LaunchAgent service, and
+  # onboarding ALL use the exact same provisioned standalone Core tree — never a
+  # drifting separate npm prefix copy.
+  stage="standalone macOS Core selection"
+  node_bin="$macos_core_node_bin"
+  node_release_dir="$(dirname "$(dirname "$node_bin")")"
+  npm_cli="$node_release_dir/lib/node_modules/npm/bin/npm-cli.js"
+  node_version="$("$node_bin" -v)"
+  managed_runtime_path="$node_release_dir/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+  npm_prefix="$canonical_home/.local/npm"
+  active_package_root="$macos_core_app_dir"
+  active_cli_module="$macos_core_cli_path"
+  driver_cli_module="$macos_core_cli_path"
+  installed_version="$macos_core_version"
+  selected_version="$macos_core_version"
+  selected_channel="$macos_target_channel"
+  active_cli_usable=true
+  setup_storage_paths "$config_dir" || fail "invalid Host storage layout"
+  service_running=false
+  service_healthy=false
+  package_changed=false
+  onboard_mode=()
+  if [[ -f "$SETUP_CONFIG_PATH" ]]; then
+    stage="existing Host service binding"
+    staged_status="$(trap - ERR; capture_user env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_NODE_BIN="$node_bin" "$macos_standalone_launcher_bin" cli service:status)" || fail "cannot bind the existing Host service; preserve its config/runtime and resolve the reported target mismatch before retrying"
+    printf '%s\n' "$staged_status" | grep -q '^health=yes$' && service_healthy=true
+    if printf '%s\n' "$staged_status" | grep -q '^loaded=yes$' && printf '%s\n' "$staged_status" | grep -Eq '^pid=[0-9]+$'; then
+      service_running=true
+    fi
+  fi
+  if $reinstall; then
+    stage="remove existing service while preserving configuration"
+    run_user env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_RELEASE_STACK=production OYSTERUN_NODE_BIN="$node_bin" \
+      "$macos_standalone_launcher_bin" cli uninstall --stack production --keep-config
+    service_running=false
+    service_healthy=false
+  fi
+  printf '  ✓ Using shared standalone Core %s (%s) for service & onboarding\n' "$selected_version" "$active_package_root"
+else
 stage="Oysterun-managed Node.js 22"
 runtime_root="$canonical_home/.local/share/oysterun/runtime"
 case "$platform:$architecture" in
@@ -1048,14 +1099,20 @@ else
     onboard_mode+=(--package-changed)
   fi
 fi
+fi
 
 if $reinstall; then
   stage="restore installed Host service"
-  # Install from the active package, never from the temporary bootstrap prefix.
-  # Explicit install recreates launchd and persisted Node/npm identity; start
-  # alone would leave macOS in pid-file mode after service uninstall.
-  run_user env OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_RELEASE_STACK=production OYSTERUN_NODE_BIN="$node_bin" \
-    "$node_bin" "$active_cli_module" service:install --stack production
+  if [[ "$platform" == "Darwin" && "$macos_core_provisioned" == true && -x "$macos_standalone_launcher_bin" ]]; then
+    run_user env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_RELEASE_STACK=production OYSTERUN_NODE_BIN="$node_bin" \
+      "$macos_standalone_launcher_bin" cli service:install --stack production
+  else
+    # Install from the active package, never from the temporary bootstrap prefix.
+    # Explicit install recreates launchd and persisted Node/npm identity; start
+    # alone would leave macOS in pid-file mode after service uninstall.
+    run_user env OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_RELEASE_STACK=production OYSTERUN_NODE_BIN="$node_bin" \
+      "$node_bin" "$active_cli_module" service:install --stack production
+  fi
 fi
 
 stage="command launcher"
@@ -1106,8 +1163,10 @@ if [[ "$path_has_launcher" != true ]]; then
     if [[ -e "$candidate" || -L "$candidate" ]]; then
       if [[ -f "$candidate" ]] &&
         grep -q 'Managed by Oysterun installer' "$candidate" &&
-        grep -Fq -- "$node_bin" "$candidate" &&
-        grep -Fq -- "$active_cli_module" "$candidate"; then
+        {
+          ( grep -Fq -- "$node_bin" "$candidate" && grep -Fq -- "$active_cli_module" "$candidate" ) ||
+          ( [[ -n "$macos_standalone_launcher_bin" ]] && grep -Fq -- "$macos_standalone_launcher_bin" "$candidate" )
+        }; then
         :
       else
         continue
@@ -1189,12 +1248,20 @@ fi
 if $install_only; then
   printf 'Oysterun files are installed for %s; Host onboarding was intentionally not run (--install-only).\n' "$target_user"
 elif $dry_run; then
-  printf '+ user %s: %q onboard --channel %q%s\n' "$target_user" "$onboard_cli_module" "$selected_channel" "${onboard_mode[*]:+ ${onboard_mode[*]}}"
+  if [[ "$platform" == "Darwin" && "$macos_app_compat_cli_only" != true ]]; then
+    printf '+ user %s: %q cli onboard --channel %q%s\n' "$target_user" "$macos_core_root/launcher/oysterun-core-launcher" "$selected_channel" "${onboard_mode[*]:+ ${onboard_mode[*]}}"
+  else
+    printf '+ user %s: %q onboard --channel %q%s\n' "$target_user" "$onboard_cli_module" "$selected_channel" "${onboard_mode[*]:+ ${onboard_mode[*]}}"
+  fi
 else
   # Reinstall and already-current Hosts intentionally have no mode flags.
   # The guarded expansion also works with macOS system Bash 3.2 and set -u.
   [[ -z "$setup_input_file" ]] || onboard_mode+=(--setup-input-file "$setup_input_file")
-  onboard_command=(env OYSTERUN_CONFIG_DIR="$config_dir" "$node_bin" "$onboard_cli_module" onboard --channel "$selected_channel" ${onboard_mode[@]+"${onboard_mode[@]}"})
+  if [[ "$platform" == "Darwin" && "$macos_core_provisioned" == true && -x "$macos_standalone_launcher_bin" ]]; then
+    onboard_command=(env OYSTERUN_PRIVATE_BUNDLED_RUNTIME=1 OYSTERUN_MACOS_CORE_ROOT="$macos_core_root" OYSTERUN_CONFIG_DIR="$config_dir" OYSTERUN_NODE_BIN="$node_bin" "$macos_standalone_launcher_bin" cli onboard --channel "$selected_channel" ${onboard_mode[@]+"${onboard_mode[@]}"})
+  else
+    onboard_command=(env OYSTERUN_CONFIG_DIR="$config_dir" "$node_bin" "$onboard_cli_module" onboard --channel "$selected_channel" ${onboard_mode[@]+"${onboard_mode[@]}"})
+  fi
   if [[ "$setup_input_root_memory" == true ]]; then
     # target_uid is the verified existing or canonically created account UID.
     # Two root-owned anonymous read pipes let onboard and setup independently

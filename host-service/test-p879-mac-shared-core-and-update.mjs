@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 import {
   chmodSync,
   existsSync,
@@ -27,7 +28,9 @@ import {
   getMacCoreVersionPaths,
   inspectMacCoreUninstallCoexistence,
   isMacCoreRuntimePath,
+  migratePreIdentityHostBinding,
   provisionStandaloneMacCore,
+  readLocalHostIdFromConfigDir,
   readMacCoreCatalog,
   resolveHostCoreTarget,
   validateUnixSocketPath,
@@ -36,11 +39,16 @@ import {
 } from "./macos-core-target.mjs";
 import {
   MACOS_CORE_RELEASE_INDEX_SCHEMA,
+  computeMacCoreTreeDigest,
   createBoundMacCoreCandidate,
+  detectRunningMacOsVersion,
   executeMacCoreUpdateTransaction,
+  signMacCoreReleaseIndex,
   validateMacCoreReleaseCandidate,
+  verifyMacCoreArtifactAndStagedTree,
+  verifySignedMacCoreReleaseIndex,
 } from "../tool_scripts/macos_core_update.mjs";
-import { executeCompleteUninstall } from "./complete-cli-uninstall.mjs";
+import { executeCompleteUninstall, preflightCompleteUninstall } from "./complete-cli-uninstall.mjs";
 import { npmRequiredPackagePaths, npmRequiredToolScripts } from "../tool_scripts/oysterun_npm_package_manifest.mjs";
 import { buildSessionCommandPath, isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 
@@ -831,6 +839,472 @@ test("5. P879 fix-r2 (Findings 1, 2, 6): Atomic first-install Core seeding, mani
     assert.equal(existsSync(seededA.versionPaths.versionDir), false, "Unreferenced Core version pruned after last Host removed");
     assert.equal(existsSync(getMacCoreLayoutPaths(coreRoot).launcherBin), false, "Shared launcher removed after last Host removed");
   } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+async function pickFreePortForCoreTest() {
+  return new Promise((resolvePort, reject) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      s.close(() => resolvePort(addr.port));
+    });
+    s.on("error", reject);
+  });
+}
+
+function makeRunnableMiniHostCoreTree(baseDir, { digest, version, channel = "beta", failHealth = false } = {}) {
+  mkdirSync(join(baseDir, "runtime", "bin"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(baseDir, "app", "bin"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(baseDir, "app", "host-service"), { recursive: true, mode: 0o700 });
+
+  // Wrapper delegating to real process.execPath so `runtime/bin/node -v` and real HTTP server work cleanly.
+  const nodeBin = join(baseDir, "runtime", "bin", "node");
+  writeFileSync(nodeBin, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o700 });
+  chmodSync(nodeBin, 0o700);
+
+  const serverScript = failHealth
+    ? `process.stderr.write("intentional-candidate-crash\\n"); process.exit(1);\n`
+    : `
+import { createServer } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const port = Number(process.env.OYSTERUN_PORT || 8802);
+const cfgDir = process.env.OYSTERUN_CONFIG_DIR;
+const server = createServer((req, res) => {
+  if (req.url === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      status: "ok",
+      version: ${JSON.stringify(version)},
+      host_local_ready: true,
+      local_host_id: "real-update-host-id",
+    }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+server.listen(port, "127.0.0.1", () => {
+  mkdirSync(join(cfgDir, "runtime"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(cfgDir, "runtime", "desktop-host.pid"), JSON.stringify({ pid: process.pid, port, config_dir: cfgDir }), { mode: 0o600 });
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+process.on("SIGINT", () => server.close(() => process.exit(0)));
+`;
+  writeFileSync(join(baseDir, "app", "host-service", "server.mjs"), serverScript, { mode: 0o600 });
+
+  const cliScript = `
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+const here = dirname(fileURLToPath(import.meta.url));
+const serverPath = join(here, "..", "host-service", "server.mjs");
+const args = process.argv.slice(2);
+if (args[0] === "start") {
+  if (!args.includes("--direct") && process.env.OYSTERUN_EXECUTION_AGENT_DIRECT_START !== "1") {
+    process.stderr.write("direct-start-flag-missing\\n");
+    process.exit(2);
+  }
+  const child = spawn(process.execPath, [serverPath], {
+    env: process.env,
+    detached: true,
+    stdio: "ignore",
+  });
+  let exited = null;
+  child.on("exit", (code) => { exited = code; });
+  child.unref();
+  const port = Number(process.env.OYSTERUN_PORT || 8802);
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    if (exited !== null) process.exit(1);
+    try {
+      const r = await fetch(\`http://127.0.0.1:\${port}/health\`);
+      if (r.status === 200) process.exit(0);
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  process.exit(1);
+}
+process.exit(0);
+`;
+  writeFileSync(join(baseDir, "app", "bin", "oysterun.mjs"), cliScript, { mode: 0o700 });
+  writeFileSync(
+    join(baseDir, "app", "package.json"),
+    JSON.stringify({
+      name: "oysterun",
+      version,
+      type: "module",
+      bin: { oysterun: "bin/oysterun.mjs" },
+      oysterun_scheduler_schema_version: 1,
+    }, null, 2) + "\n",
+    { mode: 0o600 }
+  );
+  if (digest) {
+    writeFileSync(
+      join(baseDir, "core-manifest.json"),
+      JSON.stringify({
+        schema: MACOS_CORE_MANIFEST_SCHEMA,
+        digest,
+        version,
+        channel,
+        arch: process.arch,
+        min_macos: "13.0",
+        sha256: `${digest}${"0".repeat(Math.max(0, 64 - digest.length))}`,
+      }, null, 2) + "\n",
+      { mode: 0o600 }
+    );
+  }
+  return baseDir;
+}
+
+test("6. P879 fix-r3: >128KB launchctl pipe drain, pre-identity binding migration, Ed25519+tar real update/rollback, preflight --config-dir validation, and install.sh Core parity", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr3-all-"));
+  const spawnedChildren = [];
+  try {
+    // 6a. Real macOS version detection (never silently hardcoded 14.0 on Darwin; null fails closed)
+    if (process.platform === "darwin") {
+      const detected = detectRunningMacOsVersion({ env: {} });
+      assert.ok(detected && /^\d+(?:\.\d+)*$/.test(detected), `Expected real sw_vers macOS version, got ${detected}`);
+    }
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+    // 6b. Real Ed25519 signature verification rejects arbitrary nonempty text & accepts genuine signature!
+    const sampleIdx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 42,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [],
+      signature: "not-invalid-but-forged-plaintext",
+    };
+    assert.equal(verifySignedMacCoreReleaseIndex(sampleIdx, { publicKeyPem: pubPem }), false, "Forged plaintext signature MUST fail");
+    sampleIdx.signature = signMacCoreReleaseIndex(sampleIdx, privPem);
+    assert.equal(verifySignedMacCoreReleaseIndex(sampleIdx, { publicKeyPem: pubPem }), true, "Genuine Ed25519 signature must pass");
+    assert.equal(
+      verifySignedMacCoreReleaseIndex({ ...sampleIdx, sequence: 43 }, { publicKeyPem: pubPem }),
+      false,
+      "Tampered payload must fail Ed25519 verification"
+    );
+
+    // 6c. Port-only config/host.json stub + config.json local_host_id + pre-identity binding migration!
+    const coreRoot = join(scratch, "Core");
+    const cfgDir = join(scratch, "cfg-migrate");
+    mkdirSync(join(cfgDir, "config"), { recursive: true, mode: 0o700 });
+    const v1Digest = "11112222333344445555666677778888";
+    const v1Paths = getMacCoreVersionPaths(coreRoot, v1Digest);
+    makeRunnableMiniHostCoreTree(v1Paths.versionDir, { digest: v1Digest, version: "1.6.0-beta.63" });
+    // Seed BEFORE local_host_id exists (pre-identity seed binding).
+    const preSeed = adoptOrRegisterHostCoreVersion({
+      coreRoot,
+      configDir: cfgDir,
+      localHostId: null,
+      channel: "beta",
+      candidateDigest: v1Digest,
+      candidateMetadata: { version: "1.6.0-beta.63", channel: "beta" },
+    });
+    // Now create BOTH a port-only config/host.json stub AND config.json carrying real local_host_id!
+    const livePort = await pickFreePortForCoreTest();
+    writeFileSync(join(cfgDir, "config", "host.json"), JSON.stringify({ port: livePort }), { mode: 0o600 });
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ local_host_id: "real-update-host-id" }), { mode: 0o600 });
+    assert.equal(readLocalHostIdFromConfigDir(cfgDir), "real-update-host-id", "Port-only host.json stub must NOT shadow config.json local_host_id");
+    const expectedRealOpaque = computeOpaqueHostId({ configDir: cfgDir, localHostId: "real-update-host-id" });
+    assert.notEqual(expectedRealOpaque, preSeed.opaqueHostId);
+    const resolvedBeforeMigrate = resolveHostCoreTarget({ coreRoot, configDir: cfgDir });
+    assert.equal(resolvedBeforeMigrate.opaqueHostId, expectedRealOpaque, "resolveHostCoreTarget must return canonical real opaqueHostId");
+    const migRes = migratePreIdentityHostBinding({ coreRoot, configDir: cfgDir });
+    assert.equal(migRes.migrated, true);
+    assert.equal(migRes.opaqueHostId, expectedRealOpaque);
+    assert.equal(Object.keys(readMacCoreCatalog(coreRoot).hosts).length, 1, "Pre-identity key must be retired without duplicates");
+
+    if (process.platform === "darwin") {
+      // 6d. CoreLauncher: >180 KB launchctl stdout NEVER deadlocks, pre-identity resolve matches Node, and helper failure is NOT masked!
+      const launcherBin = join(scratch, "oysterun-core-launcher");
+      const buildL = spawnSync(
+        "swiftc",
+        ["-framework", "CryptoKit", "-framework", "Foundation", "-o", launcherBin, join(repoRoot, "desktop/macos/CoreLauncher/main.swift")],
+        { encoding: "utf8" }
+      );
+      assert.equal(buildL.status, 0, buildL.stderr);
+
+      const swiftResolve = spawnSync(launcherBin, ["resolve", "--config-dir", cfgDir], {
+        encoding: "utf8",
+        env: { ...process.env, OYSTERUN_MACOS_CORE_ROOT: coreRoot },
+      });
+      assert.equal(swiftResolve.status, 0, swiftResolve.stderr);
+      assert.equal(JSON.parse(swiftResolve.stdout).opaque_host_id, expectedRealOpaque);
+
+      // >180 KB stdout mock launchctl script (exceeds macOS 64 KB pipe buffer by ~3x!)
+      const bigLaunchctl = join(scratch, "big-launchctl.sh");
+      writeFileSync(
+        bigLaunchctl,
+        `#!/bin/sh\n"${process.execPath}" -e 'process.stdout.write("x".repeat(185000) + "\\n\\tasid = 100777\\n")'\n`,
+        { mode: 0o755 }
+      );
+      chmodSync(bigLaunchctl, 0o755);
+      // Run login-trigger with >180 KB launchctl output and missing login state -> should drain cleanly without deadlock!
+      const trigRes = spawnSync(launcherBin, ["login-trigger", "--config-dir", cfgDir], {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          ...process.env,
+          OYSTERUN_MACOS_CORE_ROOT: coreRoot,
+          OYSTERUN_LAUNCHCTL_BIN: bigLaunchctl,
+          OYSTERUN_BOOT_ID: "TEST-BOOT-PIPE-1",
+          OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1",
+          OYSTERUN_SKIP_GUI_ATTACH: "1",
+        },
+      });
+      // Claim helper cannot find host-service/macos-login-preference.mjs in mini tree -> MUST exit non-zero (NOT mask failure as exit 0)!
+      assert.notEqual(trigRes.status, 0, "login-trigger must NOT mask claim helper failure as exit 0");
+      assert.notEqual(trigRes.signal, "SIGTERM", "login-trigger must NOT deadlock on >180 KB launchctl pipe");
+      assert.match(trigRes.stderr, /claim helper failed/i);
+    }
+
+    // 6e. Packaged macos_core_update.mjs CLI:
+    //     (i) 40-byte inert payload MUST fail closed (zero commit)!
+    //     (ii) Real signed Ed25519 index + real tar.gz archive + real live v1 Host -> REAL stop v1, launch v2, verify live /health, commit!
+    //     (iii) Failing v3 candidate -> REAL rollback & restart of live v2 Host!
+    const pubKeyPath = join(scratch, "release-pub.pem");
+    writeFileSync(pubKeyPath, pubPem, { mode: 0o600 });
+    const updaterCli = join(repoRoot, "tool_scripts", "macos_core_update.mjs");
+
+    // Start live v1 Host on livePort (detached so it does not stay an unreaped zombie under spawnSync)
+    const v1Proc = spawn(v1Paths.nodeBin, [v1Paths.serverPath], {
+      env: { ...process.env, OYSTERUN_CONFIG_DIR: cfgDir, OYSTERUN_PORT: String(livePort) },
+      detached: true,
+      stdio: "ignore",
+    });
+    v1Proc.unref();
+    spawnedChildren.push(v1Proc);
+    let v1Up = false;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${livePort}/health`);
+        if (r.status === 200) {
+          v1Up = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(v1Up, true, "Live v1 mini-Host failed to start");
+
+    // (i) 40-byte inert payload + non-runnable staged dir -> MUST reject with zero commit!
+    const inertArt = join(scratch, "inert.bin");
+    writeFileSync(inertArt, "synthetic-verified-macos-core-v2-payload");
+    const inertSha = createHash("sha256").update(readFileSync(inertArt)).digest("hex");
+    const inertStaged = join(scratch, "inert-staged");
+    makeSyntheticCoreTree(inertStaged, { digest: inertSha.slice(0, 32), version: "1.6.0-beta.64" });
+    const inertIdx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 50,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [{
+        channel: "beta",
+        platform: "darwin",
+        arch: process.arch,
+        version: "1.6.0-beta.64",
+        min_macos: "13.0",
+        size_bytes: readFileSync(inertArt).length,
+        sha256: inertSha,
+      }],
+    };
+    inertIdx.signature = signMacCoreReleaseIndex(inertIdx, privPem);
+    const inertIdxPath = join(scratch, "inert-index.json");
+    writeFileSync(inertIdxPath, JSON.stringify(inertIdx));
+    const checkInert = spawnSync(
+      process.execPath,
+      [updaterCli, "check", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", inertIdxPath, "--public-key-path", pubKeyPath, "--macos-version", "15.0"],
+      { encoding: "utf8" }
+    );
+    assert.equal(checkInert.status, 0, checkInert.stderr);
+    const applyInert = spawnSync(
+      process.execPath,
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", inertArt, "--staged-source", inertStaged, "--public-key-path", pubKeyPath],
+      { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
+    );
+    assert.notEqual(applyInert.status, 0, "40-byte inert payload MUST be rejected by CLI apply");
+    assert.equal(resolveHostCoreTarget({ coreRoot, configDir: cfgDir }).digest, v1Digest, "Inert payload must NOT commit");
+
+    // (ii) Real signed tar.gz v2 runnable candidate -> REAL stop v1, launch v2, verify live /health, commit!
+    const v2StageSrc = join(scratch, "v2-src");
+    makeRunnableMiniHostCoreTree(v2StageSrc, { version: "1.6.0-beta.64" });
+    const v2TreeSha = computeMacCoreTreeDigest(v2StageSrc);
+    const v2Tar = join(scratch, "core-v2.tar.gz");
+    const tarRes = spawnSync("/usr/bin/tar", ["-czf", v2Tar, "-C", v2StageSrc, "."], { encoding: "utf8" });
+    assert.equal(tarRes.status, 0, tarRes.stderr);
+    const v2ArtSha = createHash("sha256").update(readFileSync(v2Tar)).digest("hex");
+    const v2Digest = v2ArtSha.slice(0, 32);
+    const v2Idx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 51,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [{
+        channel: "beta",
+        platform: "darwin",
+        arch: process.arch,
+        version: "1.6.0-beta.64",
+        min_macos: "13.0",
+        size_bytes: readFileSync(v2Tar).length,
+        sha256: v2ArtSha,
+        tree_sha256: v2TreeSha,
+      }],
+    };
+    v2Idx.signature = signMacCoreReleaseIndex(v2Idx, privPem);
+    const v2IdxPath = join(scratch, "v2-index.json");
+    writeFileSync(v2IdxPath, JSON.stringify(v2Idx));
+    const checkV2 = spawnSync(
+      process.execPath,
+      [updaterCli, "check", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", v2IdxPath, "--public-key-path", pubKeyPath, "--macos-version", "15.0"],
+      { encoding: "utf8" }
+    );
+    assert.equal(checkV2.status, 0, checkV2.stderr);
+    const applyV2 = spawnSync(
+      process.execPath,
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", v2Tar, "--public-key-path", pubKeyPath],
+      { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
+    );
+    assert.equal(applyV2.status, 0, `Real CLI apply v2 failed: ${applyV2.stderr}\n${applyV2.stdout}`);
+    const v2Receipt = JSON.parse(applyV2.stdout);
+    assert.equal(v2Receipt.status, "committed");
+    assert.equal(v2Receipt.active_digest, v2Digest);
+    // Confirm live HTTP /health is ACTUALLY serving v2 (not v1)!
+    const liveHealthV2 = await (await fetch(`http://127.0.0.1:${livePort}/health`)).json();
+    assert.equal(liveHealthV2.version, "1.6.0-beta.64");
+
+    // (iii) Failing v3 candidate -> REAL rollback back to live v2!
+    const v3StageSrc = join(scratch, "v3-crash-src");
+    makeRunnableMiniHostCoreTree(v3StageSrc, { version: "1.6.0-beta.65", failHealth: true });
+    const v3TreeSha = computeMacCoreTreeDigest(v3StageSrc);
+    const v3Tar = join(scratch, "core-v3.tar.gz");
+    assert.equal(spawnSync("/usr/bin/tar", ["-czf", v3Tar, "-C", v3StageSrc, "."], { encoding: "utf8" }).status, 0);
+    const v3ArtSha = createHash("sha256").update(readFileSync(v3Tar)).digest("hex");
+    const v3Idx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 52,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [{
+        channel: "beta",
+        platform: "darwin",
+        arch: process.arch,
+        version: "1.6.0-beta.65",
+        min_macos: "13.0",
+        size_bytes: readFileSync(v3Tar).length,
+        sha256: v3ArtSha,
+        tree_sha256: v3TreeSha,
+      }],
+    };
+    v3Idx.signature = signMacCoreReleaseIndex(v3Idx, privPem);
+    const v3IdxPath = join(scratch, "v3-index.json");
+    writeFileSync(v3IdxPath, JSON.stringify(v3Idx));
+    assert.equal(
+      spawnSync(
+        process.execPath,
+        [updaterCli, "check", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", v3IdxPath, "--public-key-path", pubKeyPath, "--macos-version", "15.0"],
+        { encoding: "utf8" }
+      ).status,
+      0
+    );
+    const applyV3 = spawnSync(
+      process.execPath,
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", v3Tar, "--public-key-path", pubKeyPath],
+      { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
+    );
+    assert.notEqual(applyV3.status, 0, "Rolled-back update should exit non-zero");
+    const v3Receipt = JSON.parse(applyV3.stdout);
+    assert.equal(v3Receipt.status, "rolled_back");
+    assert.equal(v3Receipt.active_digest, v2Digest);
+    const liveHealthAfterRollback = await (await fetch(`http://127.0.0.1:${livePort}/health`)).json();
+    assert.equal(liveHealthAfterRollback.version, "1.6.0-beta.64", "Previous v2 Host must actually be restored and live after rollback");
+
+    // Cleanly stop the live v2 Host spawned during the test
+    try {
+      const pidObj = JSON.parse(readFileSync(join(cfgDir, "runtime", "desktop-host.pid"), "utf8"));
+      if (pidObj?.pid) process.kill(pidObj.pid, "SIGTERM");
+    } catch {}
+
+    // 6f. preflightCompleteUninstall rejects conflicting launcher --config-dir plist even when env matches!
+    if (process.platform === "darwin") {
+      const uninstScratch = join(scratch, "uninst-preflight");
+      const uninstCore = join(uninstScratch, "Core");
+      const uninstCfg = join(uninstScratch, "target-cfg");
+      const otherCfg = join(uninstScratch, "other-cfg");
+      mkdirSync(uninstCfg, { recursive: true, mode: 0o700 });
+      mkdirSync(otherCfg, { recursive: true, mode: 0o700 });
+      const uDigest = "99998888777766665555444433332222";
+      const uPaths = getMacCoreVersionPaths(uninstCore, uDigest);
+      makeSyntheticCoreTree(uPaths.versionDir, { digest: uDigest, version: "1.6.0-beta.65" });
+      mkdirSync(getMacCoreLayoutPaths(uninstCore).launcherDir, { recursive: true, mode: 0o700 });
+      const uLauncher = getMacCoreLayoutPaths(uninstCore).launcherBin;
+      writeFileSync(uLauncher, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      adoptOrRegisterHostCoreVersion({
+        coreRoot: uninstCore,
+        configDir: uninstCfg,
+        localHostId: "uninst-host-id",
+        candidateDigest: uDigest,
+        candidateMetadata: { version: "1.6.0-beta.65", channel: "beta" },
+      });
+      const fakePlistPath = join(uninstScratch, "com.oysterun.host.plist");
+      writeFileSync(
+        fakePlistPath,
+        `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>com.oysterun.host</string><key>ProgramArguments</key><array><string>${uLauncher}</string><string>run-host</string><string>--config-dir</string><string>${otherCfg}</string></array><key>EnvironmentVariables</key><dict><key>OYSTERUN_CONFIG_DIR</key><string>${uninstCfg}</string></dict></dict></plist>\n`,
+        { mode: 0o600 }
+      );
+      const fakeResolveServices = () => [
+        { name: "production", label: "com.oysterun.host", config: uninstCfg, plist: fakePlistPath, pidFile: join(uninstCfg, "run/p.pid"), originFile: join(uninstCfg, "run/o.tsv"), pid: null },
+      ];
+      assert.throws(
+        () =>
+          preflightCompleteUninstall({
+            cliPath: uPaths.cliPath,
+            configDir: uninstCfg,
+            stack: "production",
+            env: {
+              ...process.env,
+              OYSTERUN_MACOS_CORE_ROOT: uninstCore,
+              OYSTERUN_NODE_BIN: process.execPath,
+              OYSTERUN_NPM_CLI: uPaths.npmCli,
+            },
+            resolveServices: fakeResolveServices,
+          }),
+        /Selected service definition belongs to another package\/config\/user/,
+        "Conflicting launcher --config-dir plist MUST fail preflightCompleteUninstall"
+      );
+
+      // Matching --config-dir passes preflight!
+      writeFileSync(
+        fakePlistPath,
+        `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>com.oysterun.host</string><key>ProgramArguments</key><array><string>${uLauncher}</string><string>run-host</string><string>--config-dir</string><string>${uninstCfg}</string></array><key>EnvironmentVariables</key><dict><key>OYSTERUN_CONFIG_DIR</key><string>${uninstCfg}</string></dict></dict></plist>\n`,
+        { mode: 0o600 }
+      );
+      const okPlan = preflightCompleteUninstall({
+        cliPath: uPaths.cliPath,
+        configDir: uninstCfg,
+        stack: "production",
+        env: {
+          ...process.env,
+          OYSTERUN_MACOS_CORE_ROOT: uninstCore,
+          OYSTERUN_NODE_BIN: process.execPath,
+          OYSTERUN_NPM_CLI: uPaths.npmCli,
+        },
+        resolveServices: fakeResolveServices,
+      });
+      assert.equal(okPlan.installMode, "macos_standalone_core");
+    }
+
+    // 6g. install.sh parity check: standalone macOS Core routes service:install & onboard via standalone launcher!
+    const installShSrc = readFileSync(join(repoRoot, "static/site_source/downloads/install.sh"), "utf8");
+    assert.match(installShSrc, /"\$macos_standalone_launcher_bin" cli service:install --stack production/);
+    assert.match(installShSrc, /"\$macos_standalone_launcher_bin" cli onboard --channel "\$selected_channel"/);
+  } finally {
+    for (const c of spawnedChildren) {
+      try {
+        if (c.exitCode === null) c.kill("SIGTERM");
+      } catch {}
+    }
     rmSync(scratch, { recursive: true, force: true });
   }
 });

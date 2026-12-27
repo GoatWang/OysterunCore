@@ -114,6 +114,8 @@ export function isDefaultMacHostConfigDir(configDir, { homeDir = null, env = pro
 // Mirrors host-service/config.mjs resolveLocalHostIdentity() exact priority so
 // server.mjs, CoreLauncher, OysterunHostApp, bin/oysterun.mjs, onboard.mjs, and
 // macos-login-preference.mjs ALWAYS resolve the identical Host identity key.
+// Reads BOTH config/host.json and config.json so a port-only stub in one file
+// never shadows local_host_id in the other.
 export function readLocalHostIdFromConfigDir(configDir) {
   if (!isNonEmptyString(configDir)) return null;
   let canonicalConfig;
@@ -131,16 +133,23 @@ export function readLocalHostIdFromConfigDir(configDir) {
       return null;
     }
   };
-  const cfg =
-    readJson(join(canonicalConfig, "config", "host.json")) ||
-    readJson(join(canonicalConfig, "config.json")) ||
-    {};
-  if (isNonEmptyString(cfg.local_host_id)) return cfg.local_host_id.trim();
-  const cloud =
-    readJson(join(canonicalConfig, "config", "cloud-identity.json")) ||
-    readJson(join(canonicalConfig, "cloud_identity.json")) ||
-    {};
-  for (const candidate of [cloud.host_id, cloud.device_id, cfg.host_id, cfg.device_id]) {
+  const hostCfg = readJson(join(canonicalConfig, "config", "host.json")) || {};
+  const legacyCfg = readJson(join(canonicalConfig, "config.json")) || {};
+  for (const candidate of [hostCfg.local_host_id, legacyCfg.local_host_id]) {
+    if (isNonEmptyString(candidate)) return candidate.trim();
+  }
+  const cloudNew = readJson(join(canonicalConfig, "config", "cloud-identity.json")) || {};
+  const cloudLegacy = readJson(join(canonicalConfig, "cloud_identity.json")) || {};
+  for (const candidate of [
+    cloudNew.host_id,
+    cloudNew.device_id,
+    cloudLegacy.host_id,
+    cloudLegacy.device_id,
+    hostCfg.host_id,
+    hostCfg.device_id,
+    legacyCfg.host_id,
+    legacyCfg.device_id,
+  ]) {
     if (isNonEmptyString(candidate)) return candidate.trim();
   }
   return null;
@@ -428,7 +437,23 @@ export function adoptOrRegisterHostCoreVersion({
     verified_at: new Date().toISOString(),
   };
 
-  const existingHost = catalog.hosts[opaqueHostId] || null;
+  // If this Host was previously seeded before config.json got its local_host_id,
+  // carry forward its binding metadata and retire the superseded pre-identity key.
+  let existingHost = catalog.hosts[opaqueHostId] || null;
+  const supersededPreIdentityKeys = [];
+  if (isNonEmptyString(localHostId)) {
+    for (const [key, entry] of Object.entries(catalog.hosts)) {
+      if (
+        key !== opaqueHostId &&
+        entry &&
+        entry.config_dir === canonicalConfig &&
+        !isNonEmptyString(entry.local_host_id)
+      ) {
+        if (!existingHost) existingHost = entry;
+        supersededPreIdentityKeys.push(key);
+      }
+    }
+  }
   let chosenDigest = candidateDigest;
   let adoptedExisting = false;
 
@@ -486,14 +511,17 @@ export function adoptOrRegisterHostCoreVersion({
     return cmp !== null && cmp > 0 ? chosenDigest : catalog.default_version_digest;
   })();
 
+  const nextHosts = { ...catalog.hosts };
+  for (const staleKey of supersededPreIdentityKeys) {
+    delete nextHosts[staleKey];
+  }
+  nextHosts[opaqueHostId] = nextHost;
+
   const savedCatalog = writeMacCoreCatalog(coreRoot, {
     ...catalog,
     default_version_digest: nextDefaultDigest,
     versions,
-    hosts: {
-      ...catalog.hosts,
-      [opaqueHostId]: nextHost,
-    },
+    hosts: nextHosts,
   });
 
   const hostDir = join(getMacCoreLayoutPaths(coreRoot).hostsDir, opaqueHostId);
@@ -507,6 +535,67 @@ export function adoptOrRegisterHostCoreVersion({
     hostBinding: nextHost,
     catalog: savedCatalog,
   };
+}
+
+// Migrate a pre-identity seed binding (local_host_id === null) in catalog.json
+// to the real identity-bound opaque_host_id once config.json establishes local_host_id.
+export function migratePreIdentityHostBinding({
+  coreRoot,
+  configDir,
+  localHostId = null,
+  uid = null,
+} = {}) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const resolvedLocalHostId = isNonEmptyString(localHostId)
+    ? localHostId.trim()
+    : readLocalHostIdFromConfigDir(canonicalConfig);
+  if (!isNonEmptyString(resolvedLocalHostId)) {
+    return { migrated: false, reason: "no_local_host_id" };
+  }
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId: resolvedLocalHostId });
+  const catalog = readMacCoreCatalog(coreRoot);
+  if (catalog.hosts[opaqueHostId]) {
+    return { migrated: false, opaqueHostId, reason: "already_bound" };
+  }
+  const preIdentityMatches = Object.entries(catalog.hosts).filter(
+    ([, entry]) =>
+      entry &&
+      entry.config_dir === canonicalConfig &&
+      !isNonEmptyString(entry.local_host_id)
+  );
+  if (preIdentityMatches.length !== 1) {
+    return { migrated: false, opaqueHostId, reason: "no_unique_pre_identity_binding" };
+  }
+  const [oldKey, oldBinding] = preIdentityMatches[0];
+  const lock = acquireOrderedOperationLocks(coreRoot, [
+    { kind: "catalog", key: "account" },
+    { kind: "host", key: opaqueHostId },
+  ]);
+  try {
+    const freshCatalog = readMacCoreCatalog(coreRoot);
+    if (freshCatalog.hosts[opaqueHostId]) {
+      return { migrated: false, opaqueHostId, reason: "already_bound" };
+    }
+    const currentOld = freshCatalog.hosts[oldKey];
+    if (!currentOld || currentOld.config_dir !== canonicalConfig || isNonEmptyString(currentOld.local_host_id)) {
+      return { migrated: false, opaqueHostId, reason: "binding_changed" };
+    }
+    const migratedBinding = {
+      ...currentOld,
+      opaque_host_id: opaqueHostId,
+      local_host_id: resolvedLocalHostId,
+      updated_at: new Date().toISOString(),
+    };
+    const nextHosts = { ...freshCatalog.hosts };
+    delete nextHosts[oldKey];
+    nextHosts[opaqueHostId] = migratedBinding;
+    writeMacCoreCatalog(coreRoot, { ...freshCatalog, hosts: nextHosts });
+    const hostDir = join(getMacCoreLayoutPaths(coreRoot).hostsDir, opaqueHostId);
+    writePrivateJsonAtomic(join(hostDir, "binding.json"), migratedBinding);
+    return { migrated: true, fromOpaqueHostId: oldKey, opaqueHostId, binding: migratedBinding };
+  } finally {
+    lock.release();
+  }
 }
 
 // Single-shot immutable target resolution: resolves ONE fixed version directory
@@ -528,12 +617,16 @@ export function resolveHostCoreTarget({
   // Match exact opaqueHostId first; if localHostId was not yet present when the binding
   // was seeded (e.g. clean Mac before setup created local_host_id), match unique config_dir entry.
   let binding = catalog.hosts[opaqueHostId] || null;
+  let matchedPreIdentitySeed = false;
   if (!binding) {
     const matches = Object.values(catalog.hosts).filter(
       (entry) => entry && entry.config_dir === canonicalConfig
     );
     if (matches.length === 1) {
       binding = matches[0];
+      if (isNonEmptyString(resolvedLocalHostId) && !isNonEmptyString(binding.local_host_id)) {
+        matchedPreIdentitySeed = true;
+      }
     } else if (matches.length > 1) {
       const error = new Error("Ambiguous macOS Core host bindings for the same config directory.");
       error.code = "AMBIGUOUS_HOST_BINDING";
@@ -567,7 +660,8 @@ export function resolveHostCoreTarget({
   }
   return {
     resolved: true,
-    opaqueHostId: binding?.opaque_host_id || opaqueHostId,
+    opaqueHostId: matchedPreIdentitySeed ? opaqueHostId : (binding?.opaque_host_id || opaqueHostId),
+    migratedFromOpaqueHostId: matchedPreIdentitySeed ? binding?.opaque_host_id || null : null,
     configDir: canonicalConfig,
     digest: chosenDigest,
     version: catalog.versions[chosenDigest]?.version || verification.manifest.version,

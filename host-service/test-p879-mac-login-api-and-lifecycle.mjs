@@ -23,8 +23,18 @@ import {
   renderMacLoginTriggerPlist,
   sanitizeMacLoginErrorMessage,
 } from "./macos-login-preference.mjs";
-import { getMacCoreLayoutPaths } from "./macos-core-target.mjs";
+import {
+  adoptOrRegisterHostCoreVersion,
+  computeOpaqueHostId,
+  getMacCoreLayoutPaths,
+  getMacCoreVersionPaths,
+} from "./macos-core-target.mjs";
+import {
+  createBoundMacCoreCandidate,
+  saveBoundMacCoreCandidate,
+} from "../tool_scripts/macos_core_update.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
+import { issueSetupInitToken } from "./setup-init-token.mjs";
 import { getNodeNpmRuntimeIdentityPath, resolveNodeNpmRuntimeIdentity, writeNodeNpmRuntimeIdentity } from "./node-npm-runtime-identity.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -291,6 +301,8 @@ test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS p
     assert.ok(etag1);
     const body1 = await get1.json();
     assert.ok(body1.host_key);
+    assert.equal(body1.enabled, null, "Pre-existing legacy config without login.json must stay null (unknown_legacy)");
+    assert.equal(body1.source, "unknown_legacy");
 
     // Duplicate-key JSON rejected with 400
     const dupKeyPut = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
@@ -513,7 +525,171 @@ test("3. P879 fix-r2 (Findings 4, 5, 8): Unified Host key across callers, real b
     assert.equal(failPut.body.saved, true);
     assert.ok(failPut.body.warning);
     assert.doesNotMatch(failPut.body.warning, /EEXIST|\/private\/|\/var\/|\/tmp\//, "Warning must never leak EEXIST or raw filesystem paths");
+
+    // fix-r3: Sanitization MUST also scrub /Volumes, /etc, ~/, and unknown POSIX/fs errors!
+    for (const badInput of [
+      Object.assign(new Error("EIO: i/o error, open '/Volumes/ExternalDisk/secret/plist'"), { code: "EIO" }),
+      "Permission check failed on /etc/oysterun/hosts",
+      "Could not write ~/Library/LaunchAgents/com.oysterun.host.plist",
+      Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" }),
+      Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" }),
+      Object.assign(new Error("EINVAL: invalid argument, rename '/System/Volumes/Data/foo'"), { code: "EINVAL" }),
+    ]) {
+      const clean = sanitizeMacLoginErrorMessage(badInput);
+      assert.doesNotMatch(
+        clean,
+        /\/Volumes|\/etc|\/System|~\/Library|\bE(?:IO|XDEV|MFILE|INVAL)\b/,
+        `Sanitizer leaked OS details for ${String(badInput)}: ${clean}`
+      );
+    }
   } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("4. P879 fix-r3: Virgin empty-config startup -> /setup/complete defaults Mac login enabled=true (fresh), while pre-existing legacy stays unknown_legacy + runtime requires_app_replacement producer", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr3-virgin-"));
+  const coreRoot = join(scratch, "Core");
+  const configDir = join(scratch, "virgin-empty-config");
+  const agentsDir = join(scratch, "LaunchAgents");
+  const workspaceDir = join(scratch, "workspace");
+  const roAppsDir = join(scratch, "readonly-apps");
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+  mkdirSync(roAppsDir, { recursive: true, mode: 0o555 });
+  const launcherDir = getMacCoreLayoutPaths(coreRoot).launcherDir;
+  const launcherBin = getMacCoreLayoutPaths(coreRoot).launcherBin;
+  mkdirSync(launcherDir, { recursive: true, mode: 0o700 });
+  writeFileSync(launcherBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  chmodSync(launcherBin, 0o755);
+
+  const port = await pickFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let hostLog = "";
+  const hostProc = spawn(process.execPath, [join(repoRoot, "host-service", "server.mjs")], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_PORT: String(port),
+      OYSTERUN_BIND_HOST: "127.0.0.1",
+      OYSTERUN_DEFAULT_BROWSE_PATH: workspaceDir,
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(scratch, "matrix", "homeserver.json"),
+      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(scratch, "matrix", "media"),
+      OYSTERUN_MANAGED_TUNNEL_ENABLED: "0",
+      OYSTERUN_LOCAL_ONLY: "1",
+      OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE: "1",
+      OYSTERUN_MACOS_CORE_ROOT: coreRoot,
+      OYSTERUN_MAC_LAUNCH_AGENTS_DIR: agentsDir,
+      OYSTERUN_MACOS_APP_BUNDLE_PATH: join(roAppsDir, "Oysterun Host.app"),
+      OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  hostProc.stdout.on("data", (d) => { hostLog += d.toString(); });
+  hostProc.stderr.on("data", (d) => { hostLog += d.toString(); });
+
+  try {
+    let health = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline && hostProc.exitCode === null) {
+      try {
+        const res = await fetch(`${baseUrl}/health`);
+        if (res.status === 200) {
+          health = await res.json();
+          if (health.status === "ok" && health.host_local_ready === true) break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(health?.host_local_ready, `Virgin Host failed to boot: ${hostLog.slice(-1500)}`);
+    assert.ok(typeof health.version === "string" && health.version.length > 0, "/health must report running version");
+    assert.equal(health.setup_required, true);
+
+    // Issue local setup init token & complete /setup/complete on virgin empty configDir!
+    const { token: setupInitToken } = issueSetupInitToken({ configDir });
+    const setupStatus = await (await fetch(`${baseUrl}/setup/status?init_token=${encodeURIComponent(setupInitToken)}`)).json();
+    assert.equal(setupStatus.init_token_valid, true, "Expected valid setup init_token on virgin Host");
+    const password = "virgin-mac-password-2026";
+    const completeRes = await fetch(`${baseUrl}/setup/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        init_token: setupInitToken,
+        display_name: "Virgin Mac Host",
+        default_browse_path: workspaceDir,
+        password,
+        daily_telemetry_enabled: false,
+      }),
+    });
+    assert.equal(completeRes.status, 200, await completeRes.clone().text());
+
+    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    // Virgin first-run MUST persist enabled=true, source="fresh" (NOT null / unknown_legacy)!
+    const macLoginRes = await fetch(`${baseUrl}/dev/preferences/mac-login`, { headers: authHeaders });
+    assert.equal(macLoginRes.status, 200);
+    const macLoginBody = await macLoginRes.json();
+    assert.equal(macLoginBody.enabled, true, `Expected virgin Mac login default enabled=true, got ${JSON.stringify(macLoginBody)}`);
+    assert.equal(macLoginBody.source, "fresh");
+
+    // Normal runtime requires_app_replacement producer (WITHOUT OYSTERUN_MACOS_APP_REPLACEMENT_REQUIRED env var!):
+    // Bind a Core candidate with requires_app_replacement: true against the read-only Apps folder.
+    const digest = "abcdef0123456789abcdef0123456789";
+    const vPaths = getMacCoreVersionPaths(coreRoot, digest);
+    mkdirSync(join(vPaths.versionDir, "runtime", "bin"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(vPaths.versionDir, "app", "bin"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(vPaths.versionDir, "app", "host-service"), { recursive: true, mode: 0o700 });
+    writeFileSync(vPaths.nodeBin, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    writeFileSync(vPaths.cliPath, "// cli\n", { mode: 0o700 });
+    writeFileSync(vPaths.serverPath, "// server\n", { mode: 0o600 });
+    writeFileSync(
+      vPaths.manifestPath,
+      JSON.stringify({ schema: "oysterun.macos_core_version_manifest.v1", digest, version: "1.6.0-beta.63", channel: "beta", arch: process.arch, min_macos: "13.0", sha256: `${digest}${"0".repeat(32)}` }),
+      { mode: 0o600 }
+    );
+    const localId = health.local_host_id;
+    adoptOrRegisterHostCoreVersion({
+      coreRoot,
+      configDir,
+      localHostId: localId,
+      candidateDigest: digest,
+      candidateMetadata: { version: "1.6.0-beta.63", channel: "beta" },
+      appBundlePath: join(roAppsDir, "Oysterun Host.app"),
+    });
+    const bound = createBoundMacCoreCandidate({
+      uid: process.getuid(),
+      opaqueHostId: computeOpaqueHostId({ configDir, localHostId: localId }),
+      sourceDigest: digest,
+      sourceVersion: "1.6.0-beta.63",
+      channel: "beta",
+      sequence: 99,
+      candidate: {
+        version: "1.6.0-beta.64",
+        sha256: "f".repeat(64),
+        size_bytes: 1024,
+        arch: process.arch,
+        requires_app_replacement: true,
+      },
+    });
+    saveBoundMacCoreCandidate(coreRoot, bound);
+    const prefsWithConflict = await (await fetch(`${baseUrl}/dev/preferences`, { headers: authHeaders })).json();
+    assert.equal(prefsWithConflict.update?.update_conflict?.code, "app_replace_permission_denied");
+    assert.equal(prefsWithConflict.update?.update_conflict?.requires_app_replacement, true);
+  } finally {
+    if (hostProc.exitCode === null) {
+      hostProc.kill("SIGTERM");
+      await new Promise((r) => hostProc.once("exit", r));
+    }
+    chmodSync(roAppsDir, 0o755);
     rmSync(scratch, { recursive: true, force: true });
   }
 });

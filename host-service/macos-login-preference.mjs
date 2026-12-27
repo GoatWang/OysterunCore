@@ -27,8 +27,41 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-// Sanitize raw OS / filesystem errors (e.g. EEXIST, EACCES, absolute paths)
-// before returning them to P449 or inline Host Preferences UI (§04.4, Finding 8).
+// Sanitize raw OS / filesystem errors (any POSIX errno, syscall diagnostics, or
+// absolute/home filesystem paths) before returning them to P449 or inline Host
+// Preferences UI (§04.4).
+function containsRawOsErrorOrPath(text) {
+  if (!isNonEmptyString(text)) return false;
+  // Strip explicit http(s) URLs before checking for POSIX filesystem paths so
+  // safe guide URLs never false-positive while any OS path is caught.
+  const withoutUrls = text.replace(/\bhttps?:\/\/[^\s'"<>)]+/gi, " ");
+  if (
+    /\bE(?:ACCES|AGAIN|BADF|BUSY|DEADLK|EXIST|FAULT|FBIG|ILSEQ|INVAL|IO|ISDIR|LOOP|MFILE|MLINK|NAMETOOLONG|NFILE|NOENT|NOLCK|NOMEM|NOSPC|NOTDIR|NOTEMPTY|NOTSUP|OPNOTSUPP|PERM|PIPE|RANGE|ROFS|SPIPE|SRCH|STALE|TXTBSY|XDEV)\b/.test(
+      withoutUrls
+    ) ||
+    /\bE[A-Z][A-Z0-9_]{1,15}\s*:/.test(withoutUrls)
+  ) {
+    return true;
+  }
+  if (
+    /(?:^|[\s'"(=,:])(?:~\/|\/[A-Za-z0-9._-]+\/[A-Za-z0-9._~/@+-]*)/.test(withoutUrls) ||
+    /(?:^|[\s'"(=,:])\/(?:Users|private|var|tmp|Library|Applications|opt|usr|Volumes|etc|System|Network|bin|sbin|dev|home|root|mnt|proc|sys)(?:\/|[\s'".,):;]|$)/.test(
+      withoutUrls
+    ) ||
+    /[A-Za-z]:\\/.test(withoutUrls)
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:mkdir|open|unlink|rename|rmdir|chmod|chown|stat|lstat|realpath|symlink|readlink|writeFile|readFile|copyFile|scandir|fsync)\b\s*['"`~\/]/i.test(
+      withoutUrls
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function sanitizeMacLoginErrorMessage(
   err,
   fallback = "Saved preference, but macOS login registration could not be updated on this Mac."
@@ -50,11 +83,9 @@ export function sanitizeMacLoginErrorMessage(
   if (code === "ENOENT") {
     return "Saved preference, but a required macOS login registration file was not found on this Mac.";
   }
-  // Never leak raw POSIX error codes or absolute filesystem paths into UI text.
-  if (
-    /\bE(?:EXIST|ACCES|PERM|ROFS|NOENT|NOTDIR|NOSPC|ISDIR|BUSY)\b/.test(raw) ||
-    /(?:^|[\s'"(])\/(?:Users|private|var|tmp|Library|Applications|opt|usr)\//.test(raw)
-  ) {
+  // Unknown POSIX/filesystem error codes (e.g. EIO, EINVAL, EMFILE, ELOOP, EXDEV, ENAMETOOLONG)
+  // or any raw filesystem path/syscall text must always degrade to the safe generic message.
+  if ((/^E[A-Z][A-Z0-9_]{1,15}$/.test(code) || typeof err?.syscall === "string" || typeof err?.path === "string") || containsRawOsErrorOrPath(raw)) {
     return fallback;
   }
   return isNonEmptyString(raw) ? raw.trim() : fallback;

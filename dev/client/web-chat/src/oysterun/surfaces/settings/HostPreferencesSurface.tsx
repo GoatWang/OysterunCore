@@ -1352,14 +1352,18 @@ export function HostPreferencesSurface() {
       } | null;
     }) | null)?.update_conflict;
     if (structured?.message) {
+      const requiresAppReplacement = structured.requires_app_replacement === true;
       return {
         code: structured.code || 'approved_conflict',
         message: structured.message,
-        requiresAppReplacement:
-          structured.requires_app_replacement === true ||
-          structured.code === 'app_replace_permission_denied',
-        guideUrl: structured.guide_url || MACOS_FINDER_UPDATE_GUIDE_URL,
+        requiresAppReplacement,
+        guideUrl: requiresAppReplacement
+          ? (structured.guide_url || MACOS_FINDER_UPDATE_GUIDE_URL)
+          : null,
       };
+    }
+    if (structured !== undefined) {
+      return null;
     }
     const errText = update?.error || '';
     if (
