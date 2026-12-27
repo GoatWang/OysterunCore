@@ -22,6 +22,7 @@ import { TrafficLimitIncreaseLine } from '../../TrafficLimitIncreaseLine';
 import { formatOysterunBytes } from '../../formatOysterunBytes';
 import { getManagedHostConnectionStatus, subscribeManagedHostConnectionStatus } from '../../../../../connectivity/managed-host-browser.mjs';
 import { resolveBrowserNotificationCapability } from '../../../../../notifications/browser-notification-capability.mjs';
+import * as OysterunHostClient from '../../OysterunHostClient';
 import {
   oysterunHostPageErrorText,
   requestOysterunSessionSurface as requestHostSurface,
@@ -52,6 +53,7 @@ import { changedOysterunSettingsFields, mergeOysterunSettingsRead } from '../../
 import { describeOysterunLifecycleOverlay, OysterunLifecycleOverlay } from '../../OysterunLifecycleOverlay';
 import { markOysterunLifecycleResultSeen, OYSTERUN_RECOVERY_PROMPT_COPIED, readOysterunLifecycleResult } from '../../OysterunLifecycleResult';
 import { showOysterunLifecycleResultNotice } from '../../OysterunLifecycleResultNotice';
+import * as OysterunNotificationRuntime from '../../OysterunNotificationRuntime';
 import {
   getOysterunPushReconciliationSnapshot,
   isOysterunCapacitorIOSRuntime,
@@ -994,10 +996,122 @@ export function HostPreferencesSurface() {
       setDiagnosticsError(errorText(reason) || 'Could not load connection diagnostics.');
     } finally { setDiagnosticsLoading(false); }
   }, []);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isSameAuthEpoch = (authEpoch: number | null) => {
+    if (typeof OysterunHostClient.isOysterunHostSignedOut === 'function' && OysterunHostClient.isOysterunHostSignedOut()) {
+      return false;
+    }
+    if (authEpoch !== null && typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function') {
+      return OysterunHostClient.getOysterunHostSignInEpoch() === authEpoch;
+    }
+    return true;
+  };
+  const reconcilePreferencesFromHost = useCallback(
+    async ({
+      submittedBaseline,
+      forInitialLoad = false,
+      attempt = 0,
+    }: {
+      submittedBaseline?: Draft | null;
+      forInitialLoad?: boolean;
+      attempt?: number;
+    } = {}) => {
+      if (!mountedRef.current) return;
+      const token = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
+      try {
+        const fresh = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+        if (!mountedRef.current) return;
+        const accepted =
+          token && typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+            ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(token, fresh, {
+                broadcast: false,
+              })
+            : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(fresh, {
+                broadcast: false,
+              }),
+              true);
+        if (!accepted) {
+          if (token && !isSameAuthEpoch(token.authEpoch)) return;
+          if (attempt < 1) {
+            await reconcilePreferencesFromHost({
+              submittedBaseline,
+              forInitialLoad,
+              attempt: attempt + 1,
+            });
+          } else if (forInitialLoad && mountedRef.current) {
+            setLoading(false);
+          }
+          return;
+        }
+        const saved = draftFromPreferences(fresh);
+        const previousBaseline = submittedBaseline ?? baselineRef.current;
+        if (forInitialLoad && !previousBaseline) {
+          baselineRef.current = saved;
+          let restored = saved;
+          const stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+          if (stored) {
+            try {
+              restored = { ...saved, ...(JSON.parse(stored) as Draft) };
+            } catch {
+              discardRememberedDraft();
+            }
+          }
+          if (folderPickerPathRef.current) {
+            restored = { ...restored, defaultBrowsePath: folderPickerPathRef.current };
+            folderPickerPathRef.current = '';
+          }
+          setPreferences(fresh);
+          setDraft(restored);
+          setUpdate(fresh.update || null);
+          setDebugDraft({});
+          setLoading(false);
+          void loadDiagnostics(fresh.managed_endpoint || null);
+          void loadProviders();
+          return;
+        }
+        if (previousBaseline) {
+          baselineRef.current = saved;
+          setDraft((current) => mergeOysterunSettingsRead(current, previousBaseline, saved));
+          setPreferences(fresh);
+          if (fresh.update) setUpdate(fresh.update);
+          if (forInitialLoad) setLoading(false);
+        }
+      } catch {
+        if (forInitialLoad && mountedRef.current) setLoading(false);
+      }
+    },
+    [loadDiagnostics, loadProviders]
+  );
   const load = useCallback(async () => {
     setLoading(true); setError(''); setTrafficLimited(false);
+    const readToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
     try {
       const data = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+      if (!mountedRef.current) return;
+      const accepted =
+        readToken &&
+        typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+          ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(readToken, data, {
+              broadcast: false,
+            })
+          : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+              broadcast: false,
+            }),
+            true);
+      if (!accepted) {
+        if (readToken && !isSameAuthEpoch(readToken.authEpoch)) {
+          setLoading(false);
+          return;
+        }
+        await reconcilePreferencesFromHost({ forInitialLoad: !baselineRef.current });
+        return;
+      }
       const saved = draftFromPreferences(data); baselineRef.current = saved; let restored = saved;
       const stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
       if (stored) { try { restored = { ...saved, ...(JSON.parse(stored) as Draft) }; } catch { discardRememberedDraft(); } }
@@ -1013,8 +1127,11 @@ export function HostPreferencesSurface() {
       void loadDiagnostics(data.managed_endpoint || null);
       void loadProviders();
       if (data.debug_host_preferences_beta_update_enabled === true) void checkBetaRef.current({ quiet: true, background: true });
-    } catch (reason) { setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false); }
-  }, [loadDiagnostics, loadProviders, lifecycleController]);
+    } catch (reason) {
+      if (!mountedRef.current) return;
+      setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false);
+    }
+  }, [loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadProviderUpdates(); }, [loadProviderUpdates]);
   const anyProviderUpdating = Boolean(providerUpdates?.rows?.some((row) => row.status === 'updating'));
@@ -1034,15 +1151,34 @@ export function HostPreferencesSurface() {
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
   useOysterunSettingsResync('host_preferences', () => {
+    OysterunNotificationRuntime.invalidateOysterunHostPreferencesSync?.();
     if (savingRef.current) return;
     void loadProviderUpdates();
     if (!baselineRef.current) {
       if (!loadingRef.current) void load();
       return;
     }
+    const resyncToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
     requestOysterunSessionSurface<Preferences>('/dev/preferences')
       .then((data) => {
-        if (savingRef.current || !baselineRef.current) return;
+        if (!mountedRef.current || savingRef.current || !baselineRef.current) return;
+        const accepted =
+          resyncToken &&
+          typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+            ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(resyncToken, data, {
+                broadcast: false,
+              })
+            : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+                broadcast: false,
+              }),
+              true);
+        if (!accepted) {
+          if (resyncToken && !isSameAuthEpoch(resyncToken.authEpoch)) {
+            return;
+          }
+          void reconcilePreferencesFromHost();
+          return;
+        }
         const saved = draftFromPreferences(data);
         const baseline = baselineRef.current;
         baselineRef.current = saved;
@@ -1146,6 +1282,12 @@ export function HostPreferencesSurface() {
     () => subscribeOysterunPushReconciliation(() => setNotificationVersion((value) => value + 1)),
     []
   );
+  useEffect(
+    () => OysterunNotificationRuntime.subscribeOysterunNotificationSoundPreferences?.(
+      () => setNotificationVersion((value) => value + 1)
+    ),
+    []
+  );
 
   const isIOS = isOysterunCapacitorIOSRuntime();
   useEffect(() => {
@@ -1228,15 +1370,33 @@ export function HostPreferencesSurface() {
       visible.defaultProvider = effectiveDefaultProvider;
     }
     setSaving(true); setError('');
+    const saveToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('write');
     try {
       if (Object.keys(debugDraft).length) await requestOysterunSessionSurface('/dev/debug-options', { method: 'PUT', body: JSON.stringify(debugDraft) });
       const changes = serializeChangedDraft(visible, baselineRef.current);
       const data = Object.keys(changes).length
         ? (await requestOysterunSessionSurface<{ preferences?: Preferences }>('/dev/preferences', { method: 'PUT', body: JSON.stringify(changes) })).preferences || {}
         : await requestOysterunSessionSurface<Preferences>('/dev/preferences');
-      const saved = draftFromPreferences(data);
-      baselineRef.current = saved; setDraft(saved); setPreferences(data); setUpdate(data.update || update);
-      setDebugDraft({}); discardRememberedDraft();
+      if (!mountedRef.current) return;
+      const accepted =
+        saveToken &&
+        typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+          ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(saveToken, data, {
+              broadcast: true,
+            })
+          : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data),
+            true);
+      if (!accepted) {
+        setDebugDraft({});
+        discardRememberedDraft();
+        if (!saveToken || isSameAuthEpoch(saveToken.authEpoch)) {
+          await reconcilePreferencesFromHost({ submittedBaseline: visible });
+        }
+      } else {
+        const saved = draftFromPreferences(data);
+        baselineRef.current = saved; setDraft(saved); setPreferences(data); setUpdate(data.update || update);
+        setDebugDraft({}); discardRememberedDraft();
+      }
       try {
         const providers = await requestOysterunSessionSurface<{ providers?: Provider[] }>('/providers');
         setCatalog({ loaded: true, loading: false, error: '', providers: providers.providers || [] });
@@ -1709,7 +1869,14 @@ export function HostPreferencesSurface() {
       };
     })()
     : {
-      ...resolveBrowserNotificationCapability({ windowObject: window, navigatorObject: navigator, serviceWorkerState: 'not_checked', optionalSoundEnabled: draft.notificationSoundWebEnabled }),
+      ...resolveBrowserNotificationCapability({
+        windowObject: window,
+        navigatorObject: navigator,
+        serviceWorkerState: 'not_checked',
+        optionalSoundEnabled: baselineRef.current
+          ? baselineRef.current.notificationSoundWebEnabled
+          : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? draft.notificationSoundWebEnabled,
+      }),
       nativeIOS: false, pushConfigured: false, remoteRegistered: false, cloudRegistrationStatus: 'n/a', reconciliationState: 'n/a', retryAttempt: 0, lastError: '',
     };
   const notificationCopy = ((): { label: string; summary: string } => {
@@ -1767,6 +1934,9 @@ export function HostPreferencesSurface() {
       }
       return;
     }
+    const savedWebSoundEnabled = baselineRef.current
+      ? baselineRef.current.notificationSoundWebEnabled
+      : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? true;
     if (notification.state !== 'enabled') {
       showOysterunShellNotice(
         notification.state === 'insecure' ? insecureNotificationNotice : notificationCopy.summary,
@@ -1775,22 +1945,55 @@ export function HostPreferencesSurface() {
       setNotificationVersion((value) => value + 1);
       return;
     }
+    const liveCapability = resolveBrowserNotificationCapability({
+      windowObject: window,
+      navigatorObject: navigator,
+      serviceWorkerState: 'not_checked',
+      optionalSoundEnabled: savedWebSoundEnabled,
+    });
+    if (liveCapability.state !== 'enabled') {
+      const liveSummary =
+        liveCapability.state === 'unsupported'
+          ? 'This browser does not support Web Notifications.'
+          : liveCapability.state === 'insecure'
+            ? insecureNotificationNotice
+            : liveCapability.state === 'blocked'
+              ? 'Notifications are blocked for this site.'
+              : 'This browser can ask for notification permission.';
+      showOysterunShellNotice(liveSummary, { error: true });
+      setNotificationVersion((value) => value + 1);
+      return;
+    }
     const host = window.location.host || window.location.hostname || '';
     const title = host ? `Oysterun - ${host}` : 'Oysterun';
-    const options: NotificationOptions = {
-      body: 'This browser can display Oysterun notifications for this Host.', icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
-      tag: `oysterun-notification-test:${Date.now()}`, data: { url: `${window.location.pathname}${window.location.search}${window.location.hash}` },
-    } as NotificationOptions;
+    const body = 'This browser can display Oysterun notifications for this Host.';
+    const url = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    // P870 (N03): use the Host's SAVED web sound preference (never the unsaved draft
+    // and never legacy localStorage settings); perform zero preference writes.
     try {
-      const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
-      let channel = '';
-      if (registration && typeof registration.showNotification === 'function') {
-        try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
-      }
-      if (!channel) {
-        const shown = new window.Notification(title, options);
-        shown.onclick = () => { window.focus(); shown.close(); };
-        channel = 'notification_constructor';
+      if (typeof OysterunNotificationRuntime.presentOysterunWebTestNotification === 'function') {
+        await OysterunNotificationRuntime.presentOysterunWebTestNotification({
+          title,
+          body,
+          icon: NOTIFICATION_ICON_PATH,
+          url,
+          soundEnabled: savedWebSoundEnabled,
+        });
+      } else {
+        const options: NotificationOptions = {
+          body, icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
+          tag: `test:${Date.now()}`, data: { url },
+        } as NotificationOptions;
+        const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
+        let channel = '';
+        if (registration && typeof registration.showNotification === 'function') {
+          try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
+        }
+        if (!channel) {
+          const shown = new window.Notification(title, options);
+          shown.onclick = () => { window.focus(); shown.close(); };
+          channel = 'notification_constructor';
+        }
       }
       showOysterunShellNotice('Test notification sent.');
     } catch (reason) {

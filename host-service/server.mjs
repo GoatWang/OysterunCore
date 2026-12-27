@@ -31119,19 +31119,24 @@ notificationWss.on("connection", (ws, req) => {
     return;
   }
 
-  completeMessageNotificationSubscribers.add(ws);
+  // P870: on reconnect with `after`, emit replayed events in ascending order FIRST
+  // and send the latest status (`replay_complete: true`) ONLY AFTER replay completes,
+  // so a mid-replay disconnect never advances the client cursor past undelivered events.
+  // First connect (no cursor) still sends status only with zero backlog replay (P403 A).
+  const searchParams = new URL(req.url, "http://localhost").searchParams;
+  const replayPayloads = completeMessageNotificationJournal.replayAfter(searchParams);
+  for (const payload of replayPayloads) {
+    ws.send(payload);
+  }
   ws.send(
     completeMessageNotificationJournal.status({
       type: "status",
       source: "matrix_committed_event",
       active: true,
+      replay_complete: true,
     })
   );
-  for (const payload of completeMessageNotificationJournal.replayAfter(
-    new URL(req.url, "http://localhost").searchParams
-  )) {
-    ws.send(payload);
-  }
+  completeMessageNotificationSubscribers.add(ws);
   attachFeedHeartbeat(ws);
   ws.on("close", () => {
     completeMessageNotificationSubscribers.delete(ws);
@@ -31155,19 +31160,21 @@ mailNotificationWss.on("connection", (ws, req) => {
     return;
   }
 
-  mailNotificationSubscribers.add(ws);
+  // P870: emit replayed events in order first, then status (`replay_complete: true`).
+  const searchParams = new URL(req.url, "http://localhost").searchParams;
+  const replayPayloads = mailNotificationJournal.replayAfter(searchParams);
+  for (const payload of replayPayloads) {
+    ws.send(payload);
+  }
   ws.send(
     mailNotificationJournal.status({
       type: "status",
       source: "mail_item_committed",
       active: true,
+      replay_complete: true,
     })
   );
-  for (const payload of mailNotificationJournal.replayAfter(
-    new URL(req.url, "http://localhost").searchParams
-  )) {
-    ws.send(payload);
-  }
+  mailNotificationSubscribers.add(ws);
   attachFeedHeartbeat(ws);
   ws.on("close", () => {
     mailNotificationSubscribers.delete(ws);
@@ -31191,19 +31198,21 @@ agentNotificationWss.on("connection", (ws, req) => {
     return;
   }
 
-  agentNotificationSubscribers.add(ws);
+  // P870: emit replayed events in order first, then status (`replay_complete: true`).
+  const searchParams = new URL(req.url, "http://localhost").searchParams;
+  const replayPayloads = agentNotificationJournal.replayAfter(searchParams);
+  for (const payload of replayPayloads) {
+    ws.send(payload);
+  }
   ws.send(
     agentNotificationJournal.status({
       type: "status",
       source: "agent_notification_sent",
       active: true,
+      replay_complete: true,
     })
   );
-  for (const payload of agentNotificationJournal.replayAfter(
-    new URL(req.url, "http://localhost").searchParams
-  )) {
-    ws.send(payload);
-  }
+  agentNotificationSubscribers.add(ws);
   attachFeedHeartbeat(ws);
   ws.on("close", () => {
     agentNotificationSubscribers.delete(ws);

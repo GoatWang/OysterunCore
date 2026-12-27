@@ -13,6 +13,8 @@ const BROWSER_NOTIFICATION_SOUND_STATUSES = new Set([
   "enabled_not_tested",
   "played",
   "blocked_by_browser",
+  "media_error",
+  "timeout",
 ]);
 
 function resolveBrowserStorage(options) {

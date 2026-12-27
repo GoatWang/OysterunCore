@@ -987,6 +987,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p870-web-notifications-ui.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
       "tier": "landing"
     },
@@ -3528,6 +3532,10 @@
     },
     {
       "path": "host-service/test-p87-product-skills.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p870-unified-notifications.mjs",
       "tier": "landing"
     },
     {

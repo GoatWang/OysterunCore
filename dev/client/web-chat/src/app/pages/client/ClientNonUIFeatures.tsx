@@ -1,8 +1,6 @@
 import { IRoomTimelineData, MatrixEvent, Room, RoomEvent } from 'matrix-js-sdk';
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import NotificationSound from '../../../../public/sound/notification.ogg';
-import { notificationPermission } from '../../utils/dom';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import {
@@ -20,11 +18,9 @@ import {
   getOysterunCompleteMessageNotificationReleaseFromMatrixEvent,
   notifyOysterunCompleteMessage,
   rememberOysterunCompleteMessageNotificationKey,
-  showOysterunBrowserNotification,
   type OysterunCompleteMessageNotificationCandidate,
   type OysterunCompleteMessageNotificationRelease,
 } from '../../../oysterun/OysterunCompleteMessageNotification';
-import { recordBrowserNotificationSoundStatus } from '../../../../../notifications/browser-notification-capability.mjs';
 import { OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH } from '../../../../../session-data/completed-unread-favicon.mjs';
 import { useOysterunUnreadFavicon } from '../../../oysterun/OysterunUnreadFavicon';
 import {
@@ -36,9 +32,7 @@ import { getHomeRoomPath } from '../pathUtils';
 import { attachOysterunCompletedTurnTimelineConsumer } from '../../../oysterun/OysterunCompletedTurnTimelineConsumer.mjs';
 import {
   isDocumentWatched,
-  playWebNotificationSound,
   WEB_NOTIFICATION_WATCHING_REFRESH_MS,
-  webNotificationClaimId,
 } from '../../../../../notifications/web-notification-coordination.mjs';
 import {
   getSessionChatUrlSessionId,
@@ -46,11 +40,9 @@ import {
   resolveSessionReplyNotificationUrl,
 } from '../../../../../notifications/notification-open-target.mjs';
 import {
+  dispatchOysterunWebNotification,
   getOysterunWebNotificationCoordinator,
-  presentOysterunWebNotification,
-  subscribeOysterunHostNotificationFeeds,
 } from '../../../oysterun/OysterunWebNotifications';
-import { openOysterunAppPath } from '../../../oysterun/OysterunInAppNavigation';
 
 const OYSTERUN_FAVICON_PATH = OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH;
 const MAX_COMPLETE_MESSAGE_NOTIFICATION_TURNS = 500;
@@ -135,9 +127,6 @@ function OysterunCompleteMessageNotifications() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const capacitorIOSRuntime = isOysterunCapacitorIOSRuntime();
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const showNotificationsRef = useRef(true);
-  const notificationSoundRef = useRef(true);
   const pendingCompleteMessageCandidatesRef = useRef<
     Map<string, OysterunCompleteMessageNotificationCandidate>
   >(new Map());
@@ -150,24 +139,6 @@ function OysterunCompleteMessageNotifications() {
     fallbackUrl:
       getOysterunHostSessionChatPath() || `${window.location.pathname}${window.location.search}`,
   });
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
-
-  useEffect(() => {
-    showNotificationsRef.current = showNotifications;
-  }, [showNotifications]);
-
-  useEffect(() => {
-    notificationSoundRef.current = !capacitorIOSRuntime && notificationSound;
-  }, [capacitorIOSRuntime, notificationSound]);
-
-  const playWebsiteNotificationSound = useCallback(
-    () =>
-      playWebNotificationSound(audioRef.current, {
-        onStatus: recordBrowserNotificationSoundStatus,
-      }),
-    []
-  );
 
   // P403 E: open a Session Chat notification like the Session switcher (the
   // router's Session transition); the current Session only scrolls to it.
@@ -213,31 +184,6 @@ function OysterunCompleteMessageNotifications() {
     };
   }, [capacitorIOSRuntime, refreshWatchedSession, pathname]);
 
-  // P403 C: one sound and one banner across all Oysterun tabs, and no banner
-  // for a reply of a Session that some tab is watching.
-  const presentWebNotification = useCallback(
-    async ({
-      claimId,
-      sessionId,
-      showBanner,
-    }: {
-      claimId: string;
-      sessionId: string;
-      showBanner: () => Promise<boolean>;
-    }) => {
-      refreshWatchedSession();
-      await presentOysterunWebNotification({
-        claimId,
-        sessionId,
-        bannerEnabled: showNotificationsRef.current && notificationPermission('granted'),
-        soundEnabled: notificationSoundRef.current,
-        playSound: playWebsiteNotificationSound,
-        showBanner,
-      });
-    },
-    [playWebsiteNotificationSound, refreshWatchedSession]
-  );
-
   const notifyReleasedCandidate = useCallback(
     async (
       candidate: OysterunCompleteMessageNotificationCandidate,
@@ -261,76 +207,34 @@ function OysterunCompleteMessageNotifications() {
       if (capacitorIOSRuntime) {
         // The App's foreground presentation is native (P403 D2); this is only
         // the local-notification fallback while APNs is not registered.
-        if (showNotificationsRef.current) {
-          void notifyOysterunCompleteMessage(candidate, {
-            icon: OYSTERUN_FAVICON_PATH,
-            onClick,
-          }).catch((err) => {
-            // eslint-disable-next-line no-console
-            console.warn('Oysterun complete-message notification failed', err);
-          });
-        }
+        void notifyOysterunCompleteMessage(candidate, {
+          icon: OYSTERUN_FAVICON_PATH,
+          onClick,
+        }).catch((err) => {
+          // eslint-disable-next-line no-console
+          console.warn('Oysterun complete-message notification failed', err);
+        });
         return;
       }
 
-      await presentWebNotification({
-        claimId: webNotificationClaimId('reply', candidate.matrixEventId),
+      // P870: delegate to the single root unified Web notification pipeline
+      // (consistent `reply:<matrixEventId>` claimId & tag, single root audio player,
+      // and Host `notification_sound_web_enabled` truth).
+      refreshWatchedSession();
+      await dispatchOysterunWebNotification({
+        kind: 'reply',
+        id: candidate.matrixEventId,
         sessionId: candidate.sessionId,
-        showBanner: () =>
-          notifyOysterunCompleteMessage(candidate, {
-            icon: OYSTERUN_FAVICON_PATH,
-            onClick,
-          }).catch((err) => {
-            // eslint-disable-next-line no-console
-            console.warn('Oysterun complete-message notification failed', err);
-            return false;
-          }),
+        matrixEventId: candidate.matrixEventId,
+        title: candidate.title,
+        body: candidate.body,
+        url: candidate.url,
+        icon: OYSTERUN_FAVICON_PATH,
+        onClick,
       });
     },
-    [capacitorIOSRuntime, openNotificationInPage, presentWebNotification]
+    [capacitorIOSRuntime, openNotificationInPage, refreshWatchedSession]
   );
-
-  // P403 B, B+, Mail and Agent notifications: replies of the other Sessions,
-  // Mail and Agent `notifications send` come from the Host feeds. The App
-  // leaves them to APNs, which already shows and sounds them (P403 D2).
-  useEffect(() => {
-    if (capacitorIOSRuntime) return undefined;
-    return subscribeOysterunHostNotificationFeeds((notification) => {
-      if (!/^\/app\/sessions\/[^/]+\/chat\/?$/.test(window.location.pathname)) return;
-      // The current Session's reply is released by its Matrix timeline.
-      if (
-        notification.kind === 'reply' &&
-        notification.sessionId === getOysterunBootstrappedHostSessionId()
-      )
-        return;
-      const claimId = webNotificationClaimId(notification.kind, notification.id);
-      void presentWebNotification({
-        claimId,
-        sessionId: notification.sessionId,
-        showBanner: () =>
-          showOysterunBrowserNotification({
-            title: notification.title,
-            body: notification.body,
-            tag: claimId,
-            icon: OYSTERUN_FAVICON_PATH,
-            data: {
-              url: notification.url,
-              session_id: notification.sessionId,
-              focus_event_id: notification.matrixEventId ?? '',
-            },
-            onClick: () => {
-              if (window.closed) return;
-              window.focus();
-              if (notification.kind === 'reply') {
-                openNotificationInPage(notification.sessionId, notification.matrixEventId ?? '');
-              } else {
-                openOysterunAppPath(notification.url);
-              }
-            },
-          }),
-      });
-    });
-  }, [capacitorIOSRuntime, openNotificationInPage, presentWebNotification]);
 
   useEffect(() => {
     const handleNonCanonicalTimelineEvent = (
@@ -413,12 +317,7 @@ function OysterunCompleteMessageNotifications() {
     };
   }, [capacitorIOSRuntime, mx, sessionName, notificationUrl, notifyReleasedCandidate]);
 
-  return capacitorIOSRuntime ? null : (
-    // eslint-disable-next-line jsx-a11y/media-has-caption
-    <audio ref={audioRef} style={{ display: 'none' }}>
-      <source src={NotificationSound} type="audio/ogg" />
-    </audio>
-  );
+  return null;
 }
 
 type ClientNonUIFeaturesProps = {

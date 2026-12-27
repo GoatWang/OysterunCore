@@ -3,13 +3,18 @@ import { subscribeOysterunHostNotificationFeeds } from '../../OysterunWebNotific
 const listeners = new Set<() => void>();
 let stopFeed: (() => void) | undefined;
 
-// Share the app-owned Mail feed; the normalized boundary accepts only a
-// committed Mail item with a canonical /app/mail/ target.
+// Share the app-owned Mail feed ONLY (`/notifications/mail`); on iOS WebView
+// this avoids opening unused `/notifications/complete-message` and `/notifications/agent`
+// sockets. The normalized boundary accepts only a committed Mail item with a
+// canonical `/app/mail/` target.
 export function subscribeMailChanges(onCommitted: () => void): () => void {
   listeners.add(onCommitted);
-  stopFeed ??= subscribeOysterunHostNotificationFeeds((notification) => {
-    if (notification.kind === 'mail') listeners.forEach((listener) => listener());
-  });
+  stopFeed ??= subscribeOysterunHostNotificationFeeds(
+    (notification) => {
+      if (notification.kind === 'mail') listeners.forEach((listener) => listener());
+    },
+    { feeds: ['mail'] }
+  );
   return () => {
     listeners.delete(onCommitted);
     // React replaces one route with the next in the same turn. Delay teardown

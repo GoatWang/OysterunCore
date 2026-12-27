@@ -1,3 +1,11 @@
+export type BrowserNotificationSoundStatus =
+  | "disabled"
+  | "enabled_not_tested"
+  | "played"
+  | "blocked_by_browser"
+  | "media_error"
+  | "timeout";
+
 export type BrowserNotificationCapability = {
   supported: boolean;
   secure: boolean;
@@ -5,11 +13,7 @@ export type BrowserNotificationCapability = {
   state: "unsupported" | "insecure" | "promptable" | "enabled" | "blocked";
   systemNotificationAvailable: boolean;
   serviceWorkerState: string;
-  optionalSoundState:
-    | "disabled"
-    | "enabled_not_tested"
-    | "played"
-    | "blocked_by_browser";
+  optionalSoundState: BrowserNotificationSoundStatus;
   deliveryMode: string;
   origin: string;
   hostname: string;
@@ -25,15 +29,11 @@ export function resolveBrowserNotificationCapability(input?: {
 }): BrowserNotificationCapability;
 
 export function recordBrowserNotificationSoundStatus(
-  status: "enabled_not_tested" | "played" | "blocked_by_browser",
+  status: Exclude<BrowserNotificationSoundStatus, "disabled">,
   options?: { storage?: Storage }
 ): void;
 
 export function readBrowserNotificationSoundStatus(options?: {
   enabled?: boolean;
   storage?: Storage;
-}):
-  | "disabled"
-  | "enabled_not_tested"
-  | "played"
-  | "blocked_by_browser";
+}): BrowserNotificationSoundStatus;
