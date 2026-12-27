@@ -43,10 +43,14 @@ const copyFiles = {
       src: 'public/locales',
       dest: 'public/',
     },
-    // P403 F: a fixed URL for the page notification sound of the Host pages
-    // (dashboard document included), /app/chat-assets/public/sound/.
+    // P403 F / P870: fixed URLs for the cross-browser page notification sound
+    // (Ogg + MP3 fallback for Safari/WebKit), /app/chat-assets/public/sound/.
     {
       src: 'public/sound/notification.ogg',
+      dest: 'public/sound/',
+    },
+    {
+      src: 'public/sound/notification.mp3',
       dest: 'public/sound/',
     },
   ],

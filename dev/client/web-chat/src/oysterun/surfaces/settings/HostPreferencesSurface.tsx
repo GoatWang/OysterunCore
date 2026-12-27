@@ -52,6 +52,7 @@ import { changedOysterunSettingsFields, mergeOysterunSettingsRead } from '../../
 import { describeOysterunLifecycleOverlay, OysterunLifecycleOverlay } from '../../OysterunLifecycleOverlay';
 import { markOysterunLifecycleResultSeen, OYSTERUN_RECOVERY_PROMPT_COPIED, readOysterunLifecycleResult } from '../../OysterunLifecycleResult';
 import { showOysterunLifecycleResultNotice } from '../../OysterunLifecycleResultNotice';
+import * as OysterunNotificationRuntime from '../../OysterunNotificationRuntime';
 import {
   getOysterunPushReconciliationSnapshot,
   isOysterunCapacitorIOSRuntime,
@@ -998,6 +999,7 @@ export function HostPreferencesSurface() {
     setLoading(true); setError(''); setTrafficLimited(false);
     try {
       const data = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+      OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data);
       const saved = draftFromPreferences(data); baselineRef.current = saved; let restored = saved;
       const stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
       if (stored) { try { restored = { ...saved, ...(JSON.parse(stored) as Draft) }; } catch { discardRememberedDraft(); } }
@@ -1043,6 +1045,7 @@ export function HostPreferencesSurface() {
     requestOysterunSessionSurface<Preferences>('/dev/preferences')
       .then((data) => {
         if (savingRef.current || !baselineRef.current) return;
+        OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data);
         const saved = draftFromPreferences(data);
         const baseline = baselineRef.current;
         baselineRef.current = saved;
@@ -1146,6 +1149,12 @@ export function HostPreferencesSurface() {
     () => subscribeOysterunPushReconciliation(() => setNotificationVersion((value) => value + 1)),
     []
   );
+  useEffect(
+    () => OysterunNotificationRuntime.subscribeOysterunNotificationSoundPreferences?.(
+      () => setNotificationVersion((value) => value + 1)
+    ),
+    []
+  );
 
   const isIOS = isOysterunCapacitorIOSRuntime();
   useEffect(() => {
@@ -1235,6 +1244,7 @@ export function HostPreferencesSurface() {
         ? (await requestOysterunSessionSurface<{ preferences?: Preferences }>('/dev/preferences', { method: 'PUT', body: JSON.stringify(changes) })).preferences || {}
         : await requestOysterunSessionSurface<Preferences>('/dev/preferences');
       const saved = draftFromPreferences(data);
+      OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data);
       baselineRef.current = saved; setDraft(saved); setPreferences(data); setUpdate(data.update || update);
       setDebugDraft({}); discardRememberedDraft();
       try {
@@ -1709,7 +1719,14 @@ export function HostPreferencesSurface() {
       };
     })()
     : {
-      ...resolveBrowserNotificationCapability({ windowObject: window, navigatorObject: navigator, serviceWorkerState: 'not_checked', optionalSoundEnabled: draft.notificationSoundWebEnabled }),
+      ...resolveBrowserNotificationCapability({
+        windowObject: window,
+        navigatorObject: navigator,
+        serviceWorkerState: 'not_checked',
+        optionalSoundEnabled: baselineRef.current
+          ? baselineRef.current.notificationSoundWebEnabled
+          : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? draft.notificationSoundWebEnabled,
+      }),
       nativeIOS: false, pushConfigured: false, remoteRegistered: false, cloudRegistrationStatus: 'n/a', reconciliationState: 'n/a', retryAttempt: 0, lastError: '',
     };
   const notificationCopy = ((): { label: string; summary: string } => {
@@ -1767,6 +1784,9 @@ export function HostPreferencesSurface() {
       }
       return;
     }
+    const savedWebSoundEnabled = baselineRef.current
+      ? baselineRef.current.notificationSoundWebEnabled
+      : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? true;
     if (notification.state !== 'enabled') {
       showOysterunShellNotice(
         notification.state === 'insecure' ? insecureNotificationNotice : notificationCopy.summary,
@@ -1775,22 +1795,55 @@ export function HostPreferencesSurface() {
       setNotificationVersion((value) => value + 1);
       return;
     }
+    const liveCapability = resolveBrowserNotificationCapability({
+      windowObject: window,
+      navigatorObject: navigator,
+      serviceWorkerState: 'not_checked',
+      optionalSoundEnabled: savedWebSoundEnabled,
+    });
+    if (liveCapability.state !== 'enabled') {
+      const liveSummary =
+        liveCapability.state === 'unsupported'
+          ? 'This browser does not support Web Notifications.'
+          : liveCapability.state === 'insecure'
+            ? insecureNotificationNotice
+            : liveCapability.state === 'blocked'
+              ? 'Notifications are blocked for this site.'
+              : 'This browser can ask for notification permission.';
+      showOysterunShellNotice(liveSummary, { error: true });
+      setNotificationVersion((value) => value + 1);
+      return;
+    }
     const host = window.location.host || window.location.hostname || '';
     const title = host ? `Oysterun - ${host}` : 'Oysterun';
-    const options: NotificationOptions = {
-      body: 'This browser can display Oysterun notifications for this Host.', icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
-      tag: `oysterun-notification-test:${Date.now()}`, data: { url: `${window.location.pathname}${window.location.search}${window.location.hash}` },
-    } as NotificationOptions;
+    const body = 'This browser can display Oysterun notifications for this Host.';
+    const url = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    // P870 (N03): use the Host's SAVED web sound preference (never the unsaved draft
+    // and never legacy localStorage settings); perform zero preference writes.
     try {
-      const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
-      let channel = '';
-      if (registration && typeof registration.showNotification === 'function') {
-        try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
-      }
-      if (!channel) {
-        const shown = new window.Notification(title, options);
-        shown.onclick = () => { window.focus(); shown.close(); };
-        channel = 'notification_constructor';
+      if (typeof OysterunNotificationRuntime.presentOysterunWebTestNotification === 'function') {
+        await OysterunNotificationRuntime.presentOysterunWebTestNotification({
+          title,
+          body,
+          icon: NOTIFICATION_ICON_PATH,
+          url,
+          soundEnabled: savedWebSoundEnabled,
+        });
+      } else {
+        const options: NotificationOptions = {
+          body, icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
+          tag: `test:${Date.now()}`, data: { url },
+        } as NotificationOptions;
+        const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
+        let channel = '';
+        if (registration && typeof registration.showNotification === 'function') {
+          try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
+        }
+        if (!channel) {
+          const shown = new window.Notification(title, options);
+          shown.onclick = () => { window.focus(); shown.close(); };
+          channel = 'notification_constructor';
+        }
       }
       showOysterunShellNotice('Test notification sent.');
     } catch (reason) {

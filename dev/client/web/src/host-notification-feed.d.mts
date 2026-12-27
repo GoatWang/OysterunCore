@@ -22,6 +22,7 @@ export function createHostNotificationFeedController(input: {
   connect(): boolean;
   disconnect(): void;
   resume(): boolean;
+  resetCursor(): void;
   close(): void;
   handleManagedHostStatus(status: Record<string, unknown>): void;
   status(): Record<string, unknown>;

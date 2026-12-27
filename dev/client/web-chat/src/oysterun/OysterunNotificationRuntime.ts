@@ -20,10 +20,207 @@ const OYSTERUN_IOS_APNS_INVALID_RETRY_KEY = 'oysterun-ios-apns-invalid-retry-v1'
 // Shared across dashboard/chat document navigation, but reset with the WebView process.
 const OYSTERUN_IOS_APNS_PROCESS_REGISTRATION_KEY = 'oysterun-ios-apns-process-registration-v1';
 const OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY = 'oysterun-ios-notification-sound-enabled-v1';
+const OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY = 'oysterun-host-notification-sound-prefs-v1';
+const OYSTERUN_NOTIFICATION_SOUND_PREFS_CHANNEL = 'oysterun-notification-sound-prefs-v1';
 const OYSTERUN_IOS_APNS_INVALID_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const OYSTERUN_IOS_APNS_REGISTRATION_TIMEOUT_MS = 10 * 1000;
 const OYSTERUN_IOS_APNS_RECONCILE_RETRY_DELAYS_MS = [0, 3000, 10000] as const;
 export const OYSTERUN_IOS_SILENT_NOTIFICATION_SOUND = 'oysterun_silent.caf';
+
+export type OysterunNotificationSoundPreferences = {
+  webSoundEnabled: boolean;
+  appSoundEnabled: boolean;
+  loaded: boolean;
+};
+
+type OysterunNotificationSoundPrefsStorageRecord = {
+  web_sound_enabled: boolean;
+  app_sound_enabled: boolean;
+  updated_at?: number;
+};
+
+let notificationSoundPreferences: OysterunNotificationSoundPreferences | null = null;
+const notificationSoundPreferenceListeners = new Set<
+  (prefs: OysterunNotificationSoundPreferences) => void
+>();
+let notificationSoundPrefsSyncBound = false;
+let notificationSoundPrefsChannel: BroadcastChannel | null = null;
+
+function readCachedOysterunNotificationSoundPreferences(): OysterunNotificationSoundPreferences {
+  let webSoundEnabled = true;
+  let appSoundEnabled = true;
+  let loaded = false;
+  try {
+    const raw = window.localStorage.getItem(OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<OysterunNotificationSoundPrefsStorageRecord>;
+      if (typeof parsed.web_sound_enabled === 'boolean') {
+        webSoundEnabled = parsed.web_sound_enabled;
+        loaded = true;
+      }
+      if (typeof parsed.app_sound_enabled === 'boolean') {
+        appSoundEnabled = parsed.app_sound_enabled;
+        loaded = true;
+      }
+    }
+    if (!loaded) {
+      const legacyIos = window.localStorage.getItem(OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY);
+      if (legacyIos === '0') appSoundEnabled = false;
+      else if (legacyIos === '1') appSoundEnabled = true;
+    }
+  } catch {
+    /* default ON when storage is unavailable */
+  }
+  return { webSoundEnabled, appSoundEnabled, loaded };
+}
+
+function bindNotificationSoundPreferenceCrossTabSync(): void {
+  if (notificationSoundPrefsSyncBound) return;
+  notificationSoundPrefsSyncBound = true;
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      notificationSoundPrefsChannel = new BroadcastChannel(
+        OYSTERUN_NOTIFICATION_SOUND_PREFS_CHANNEL
+      );
+      notificationSoundPrefsChannel.onmessage = (event: MessageEvent) => {
+        const data = event?.data as Partial<OysterunNotificationSoundPrefsStorageRecord> | null;
+        if (!data || typeof data !== 'object') return;
+        applyOysterunHostNotificationSoundPreferences(
+          {
+            notification_sound_web_enabled: data.web_sound_enabled,
+            notification_sound_app_enabled: data.app_sound_enabled,
+          },
+          { broadcast: false }
+        );
+      };
+    }
+  } catch {
+    notificationSoundPrefsChannel = null;
+  }
+  try {
+    window.addEventListener?.('storage', (event: StorageEvent) => {
+      if (
+        event.key !== OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY &&
+        event.key !== OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY
+      ) {
+        return;
+      }
+      const next = readCachedOysterunNotificationSoundPreferences();
+      notificationSoundPreferences = next;
+      notificationSoundPreferenceListeners.forEach((listener) => listener({ ...next }));
+    });
+  } catch {
+    /* ignore non-DOM environments */
+  }
+}
+
+export function getOysterunNotificationSoundPreferences(): OysterunNotificationSoundPreferences {
+  bindNotificationSoundPreferenceCrossTabSync();
+  if (!notificationSoundPreferences) {
+    notificationSoundPreferences = readCachedOysterunNotificationSoundPreferences();
+  }
+  return { ...notificationSoundPreferences };
+}
+
+export function applyOysterunHostNotificationSoundPreferences(
+  prefs: {
+    notification_sound_web_enabled?: unknown;
+    notification_sound_app_enabled?: unknown;
+  } | null | undefined,
+  { broadcast = true }: { broadcast?: boolean } = {}
+): OysterunNotificationSoundPreferences {
+  bindNotificationSoundPreferenceCrossTabSync();
+  const current = getOysterunNotificationSoundPreferences();
+  const next: OysterunNotificationSoundPreferences = {
+    webSoundEnabled:
+      typeof prefs?.notification_sound_web_enabled === 'boolean'
+        ? prefs.notification_sound_web_enabled
+        : current.webSoundEnabled,
+    appSoundEnabled:
+      typeof prefs?.notification_sound_app_enabled === 'boolean'
+        ? prefs.notification_sound_app_enabled
+        : current.appSoundEnabled,
+    loaded:
+      current.loaded ||
+      typeof prefs?.notification_sound_web_enabled === 'boolean' ||
+      typeof prefs?.notification_sound_app_enabled === 'boolean',
+  };
+  const changed =
+    next.webSoundEnabled !== current.webSoundEnabled ||
+    next.appSoundEnabled !== current.appSoundEnabled ||
+    next.loaded !== current.loaded;
+  notificationSoundPreferences = next;
+  const record: OysterunNotificationSoundPrefsStorageRecord = {
+    web_sound_enabled: next.webSoundEnabled,
+    app_sound_enabled: next.appSoundEnabled,
+    updated_at: Date.now(),
+  };
+  try {
+    window.localStorage.setItem(
+      OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY,
+      JSON.stringify(record)
+    );
+    window.localStorage.setItem(
+      OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY,
+      next.appSoundEnabled ? '1' : '0'
+    );
+  } catch {
+    /* storage unavailable - in-memory snapshot remains authoritative */
+  }
+  if (broadcast && changed) {
+    try {
+      notificationSoundPrefsChannel?.postMessage(record);
+    } catch {
+      /* ignore BroadcastChannel failure */
+    }
+  }
+  if (changed) {
+    notificationSoundPreferenceListeners.forEach((listener) => listener({ ...next }));
+  }
+  return { ...next };
+}
+
+export function subscribeOysterunNotificationSoundPreferences(
+  listener: (prefs: OysterunNotificationSoundPreferences) => void
+): () => void {
+  bindNotificationSoundPreferenceCrossTabSync();
+  notificationSoundPreferenceListeners.add(listener);
+  return () => notificationSoundPreferenceListeners.delete(listener);
+}
+
+export type OysterunWebTestNotificationInput = {
+  title: string;
+  body: string;
+  icon: string;
+  url: string;
+  soundEnabled: boolean;
+};
+
+export type OysterunWebTestNotificationResult = {
+  bannerShown: boolean;
+  soundPlayed: boolean;
+};
+
+type OysterunWebTestNotificationPresenter = (
+  input: OysterunWebTestNotificationInput
+) => Promise<OysterunWebTestNotificationResult>;
+
+let webTestNotificationPresenter: OysterunWebTestNotificationPresenter | undefined;
+
+export function setOysterunWebTestNotificationPresenter(
+  presenter: OysterunWebTestNotificationPresenter | undefined
+): void {
+  webTestNotificationPresenter = presenter;
+}
+
+export async function presentOysterunWebTestNotification(
+  input: OysterunWebTestNotificationInput
+): Promise<OysterunWebTestNotificationResult> {
+  if (!webTestNotificationPresenter) {
+    throw new Error('Web notification presenter is unavailable.');
+  }
+  return webTestNotificationPresenter(input);
+}
 
 type OysterunPushReconciliationSnapshot = {
   state: 'idle' | 'checking' | 'registered' | 'retrying' | 'blocked' | 'failed';
@@ -75,11 +272,7 @@ export function isOysterunIOSRemoteAPNsRegistered(): boolean {
 
 export function isOysterunIOSNotificationSoundEnabled(): boolean {
   if (!isOysterunCapacitorIOSRuntime()) return true;
-  try {
-    return window.localStorage.getItem(OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY) !== '0';
-  } catch {
-    return true;
-  }
+  return getOysterunNotificationSoundPreferences().appSoundEnabled;
 }
 
 function markOysterunIOSRegistered(token: string): void {
@@ -435,6 +628,27 @@ export async function requestOysterunIOSRemotePushRegistrationFromUser(): Promis
   return isOysterunIOSRemoteAPNsRegistered();
 }
 
+async function isLocalIOSDeviceRegisteredInCloud(): Promise<boolean> {
+  const cachedToken = cachedOysterunIOSApnsToken();
+  if (!cachedToken) return false;
+  try {
+    const [cloudStatus, cachedPrefix, identity] = await Promise.all([
+      readOysterunPushRegistrationStatus(),
+      tokenHashPrefix(cachedToken),
+      resolveOysterunIOSPushRegistrationIdentity(),
+    ]);
+    return (
+      cloudStatus.status === 'registered' &&
+      Boolean(cachedPrefix) &&
+      cachedPrefix === cloudStatus.token_hash_prefix &&
+      identity.topic === cloudStatus.topic &&
+      identity.environment === cloudStatus.environment
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function sendOysterunIOSPushTestNotification(): Promise<OysterunPushTestResponse> {
   const result = await sendOysterunPushTestNotification();
   const cloudResult = Array.isArray(result.results)
@@ -446,7 +660,14 @@ export async function sendOysterunIOSPushTestNotification(): Promise<OysterunPus
       'No registered iPhone token was found for this Host. Enable notifications on this iPhone first.'
     );
   }
-  if (Number.isFinite(selectedTokenCount) && selectedTokenCount > 0) {
+  // P870: selected_token_count > 0 may belong to another iPhone paired to this Host.
+  // Only confirm local APNs registration when THIS device's own token/topic/env is
+  // verified registered in Cloud (never falsely disable local fallback on an unregistered phone).
+  if (
+    Number.isFinite(selectedTokenCount) &&
+    selectedTokenCount > 0 &&
+    (await isLocalIOSDeviceRegisteredInCloud())
+  ) {
     markOysterunIOSRemoteAPNsRegistered();
   }
   return result;
