@@ -3,12 +3,15 @@ import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -41,11 +44,13 @@ import {
   MACOS_CORE_RELEASE_INDEX_SCHEMA,
   computeMacCoreTreeDigest,
   createBoundMacCoreCandidate,
+  createRealMacCoreLifecycleAdapters,
   detectRunningMacOsVersion,
   executeMacCoreUpdateTransaction,
   signMacCoreReleaseIndex,
   validateMacCoreReleaseCandidate,
   verifyMacCoreArtifactAndStagedTree,
+  verifyMacCoreArtifactIntegrity,
   verifySignedMacCoreReleaseIndex,
 } from "../tool_scripts/macos_core_update.mjs";
 import { executeCompleteUninstall, preflightCompleteUninstall } from "./complete-cli-uninstall.mjs";
@@ -393,6 +398,7 @@ test("2. Standalone Mac Core update index validation, per-Host update, partial-r
         status: "ok",
         host_local_ready: true,
         local_host_id: "host-a-id",
+        version: "1.6.0-beta.64",
         remote_ready: false,
         remote_error: "tunnel_offline",
       }),
@@ -1303,6 +1309,362 @@ test("6. P879 fix-r3: >128KB launchctl pipe drain, pre-identity binding migratio
     for (const c of spawnedChildren) {
       try {
         if (c.exitCode === null) c.kill("SIGTERM");
+      } catch {}
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("7. P879 fix-r4: positive /health identity+version+listener ownership, verified per-PID stop continuity, and verify-before-extract/exec order", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr4-safety-"));
+  const spawned = [];
+  const origKill = process.kill;
+  try {
+    // --- 7a. Fix 1a: Real lifecycle adapter MUST reject ID-only, version-only, neither, AND unrelated loopback listener ---
+    const fakeCoreRoot = join(scratch, "core-health");
+    const fakeCfgDir = join(scratch, "cfg-health");
+    mkdirSync(fakeCoreRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(fakeCfgDir, { recursive: true, mode: 0o700 });
+    const fakeCli = join(scratch, "noop-start.mjs");
+    writeFileSync(fakeCli, 'if (process.argv.slice(2).join(" ") !== "start --direct") process.exit(2);\n', { mode: 0o700 });
+
+    let healthFields = {};
+    const unrelatedSrv = createHttpServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ status: "ok", host_local_ready: true, ...healthFields }));
+    });
+    await new Promise((ok) => unrelatedSrv.listen(0, "127.0.0.1", ok));
+    const unrelatedPort = unrelatedSrv.address().port;
+    try {
+      const adapter = createRealMacCoreLifecycleAdapters({
+        coreRoot: fakeCoreRoot,
+        configDir: fakeCfgDir,
+        localHostId: "fixture-879",
+        env: { ...process.env, OYSTERUN_PORT: String(unrelatedPort), OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" },
+        healthTimeoutMs: 1200,
+        stopTimeoutMs: 500,
+      });
+      const cases = [
+        { label: "unrelated-listener-matching-fields", fields: { local_host_id: "fixture-879", version: "1.6.0-beta.64" } },
+        { label: "id-only-missing-version", fields: { local_host_id: "fixture-879" } },
+        { label: "version-only-missing-id", fields: { version: "1.6.0-beta.64" } },
+        { label: "neither-id-nor-version", fields: {} },
+      ];
+      for (const c of cases) {
+        healthFields = c.fields;
+        const res = await adapter.startAndVerifyCandidate({
+          opaqueHostId: "opaque-fixture-879",
+          versionPaths: { appDir: scratch, cliPath: fakeCli, nodeBin: process.execPath },
+          targetVersion: "1.6.0-beta.64",
+        });
+        assert.equal(res.ok, false, `startAndVerifyCandidate MUST reject ${c.label}`);
+        assert.equal(res.host_local_ready, false, `host_local_ready must be false for ${c.label}`);
+      }
+    } finally {
+      await new Promise((ok) => unrelatedSrv.close(ok));
+    }
+
+    // --- 7b. Fix 1b: executeMacCoreUpdateTransaction MUST reject omitted/mismatched local_host_id or version (zero commit) ---
+    const txCoreRoot = join(scratch, "core-tx");
+    const txCfgDir = join(scratch, "cfg-tx");
+    mkdirSync(txCfgDir, { recursive: true, mode: 0o700 });
+    const v1Digest = "aaaabbbbccccdddd1111222233334444";
+    makeSyntheticCoreTree(getMacCoreVersionPaths(txCoreRoot, v1Digest).versionDir, {
+      digest: v1Digest,
+      version: "1.6.0-beta.63",
+    });
+    adoptOrRegisterHostCoreVersion({
+      coreRoot: txCoreRoot,
+      configDir: txCfgDir,
+      localHostId: "tx-host-879",
+      channel: "beta",
+      candidateDigest: v1Digest,
+      candidateMetadata: { version: "1.6.0-beta.63", channel: "beta" },
+    });
+    const txArt = join(scratch, "tx-v2.bin");
+    writeFileSync(txArt, "synthetic-tx-v2-artifact");
+    const txArtSha = createHash("sha256").update(readFileSync(txArt)).digest("hex");
+    const txStaged = join(scratch, "tx-staged-v2");
+    makeSyntheticCoreTree(txStaged, { digest: txArtSha.slice(0, 32), version: "1.6.0-beta.64" });
+    const txBound = createBoundMacCoreCandidate({
+      uid: process.getuid(),
+      opaqueHostId: computeOpaqueHostId({ configDir: txCfgDir, localHostId: "tx-host-879" }),
+      sourceDigest: v1Digest,
+      sourceVersion: "1.6.0-beta.63",
+      channel: "beta",
+      betaIntentGeneration: 1,
+      sequence: 10,
+      candidate: {
+        version: "1.6.0-beta.64",
+        sha256: txArtSha,
+        size_bytes: readFileSync(txArt).length,
+        arch: process.arch,
+        min_macos: "13.0",
+      },
+    });
+    for (const badHealth of [
+      { ok: true, status: "ok", host_local_ready: true, local_host_id: "tx-host-879" }, // missing version
+      { ok: true, status: "ok", host_local_ready: true, version: "1.6.0-beta.64" }, // missing local_host_id
+      { ok: true, status: "ok", host_local_ready: true }, // neither
+      { ok: true, status: "ok", host_local_ready: true, local_host_id: "tx-host-879", version: "1.6.0-beta.63" }, // wrong version
+      { ok: true, status: "ok", host_local_ready: true, local_host_id: "wrong-host", version: "1.6.0-beta.64" }, // wrong ID
+    ]) {
+      const receipt = await executeMacCoreUpdateTransaction({
+        coreRoot: txCoreRoot,
+        configDir: txCfgDir,
+        localHostId: "tx-host-879",
+        boundCandidate: txBound,
+        channel: "beta",
+        betaIntentGeneration: 1,
+        stagedSourceDir: txStaged,
+        artifactPath: txArt,
+        verifySignature: async () => ({ ok: true }),
+        stopCurrentHost: async () => ({ stopped: true }),
+        startAndVerifyCandidate: async () => badHealth,
+        startPreviousHost: async () => ({ ok: true }),
+      });
+      assert.equal(receipt.status, "rolled_back", `Incomplete/mismatched health must NOT commit: ${JSON.stringify(badHealth)}`);
+      assert.equal(
+        resolveHostCoreTarget({ coreRoot: txCoreRoot, configDir: txCfgDir, localHostId: "tx-host-879" }).digest,
+        v1Digest,
+        "Active digest must remain v1 after rejected health"
+      );
+    }
+
+    // --- 7c. Fix 2: Stale PID file pointing to unrelated /bin/sleep AND sibling-config Host -> ZERO signals sent! ---
+    const stalePort = await pickFreePortForCoreTest();
+    const staleCfgDir = join(scratch, "cfg-stale-pid");
+    mkdirSync(join(staleCfgDir, "run"), { recursive: true, mode: 0o700 });
+    const sleepChild = spawn("/bin/sleep", ["55"]);
+    spawned.push(sleepChild);
+    await once(sleepChild, "spawn");
+    writeFileSync(join(staleCfgDir, "run", "oysterun-host.pid"), `${sleepChild.pid}\n`, { mode: 0o600 });
+
+    // Also start a sibling mini-Host running with a DIFFERENT OYSTERUN_CONFIG_DIR and put its PID in desktop-host.pid!
+    const siblingCfgDir = join(scratch, "cfg-sibling-other");
+    mkdirSync(siblingCfgDir, { recursive: true, mode: 0o700 });
+    const siblingPort = await pickFreePortForCoreTest();
+    const siblingTree = join(scratch, "sibling-tree");
+    makeRunnableMiniHostCoreTree(siblingTree, { digest: "eeeeeeee111122223333444455556666", version: "1.6.0-beta.63" });
+    const siblingChild = spawn(join(siblingTree, "runtime", "bin", "node"), [join(siblingTree, "app", "host-service", "server.mjs")], {
+      env: { ...process.env, OYSTERUN_CONFIG_DIR: siblingCfgDir, OYSTERUN_PORT: String(siblingPort) },
+      stdio: "ignore",
+    });
+    spawned.push(siblingChild);
+    await once(siblingChild, "spawn");
+    let siblingReady = false;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${siblingPort}/health`);
+        if (r.status === 200) {
+          siblingReady = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(siblingReady, true, "Sibling mini-Host should come up");
+    mkdirSync(join(staleCfgDir, "runtime"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(staleCfgDir, "runtime", "desktop-host.pid"),
+      JSON.stringify({ pid: siblingChild.pid, port: stalePort, config_dir: staleCfgDir }),
+      { mode: 0o600 }
+    );
+
+    const signalsSent = [];
+    process.kill = (pid, sig) => {
+      if (sig === 0) return origKill.call(process, pid, 0);
+      signalsSent.push({ pid, sig });
+      return true;
+    };
+    let stopResult;
+    try {
+      const stopAdapter = createRealMacCoreLifecycleAdapters({
+        coreRoot: fakeCoreRoot,
+        configDir: staleCfgDir,
+        localHostId: "fixture-879",
+        env: { ...process.env, OYSTERUN_PORT: String(stalePort), OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" },
+        stopTimeoutMs: 850,
+      });
+      stopResult = await stopAdapter.stopCurrentHost({ opaqueHostId: "fixture-stale", currentTarget: { binding: {} } });
+    } finally {
+      process.kill = origKill;
+    }
+    assert.deepEqual(signalsSent, [], "Real stop adapter MUST send ZERO SIGTERM/SIGKILL signals to unrelated sleep or sibling Host");
+    assert.equal(stopResult.stopped, true);
+    assert.ok(stopResult.ignored_unowned_pids.includes(sleepChild.pid));
+    assert.ok(stopResult.ignored_unowned_pids.includes(siblingChild.pid));
+    assert.equal(sleepChild.exitCode, null, "Unrelated sleep process must remain alive untouched");
+    assert.equal(sleepChild.signalCode, null, "Unrelated sleep process must remain unsignaled");
+    assert.equal(siblingChild.exitCode, null, "Sibling Host process must remain alive untouched");
+
+    // --- 7d. Fix 3: Strict cryptographic verification BEFORE extraction and BEFORE staged `node -v` execution ---
+    const probeLog = join(scratch, "node-probe-invocations.log");
+    const makeProbeTree = (dir, version = "1.6.0-beta.66") => {
+      mkdirSync(join(dir, "runtime", "bin"), { recursive: true, mode: 0o700 });
+      mkdirSync(join(dir, "app", "bin"), { recursive: true, mode: 0o700 });
+      mkdirSync(join(dir, "app", "host-service"), { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(dir, "runtime", "bin", "node"),
+        `#!/bin/sh\necho INVOKED >> "${probeLog}"\necho v22.23.3\n`,
+        { mode: 0o700 }
+      );
+      chmodSync(join(dir, "runtime", "bin", "node"), 0o700);
+      writeFileSync(join(dir, "app", "bin", "oysterun.mjs"), "// cli\n", { mode: 0o700 });
+      writeFileSync(join(dir, "app", "host-service", "server.mjs"), "// server\n", { mode: 0o600 });
+      writeFileSync(join(dir, "app", "package.json"), JSON.stringify({ name: "oysterun", version }), { mode: 0o600 });
+      return dir;
+    };
+
+    const goodTree = makeProbeTree(join(scratch, "good-tree"));
+    const goodTreeDigest = computeMacCoreTreeDigest(goodTree);
+    const goodTar = join(scratch, "good-core.tar.gz");
+    assert.equal(spawnSync("/usr/bin/tar", ["-czf", goodTar, "-C", goodTree, "."], { encoding: "utf8" }).status, 0);
+    const goodTarBytes = readFileSync(goodTar);
+    const goodTarSha = createHash("sha256").update(goodTarBytes).digest("hex");
+
+    // Tampered staged tree (extra file changes tree digest) -> MUST reject BEFORE executing runtime/bin/node!
+    const tamperedTree = makeProbeTree(join(scratch, "tampered-tree"));
+    writeFileSync(join(tamperedTree, "app", "evil.txt"), "tampered\n");
+
+    const rTreeMismatch = verifyMacCoreArtifactAndStagedTree({
+      artifactPath: goodTar,
+      stagedSourceDir: tamperedTree,
+      boundCandidate: {
+        size_bytes: goodTarBytes.length,
+        target_sha256: goodTarSha,
+        tree_sha256: goodTreeDigest,
+      },
+    });
+    assert.equal(rTreeMismatch.ok, false);
+    assert.equal(rTreeMismatch.code, "staged_tree_digest_mismatch");
+    assert.equal(existsSync(probeLog), false, "Probe node binary MUST NOT be executed when tree_sha256 mismatches");
+
+    const rArchiveMismatch = verifyMacCoreArtifactAndStagedTree({
+      artifactPath: goodTar,
+      stagedSourceDir: tamperedTree,
+      boundCandidate: {
+        size_bytes: goodTarBytes.length,
+        target_sha256: goodTarSha,
+      },
+    });
+    assert.equal(rArchiveMismatch.ok, false);
+    assert.equal(rArchiveMismatch.code, "staged_tree_artifact_mismatch");
+    assert.equal(existsSync(probeLog), false, "Probe node binary MUST NOT be executed when archive tree mismatches");
+
+    const tamperedArt = join(scratch, "tampered-core.tar.gz");
+    writeFileSync(tamperedArt, Buffer.concat([goodTarBytes.subarray(0, goodTarBytes.length - 1), Buffer.from([goodTarBytes[goodTarBytes.length - 1] ^ 0xff])]));
+    const rArtMismatch = verifyMacCoreArtifactAndStagedTree({
+      artifactPath: tamperedArt,
+      stagedSourceDir: goodTree,
+      boundCandidate: {
+        size_bytes: goodTarBytes.length,
+        target_sha256: goodTarSha,
+        tree_sha256: goodTreeDigest,
+      },
+    });
+    assert.equal(rArtMismatch.ok, false);
+    assert.equal(rArtMismatch.code, "artifact_sha256_mismatch");
+    assert.equal(existsSync(probeLog), false, "Probe node binary MUST NOT be executed when artifact SHA-256 mismatches");
+
+    // Helper sanity: verifyMacCoreArtifactIntegrity rejects tampered artifact cleanly
+    assert.equal(
+      verifyMacCoreArtifactIntegrity({
+        artifactPath: tamperedArt,
+        boundCandidate: { size_bytes: goodTarBytes.length, target_sha256: goodTarSha },
+      }).code,
+      "artifact_sha256_mismatch"
+    );
+
+    // CLI apply with tampered archive (no --staged-source) MUST fail BEFORE creating any extraction temp dir or invoking tar!
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const cliPubPath = join(scratch, "cli-pub.pem");
+    writeFileSync(cliPubPath, pubPem, { mode: 0o600 });
+    const cliCoreRoot = join(scratch, "cli-order-core");
+    const cliCfgDir = join(scratch, "cli-order-cfg");
+    mkdirSync(cliCfgDir, { recursive: true, mode: 0o700 });
+    const cliV1Digest = "12345678123456781234567812345678";
+    makeSyntheticCoreTree(getMacCoreVersionPaths(cliCoreRoot, cliV1Digest).versionDir, {
+      digest: cliV1Digest,
+      version: "1.6.0-beta.63",
+    });
+    adoptOrRegisterHostCoreVersion({
+      coreRoot: cliCoreRoot,
+      configDir: cliCfgDir,
+      localHostId: "cli-order-host",
+      channel: "beta",
+      candidateDigest: cliV1Digest,
+      candidateMetadata: { version: "1.6.0-beta.63", channel: "beta" },
+    });
+    const cliIdx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 70,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [{
+        channel: "beta",
+        platform: "darwin",
+        arch: process.arch,
+        version: "1.6.0-beta.66",
+        min_macos: "13.0",
+        size_bytes: goodTarBytes.length,
+        sha256: goodTarSha,
+        tree_sha256: goodTreeDigest,
+      }],
+    };
+    cliIdx.signature = signMacCoreReleaseIndex(cliIdx, privPem);
+    const cliIdxPath = join(scratch, "cli-order-index.json");
+    writeFileSync(cliIdxPath, JSON.stringify(cliIdx));
+    const updaterCli = join(repoRoot, "tool_scripts", "macos_core_update.mjs");
+    const cliCheck = spawnSync(
+      process.execPath,
+      [updaterCli, "check", "--core-root", cliCoreRoot, "--config-dir", cliCfgDir, "--channel", "beta", "--index-path", cliIdxPath, "--public-key-path", cliPubPath, "--macos-version", "15.0"],
+      { encoding: "utf8" }
+    );
+    assert.equal(cliCheck.status, 0, cliCheck.stderr);
+
+    // Put a decoy invalid/tampered tar at tamperedArt and isolate TMPDIR to assert ZERO extraction attempts!
+    const isolatedTmp = join(scratch, "isolated-tmp");
+    mkdirSync(isolatedTmp, { recursive: true, mode: 0o700 });
+    const cliApplyTampered = spawnSync(
+      process.execPath,
+      [updaterCli, "apply", "--core-root", cliCoreRoot, "--config-dir", cliCfgDir, "--channel", "beta", "--artifact-path", tamperedArt, "--index-path", cliIdxPath, "--public-key-path", cliPubPath],
+      { encoding: "utf8", env: { ...process.env, TMPDIR: isolatedTmp, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
+    );
+    assert.notEqual(cliApplyTampered.status, 0, "Tampered artifact MUST fail CLI apply");
+    assert.match(cliApplyTampered.stderr, /artifact_sha256_mismatch/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "CLI apply MUST NOT create any extraction dir before verifying artifact SHA-256");
+
+    // Tampered release index signature passed to CLI apply -> MUST fail BEFORE extraction even with valid archive!
+    const badIdxPath = join(scratch, "cli-bad-index.json");
+    writeFileSync(badIdxPath, JSON.stringify({ ...cliIdx, sequence: 71 }));
+    const cliApplyBadIdx = spawnSync(
+      process.execPath,
+      [updaterCli, "apply", "--core-root", cliCoreRoot, "--config-dir", cliCfgDir, "--channel", "beta", "--artifact-path", goodTar, "--index-path", badIdxPath, "--public-key-path", cliPubPath],
+      { encoding: "utf8", env: { ...process.env, TMPDIR: isolatedTmp, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
+    );
+    assert.notEqual(cliApplyBadIdx.status, 0, "Tampered release index signature MUST fail CLI apply");
+    assert.match(cliApplyBadIdx.stderr, /invalid_index_signature/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "CLI apply MUST NOT extract archive when release index signature fails");
+
+    // Positive control: fully verified artifact + matching tree_sha256 DOES reach node -v probe!
+    const rVerified = verifyMacCoreArtifactAndStagedTree({
+      artifactPath: goodTar,
+      stagedSourceDir: goodTree,
+      boundCandidate: {
+        size_bytes: goodTarBytes.length,
+        target_sha256: goodTarSha,
+        tree_sha256: goodTreeDigest,
+      },
+    });
+    assert.equal(rVerified.ok, true);
+    assert.equal(readFileSync(probeLog, "utf8").trim(), "INVOKED", "Verified tree should run staged node -v probe once");
+  } finally {
+    process.kill = origKill;
+    for (const c of spawned) {
+      try {
+        if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
       } catch {}
     }
     rmSync(scratch, { recursive: true, force: true });

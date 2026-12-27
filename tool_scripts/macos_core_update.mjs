@@ -225,13 +225,15 @@ function locateExtractedCoreRoot(extractDir) {
   return null;
 }
 
-export function verifyMacCoreArtifactAndStagedTree({
+export function verifyMacCoreArtifactIntegrity({
   artifactPath,
-  stagedSourceDir,
   boundCandidate,
   publicKeyPem = null,
   env = process.env,
 } = {}) {
+  if (!boundCandidate || typeof boundCandidate !== "object") {
+    return { ok: false, code: "missing_candidate", error: "Missing bound Mac Core update candidate." };
+  }
   if (!isNonEmptyString(artifactPath) || !existsSync(artifactPath) || lstatSync(artifactPath).isSymbolicLink()) {
     return { ok: false, code: "artifact_invalid", error: "Update artifact is missing or is a symlink." };
   }
@@ -239,8 +241,14 @@ export function verifyMacCoreArtifactAndStagedTree({
   if (actualSize !== boundCandidate.size_bytes) {
     return { ok: false, code: "artifact_size_mismatch", error: "Update artifact size does not match verified manifest." };
   }
+  const expectedSha = isNonEmptyString(boundCandidate.target_sha256)
+    ? boundCandidate.target_sha256.trim().toLowerCase()
+    : null;
+  if (!expectedSha || !/^[a-f0-9]{64}$/.test(expectedSha)) {
+    return { ok: false, code: "invalid_release_metadata", error: "Bound candidate is missing a valid target_sha256." };
+  }
   const actualSha = sha256File(artifactPath);
-  if (actualSha !== boundCandidate.target_sha256) {
+  if (actualSha !== expectedSha) {
     return { ok: false, code: "artifact_sha256_mismatch", error: "Update artifact SHA-256 mismatch." };
   }
   if (isNonEmptyString(boundCandidate.artifact_signature)) {
@@ -263,7 +271,28 @@ export function verifyMacCoreArtifactAndStagedTree({
       return { ok: false, code: "artifact_signature_invalid", error: "Release artifact cryptographic signature verification failed." };
     }
   }
+  return { ok: true, actualSha, actualSize };
+}
 
+export function verifyMacCoreArtifactAndStagedTree({
+  artifactPath,
+  stagedSourceDir,
+  boundCandidate,
+  publicKeyPem = null,
+  env = process.env,
+} = {}) {
+  // 1. Cryptographically verify the raw artifact BEFORE inspecting/extracting or running anything.
+  const artifactCheck = verifyMacCoreArtifactIntegrity({
+    artifactPath,
+    boundCandidate,
+    publicKeyPem,
+    env,
+  });
+  if (!artifactCheck.ok) {
+    return artifactCheck;
+  }
+
+  // 2. Verify required staged tree paths exist (pure filesystem checks; zero execution).
   if (!isNonEmptyString(stagedSourceDir) || !existsSync(stagedSourceDir)) {
     return { ok: false, code: "staged_source_missing", error: "Staged Core source directory is missing." };
   }
@@ -276,12 +305,8 @@ export function verifyMacCoreArtifactAndStagedTree({
       return { ok: false, code: "staged_tree_incomplete", error: `Staged Core tree is missing required file: ${relative(stagedSourceDir, required)}.` };
     }
   }
-  // Verify the staged Node binary is genuinely executable and runnable.
-  const nodeProbe = spawnSync(stagedNodeBin, ["-v"], { encoding: "utf8", timeout: 10_000 });
-  if (nodeProbe.error || nodeProbe.status !== 0 || !/^v\d+\.\d+\.\d+/.test(String(nodeProbe.stdout || "").trim())) {
-    return { ok: false, code: "staged_node_unrunnable", error: "Staged Core runtime Node binary failed executability check." };
-  }
 
+  // 3. Cryptographically verify the FULL staged tree digest BEFORE executing staged runtime/bin/node!
   let actualTreeDigest;
   try {
     actualTreeDigest = computeMacCoreTreeDigest(stagedSourceDir);
@@ -290,9 +315,9 @@ export function verifyMacCoreArtifactAndStagedTree({
   }
 
   // Bind stagedSourceDir cryptographically to the verified artifact:
-  // 1) If the signed release index bound an explicit tree_sha256, require an exact match.
-  // 2) Otherwise, require artifactPath to be a valid tar.gz archive whose extracted
-  //    Core tree digest matches stagedSourceDir byte-for-byte.
+  // a) If the signed release index bound an explicit tree_sha256, require an exact match.
+  // b) Otherwise, extract the ALREADY-VERIFIED artifactPath archive and require its
+  //    extracted Core tree digest to match stagedSourceDir byte-for-byte.
   if (isNonEmptyString(boundCandidate.tree_sha256)) {
     if (actualTreeDigest !== boundCandidate.tree_sha256.trim().toLowerCase()) {
       return {
@@ -301,42 +326,49 @@ export function verifyMacCoreArtifactAndStagedTree({
         error: "Staged Core tree does not match the signed release manifest tree_sha256.",
       };
     }
-    return { ok: true, tree_sha256: actualTreeDigest };
+  } else {
+    const verifyTmp = mkdtempSync(join(tmpdir(), "oysterun-core-art-verify-"));
+    try {
+      const extractRes = spawnSync("/usr/bin/tar", ["-xzf", artifactPath, "-C", verifyTmp], {
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      if (extractRes.error || extractRes.status !== 0) {
+        return {
+          ok: false,
+          code: "artifact_archive_invalid",
+          error: "Release artifact is not a valid Core archive and has no signed tree_sha256 binding.",
+        };
+      }
+      const extractedRoot = locateExtractedCoreRoot(verifyTmp);
+      if (!extractedRoot) {
+        return {
+          ok: false,
+          code: "artifact_archive_incomplete",
+          error: "Extracted release archive does not contain a valid standalone Core tree.",
+        };
+      }
+      const extractedTreeDigest = computeMacCoreTreeDigest(extractedRoot);
+      if (extractedTreeDigest !== actualTreeDigest) {
+        return {
+          ok: false,
+          code: "staged_tree_artifact_mismatch",
+          error: "Staged Core tree does not match the verified release archive contents.",
+        };
+      }
+    } finally {
+      rmSync(verifyTmp, { recursive: true, force: true });
+    }
   }
 
-  const verifyTmp = mkdtempSync(join(tmpdir(), "oysterun-core-art-verify-"));
-  try {
-    const extractRes = spawnSync("/usr/bin/tar", ["-xzf", artifactPath, "-C", verifyTmp], {
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    if (extractRes.error || extractRes.status !== 0) {
-      return {
-        ok: false,
-        code: "artifact_archive_invalid",
-        error: "Release artifact is not a valid Core archive and has no signed tree_sha256 binding.",
-      };
-    }
-    const extractedRoot = locateExtractedCoreRoot(verifyTmp);
-    if (!extractedRoot) {
-      return {
-        ok: false,
-        code: "artifact_archive_incomplete",
-        error: "Extracted release archive does not contain a valid standalone Core tree.",
-      };
-    }
-    const extractedTreeDigest = computeMacCoreTreeDigest(extractedRoot);
-    if (extractedTreeDigest !== actualTreeDigest) {
-      return {
-        ok: false,
-        code: "staged_tree_artifact_mismatch",
-        error: "Staged Core tree does not match the verified release archive contents.",
-      };
-    }
-    return { ok: true, tree_sha256: actualTreeDigest };
-  } finally {
-    rmSync(verifyTmp, { recursive: true, force: true });
+  // 4. ONLY AFTER both artifact and full staged tree digests are cryptographically verified,
+  //    verify the staged Node binary is genuinely executable and runnable.
+  const nodeProbe = spawnSync(stagedNodeBin, ["-v"], { encoding: "utf8", timeout: 10_000 });
+  if (nodeProbe.error || nodeProbe.status !== 0 || !/^v\d+\.\d+\.\d+/.test(String(nodeProbe.stdout || "").trim())) {
+    return { ok: false, code: "staged_node_unrunnable", error: "Staged Core runtime Node binary failed executability check." };
   }
+
+  return { ok: true, tree_sha256: actualTreeDigest };
 }
 
 export function compareOsVersions(a, b) {
@@ -829,11 +861,18 @@ export async function executeMacCoreUpdateTransaction({
       targetVersion: boundCandidate.target_version,
     });
 
+    const observedLocalHostId = isNonEmptyString(health?.local_host_id)
+      ? health.local_host_id.trim()
+      : null;
+    const observedVersion = isNonEmptyString(health?.version)
+      ? health.version.trim()
+      : null;
     const localReady =
       health?.ok === true &&
       health?.status === "ok" &&
       health?.host_local_ready === true &&
-      (!localHostId || !health?.local_host_id || health.local_host_id === localHostId);
+      (!localHostId || observedLocalHostId === localHostId) &&
+      observedVersion === boundCandidate.target_version;
 
     if (localReady) {
       writeMacCoreTransaction(coreRoot, opId, {
@@ -1028,27 +1067,200 @@ function resolveTargetHostPort(configDir, env = process.env) {
   return 8802;
 }
 
-function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
+function buildMacPathAliases(targetPath) {
+  const aliases = new Set();
+  const add = (p) => {
+    if (!isNonEmptyString(p)) return;
+    const trimmed = p.trim().replace(/\/+$/, "") || "/";
+    aliases.add(trimmed);
+    if (trimmed.startsWith("/private/var/")) {
+      aliases.add(trimmed.slice("/private".length));
+    } else if (trimmed.startsWith("/var/")) {
+      aliases.add(`/private${trimmed}`);
+    } else if (trimmed.startsWith("/private/tmp/")) {
+      aliases.add(trimmed.slice("/private".length));
+    } else if (trimmed.startsWith("/tmp/")) {
+      aliases.add(`/private${trimmed}`);
+    }
+  };
+  add(targetPath);
   try {
-    process.kill(pid, 0);
-  } catch (err) {
-    return err?.code === "EPERM";
+    add(canonicalPath(resolve(targetPath)));
+  } catch {
+    // Ignore non-existent path during alias expansion.
   }
-  // A POSIX zombie process (STAT starts with 'Z') still answers kill(pid, 0)
-  // until reaped by its parent, even though it has already terminated.
-  if (process.platform === "darwin" || process.platform === "linux") {
+  return [...aliases];
+}
+
+function escapeRegExpLiteral(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function commandContainsExactPathToken(command, pathVariants) {
+  if (!isNonEmptyString(command) || !Array.isArray(pathVariants) || pathVariants.length === 0) return false;
+  for (const variant of pathVariants) {
+    const pattern = new RegExp(`(?:^|\\s)${escapeRegExpLiteral(variant)}(?:$|\\s)`);
+    if (pattern.test(command)) return true;
+  }
+  return false;
+}
+
+function hasOysterunHostArgv(command) {
+  if (!isNonEmptyString(command)) return false;
+  const normalized = command.replaceAll("\\", "/");
+  return (
+    /(?:^|[\s/])host-service\/server\.mjs(?:\s|$)/.test(normalized) ||
+    /(?:^|[\s/])bin\/oysterun\.mjs(?:\s|$)/.test(normalized) ||
+    /(?:^|[\s/])oysterun-core-launcher(?:\s|$)/.test(normalized)
+  );
+}
+
+function hasExactConfigDirBinding({ command, envDump, configDirAliases }) {
+  if (!Array.isArray(configDirAliases) || configDirAliases.length === 0) return false;
+  if (isNonEmptyString(envDump)) {
+    for (const variant of configDirAliases) {
+      // Match OYSTERUN_CONFIG_DIR=<variant> followed by EOS, NUL, or whitespace + next env var (safe for spaces in paths!).
+      const envPattern = new RegExp(
+        `(?:^|[\\s\\0])OYSTERUN_CONFIG_DIR=${escapeRegExpLiteral(variant)}\\/?(?:$|[\\0]|\\s+(?=[A-Za-z_][A-Za-z0-9_]*=)|\\s+$)`
+      );
+      if (envPattern.test(envDump)) return true;
+    }
+  }
+  if (isNonEmptyString(command)) {
+    for (const variant of configDirAliases) {
+      const flagPattern = new RegExp(
+        `(?:^|\\s)--config-dir(?:=|\\s+)${escapeRegExpLiteral(variant)}\\/?(?:$|\\s)`
+      );
+      if (flagPattern.test(command)) return true;
+    }
+  }
+  return false;
+}
+
+function inspectLiveProcess(pid) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+    return { alive: false, verified: false, reason: "invalid_or_self_pid" };
+  }
+  const meta = spawnSync("/bin/ps", ["-ww", "-o", "pid=,uid=,stat=,lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: 2000,
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (meta.error || meta.status !== 0) {
+    return { alive: false, verified: false, reason: "ps_not_found" };
+  }
+  const metaLine = String(meta.stdout || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!metaLine) {
+    return { alive: false, verified: false, reason: "ps_empty" };
+  }
+  const match = /^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(metaLine);
+  if (!match) {
+    return { alive: false, verified: false, reason: "ps_parse_failed" };
+  }
+  const observedPid = Number(match[1]);
+  const uid = Number(match[2]);
+  const stat = match[3];
+  const start = match[4].trim();
+  if (observedPid !== pid || !stat || stat.startsWith("Z") || !isNonEmptyString(start)) {
+    return { alive: false, verified: false, zombie: Boolean(stat && stat.startsWith("Z")), reason: "zombie_or_mismatch" };
+  }
+
+  const cmdRes = spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: 2000,
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (cmdRes.error || cmdRes.status !== 0) {
+    return { alive: false, verified: false, reason: "ps_command_failed" };
+  }
+  const command = String(cmdRes.stdout || "").trim();
+  if (!isNonEmptyString(command)) {
+    return { alive: false, verified: false, reason: "ps_command_empty" };
+  }
+
+  let envDump = "";
+  if (process.platform === "darwin") {
+    const envRes = spawnSync("/bin/ps", ["eww", "-o", "command=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2000,
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    if (!envRes.error && envRes.status === 0 && typeof envRes.stdout === "string") {
+      envDump = envRes.stdout;
+    }
+  } else if (process.platform === "linux") {
     try {
-      const ps = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
-      if (!ps.error && ps.status === 0) {
-        const stat = String(ps.stdout || "").trim();
-        if (!stat || stat.startsWith("Z")) return false;
-      }
+      envDump = readFileSync(`/proc/${pid}/environ`, "utf8");
     } catch {
-      // Fall back to kill(0) result.
+      envDump = "";
+    }
+  }
+
+  return {
+    alive: true,
+    pid: observedPid,
+    uid,
+    stat,
+    start,
+    command,
+    envDump,
+  };
+}
+
+function isVerifiedTargetHostProcess(
+  procInfo,
+  {
+    configDirAliases,
+    expectedUid,
+    expectedServerAliases = null,
+  } = {}
+) {
+  if (!procInfo || procInfo.alive !== true) return false;
+  if (!Number.isInteger(procInfo.pid) || procInfo.pid <= 1 || procInfo.pid === process.pid) return false;
+  if (Number.isInteger(expectedUid) && procInfo.uid !== expectedUid) return false;
+  if (!isNonEmptyString(procInfo.start) || !isNonEmptyString(procInfo.command)) return false;
+  if (!hasOysterunHostArgv(procInfo.command)) return false;
+  if (!hasExactConfigDirBinding({ command: procInfo.command, envDump: procInfo.envDump, configDirAliases })) {
+    return false;
+  }
+  if (Array.isArray(expectedServerAliases) && expectedServerAliases.length > 0) {
+    if (!commandContainsExactPathToken(procInfo.command, expectedServerAliases)) {
+      return false;
     }
   }
   return true;
+}
+
+function listTcpListenerPids(port) {
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) {
+    return { ok: false, pids: [], error: "invalid_port" };
+  }
+  if (process.platform === "darwin") {
+    const res = spawnSync("/usr/sbin/lsof", ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], {
+      encoding: "utf8",
+      timeout: 3000,
+    });
+    if (res.error) {
+      return { ok: false, pids: [], error: res.error.message };
+    }
+    // lsof exits 1 when no matching open files/sockets exist.
+    if (res.status !== 0 && res.status !== 1) {
+      return { ok: false, pids: [], error: String(res.stderr || `lsof exit ${res.status}`).trim() };
+    }
+    const pids = [
+      ...new Set(
+        String(res.stdout || "")
+          .split(/\s+/)
+          .map((token) => Number.parseInt(token.trim(), 10))
+          .filter((n) => Number.isInteger(n) && n > 1)
+      ),
+    ];
+    return { ok: true, pids };
+  }
+  return { ok: false, pids: [], error: `unsupported_platform:${process.platform}` };
 }
 
 function readTargetHostPids(configDir) {
@@ -1108,7 +1320,22 @@ export function createRealMacCoreLifecycleAdapters({
   stopTimeoutMs = 12_000,
 } = {}) {
   const canonicalConfig = canonicalPath(resolve(configDir));
+  const configDirAliases = buildMacPathAliases(configDir);
+  const expectedUid = typeof process.getuid === "function" ? process.getuid() : null;
   const port = resolveTargetHostPort(canonicalConfig, env);
+
+  const reverifyOwnedProcessContinuity = (pid, baselineRecord) => {
+    const fresh = inspectLiveProcess(pid);
+    if (!fresh.alive) return { ok: false, alive: false, fresh };
+    if (
+      fresh.start !== baselineRecord.start ||
+      fresh.command !== baselineRecord.command ||
+      !isVerifiedTargetHostProcess(fresh, { configDirAliases, expectedUid })
+    ) {
+      return { ok: false, alive: true, replaced: true, fresh };
+    }
+    return { ok: true, alive: true, fresh };
+  };
 
   const stopTargetProcesses = async ({ opaqueHostId, currentTarget } = {}) => {
     const preHealth = await fetchLocalHealth(port);
@@ -1143,14 +1370,44 @@ export function createRealMacCoreLifecycleAdapters({
       spawnSync("/bin/launchctl", ["bootout", domainTarget], { encoding: "utf8", timeout: 10_000 });
     }
 
-    const targetPids = readTargetHostPids(canonicalConfig).filter((pid) => pid !== process.pid);
-    for (const pid of targetPids) {
-      if (isProcessAlive(pid)) {
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch {
-          // Process may have exited already.
+    // Positively verify ownership of EVERY candidate PID before signaling (never signal stale/unrelated PIDs).
+    const candidatePids = new Set(readTargetHostPids(canonicalConfig).filter((pid) => pid !== process.pid));
+    if (preHealth.reachable) {
+      const listeners = listTcpListenerPids(port);
+      if (listeners.ok) {
+        for (const lpid of listeners.pids) {
+          if (lpid !== process.pid) candidatePids.add(lpid);
         }
+      }
+    }
+
+    const verifiedTargets = new Map();
+    const ignoredUnownedPids = [];
+    for (const pid of candidatePids) {
+      const info = inspectLiveProcess(pid);
+      if (isVerifiedTargetHostProcess(info, { configDirAliases, expectedUid })) {
+        verifiedTargets.set(pid, {
+          pid,
+          start: info.start,
+          command: info.command,
+        });
+      } else if (info.alive) {
+        ignoredUnownedPids.push(pid);
+      }
+    }
+
+    const signalledPids = [];
+    for (const [pid, baseline] of [...verifiedTargets.entries()]) {
+      const cont = reverifyOwnedProcessContinuity(pid, baseline);
+      if (!cont.ok) {
+        verifiedTargets.delete(pid);
+        continue;
+      }
+      try {
+        process.kill(pid, "SIGTERM");
+        signalledPids.push(pid);
+      } catch {
+        verifiedTargets.delete(pid);
       }
     }
 
@@ -1158,33 +1415,115 @@ export function createRealMacCoreLifecycleAdapters({
     const forceKillAt = Date.now() + Math.min(6000, Math.floor(stopTimeoutMs / 2));
     let forceKillSent = false;
     while (Date.now() < deadline) {
-      const alivePids = targetPids.filter((pid) => isProcessAlive(pid));
-      const health = await fetchLocalHealth(port, 800);
-      if (alivePids.length === 0 && !health.reachable) {
-        return { stopped: true, port, stopped_pids: targetPids };
+      for (const [pid, baseline] of [...verifiedTargets.entries()]) {
+        const cont = reverifyOwnedProcessContinuity(pid, baseline);
+        if (!cont.ok) {
+          // Process exited or PID was replaced — retire immediately, never signal a later occupant!
+          verifiedTargets.delete(pid);
+        }
       }
-      if (!forceKillSent && alivePids.length > 0 && Date.now() >= forceKillAt) {
+      const health = await fetchLocalHealth(port, 800);
+      if (verifiedTargets.size === 0 && !health.reachable) {
+        return {
+          stopped: true,
+          port,
+          stopped_pids: signalledPids,
+          ignored_unowned_pids: ignoredUnownedPids,
+        };
+      }
+      if (!forceKillSent && verifiedTargets.size > 0 && Date.now() >= forceKillAt) {
         forceKillSent = true;
-        for (const pid of alivePids) {
+        for (const [pid, baseline] of [...verifiedTargets.entries()]) {
+          // Re-verify exact PID + lstart + command + Host ownership immediately BEFORE SIGKILL escalation!
+          const cont = reverifyOwnedProcessContinuity(pid, baseline);
+          if (!cont.ok) {
+            verifiedTargets.delete(pid);
+            continue;
+          }
           try {
             process.kill(pid, "SIGKILL");
           } catch {
-            // Ignore ESRCH.
+            verifiedTargets.delete(pid);
           }
         }
       }
       await sleepMs(150);
     }
 
-    const lingeringPids = targetPids.filter((pid) => isProcessAlive(pid));
+    for (const [pid, baseline] of [...verifiedTargets.entries()]) {
+      const cont = reverifyOwnedProcessContinuity(pid, baseline);
+      if (!cont.ok) verifiedTargets.delete(pid);
+    }
+    const lingeringPids = [...verifiedTargets.keys()];
     const finalHealth = await fetchLocalHealth(port, 800);
     if (lingeringPids.length > 0 || finalHealth.reachable) {
       return {
         stopped: false,
+        ignored_unowned_pids: ignoredUnownedPids,
         error: `Target Host did not stop cleanly on port ${port} (lingering_pids=${lingeringPids.join(",") || "none"}, port_reachable=${finalHealth.reachable}).`,
       };
     }
-    return { stopped: true, port, stopped_pids: targetPids };
+    return {
+      stopped: true,
+      port,
+      stopped_pids: signalledPids,
+      ignored_unowned_pids: ignoredUnownedPids,
+    };
+  };
+
+  const verifyLaunchedTargetListener = ({ versionPaths }) => {
+    const resolvedServerPath = versionPaths?.serverPath
+      ? resolve(versionPaths.serverPath)
+      : versionPaths?.appDir
+        ? resolve(versionPaths.appDir, "host-service", "server.mjs")
+        : null;
+    if (!resolvedServerPath) {
+      return { ok: false, fatal: true, error: "Target candidate versionPaths is missing serverPath/appDir." };
+    }
+    const expectedServerAliases = buildMacPathAliases(resolvedServerPath);
+    const listeners = listTcpListenerPids(port);
+    if (!listeners.ok) {
+      return {
+        ok: false,
+        fatal: false,
+        error: `Could not verify TCP listener ownership on port ${port}: ${listeners.error || "lsof_failed"}.`,
+      };
+    }
+    if (listeners.pids.length === 0) {
+      return {
+        ok: false,
+        fatal: false,
+        error: `No live TCP listener PID found on port ${port}.`,
+      };
+    }
+    const recordedPids = new Set(readTargetHostPids(canonicalConfig));
+    const foreignListeners = [];
+    for (const lpid of listeners.pids) {
+      const info = inspectLiveProcess(lpid);
+      const ownedByTarget = isVerifiedTargetHostProcess(info, {
+        configDirAliases,
+        expectedUid,
+        expectedServerAliases,
+      });
+      if (ownedByTarget && recordedPids.has(lpid)) {
+        return { ok: true, listenerPid: lpid, listenerStart: info.start };
+      }
+      if (!ownedByTarget) {
+        foreignListeners.push(lpid);
+      }
+    }
+    if (foreignListeners.length === listeners.pids.length) {
+      return {
+        ok: false,
+        fatal: true,
+        error: `Port ${port} is served by an unrelated process (pid=${foreignListeners.join(",")}) rather than the launched candidate Core (${resolvedServerPath}).`,
+      };
+    }
+    return {
+      ok: false,
+      fatal: false,
+      error: `Listener PID on port ${port} is not yet bound to target config PID files.`,
+    };
   };
 
   const launchAndVerifyVersion = async ({ opaqueHostId, versionPaths, expectedVersion }) => {
@@ -1250,34 +1589,80 @@ export function createRealMacCoreLifecycleAdapters({
 
     const deadline = Date.now() + healthTimeoutMs;
     let lastHealth = null;
+    let lastOwnershipError = null;
     while (Date.now() < deadline) {
       const probe = await fetchLocalHealth(port, 1500);
       if (probe.ok && probe.body) {
         lastHealth = probe.body;
         const statusOk = probe.body.status === "ok" && probe.body.host_local_ready === true;
-        const idOk = !localHostId || !probe.body.local_host_id || probe.body.local_host_id === localHostId;
-        const versionOk = !expectedVersion || !probe.body.version || probe.body.version === expectedVersion;
-        if (statusOk && idOk && versionOk) {
-          return {
-            ok: true,
-            status: "ok",
-            host_local_ready: true,
-            local_host_id: probe.body.local_host_id || localHostId || null,
-            version: probe.body.version || expectedVersion || null,
-            remote_ready: probe.body.remote_ready,
-            remote_error: probe.body.remote_ready === false ? (probe.body.remote_state || "remote_unavailable") : null,
-          };
-        }
-        if (statusOk && (!idOk || !versionOk)) {
-          await stopTargetProcesses({ opaqueHostId });
-          return {
-            ok: false,
-            status: "degraded",
-            host_local_ready: false,
-            error: !versionOk
-              ? `Candidate health version mismatch: expected ${expectedVersion}, got ${probe.body.version}.`
-              : `Candidate health local_host_id mismatch: expected ${localHostId}, got ${probe.body.local_host_id}.`,
-          };
+        if (statusOk) {
+          const observedId = isNonEmptyString(probe.body.local_host_id)
+            ? probe.body.local_host_id.trim()
+            : null;
+          const observedVersion = isNonEmptyString(probe.body.version)
+            ? probe.body.version.trim()
+            : null;
+          const observedDirKey = isNonEmptyString(probe.body.config_dir_key)
+            ? probe.body.config_dir_key.trim()
+            : null;
+
+          // NEVER substitute expected local_host_id or version when /health omits either field!
+          if (localHostId && observedId !== localHostId) {
+            await stopTargetProcesses({ opaqueHostId });
+            return {
+              ok: false,
+              status: "degraded",
+              host_local_ready: false,
+              error: observedId
+                ? `Candidate health local_host_id mismatch: expected ${localHostId}, got ${observedId}.`
+                : `Candidate health omitted required local_host_id (expected ${localHostId}).`,
+            };
+          }
+          if (!observedVersion || (expectedVersion && observedVersion !== expectedVersion)) {
+            await stopTargetProcesses({ opaqueHostId });
+            return {
+              ok: false,
+              status: "degraded",
+              host_local_ready: false,
+              error: observedVersion
+                ? `Candidate health version mismatch: expected ${expectedVersion}, got ${observedVersion}.`
+                : `Candidate health omitted required version${expectedVersion ? ` (expected ${expectedVersion})` : ""}.`,
+            };
+          }
+          if (observedDirKey && isNonEmptyString(opaqueHostId) && observedDirKey !== opaqueHostId) {
+            await stopTargetProcesses({ opaqueHostId });
+            return {
+              ok: false,
+              status: "degraded",
+              host_local_ready: false,
+              error: `Candidate health config_dir_key mismatch: expected ${opaqueHostId}, got ${observedDirKey}.`,
+            };
+          }
+
+          // Verify the responding listener actually belongs to the launched candidate target!
+          const ownership = verifyLaunchedTargetListener({ versionPaths });
+          if (ownership.ok) {
+            return {
+              ok: true,
+              status: "ok",
+              host_local_ready: true,
+              local_host_id: observedId,
+              version: observedVersion,
+              listener_pid: ownership.listenerPid,
+              remote_ready: probe.body.remote_ready,
+              remote_error: probe.body.remote_ready === false ? (probe.body.remote_state || "remote_unavailable") : null,
+            };
+          }
+          lastOwnershipError = ownership.error;
+          if (ownership.fatal) {
+            await stopTargetProcesses({ opaqueHostId });
+            return {
+              ok: false,
+              status: "degraded",
+              host_local_ready: false,
+              error: ownership.error,
+            };
+          }
         }
       }
       await sleepMs(200);
@@ -1288,7 +1673,9 @@ export function createRealMacCoreLifecycleAdapters({
       ok: false,
       status: "degraded",
       host_local_ready: false,
-      error: `Candidate Host failed live readiness verification on port ${port}${lastHealth?.status ? ` (last status=${lastHealth.status})` : ""}.`,
+      error:
+        lastOwnershipError ||
+        `Candidate Host failed live readiness verification on port ${port}${lastHealth?.status ? ` (last status=${lastHealth.status})` : ""}.`,
     };
   };
 
@@ -1401,9 +1788,72 @@ if (isMainModule) {
           code: "missing_candidate",
         });
       }
+      const indexPath = readFlag("--index-path") || process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH;
       const verifyEnv = publicKeyPath
         ? { ...process.env, OYSTERUN_MACOS_CORE_RELEASE_PUBLIC_KEY_PATH: publicKeyPath }
         : process.env;
+      const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+
+      // STRICT CRYPTOGRAPHIC VERIFICATION ORDER BEFORE ANY EXTRACTION:
+      // 1. Validate bound candidate target/source/channel/expiry & monotonic sequence.
+      assertBoundCandidateValid(boundCandidate, {
+        uid,
+        opaqueHostId: target.opaqueHostId,
+        sourceDigest: target.digest,
+        channel: normChannel,
+        betaIntentGeneration: betaGeneration,
+      });
+      const catalogBeforeExtract = readMacCoreCatalog(coreRoot);
+      const priorHighestSeq = Number(catalogBeforeExtract.highest_verified_sequence?.[normChannel] || 0);
+      if (boundCandidate.sequence < priorHighestSeq) {
+        throw Object.assign(new Error("Candidate sequence regressed behind verified catalog sequence."), {
+          code: "sequence_rollback_rejected",
+        });
+      }
+      // 2. If a release index is supplied, cryptographically verify the signed release index
+      //    and confirm boundCandidate matches the verified release entry BEFORE extracting!
+      if (isNonEmptyString(indexPath)) {
+        if (!existsSync(indexPath)) {
+          throw Object.assign(new Error("Trusted macOS Core release index is unavailable."), {
+            code: "release_index_unavailable",
+          });
+        }
+        const index = JSON.parse(readFileSync(indexPath, "utf8"));
+        if (!verifySignedMacCoreReleaseIndex(index, { env: verifyEnv })) {
+          throw Object.assign(new Error("Release index signature verification failed."), {
+            code: "invalid_index_signature",
+          });
+        }
+        const matchedEntry = Array.isArray(index.releases)
+          ? index.releases.find(
+              (item) =>
+                item &&
+                item.channel === normChannel &&
+                item.platform === "darwin" &&
+                item.arch === boundCandidate.arch &&
+                item.version === boundCandidate.target_version &&
+                typeof item.sha256 === "string" &&
+                item.sha256.trim().toLowerCase() === String(boundCandidate.target_sha256 || "").trim().toLowerCase() &&
+                item.revoked !== true
+            )
+          : null;
+        if (!matchedEntry) {
+          throw Object.assign(new Error("Bound update candidate does not match the signed release index."), {
+            code: "candidate_index_mismatch",
+          });
+        }
+      }
+      // 3. Cryptographically verify artifact size, SHA-256, and artifact_signature BEFORE ANY extraction!
+      const preExtractArtifactCheck = verifyMacCoreArtifactIntegrity({
+        artifactPath,
+        boundCandidate,
+        env: verifyEnv,
+      });
+      if (!preExtractArtifactCheck.ok) {
+        throw Object.assign(new Error(preExtractArtifactCheck.error), {
+          code: preExtractArtifactCheck.code,
+        });
+      }
 
       let extractedTmpDir = null;
       try {
