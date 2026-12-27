@@ -30,6 +30,15 @@ import {
   requestOysterunSessionSurfaceDownload as requestHostSurfaceDownload,
 } from '../../OysterunHostClient';
 import { ManagedCustomAddressField } from './ManagedCustomAddress';
+import {
+  clearHostPreferencesDraftHandoff,
+  clearHostPreferencesDraftHandoffIfReturning,
+  consumeHostPreferencesDraftHandoff,
+  hasActiveHostPreferencesSubRouteHandoff,
+  isHostPreferencesSelfPath,
+  storeHostPreferencesDraftHandoff,
+  type HostPreferencesSubRouteSource,
+} from './hostPreferencesDraftHandoff';
 import { HostAccountSection, type HostAccountSummary } from './HostAccountSection';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
 import {
@@ -200,10 +209,9 @@ type ManagedDiagnostics = {
   browser: Record<string, unknown>; host: Record<string, unknown> | null;
 };
 
-const DRAFT_STORAGE_KEY = 'oysterun_host_preferences_react_draft_v1';
-const DRAFT_HANDOFF_VERSION = 2;
 const UNSAVED_MESSAGE = 'Unsaved changes\n\nYou have unsaved changes. If you leave this page, your changes will be lost.\n\nStay on Page / Leave without Saving';
-const SETTINGS_FLOW = /^\/app\/(?:settings|host-preferences(?:\/voice-input-usage)?|folder-picker)\/?$/;
+const FOLDER_PICKER_ROUTE = /^\/app\/folder-picker\/?$/;
+const VOICE_INPUT_USAGE_ROUTE = /^\/app\/host-preferences\/voice-input-usage\/?$/;
 const PROVIDER_ORDER: ProviderId[] = ['claude', 'codex', 'xai', 'agy', 'opencode'];
 const VOICE_INPUT_MINIMUM_NATIVE_APP_VERSION = '1.6.0';
 const NOTIFICATION_ICON_PATH = '/static/favicons/oysterun_logo_v5.PNG';
@@ -929,6 +937,13 @@ export function HostPreferencesSurface() {
   const [recoveryDiagnosticStatus, setRecoveryDiagnosticStatus] = useState('');
   const [voiceToken, setVoiceToken] = useState('');
   const [customAddressDirty, setCustomAddressDirty] = useState(false);
+  const customAddressDraftRef = useRef('');
+  const customAddressRestoreSeqRef = useRef(0);
+  const [restoredCustomAddress, setRestoredCustomAddress] = useState<{ value: string; seq: number } | null>(null);
+  const handleCustomAddressDraftChange = useCallback((next: { value: string; dirty: boolean }) => {
+    customAddressDraftRef.current = next.dirty ? next.value : '';
+    setCustomAddressDirty(next.dirty);
+  }, []);
   const [voiceTestRunning, setVoiceTestRunning] = useState(false); const [voiceTokenClearing, setVoiceTokenClearing] = useState(false);
   const [voiceTestStatus, setVoiceTestStatus] = useState(''); const [voiceTestError, setVoiceTestError] = useState('');
   const [voiceTranscript, setVoiceTranscript] = useState(''); const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
@@ -985,69 +1000,83 @@ export function HostPreferencesSurface() {
   const hostHandoffScopeKey = (data?: Preferences | null) =>
     clean(data?.config_path) || window.location.origin;
   const discardRememberedDraft = useCallback(() => {
-    try {
-      sessionStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      /* ignore storage errors */
-    }
+    clearHostPreferencesDraftHandoff();
   }, []);
-  const rememberDraft = () => {
+  const rememberDraft = (source: HostPreferencesSubRouteSource) => {
     const generalDelta = draftEditedDelta(draft, baselineRef.current);
     const debugDelta = effectiveDebugDraft;
-    if (!Object.keys(generalDelta).length && !Object.keys(debugDelta).length) {
-      discardRememberedDraft();
-      return;
-    }
-    try {
-      // Never write Voice Token or other secrets into sessionStorage.
-      sessionStorage.setItem(
-        DRAFT_STORAGE_KEY,
-        JSON.stringify({
-          version: DRAFT_HANDOFF_VERSION,
-          hostKey: hostHandoffScopeKey(preferences),
-          generalDelta,
-          debugDelta,
-        })
-      );
-    } catch {
-      /* ignore storage errors */
-    }
+    const customAddressDraft =
+      customAddressDirty && customAddressDraftRef.current ? customAddressDraftRef.current : null;
+    storeHostPreferencesDraftHandoff({
+      hostKey: hostHandoffScopeKey(preferences),
+      authEpoch:
+        typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+          ? OysterunHostClient.getOysterunHostSignInEpoch()
+          : 0,
+      source,
+      generalDelta,
+      debugDelta,
+      voiceToken: voiceToken.trim() ? voiceToken : '',
+      customAddressDraft,
+      hasUnsavedChanges,
+    });
   };
   const consumeRememberedDraft = useCallback(
-    (saved: Draft, data: Preferences): { draft: Draft; debugDraft: Record<string, unknown> } => {
+    (
+      saved: Draft,
+      data: Preferences
+    ): {
+      draft: Draft;
+      debugDraft: Record<string, unknown>;
+      voiceToken: string;
+      customAddressDraft: string | null;
+    } => {
       let restoredDraft = saved;
       let restoredDebug: Record<string, unknown> = {};
-      try {
-        const stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
-        if (stored) {
-          discardRememberedDraft();
-          const parsed = JSON.parse(stored) as Record<string, unknown>;
-          if (
-            parsed &&
-            parsed.version === DRAFT_HANDOFF_VERSION &&
-            parsed.hostKey === hostHandoffScopeKey(data)
-          ) {
-            if (parsed.generalDelta && typeof parsed.generalDelta === 'object' && !Array.isArray(parsed.generalDelta)) {
-              restoredDraft = { ...saved, ...(parsed.generalDelta as Partial<Draft>) };
-            }
-            if (parsed.debugDelta && typeof parsed.debugDelta === 'object' && !Array.isArray(parsed.debugDelta)) {
-              restoredDebug = pruneEqualDebugDraft(
-                parsed.debugDelta as Record<string, unknown>,
-                data.debug_options?.entries
-              );
-            }
-          }
+      let restoredVoiceToken = '';
+      let restoredCustomAddressDraft: string | null = null;
+      const handoff = consumeHostPreferencesDraftHandoff({
+        hostKey: hostHandoffScopeKey(data),
+        authEpoch:
+          typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+            ? OysterunHostClient.getOysterunHostSignInEpoch()
+            : 0,
+      });
+      if (handoff) {
+        if (handoff.generalDelta && typeof handoff.generalDelta === 'object' && !Array.isArray(handoff.generalDelta)) {
+          restoredDraft = { ...saved, ...(handoff.generalDelta as Partial<Draft>) };
         }
-      } catch {
-        discardRememberedDraft();
+        if (handoff.debugDelta && typeof handoff.debugDelta === 'object' && !Array.isArray(handoff.debugDelta)) {
+          restoredDebug = pruneEqualDebugDraft(
+            handoff.debugDelta as Record<string, unknown>,
+            data.debug_options?.entries
+          );
+        }
+        if (typeof handoff.voiceToken === 'string' && handoff.voiceToken) {
+          restoredVoiceToken = handoff.voiceToken;
+        }
+        if (typeof handoff.customAddressDraft === 'string' && handoff.customAddressDraft) {
+          restoredCustomAddressDraft = handoff.customAddressDraft;
+        }
       }
       if (folderPickerPathRef.current) {
         restoredDraft = { ...restoredDraft, defaultBrowsePath: folderPickerPathRef.current };
         folderPickerPathRef.current = '';
       }
-      return { draft: restoredDraft, debugDraft: restoredDebug };
+      return {
+        draft: restoredDraft,
+        debugDraft: restoredDebug,
+        voiceToken: restoredVoiceToken,
+        customAddressDraft: restoredCustomAddressDraft,
+      };
     },
-    [discardRememberedDraft]
+    []
+  );
+  useEffect(
+    () => () => {
+      clearHostPreferencesDraftHandoffIfReturning();
+    },
+    []
   );
 
   const loadProviders = useCallback(async () => {
@@ -1259,11 +1288,29 @@ export function HostPreferencesSurface() {
         const previousBaseline = submittedBaseline ?? baselineRef.current;
         if (forInitialLoad && !previousBaseline) {
           baselineRef.current = saved;
-          const { draft: restored, debugDraft: restoredDebug } = consumeRememberedDraft(saved, fresh);
+          const {
+            draft: restored,
+            debugDraft: restoredDebug,
+            voiceToken: restoredVoiceToken,
+            customAddressDraft: restoredCustomAddressDraft,
+          } = consumeRememberedDraft(saved, fresh);
           setPreferences(fresh);
           setDraft(restored);
           setUpdate(fresh.update || null);
           setDebugDraft(restoredDebug);
+          setVoiceToken(restoredVoiceToken);
+          if (restoredCustomAddressDraft !== null) {
+            customAddressDraftRef.current = restoredCustomAddressDraft;
+            setRestoredCustomAddress({
+              value: restoredCustomAddressDraft,
+              seq: ++customAddressRestoreSeqRef.current,
+            });
+            setCustomAddressDirty(true);
+          } else {
+            customAddressDraftRef.current = '';
+            setRestoredCustomAddress(null);
+            setCustomAddressDirty(false);
+          }
           setLoading(false);
           void loadDiagnostics(fresh.managed_endpoint || null);
           void loadProviders();
@@ -1345,11 +1392,28 @@ export function HostPreferencesSurface() {
         return;
       }
       const saved = draftFromPreferences(data); baselineRef.current = saved;
-      const { draft: restored, debugDraft: restoredDebug } = consumeRememberedDraft(saved, data);
+      const {
+        draft: restored,
+        debugDraft: restoredDebug,
+        voiceToken: restoredVoiceToken,
+        customAddressDraft: restoredCustomAddressDraft,
+      } = consumeRememberedDraft(saved, data);
       setPreferences(data); setDraft(restored); setUpdate(data.update || null); setDebugDraft(restoredDebug);
       setUpdateStatus(''); setUpdateError(''); lifecycleController.cancelUpdateConfirmation(); setRestoreStatus(''); setRestartStatus('');
       setRecoveryDiagnosticLoading(false); setRecoveryDiagnosticStatus('');
-      setQrError(''); setVoiceToken(''); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
+      setQrError(''); setVoiceToken(restoredVoiceToken); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
+      if (restoredCustomAddressDraft !== null) {
+        customAddressDraftRef.current = restoredCustomAddressDraft;
+        setRestoredCustomAddress({
+          value: restoredCustomAddressDraft,
+          seq: ++customAddressRestoreSeqRef.current,
+        });
+        setCustomAddressDirty(true);
+      } else {
+        customAddressDraftRef.current = '';
+        setRestoredCustomAddress(null);
+        setCustomAddressDirty(false);
+      }
       setLoading(false);
       void loadDiagnostics(data.managed_endpoint || null);
       void loadProviders();
@@ -1555,8 +1619,23 @@ export function HostPreferencesSurface() {
   }, [voiceInputEnabled, voiceUsage.loaded, voiceUsage.loading, voiceUsage.error, loadVoiceUsage]);
 
   const shouldBlockHostPreferencesLeave = useCallback(
-    ({ nextLocation }: { nextLocation: { pathname: string } }) =>
-      hasUnsavedChanges && !SETTINGS_FLOW.test(nextLocation.pathname),
+    ({ nextLocation }: { nextLocation: { pathname: string } }) => {
+      if (!hasUnsavedChanges) return false;
+      if (isHostPreferencesSelfPath(nextLocation.pathname)) return false;
+      if (
+        FOLDER_PICKER_ROUTE.test(nextLocation.pathname) &&
+        hasActiveHostPreferencesSubRouteHandoff('folder-picker')
+      ) {
+        return false;
+      }
+      if (
+        VOICE_INPUT_USAGE_ROUTE.test(nextLocation.pathname) &&
+        hasActiveHostPreferencesSubRouteHandoff('voice-input-usage')
+      ) {
+        return false;
+      }
+      return true;
+    },
     [hasUnsavedChanges]
   );
   const confirmLeave = useCallback(() => ask(unsavedChangesQuestion), [ask]);
@@ -2871,7 +2950,7 @@ export function HostPreferencesSurface() {
             {!isLocalOnly ? (
               <>
                 <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
-                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} onDirtyChange={setCustomAddressDirty} /></Field> : null}
+                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} restoredDraft={restoredCustomAddress} onDraftChange={handleCustomAddressDraftChange} /></Field> : null}
                 <Field label="Managed Tunnel Status"><div className="value-stack"><div id="host-managed-tunnel-status">{managedStatus === 'ready' ? 'Ready' : managedStatus === 'denied' ? 'Denied' : managedStatus === 'pending' ? 'Pending' : 'Disabled'}</div><div className="field-hint" id="host-managed-tunnel-status-hint">{managedStatusHint}</div></div></Field>
                 <Field label="Managed Relay Usage"><div className="value-stack"><div id="host-managed-relay-usage">{managedQuotaSplit.length ? managedQuotaSplit.map((line) => <div key={line}>{line}</div>) : managedQuotaUsage}</div><div className={`field-hint${['warning', 'relay_suspended'].includes(managedQuota?.state || '') || ['warning', 'site_suspended'].includes(managedQuota?.site?.state || '') ? ' field-warning' : ''}`} id="host-managed-relay-usage-status">{managedQuotaStatus}</div></div></Field>
                 <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Connection Diagnostics</span></summary><div className="detail-content value-stack">
@@ -2900,7 +2979,7 @@ export function HostPreferencesSurface() {
             )}
           >
             <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
-            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft(); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
+            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft('folder-picker'); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
             <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
           </Section>
           <Section
@@ -2987,7 +3066,7 @@ export function HostPreferencesSurface() {
                 <div id="host-voice-input-usage-7d">{voiceInputEnabled ? usageLine('Last 7 days', '7d') : ''}</div>
                 <div id="host-voice-input-usage-30d">{voiceInputEnabled ? usageLine('Last 30 days', '30d') : ''}</div>
                 <div className={`field-hint voice-input-warning${voiceUsage.error ? '' : ' hidden'}`} id="host-voice-input-usage-error">{voiceUsage.error}</div>
-                <button className="btn-ghost voice-input-usage-detail-link" id="host-voice-input-usage-detail-btn" type="button" disabled={usageLoading} onClick={() => { rememberDraft(); navigate('/app/host-preferences/voice-input-usage'); }}>View Usage Stats Detail</button>
+                <button className="btn-ghost voice-input-usage-detail-link" id="host-voice-input-usage-detail-btn" type="button" disabled={usageLoading} onClick={() => { rememberDraft('voice-input-usage'); navigate('/app/host-preferences/voice-input-usage'); }}>View Usage Stats Detail</button>
               </div>
             </Field>
           </Section>

@@ -356,21 +356,54 @@ test("3. Touch Mobile (390x844): Host Preferences independent Voice Token (0 ses
     await displayName.fill("  P875 Test Host  ");
     assert.equal(await page.locator("#host-preferences-save-btn").isDisabled(), true, "Trailing whitespace must keep Save disabled");
 
-    // Enter Voice Token (fake test string, never persisted to sessionStorage!) -> General Save stays disabled!
+    // Enter Voice Token ONLY (fake test string, never persisted to sessionStorage/localStorage!) -> General Save stays disabled!
     const voiceInput = page.locator("#host-voice-input-token");
     await voiceInput.fill("sk-fake-p875-test-token-do-not-store");
     assert.equal(await page.locator("#host-preferences-save-btn").isDisabled(), true, "Voice Token must not enable General Save");
 
-    // Edit Display Name + tap Folder Picker -> verify handoff in sessionStorage has ZERO Voice Token!
+    // Fix 1 (Voice Token ONLY): Choose folder -> return arrow preserves Voice Token in memory with ZERO Web Storage leaks!
+    await page.locator("#host-default-browse-path-picker").tap();
+    await page.waitForURL((url) => url.pathname === "/app/folder-picker", { timeout: 15_000 });
+    const storageCheck = await page.evaluate(() => ({
+      legacyKey: sessionStorage.getItem("oysterun_host_preferences_react_draft_v1"),
+      sessionDump: JSON.stringify(Object.entries(sessionStorage)),
+      localDump: JSON.stringify(Object.entries(localStorage)),
+    }));
+    assert.equal(storageCheck.legacyKey, null, "Handoff must stay purely in memory (zero sessionStorage key)");
+    assert.equal(storageCheck.sessionDump.includes("sk-fake-p875"), false, "Voice Token MUST NEVER enter sessionStorage");
+    assert.equal(storageCheck.localDump.includes("sk-fake-p875"), false, "Voice Token MUST NEVER enter localStorage");
+
+    await page.locator('button[aria-label="Return to previous page"]').tap();
+    await page.waitForURL((url) => url.pathname === "/app/settings", { timeout: 15_000 });
+    await displayName.waitFor({ timeout: 20_000 });
+    await page.waitForFunction(
+      () => document.querySelector("#host-display-name")?.disabled === false,
+      undefined,
+      { timeout: 15_000 }
+    );
+    assert.equal(await voiceInput.inputValue(), "sk-fake-p875-test-token-do-not-store", "Voice Token ONLY must survive picker return arrow");
+
+    // Browser Back from folder picker also preserves Voice Token ONLY!
+    await page.locator("#host-default-browse-path-picker").tap();
+    await page.waitForURL((url) => url.pathname === "/app/folder-picker", { timeout: 15_000 });
+    await page.goBack();
+    await page.waitForURL((url) => url.pathname === "/app/settings", { timeout: 15_000 });
+    await displayName.waitFor({ timeout: 20_000 });
+    await page.waitForFunction(
+      () => document.querySelector("#host-display-name")?.disabled === false,
+      undefined,
+      { timeout: 15_000 }
+    );
+    assert.equal(await voiceInput.inputValue(), "sk-fake-p875-test-token-do-not-store", "Voice Token ONLY must survive picker browser Back");
+
+    // Edit Display Name + tap Folder Picker -> click real Use this folder -> restores Display Name + Voice Token + picked folder!
     await displayName.fill("P875 Mobile Host");
     await page.locator("#host-default-browse-path-picker").tap();
     await page.waitForURL((url) => url.pathname === "/app/folder-picker", { timeout: 15_000 });
-    const storedRaw = await page.evaluate(() => sessionStorage.getItem("oysterun_host_preferences_react_draft_v1"));
-    assert.ok(storedRaw, "Folder picker handoff must be saved");
-    assert.equal(storedRaw.includes("sk-fake-p875"), false, "Voice Token MUST NEVER enter sessionStorage");
-
-    // Return to Host Preferences with picked folder -> restores Display Name + picked path AND consumes handoff!
-    await page.goto(`${baseUrl}/app/settings?folder_picker_path=${encodeURIComponent(pickedFolder)}`);
+    const usePickedFolderBtn = page.locator('[data-testid="oysterun-folder-picker-row-use-this-folder"]').first();
+    await usePickedFolderBtn.waitFor({ timeout: 15_000 });
+    await usePickedFolderBtn.tap();
+    await page.waitForURL((url) => url.pathname === "/app/settings", { timeout: 15_000 });
     await displayName.waitFor({ timeout: 20_000 });
     await page.waitForFunction(
       () => document.querySelector("#host-display-name")?.disabled === false,
@@ -379,20 +412,23 @@ test("3. Touch Mobile (390x844): Host Preferences independent Voice Token (0 ses
     );
     assert.equal(await displayName.inputValue(), "P875 Mobile Host");
     assert.equal(await page.locator("#host-default-browse-path").inputValue(), pickedFolder);
+    assert.equal(await voiceInput.inputValue(), "sk-fake-p875-test-token-do-not-store", "Voice Token must survive real Use this folder");
     assert.equal(
       await page.evaluate(() => sessionStorage.getItem("oysterun_host_preferences_react_draft_v1")),
       null,
-      "Handoff must be consumed once on return"
+      "Zero sessionStorage draft key left behind"
     );
     await capture(page, "06-mobile-host-preferences-after-picker");
 
-    // Save Host Preferences -> reopen -> verify Host persisted Display Name & Default Browse Root!
+    // Save Host Preferences -> clear Voice Token draft -> reopen -> verify Host persisted Display Name & Default Browse Root!
     await page.locator("#host-preferences-save-btn").tap();
     await page.waitForFunction(
       () => document.querySelector("#host-preferences-save-btn")?.disabled === true,
       undefined,
       { timeout: 15_000 }
     );
+    assert.equal(await voiceInput.inputValue(), "sk-fake-p875-test-token-do-not-store", "General Save must keep Voice Token draft");
+    await voiceInput.fill("");
     await page.goto(`${baseUrl}/app/sessions`);
     await page.waitForURL((url) => url.pathname === "/app/sessions", { timeout: 10_000 });
     assert.equal(await page.locator('[role="dialog"]').count(), 0, "Saved Host Preferences must leave with ZERO warning");
@@ -409,6 +445,113 @@ test("3. Touch Mobile (390x844): Host Preferences independent Voice Token (0 ses
     await capture(page, "07-mobile-host-preferences-reopened");
 
     evidenceLog.push({ case: "mobile-touch-host-preferences-picker-and-readback", ok: true });
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test("4. Desktop (1280x800): Fix 2 Folder Picker departure guard (Stay vs Leave -> Mail -> clean Host Preferences reopen) + Fix 3 malformed /session/rename HTTP 200 rejection", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.on("console", (msg) => {
+      if (msg.type() === "warning" || msg.type() === "error") consoleWarnings.push(msg.text());
+    });
+
+    await signIn(page, "/app/settings");
+    const displayName = page.locator("#host-display-name");
+    await displayName.waitFor({ timeout: 20_000 });
+    await page.waitForFunction(
+      () => document.querySelector("#host-display-name")?.disabled === false,
+      undefined,
+      { timeout: 15_000 }
+    );
+    const baselineHostName = await displayName.inputValue();
+
+    // Edit Display Name + Voice Token -> Choose folder -> click sidebar Mail -> Stay keeps picker & draft; Leave goes to Mail and clears handoff!
+    await displayName.fill("Abandoned Picker Host");
+    await page.locator("#host-voice-input-token").fill("sk-fake-p875-abandoned-secret");
+    await page.locator("#host-default-browse-path-picker").click();
+    await page.waitForURL((url) => url.pathname === "/app/folder-picker", { timeout: 15_000 });
+
+    const mailNavBtn = page.getByRole("button", { name: /^Mail\b/ }).or(page.locator('a[href="/app/mail"]')).first();
+    await mailNavBtn.waitFor({ timeout: 15_000 });
+    await mailNavBtn.click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ timeout: 10_000 });
+    assert.equal(await dialog.count(), 1, "Folder picker departure must show ONE Unsaved changes dialog");
+    await capture(page, "08-desktop-picker-departure-dialog");
+
+    // Stay on Page keeps user in folder picker!
+    await dialog.getByRole("button", { name: "Stay on Page" }).click();
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    assert.equal(new URL(page.url()).pathname, "/app/folder-picker", "Stay on Page must keep user inside folder picker");
+
+    // Click Mail again -> Leave without Saving goes to Mail and discards handoff!
+    await mailNavBtn.click();
+    await dialog.waitFor({ timeout: 10_000 });
+    await dialog.getByRole("button", { name: "Leave without Saving" }).click();
+    await page.waitForURL((url) => url.pathname === "/app/mail", { timeout: 15_000 });
+
+    // Independently reopen Host Preferences via sidebar -> clean server baseline, ZERO resurrected abandoned edits!
+    const settingsNavBtn = page.getByRole("button", { name: /^Host Preferences\b/ }).or(page.locator('a[href="/app/settings"]')).first();
+    await settingsNavBtn.waitFor({ timeout: 15_000 });
+    await settingsNavBtn.click();
+    await page.waitForURL((url) => url.pathname === "/app/settings", { timeout: 15_000 });
+    await displayName.waitFor({ timeout: 20_000 });
+    await page.waitForFunction(
+      () => document.querySelector("#host-display-name")?.disabled === false,
+      undefined,
+      { timeout: 15_000 }
+    );
+    assert.equal(await displayName.inputValue(), baselineHostName, "Abandoned Display Name must NEVER resurrect");
+    assert.equal(await page.locator("#host-voice-input-token").inputValue(), "", "Abandoned Voice Token must NEVER resurrect");
+    await capture(page, "09-desktop-settings-clean-reopen-after-abandoned-picker");
+
+    // Fix 3: Malformed /session/rename HTTP 200 {} + 503 status readback MUST be rejected while keeping draft & guard!
+    await page.goto(`${baseUrl}/app/sessions/${sessionId1}/profile`);
+    const nameInput = page.locator("#oysterun-profile-session-name");
+    await nameInput.waitFor({ timeout: 20_000 });
+    const originalSessionName = await nameInput.inputValue();
+
+    await page.route("**/session/rename", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({}),
+      })
+    );
+    await page.route("**/session/status*", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "status unavailable" }),
+      })
+    );
+
+    await nameInput.fill("Unconfirmed Malformed Rename");
+    const saveBtn = page.locator(".oysterun-profile-identity-form button[type='submit']");
+    await saveBtn.click();
+    await page.waitForTimeout(500);
+
+    assert.equal(await nameInput.inputValue(), "Unconfirmed Malformed Rename", "Draft must be preserved after malformed HTTP 200 ack");
+    assert.equal(await saveBtn.isDisabled(), false, "Save must remain enabled after malformed HTTP 200 ack");
+    const headerTitle = await page.locator("header strong").first().textContent();
+    assert.equal(headerTitle, originalSessionName, "Header title must NOT falsely commit unconfirmed rename");
+    await capture(page, "10-desktop-profile-malformed-rename-rejected");
+
+    await page.locator('button[aria-label="Return to Chat"]').click();
+    await dialog.waitFor({ timeout: 10_000 });
+    assert.equal(await dialog.count(), 1, "Unsaved-changes guard must remain active after malformed rename ack");
+    await dialog.getByRole("button", { name: "Stay on Page" }).click();
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+
+    await page.unroute("**/session/rename");
+    await page.unroute("**/session/status*");
+
+    evidenceLog.push({ case: "desktop-picker-departure-guard-and-malformed-rename-reject", ok: true });
     await context.close();
   } finally {
     await browser.close();

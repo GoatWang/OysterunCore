@@ -41,6 +41,9 @@ const profileBundle = await esbuild.build({
     contents: `
       export { ProfileSurface } from './src/oysterun/surfaces/profile/ProfileSurface';
       export { HostPreferencesSurface } from './src/oysterun/surfaces/settings/HostPreferencesSurface';
+      export { VoiceInputUsageSurface } from './src/oysterun/surfaces/settings/VoiceInputUsageSurface';
+      export { FolderPickerSurface } from './src/oysterun/surfaces/explorer/StandaloneBrowseSurfaces';
+      export { clearHostPreferencesDraftHandoff } from './src/oysterun/surfaces/settings/hostPreferencesDraftHandoff';
       export {
         OysterunNavigationBlockerHost,
         OysterunDraftBlockerGuard,
@@ -85,6 +88,10 @@ const profileBundle = await esbuild.build({
         build.onResolve({ filter: /managed-host-browser\.mjs$/ }, () => ({ path: 'managed-host-browser', namespace: 'p875-stub' }));
         build.onResolve({ filter: /OysterunAppBootstrap$/ }, () => ({ path: 'oysterun-app-bootstrap', namespace: 'p875-stub' }));
         build.onResolve({ filter: /OysterunHostReadiness$/ }, () => ({ path: 'oysterun-host-readiness', namespace: 'p875-stub' }));
+        build.onResolve({ filter: /OysterunSessionSwitcher$/ }, () => ({ path: 'oysterun-session-switcher', namespace: 'p875-stub' }));
+        build.onResolve({ filter: /ExplorerHostAdapter$/ }, () => ({ path: 'explorer-host-adapter', namespace: 'p875-stub' }));
+        build.onResolve({ filter: /FolderSessionsEntry$/ }, () => ({ path: 'folder-sessions-entry', namespace: 'p875-stub' }));
+        build.onResolve({ filter: /^\.\.\/\.\.\/explorer$/ }, () => ({ path: 'oysterun-explorer-view', namespace: 'p875-stub' }));
 
         build.onLoad({ filter: /.*/, namespace: 'p875-stub' }, (args) => {
           switch (args.path) {
@@ -134,7 +141,22 @@ const profileBundle = await esbuild.build({
                 loader: 'js',
                 contents: `
                   const React = require('react');
-                  exports.SharedHostFrame = ({ children }) => React.createElement('div', { 'data-shared-host-frame': 'true' }, children);
+                  const { useNavigate } = require('react-router-dom');
+                  exports.SharedHostFrame = ({ backPath, children }) => {
+                    const navigate = useNavigate();
+                    return React.createElement(
+                      'div',
+                      { 'data-shared-host-frame': 'true' },
+                      backPath
+                        ? React.createElement('button', {
+                            id: 'p875-shared-frame-back',
+                            type: 'button',
+                            onClick: () => navigate(backPath),
+                          }, 'Back')
+                        : null,
+                      children
+                    );
+                  };
                 `,
               };
             case 'host-account-section':
@@ -259,6 +281,44 @@ const profileBundle = await esbuild.build({
               return { loader: 'js', contents: `exports.getOysterunAppStartPageUrl = () => '/';` };
             case 'oysterun-host-readiness':
               return { loader: 'js', contents: `exports.waitForOysterunHostAt = async () => {};` };
+            case 'oysterun-session-switcher':
+              return { loader: 'js', contents: `exports.OysterunPageSidebarToggle = () => null;` };
+            case 'explorer-host-adapter':
+              return { loader: 'js', contents: `exports.createExplorerHostAdapter = () => ({});` };
+            case 'folder-sessions-entry':
+              return { loader: 'js', contents: `exports.folderHasRetainedHistory = async () => false;` };
+            case 'oysterun-explorer-view':
+              return {
+                loader: 'js',
+                contents: `
+                  const React = require('react');
+                  exports.buildFolderSessionsUrl = () => '/app/folder-sessions';
+                  exports.ExplorerView = React.forwardRef(({ onSelectFolder, callbacks }, _ref) =>
+                    React.createElement(
+                      'div',
+                      { id: 'p875-mock-explorer-view' },
+                      React.createElement(
+                        'button',
+                        {
+                          id: 'p875-test-use-folder-btn',
+                          type: 'button',
+                          onClick: () => onSelectFolder && onSelectFolder('/Users/test/Picked'),
+                        },
+                        'Use this folder'
+                      ),
+                      React.createElement(
+                        'button',
+                        {
+                          id: 'p875-test-browse-subfolder-btn',
+                          type: 'button',
+                          onClick: () => callbacks && callbacks.navigate({ path: '/Users/test/Projects/sub', query: '', history: 'push' }),
+                        },
+                        'Open subfolder'
+                      )
+                    )
+                  );
+                `,
+              };
             default:
               return { loader: 'js', contents: '' };
           }
@@ -307,6 +367,9 @@ fn(
 const {
   ProfileSurface,
   HostPreferencesSurface,
+  VoiceInputUsageSurface,
+  FolderPickerSurface,
+  clearHostPreferencesDraftHandoff,
   OysterunNavigationBlockerHost,
   OysterunDraftBlockerGuard,
   useOysterunTransitionBlocker,
@@ -809,6 +872,8 @@ test('Case 06–08: Host Preferences whitespace normalization, Voice Token & Cus
       }
       if (reqPath === '/providers') return { providers: [] };
       if (reqPath === '/sessions/provider-updates') return { report: null };
+      if (reqPath === '/agents/catalog') return { roots: { home: '/Users/test', default: '/Users/test/Projects' } };
+      if (reqPath === '/dev/preferences/voice-input/usage') return { generated_at: '2026-12-27T00:00:00Z', windows: {} };
       return {};
     },
   };
@@ -824,7 +889,9 @@ test('Case 06–08: Host Preferences whitespace normalization, Voice Token & Cus
           ),
           children: [
             { path: '/app/settings', element: React.createElement(HostPreferencesSurface) },
-            { path: '/app/folder-picker', element: React.createElement('div', null, 'Picker') },
+            { path: '/app/folder-picker', element: React.createElement(FolderPickerSurface) },
+            { path: '/app/host-preferences/voice-input-usage', element: React.createElement(VoiceInputUsageSurface) },
+            { path: '/app/mail', element: React.createElement('div', null, 'Mail') },
             { path: '/app/sessions', element: React.createElement('div', null, 'Sessions') },
           ],
         },
@@ -896,33 +963,32 @@ test('Case 06–08: Host Preferences whitespace normalization, Voice Token & Cus
   assert.equal(tree.root.findByProps({ id: 'host-display-name' }).props.value, 'DraftDuringRemoteFail', 'Remote Access failure must NEVER wipe unsaved Display Name');
   assert.equal(tree.root.findByProps({ id: 'host-voice-input-token' }).props.value, 'sk-test-secret-1234567890', 'Remote Access failure must NEVER wipe Voice Token');
 
-  // Case 08: Folder Picker handoff stores scoped delta + Debug AND ZERO secrets, consumes once, and never resurrects reverted values!
+  // Case 08: Folder Picker handoff keeps ALL drafts (General + Debug + Voice Token + Custom Address) strictly in memory with ZERO Web Storage leaks, consumes once, and returns cleanly!
   await act(async () => {
     tree.root.findByProps({ id: 'host-debug-flag_a' }).props.onChange({ target: { checked: true } });
     await settle();
   });
   await act(async () => {
     tree.root.findByProps({ id: 'host-default-browse-path-picker' }).props.onClick();
-    await settle();
+    await settle(10);
   });
-  assert.equal(router.state.location.pathname, '/app/folder-picker', 'Folder picker is exempt from unsaved blocker');
-  const rawStored = storage.getItem('oysterun_host_preferences_react_draft_v1');
-  assert.ok(rawStored, 'Folder picker handoff stored');
-  assert.equal(rawStored.includes('sk-test-secret'), false, 'Secrets MUST NEVER be written to sessionStorage');
-  const parsedStored = JSON.parse(rawStored);
-  assert.equal(parsedStored.version, 2);
-  assert.equal(parsedStored.debugDelta.flag_a, true, 'Debug delta preserved across folder picker');
-  assert.equal(parsedStored.generalDelta.displayName, 'DraftDuringRemoteFail');
+  assert.equal(router.state.location.pathname, '/app/folder-picker', 'Folder picker is exempt from Host Preferences unsaved blocker');
+  assert.equal(storage.getItem('oysterun_host_preferences_react_draft_v1'), null, 'Handoff must stay purely in memory (zero sessionStorage writes)');
+  assert.equal(JSON.stringify([...storage._map.entries()]).includes('sk-test-secret'), false, 'Secrets MUST NEVER be written to sessionStorage');
+  assert.equal(JSON.stringify([...globalThis.localStorage._map.entries()]).includes('sk-test-secret'), false, 'Secrets MUST NEVER be written to localStorage');
 
-  // Return from folder picker with picked path -> restores Display Name + Debug + picked folder AND consumes handoff!
+  // Return from folder picker via Use this folder -> restores Display Name + Debug + Voice Token + Custom Address + picked folder AND consumes handoff!
   await act(async () => {
-    await router.navigate('/app/settings?folder_picker_path=%2FUsers%2Ftest%2FPicked');
+    tree.root.findByProps({ id: 'p875-test-use-folder-btn' }).props.onClick();
     await settle(12);
   });
-  assert.equal(storage.getItem('oysterun_host_preferences_react_draft_v1'), null, 'Handoff must be consumed once on return');
+  assert.equal(router.state.location.pathname, '/app/settings');
+  assert.equal(storage.getItem('oysterun_host_preferences_react_draft_v1'), null, 'Zero sessionStorage key left behind');
   assert.equal(tree.root.findByProps({ id: 'host-display-name' }).props.value, 'DraftDuringRemoteFail');
   assert.equal(tree.root.findByProps({ id: 'host-default-browse-path' }).props.value, '/Users/test/Picked');
   assert.equal(tree.root.findByProps({ id: 'host-debug-flag_a' }).props.checked, true);
+  assert.equal(tree.root.findByProps({ id: 'host-voice-input-token' }).props.value, 'sk-test-secret-1234567890', 'Voice Token must survive Use this folder in memory');
+  assert.equal(tree.root.findByProps({ id: 'host-custom-name-input' }).props.value, 'my-custom', 'Custom Address draft must survive Use this folder in memory');
 
   // Case 07: Mixed Debug + General save where Debug PUT succeeds and General PUT fails -> Debug settled clean, General stays dirty!
   failNextGeneralPut = true;
@@ -1118,6 +1184,252 @@ test('Case 09 + P878: Single OysterunNavigationBlockerHost chains draft + transi
   assert.equal(confirmCalls, 2, 'Imperative leave + subsequent navigate must prompt ONCE, never twice');
   assert.deepEqual(transitionCalls, ['/app/sessions/s2/chat']);
   assert.equal(router.state.location.pathname, '/app/sessions/s2/chat');
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test('Case 10 (P875 fix-r2): Independent Voice Token & Custom Address drafts across Folder Picker (cancel arrow, browser Back, Use this folder), active picker/usage departure guard (Stay vs Leave -> Mail -> clean reopen), and zero abandoned resurrection', async () => {
+  clearHostPreferencesDraftHandoff();
+  const storage = createStorage();
+  installGlobals({ pathname: '/app/settings', storage });
+
+  const serverPrefs = {
+    config_path: '/Users/test/.oysterun/config-fixr2.json',
+    display_name: 'OriginalHost',
+    default_browse_path: '/Users/test/Projects',
+    notification_sound_web_enabled: true,
+    notification_sound_app_enabled: true,
+    restore_previous_sessions_after_restart: true,
+    daily_telemetry_enabled: false,
+    managed_tunnel_enabled: true,
+    managed_tunnel_status: 'ready',
+    managed_endpoint: 'https://h-fixr2.tunnel.oysterun.com',
+    account: { bound: true, bound_provider: 'apple' },
+    voice_input: { enabled: true, token_configured: true, can_enable: true },
+    provider_permission: { debug_mode_dropdown_enable: true },
+    session_defaults: {
+      default_provider: 'codex',
+      interface_type: 'coding',
+      notifications: { enabled: true },
+      claude: { permission_mode: 'acceptEdits' },
+      codex: { approval_policy: 'never' },
+      xai: { approval_policy: 'always-approve' },
+    },
+    debug_options: { enabled: false, entries: [] },
+  };
+
+  globalThis.__p875ContractRuntime = {
+    chatPath: '/app/sessions',
+    sessionRows: [],
+    sessionDataListeners: new Set(),
+    settingsListeners: new Set(),
+    foregroundListeners: new Set(),
+    notices: [],
+    request: async (reqPath) => {
+      if (reqPath === '/dev/preferences') return structuredClone(serverPrefs);
+      if (reqPath === '/dev/preferences/custom-name') {
+        return { state: { managed_endpoint: serverPrefs.managed_endpoint, custom_name: null, custom_endpoint: null } };
+      }
+      if (reqPath.startsWith('/dev/preferences/custom-name/availability')) {
+        return { available: true, current: false };
+      }
+      if (reqPath === '/providers') return { providers: [] };
+      if (reqPath === '/sessions/provider-updates') return { report: null };
+      if (reqPath === '/agents/catalog') return { roots: { home: '/Users/test', default: '/Users/test/Projects' } };
+      if (reqPath === '/dev/preferences/voice-input/usage') return { generated_at: '2026-12-27T00:00:00Z', windows: {} };
+      return {};
+    },
+  };
+
+  const router = ReactRouterDom.createMemoryRouter(
+    [
+      {
+        element: React.createElement(
+          OysterunNavigationBlockerHost,
+          null,
+          React.createElement(ReactRouterDom.Outlet)
+        ),
+        children: [
+          { path: '/app/settings', element: React.createElement(HostPreferencesSurface) },
+          { path: '/app/folder-picker', element: React.createElement(FolderPickerSurface) },
+          { path: '/app/host-preferences/voice-input-usage', element: React.createElement(VoiceInputUsageSurface) },
+          { path: '/app/mail', element: React.createElement('div', null, 'Mail') },
+        ],
+      },
+    ],
+    { initialEntries: ['/app/settings'] }
+  );
+
+  let tree;
+  await act(async () => {
+    tree = TestRenderer.create(React.createElement(ReactRouterDom.RouterProvider, { router }));
+    await settle(12);
+  });
+
+  const assertZeroStorageSecrets = () => {
+    assert.equal(storage.getItem('oysterun_host_preferences_react_draft_v1'), null);
+    assert.equal(JSON.stringify([...storage._map.entries()]).includes('sk-only-voice'), false);
+    assert.equal(JSON.stringify([...globalThis.localStorage._map.entries()]).includes('sk-only-voice'), false);
+  };
+
+  const clickPickerBack = async () => {
+    const backBtn = tree.root.find(
+      (n) => n.type === 'button' && n.props['aria-label'] === 'Return to previous page'
+    );
+    await act(async () => {
+      backBtn.props.onClick();
+      await settle(12);
+    });
+  };
+
+  // 10a: ONLY Voice Token edited -> survives return arrow, browser Back, AND Use this folder (with zero storage leak)
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-voice-input-token' }).props.onChange({ target: { value: 'sk-only-voice-draft-9999' } });
+    await settle();
+  });
+  for (const returnMode of ['arrow', 'back', 'use']) {
+    await act(async () => {
+      tree.root.findByProps({ id: 'host-default-browse-path-picker' }).props.onClick();
+      await settle(10);
+    });
+    assert.equal(router.state.location.pathname, '/app/folder-picker');
+    assertZeroStorageSecrets();
+    if (returnMode === 'arrow') {
+      await clickPickerBack();
+    } else if (returnMode === 'back') {
+      await act(async () => {
+        await router.navigate(-1);
+        await settle(12);
+      });
+    } else {
+      await act(async () => {
+        tree.root.findByProps({ id: 'p875-test-use-folder-btn' }).props.onClick();
+        await settle(12);
+      });
+    }
+    assert.equal(router.state.location.pathname, '/app/settings');
+    assert.equal(
+      tree.root.findByProps({ id: 'host-voice-input-token' }).props.value,
+      'sk-only-voice-draft-9999',
+      `Voice Token only must survive folder picker via ${returnMode}`
+    );
+    if (returnMode === 'use') {
+      assert.equal(tree.root.findByProps({ id: 'host-default-browse-path' }).props.value, '/Users/test/Picked');
+    }
+  }
+  // Reset back to clean Host state via Reset + clearing voice token
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-voice-input-token' }).props.onChange({ target: { value: '' } });
+    tree.root.findByProps({ id: 'host-preferences-clear-btn' }).props.onClick();
+    await settle();
+  });
+
+  // 10b: ONLY Custom Address edited -> survives return arrow, browser Back, AND Use this folder
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-custom-name-input' }).props.onChange({ target: { value: 'only-custom-draft' } });
+    await settle();
+  });
+  for (const returnMode of ['arrow', 'back', 'use']) {
+    await act(async () => {
+      tree.root.findByProps({ id: 'host-default-browse-path-picker' }).props.onClick();
+      await settle(10);
+    });
+    assert.equal(router.state.location.pathname, '/app/folder-picker');
+    if (returnMode === 'arrow') {
+      await clickPickerBack();
+    } else if (returnMode === 'back') {
+      await act(async () => {
+        await router.navigate(-1);
+        await settle(12);
+      });
+    } else {
+      await act(async () => {
+        tree.root.findByProps({ id: 'p875-test-use-folder-btn' }).props.onClick();
+        await settle(12);
+      });
+    }
+    assert.equal(router.state.location.pathname, '/app/settings');
+    assert.equal(
+      tree.root.findByProps({ id: 'host-custom-name-input' }).props.value,
+      'only-custom-draft',
+      `Custom Address only must survive folder picker via ${returnMode}`
+    );
+  }
+
+  // 10c: Active unsaved-changes guard inside Folder Picker + clearing abandoned handoff on confirmed departure!
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-display-name' }).props.onChange({ target: { value: 'AbandonedEdit' } });
+    tree.root.findByProps({ id: 'host-voice-input-token' }).props.onChange({ target: { value: 'sk-only-voice-abandoned' } });
+    await settle();
+  });
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-default-browse-path-picker' }).props.onClick();
+    await settle(10);
+  });
+  assert.equal(router.state.location.pathname, '/app/folder-picker');
+
+  // Navigating inside folder picker (subfolder) must NOT prompt
+  await act(async () => {
+    tree.root.findByProps({ id: 'p875-test-browse-subfolder-btn' }).props.onClick();
+    await settle(10);
+  });
+  assert.equal(findDialog(tree), null, 'Browsing subfolders inside folder picker must not prompt');
+  assert.equal(router.state.location.pathname, '/app/folder-picker');
+
+  // Navigating away from folder picker to Mail MUST prompt ONCE -> Stay keeps picker open & drafts intact!
+  await act(async () => {
+    await router.navigate('/app/mail');
+    await settle();
+  });
+  await clickDialogButton(tree, 'Stay on Page');
+  assert.equal(router.state.location.pathname, '/app/folder-picker', 'Stay on Page must keep user in folder picker');
+
+  // Navigate to Mail again -> Leave without Saving navigates to Mail AND clears handoff!
+  await act(async () => {
+    await router.navigate('/app/mail');
+    await settle();
+  });
+  await clickDialogButton(tree, 'Leave without Saving');
+  assert.equal(router.state.location.pathname, '/app/mail', 'Leave without Saving must navigate to Mail');
+
+  // Independently reopening Host Preferences MUST load clean server baseline with ZERO resurrected abandoned drafts!
+  await act(async () => {
+    await router.navigate('/app/settings');
+    await settle(12);
+  });
+  assert.equal(tree.root.findByProps({ id: 'host-display-name' }).props.value, 'OriginalHost', 'Abandoned Display Name must NEVER resurrect');
+  assert.equal(tree.root.findByProps({ id: 'host-voice-input-token' }).props.value, '', 'Abandoned Voice Token must NEVER resurrect');
+  assert.equal(tree.root.findByProps({ id: 'host-custom-name-input' }).props.value, '', 'Abandoned Custom Address must NEVER resurrect');
+
+  // 10d: Same guard applies to Voice Input Usage detail sub-route
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-display-name' }).props.onChange({ target: { value: 'UsageSubRouteDraft' } });
+    await settle();
+  });
+  await act(async () => {
+    tree.root.findByProps({ id: 'host-voice-input-usage-detail-btn' }).props.onClick();
+    await settle(10);
+  });
+  assert.equal(router.state.location.pathname, '/app/host-preferences/voice-input-usage');
+  await act(async () => {
+    await router.navigate('/app/mail');
+    await settle();
+  });
+  await clickDialogButton(tree, 'Stay on Page');
+  assert.equal(router.state.location.pathname, '/app/host-preferences/voice-input-usage');
+  await act(async () => {
+    await router.navigate('/app/mail');
+    await settle();
+  });
+  await clickDialogButton(tree, 'Leave without Saving');
+  assert.equal(router.state.location.pathname, '/app/mail');
+  await act(async () => {
+    await router.navigate('/app/settings');
+    await settle(12);
+  });
+  assert.equal(tree.root.findByProps({ id: 'host-display-name' }).props.value, 'OriginalHost', 'Abandoned Usage sub-route draft must NEVER resurrect');
 
   await act(async () => {
     tree.unmount();

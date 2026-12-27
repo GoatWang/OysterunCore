@@ -56,6 +56,7 @@ const deferred = <T,>(): Deferred<T> => {
 type HarnessOptions = {
   streamWindow?: Record<string, unknown>;
   failRename?: boolean;
+  renameResponse?: unknown;
   history?: boolean;
   status?: Record<string, unknown>;
   statusDeferred?: Deferred<Record<string, unknown>>;
@@ -101,8 +102,11 @@ const mount = async (options: HarnessOptions = {}) => {
         if (path === '/session/rename') {
           if (options.failRename) throw new Error('rename failed');
           const body = JSON.parse(String(init?.body || '{}'));
+          if (options.renameResponse !== undefined) {
+            return options.renameResponse as T;
+          }
           status = { ...status, session_name: body.session_name };
-          return { session_name: body.session_name } as T;
+          return { session_id: sessionId, session_name: body.session_name } as T;
         }
         if (path === '/session/profile-config') {
           const body = JSON.parse(String(init?.body || '{}'));
@@ -1221,4 +1225,70 @@ test('P534 Telegram Save is enabled only by a change or the folder tick', async 
   });
   assert.equal(telegramSave().props.disabled, false, 'folder tick alone');
   mounted.tree.unmount();
+});
+
+test('P875 fix-r2: /session/rename rejects wrong session_id, missing session_id, empty session_name, and empty HTTP 200 + 503 readback while keeping draft and guard', async () => {
+  const malformedResponses: Array<{ label: string; response: unknown; statusFailures?: number }> = [
+    { label: 'wrong session_id', response: { session_id: 'other-session', session_name: 'Draft Name' } },
+    { label: 'missing session_id', response: { session_name: 'Draft Name' } },
+    { label: 'blank session_name', response: { session_id: sessionId, session_name: '   ' } },
+    { label: 'empty object + 503 readback', response: {}, statusFailures: 1 },
+  ];
+
+  for (const entry of malformedResponses) {
+    const mounted = await mount({
+      renameResponse: entry.response,
+      statusFailures: 0,
+    });
+    await editName(mounted.tree, 'Draft Name');
+    // Simulate follow-up status failure after bad rename ack for the empty object case.
+    if (entry.statusFailures) {
+      const origRequest = (globalThis as any).__p273ProfileTestRuntime.request;
+      (globalThis as any).__p273ProfileTestRuntime.request = async (reqPath: string, init?: ProfileTestRequestInit) => {
+        if (reqPath.startsWith('/session/status?')) throw new Error('status 503 unavailable');
+        return origRequest(reqPath, init);
+      };
+    }
+    await act(async () => {
+      mounted.tree.root.findByType('form').props.onSubmit({ preventDefault: () => undefined });
+      await settle();
+    });
+
+    assert.equal(
+      input(mounted.tree, 'oysterun-profile-session-name').props.value,
+      'Draft Name',
+      `${entry.label}: draft must be preserved`
+    );
+    assert.equal(
+      mounted.tree.root.findByType('form').findByProps({ type: 'submit' }).props.disabled,
+      false,
+      `${entry.label}: Save must stay enabled`
+    );
+    assert.equal(
+      profileTestNotices.some(
+        (notice) =>
+          notice.error === true &&
+          notice.message.includes("Couldn't confirm that the session was renamed. Try again.")
+      ),
+      true,
+      `${entry.label}: must show P449 error notice`
+    );
+    assert.equal(
+      profileTestNotices.some((notice) => !notice.error && notice.message.includes('Renamed session')),
+      false,
+      `${entry.label}: must NOT show success notice`
+    );
+
+    await act(async () => {
+      button(mounted.tree, 'Return to Chat').props.onClick();
+      await settle();
+    });
+    await answerGuard(mounted.tree, false);
+    assert.equal(
+      mounted.router.state.location.pathname,
+      profilePath,
+      `${entry.label}: unsaved-changes guard must remain active`
+    );
+    mounted.tree.unmount();
+  }
 });

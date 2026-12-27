@@ -612,27 +612,28 @@ export function ProfileSurface() {
           method: 'POST',
           body: JSON.stringify({ session_id: targetSessionId, session_name: normalized }),
         });
+        const confirmedSessionId =
+          typeof result?.session_id === 'string' ? result.session_id.trim() : '';
+        const confirmedName =
+          typeof result?.session_name === 'string' ? result.session_name.trim() : '';
+        if (!confirmedSessionId || confirmedSessionId !== targetSessionId || !confirmedName) {
+          throw new Error("Couldn't confirm that the session was renamed. Try again.");
+        }
         if (!mountedRef.current || targetSessionId !== activeSessionIdRef.current) {
-          return `Renamed session to ${normalized}.`;
+          return `Renamed session to ${confirmedName}.`;
         }
-        if (result.session_id && result.session_id !== targetSessionId) {
-          return `Renamed session to ${normalized}.`;
+        sectionSaveSeqRef.current.identity += 1;
+        setStatus((prev) => {
+          if (!prev || prev.session_id !== targetSessionId) return prev;
+          const updated = { ...prev, session_name: confirmedName };
+          statusRef.current = updated;
+          return updated;
+        });
+        if (sessionNameRef.current.trim() === normalized) {
+          sessionNameRef.current = confirmedName;
+          setSessionName(confirmedName);
         }
-        const confirmedName = (result.session_name ?? normalized).trim();
-        if (confirmedName) {
-          sectionSaveSeqRef.current.identity += 1;
-          setStatus((prev) => {
-            if (!prev || prev.session_id !== targetSessionId) return prev;
-            const updated = { ...prev, session_name: confirmedName };
-            statusRef.current = updated;
-            return updated;
-          });
-          if (sessionNameRef.current.trim() === normalized) {
-            sessionNameRef.current = confirmedName;
-            setSessionName(confirmedName);
-          }
-        }
-        return `Renamed session to ${confirmedName || normalized}.`;
+        return `Renamed session to ${confirmedName}.`;
       },
       'identity'
     ).catch(() => undefined);
