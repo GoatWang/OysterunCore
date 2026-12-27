@@ -5625,14 +5625,6 @@ export class SessionManager extends EventEmitter {
       if (event.type === "session.exit") {
         session._lastProviderExitEvent = event;
       }
-      if (event.type === "session.notice" && event.subtype === "provider.config_warning") {
-        this.emitProviderVisibleNotice(session, {
-          subtype: event.subtype,
-          text: event.text,
-          payload: event.payload,
-        });
-        return;
-      }
       this.handleOutboxRuntimeEvent(session, event);
       if (event.type === "session.notice" && event.subtype === "turn.started") {
         this.flushPendingProviderNotices(session);

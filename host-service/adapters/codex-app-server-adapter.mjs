@@ -762,8 +762,8 @@ export class CodexAppServerSession extends EventEmitter {
     if (this.userBypassHookTrust?.error) {
       console.warn(`[codex] bypass_hook_trust not added: the user's Codex config could not be read (${this.userBypassHookTrust.config_path}): ${this.userBypassHookTrust.error}`);
     }
-    // P760: Codex configWarning texts already shown since the last thread start/resume request;
-    // null until the first request (warnings before it go to the Host log only).
+    // P760 / P863: Codex configWarning texts already logged since the last thread start/resume request;
+    // null until the first request (warnings before it still go to the Host log only).
     this.shownConfigWarnings = null;
     this.dangerousMode = options.dangerousMode === true;
     this.searchEnabled = options.searchEnabled === true;
@@ -3556,9 +3556,9 @@ export class CodexAppServerSession extends EventEmitter {
   }
 
   handleNotification(method, params) {
-    // P760 (Owner B): Codex's hook-trust bypass warning, which Oysterun's bypass_hook_trust causes,
-    // is shown in the chat as Codex wrote it, once per thread start/resume. Every Codex warning
-    // gets one Host log line; the others stay in the log (Manager ruling 86e4bc8d).
+    // P863 (superseding P760 in-chat display): every Codex configWarning (including
+    // --dangerously-bypass-hook-trust) is logged to Host logs only, deduplicated once
+    // per thread start/resume; do not emit user-facing chat notices.
     if (method === "configWarning") {
       const text = [params?.summary, params?.details]
         .filter((part) => typeof part === "string" && part.trim())
@@ -3567,20 +3567,9 @@ export class CodexAppServerSession extends EventEmitter {
       if (!text) return;
       if (this.shownConfigWarnings?.has(text)) return;
       console.warn(`[codex] config warning: ${text.replace(/\s+/g, " ")}`);
-      if (!this.shownConfigWarnings) return;
-      this.shownConfigWarnings.add(text);
-      if (!text.includes("--dangerously-bypass-hook-trust")) return;
-      this.emit("event", {
-        type: "session.notice",
-        provider: this.provider,
-        subtype: "provider.config_warning",
-        text,
-        payload: {
-          summary: params.summary,
-          details: typeof params.details === "string" ? params.details : null,
-          path: typeof params.path === "string" ? params.path : null,
-        },
-      });
+      if (this.shownConfigWarnings) {
+        this.shownConfigWarnings.add(text);
+      }
       return;
     }
     if (method === "account/rateLimits/updated") {
