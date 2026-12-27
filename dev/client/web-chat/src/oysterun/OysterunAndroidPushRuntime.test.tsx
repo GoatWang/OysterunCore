@@ -26,9 +26,12 @@ globals.localStorage = dom.window.localStorage;
 globals.sessionStorage = dom.window.sessionStorage;
 globals.HTMLElement = dom.window.HTMLElement;
 globals.PopStateEvent = dom.window.PopStateEvent;
-if (!dom.window.fetch) {
-  dom.window.fetch = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch;
-}
+let activeFetchDelegate: typeof fetch = (async () =>
+  new Response('{}', { status: 200 })) as unknown as typeof fetch;
+const delegatingFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+  activeFetchDelegate(input, init)) as unknown as typeof fetch;
+dom.window.fetch = delegatingFetch;
+globals.fetch = delegatingFetch;
 class NoopWebSocket {
   readyState = 3;
   close() {}
@@ -85,6 +88,7 @@ globals.Capacitor = capacitorMock;
 const {
   bindOysterunAndroidForegroundRouteSync,
   isOysterunAndroidNativePushCapable,
+  readOysterunPushRegistrationStatus,
   refreshOysterunAndroidPushCapabilities,
   resetOysterunAndroidPushCapabilitiesForTesting,
   setOysterunHostSignedIn,
@@ -200,6 +204,146 @@ test('P871-B fix-r2 Findings 3 & 4: operational FCM capability gate & SPA foregr
   const afterSignOut = contextCalls[contextCalls.length - 1];
   assert.equal(afterSignOut?.hostId, '', 'Sign-out must clear obsolete verifiedHostId');
   assert.equal(afterSignOut?.clearHost, true, 'Sign-out must pass clearHost=true');
+
+  // 3. P871-B fix-r3 Finding 3: Delayed /devices/push/status responses from Host A MUST
+  //    check captured auth epoch and NEVER restore stale Host A after sign-out OR after
+  //    sign-out + fresh sign-in to Host B (including on subsequent navigation to Mail).
+  const prevFetchDelegate = activeFetchDelegate;
+  try {
+    const makeDeferredPushStatus = (hostId: string) => {
+      let resolveFetch!: (resp: Response) => void;
+      const promise = new Promise<Response>((res) => {
+        resolveFetch = res;
+      });
+      const responsePayload = () =>
+        new Response(
+          JSON.stringify({
+            config: {
+              enabled: true,
+              cloud_delivery: true,
+              host_id: hostId,
+              cloud_api_url: 'http://127.0.0.1:1',
+              cloud_api_stage: 'test',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      return {
+        promise,
+        release: () => resolveFetch(responsePayload()),
+      };
+    };
+
+    // Case 3a: Delayed Host A /devices/push/status reply resolving AFTER sign-out.
+    dom.window.history.replaceState({}, '', '/app/sessions/sess-a/chat');
+    setOysterunHostSignedIn(true);
+    await syncOysterunAndroidActiveHostContext('host-a', 'https://host-a.example/app/sessions/sess-a/chat');
+    await flushMicrotasks();
+
+    const deferredA1 = makeDeferredPushStatus('host-a');
+    let downstreamCloudCalls = 0;
+    activeFetchDelegate = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) {
+        return deferredA1.promise;
+      }
+      downstreamCloudCalls += 1;
+      throw new Error(`Unexpected downstream network call after stale auth epoch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    contextCalls.length = 0;
+    const pendingStatusA1 = readOysterunPushRegistrationStatus();
+    await flushMicrotasks();
+
+    // Sign out while Host A's /devices/push/status request is still in flight.
+    setOysterunHostSignedIn(false);
+    await flushMicrotasks();
+    assert.equal(contextCalls.length, 1);
+    assert.equal(contextCalls[0]?.clearHost, true);
+    assert.equal(contextCalls[0]?.hostId, '');
+
+    // Release delayed Host A reply -> MUST be discarded with zero stale host-a bridge writes!
+    deferredA1.release();
+    await assert.rejects(
+      pendingStatusA1,
+      (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+      'Delayed Host A reply after sign-out must reject with stale auth-epoch error'
+    );
+    await flushMicrotasks();
+    assert.equal(downstreamCloudCalls, 0, 'Stale response must NOT continue to Cloud identity/status calls');
+    assert.equal(
+      contextCalls.some((call) => call.hostId === 'host-a'),
+      false,
+      'Delayed Host A reply after sign-out must NEVER write host-a to native bridge'
+    );
+
+    // Subsequent navigation to Mail while signed out must NEVER send stale host-a!
+    dom.window.history.pushState({}, '', '/app/mail/m-after-signout');
+    await flushMicrotasks();
+    assert.equal(
+      contextCalls.some((call) => call.hostId === 'host-a'),
+      false,
+      'Navigating to Mail after sign-out must NEVER send stale host-a'
+    );
+    assert.equal(
+      contextCalls[contextCalls.length - 1]?.currentUrl,
+      'https://host-a.example/app/mail/m-after-signout'
+    );
+    assert.equal(contextCalls[contextCalls.length - 1]?.hostId, undefined);
+
+    // Case 3b: Delayed Host A /devices/push/status reply resolving AFTER sign-out + fresh sign-in to Host B.
+    dom.window.history.replaceState({}, '', '/app/sessions/sess-a/chat');
+    setOysterunHostSignedIn(true);
+    await syncOysterunAndroidActiveHostContext('host-a', 'https://host-a.example/app/sessions/sess-a/chat');
+    await flushMicrotasks();
+
+    const deferredA2 = makeDeferredPushStatus('host-a');
+    downstreamCloudCalls = 0;
+    activeFetchDelegate = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/devices/push/status')) {
+        return deferredA2.promise;
+      }
+      downstreamCloudCalls += 1;
+      throw new Error(`Unexpected downstream network call after host switch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    contextCalls.length = 0;
+    const pendingStatusA2 = readOysterunPushRegistrationStatus();
+    await flushMicrotasks();
+
+    // Sign out from Host A, then freshly sign in to Host B while Host A's reply is still pending!
+    setOysterunHostSignedIn(false);
+    await flushMicrotasks();
+    setOysterunHostSignedIn(true);
+    await syncOysterunAndroidActiveHostContext('host-b', 'https://host-a.example/app/sessions/sess-b/chat');
+    await flushMicrotasks();
+    assert.equal(contextCalls[contextCalls.length - 1]?.hostId, 'host-b');
+
+    // Release delayed Host A reply -> MUST be discarded; Host B MUST stay intact!
+    deferredA2.release();
+    await assert.rejects(
+      pendingStatusA2,
+      (err: unknown) => (err as { code?: string })?.code === 'oysterun_push_auth_epoch_changed',
+      'Delayed Host A reply after fresh sign-in to Host B must reject with stale auth-epoch error'
+    );
+    await flushMicrotasks();
+    assert.equal(downstreamCloudCalls, 0, 'Stale Host A reply must NOT continue into Cloud push flow');
+    assert.equal(
+      contextCalls.some((call) => call.hostId === 'host-a'),
+      false,
+      'Delayed Host A reply after fresh sign-in to Host B must NEVER overwrite bridge with host-a'
+    );
+
+    // Subsequent navigation to Mail MUST send Host B (NOT stale Host A)!
+    dom.window.history.pushState({}, '', '/app/mail/m-on-host-b');
+    await flushMicrotasks();
+    const afterMailOnB = contextCalls[contextCalls.length - 1];
+    assert.equal(afterMailOnB?.hostId, 'host-b', 'Mail navigation after Host B sign-in must retain host-b');
+    assert.equal(afterMailOnB?.currentUrl, 'https://host-a.example/app/mail/m-on-host-b');
+  } finally {
+    activeFetchDelegate = prevFetchDelegate;
+  }
 
     unbind();
     resetOysterunAndroidPushCapabilitiesForTesting();

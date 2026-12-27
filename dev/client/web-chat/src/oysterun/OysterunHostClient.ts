@@ -4824,9 +4824,17 @@ export async function refreshOysterunAndroidPushCapabilities(): Promise<Oysterun
 
 export async function syncOysterunAndroidActiveHostContext(
   hostId: string,
-  currentUrl?: string
+  currentUrl?: string,
+  expectedAuthEpoch?: number
 ): Promise<void> {
   if (!isOysterunAndroidApp()) return;
+  if (oysterunHostSignedOut) return;
+  if (
+    typeof expectedAuthEpoch === 'number' &&
+    oysterunHostSignInEpoch !== expectedAuthEpoch
+  ) {
+    return;
+  }
   const plugin = getOysterunAndroidPushPlugin();
   if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
   const cleanHostId = String(hostId || '').trim();
@@ -4845,10 +4853,11 @@ export async function syncOysterunAndroidForegroundRoute(currentUrl?: string): P
   const plugin = getOysterunAndroidPushPlugin();
   if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
   const resolvedUrl = currentUrl ?? window.location.href;
+  const effectiveHostId = oysterunHostSignedOut ? '' : activeAndroidHostId;
   await plugin
     .setActiveHostContext(
-      activeAndroidHostId
-        ? { hostId: activeAndroidHostId, currentUrl: resolvedUrl }
+      effectiveHostId
+        ? { hostId: effectiveHostId, currentUrl: resolvedUrl }
         : { currentUrl: resolvedUrl }
     )
     .catch(() => undefined);
@@ -5305,10 +5314,34 @@ type OysterunManagedWebRtcConfiguration = {
   cloud_api_stage?: string | null;
 };
 
-async function readOysterunHostPushConfiguration(): Promise<OysterunManagedWebRtcConfiguration> {
+function createStalePushAuthEpochError(): Error & {
+  code?: string;
+  staleAuthEpoch?: boolean;
+} {
+  const err = new Error(
+    'Authentication state changed while reading Host push configuration; discarding stale response.'
+  ) as Error & { code?: string; staleAuthEpoch?: boolean };
+  err.code = 'oysterun_push_auth_epoch_changed';
+  err.staleAuthEpoch = true;
+  return err;
+}
+
+function assertPushAuthEpochCurrent(capturedEpoch: number): void {
+  if (oysterunHostSignedOut || oysterunHostSignInEpoch !== capturedEpoch) {
+    throw createStalePushAuthEpochError();
+  }
+}
+
+async function readOysterunHostPushConfiguration(
+  expectedAuthEpoch?: number
+): Promise<OysterunManagedWebRtcConfiguration> {
+  const authEpoch =
+    typeof expectedAuthEpoch === 'number' ? expectedAuthEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
   const status = await hostJson<OysterunHostPushStatusResponse>('/devices/push/status', {
     method: 'GET',
   });
+  assertPushAuthEpochCurrent(authEpoch);
   const { config } = status;
   const hostId = String(config?.host_id || '').trim();
   const cloudApiUrl = String(config?.cloud_api_url || '').trim();
@@ -5480,20 +5513,30 @@ function isCloudHostUnpairedError(err: unknown): boolean {
   return e.status === 403 && !isCloudPairingRevokedError(err);
 }
 
-async function resolveOysterunPushCloudIdentity(body: OysterunPushRegisterBody = {}): Promise<{
+async function resolveOysterunPushCloudIdentity(
+  body: OysterunPushRegisterBody = {},
+  expectedAuthEpoch?: number
+): Promise<{
   configuration: OysterunManagedWebRtcConfiguration;
   identity: OysterunCloudInstallationIdentity;
   bundleId: string;
+  authEpoch: number;
 }> {
-  const configuration = await readOysterunHostPushConfiguration();
-  void syncOysterunAndroidActiveHostContext(configuration.host_id);
+  const authEpoch =
+    typeof expectedAuthEpoch === 'number' ? expectedAuthEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const configuration = await readOysterunHostPushConfiguration(authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
   const bundleId = await resolveOysterunCloudBundleId({ body });
+  assertPushAuthEpochCurrent(authEpoch);
   const identity = await ensureOysterunCloudInstallationIdentity({
     cloudApiUrl: configuration.cloud_api_url,
     cloudApiStage: configuration.cloud_api_stage,
     bundleId,
   });
-  return { configuration, identity, bundleId };
+  assertPushAuthEpochCurrent(authEpoch);
+  return { configuration, identity, bundleId, authEpoch };
 }
 
 async function readCloudPushStatusRaw(
@@ -5525,7 +5568,13 @@ export async function registerOysterunPushToken(
   body: OysterunPushRegisterBody,
   options: { allowInitialPair?: boolean; explicitUserRepair?: boolean } = {}
 ): Promise<unknown> {
-  const { configuration, identity, bundleId } = await resolveOysterunPushCloudIdentity(body);
+  const authEpoch = oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const { configuration, identity, bundleId } = await resolveOysterunPushCloudIdentity(
+    body,
+    authEpoch
+  );
+  assertPushAuthEpochCurrent(authEpoch);
   const resolvedTransport: OysterunPushTransport =
     body.transport ?? (isOysterunAndroidApp() || body.fcm_token ? 'fcm' : 'apns');
 
@@ -5609,9 +5658,11 @@ export async function registerOysterunPushToken(
   }
 
   if (needsPair) {
+    assertPushAuthEpochCurrent(authEpoch);
     await ensureOysterunCloudHostPairing({ configuration, identity });
   }
 
+  assertPushAuthEpochCurrent(authEpoch);
   return cloudJson(
     configuration.cloud_api_url,
     configuration.cloud_api_stage,
@@ -5633,10 +5684,19 @@ export async function registerOysterunPushToken(
 export async function readOysterunPushRegistrationStatus(
   options: { allowInitialPair?: boolean } = {}
 ): Promise<OysterunPushRegistrationStatus> {
-  const { configuration, identity } = await resolveOysterunPushCloudIdentity();
+  const authEpoch = oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const { configuration, identity } = await resolveOysterunPushCloudIdentity({}, authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
   try {
-    return await readCloudPushStatusRaw(configuration, identity);
+    const status = await readCloudPushStatusRaw(configuration, identity);
+    assertPushAuthEpochCurrent(authEpoch);
+    return status;
   } catch (err) {
+    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+      throw err;
+    }
+    assertPushAuthEpochCurrent(authEpoch);
     if (isCloudPairingRevokedError(err)) {
       return {
         status: 'pairing_required',
@@ -5645,8 +5705,12 @@ export async function readOysterunPushRegistrationStatus(
     }
     if (isCloudHostUnpairedError(err)) {
       if (options.allowInitialPair) {
+        assertPushAuthEpochCurrent(authEpoch);
         await ensureOysterunCloudHostPairing({ configuration, identity });
-        return readCloudPushStatusRaw(configuration, identity);
+        assertPushAuthEpochCurrent(authEpoch);
+        const statusAfterPair = await readCloudPushStatusRaw(configuration, identity);
+        assertPushAuthEpochCurrent(authEpoch);
+        return statusAfterPair;
       }
       return {
         status: 'missing',
