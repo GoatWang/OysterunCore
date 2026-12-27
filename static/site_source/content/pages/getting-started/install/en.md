@@ -121,7 +121,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 The terminal installer puts the `oysterun` command in `~/.local/bin`. You can skip the optional system launcher in `/usr/local/bin`. On Apple Silicon Macs (macOS 13 or later), both **Oysterun Host.app** and the macOS terminal installer share the same per-account Host Core at `~/Library/Application Support/Oysterun/Core/`, so menu bar actions and `oysterun` CLI commands work on the same Host.
 
-In the Mac menu bar, **Quit Oysterun App (`⌘Q`)** closes only the menu bar UI while your Host keeps running, whereas **Stop Oysterun Host** stops the Host cleanly. On macOS, **Host Preferences → Start at Mac login** controls whether the Host starts automatically when you sign in to macOS (on by default for fresh installs; existing setups keep their prior setting).
+In the Mac menu bar, **Quit Oysterun App (`⌘Q`)** closes only the menu bar UI while your Host keeps running, whereas **Stop Oysterun Host** stops the Host cleanly. On macOS, **Host Preferences → Host Management → Connection & QR → Start Oysterun Host when I log in to this Mac** controls whether the Host starts automatically when you sign in to macOS (on by default for fresh installs; existing setups keep their prior setting).
 
 Success means the package is prepared and guided Setup opens.
 
@@ -254,7 +254,7 @@ If an older scanner asks for a Host URL or bootstrap token, or you still cannot 
 
 In Terminal, `oysterun bind` asks whether you have the app. Answering no shows the download QR code first. Use the single-use pairing code with a supported App build, or open the private sign-in link in any browser. If pairing expires or you cancel, run `oysterun bind` again.
 
-Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. When opening your Host in a browser, authenticate directly with your Host via **Sign in with Passkey**, **Phone Approval** (using your paired mobile app), or your **Host password**—without relying on Cloud signing keys. To pair another phone directly to an already-ready Host (separate from initial account binding), open **Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR** (see [Connect your phone](/guides/connect-phone-again/en/index.html#generate-login-qr)), and manage or revoke paired devices and Passkeys anytime under **Host Preferences → Authorized Devices**.
+Once your Host is **On (Ready)**, the Mac menu bar offers **Copy Remote URL** and **Generate QR Code**. When opening your Host in a browser, authenticate directly with your Host via **Sign in with Passkey**, **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), or your **Host password**—without relying on Cloud signing keys. To pair another phone directly to an already-ready Host (separate from initial account binding), open **Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR** (see [Connect your phone](/guides/connect-phone-again/en/index.html#generate-login-qr)), and manage or revoke paired devices and Passkeys anytime under **Host Preferences → Authorized Devices**.
 
 ![Computer Setup Step 2A: Download Oysterun App QR code and I have the Oysterun App button](media/setup-step2a-download-qr.png "Step 2A on your computer: the first QR opens https://oysterun.com/download only. Click I have the Oysterun App → to reveal the pairing QR.")
 

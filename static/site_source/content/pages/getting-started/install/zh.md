@@ -119,7 +119,7 @@ curl -fsSL https://oysterun.com/install.sh | bash
 
 終端機安裝程式會在 `~/.local/bin` 建立 `oysterun` 指令。你可以略過在 `/usr/local/bin` 建立啟動指令的選項。在 Apple Silicon Mac（macOS 13 以上）上，**Oysterun Host.app** 與 macOS 終端機安裝程式共用同一份帳號獨立 Host Core（`~/Library/Application Support/Oysterun/Core/`），因此選單列與 `oysterun` 指令可操作同一台 Host。
 
-在 Mac 選單列中，**Quit Oysterun App（`⌘Q`）** 只會關閉選單列介面，獨立 Host 會繼續在背景運作；**Stop Oysterun Host** 則會安全停止 Host。macOS 的開機自啟動可在 **Host Preferences → Start at Mac login** 切換（全新安裝預設開啟，既有安裝會保留原本偏好）。
+在 Mac 選單列中，**Quit Oysterun App（`⌘Q`）** 只會關閉選單列介面，獨立 Host 會繼續在背景運作；**Stop Oysterun Host** 則會安全停止 Host。macOS 的開機自啟動可在 **Host Preferences → Host Management → Connection & QR → Start Oysterun Host when I log in to this Mac** 切換（全新安裝預設開啟，既有安裝會保留原本偏好）。
 
 成功時套件會完成準備並開啟 Setup（設定引導流程）。
 
@@ -253,7 +253,7 @@ Android App 目前僅供 Google Play 內部測試，請使用手機瀏覽器。i
 
 在終端機執行 `oysterun bind` 時，若回答尚未安裝 App，會先看到下載碼。接著可用支援配對的 App 掃描一次性配對碼，或直接用任何瀏覽器開啟私人登入連結。若已過期或取消配對，請重新執行 `oysterun bind`。
 
-Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。在瀏覽器開啟 Host 時，系統會由你的 Host 直接驗證身分——可使用 **Sign in with Passkey**（通行金鑰）、**Phone Approval**（用已配對手機 App 掃碼核准）或 **Host 密碼**，不依賴雲端簽章金鑰。若要將另一支手機配對到已就緒的 Host（與首次帳號綁定分開），請到 **Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR** 產生配對碼（詳見[用手機重新連線](/guides/connect-phone-again/zh/index.html#generate-login-qr)），並隨時可在 **Host Preferences → Authorized Devices** 管理或撤銷已授權裝置與 Passkey。
+Host 進入 **On (Ready)** 後，Mac 選單列會提供 **Copy Remote URL** 和 **Generate QR Code**。在瀏覽器開啟 Host 時，系統會由你的 Host 直接驗證身分——可使用 **Sign in with Passkey**（通行金鑰）、**Approve with Phone App**（已於支援的 Oysterun App 版本完成註冊配對時，可用手機掃碼核准）或 **Host 密碼**，不依賴雲端簽章金鑰。若要將另一支手機配對到已就緒的 Host（與首次帳號綁定分開），請到 **Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR** 產生配對碼（詳見[用手機重新連線](/guides/connect-phone-again/zh/index.html#generate-login-qr)），並隨時可在 **Host Preferences → Authorized Devices** 管理或撤銷已授權裝置與 Passkey。
 
 ![電腦端 Step 2A：Download Oysterun App 下載碼與 I have the Oysterun App 按鈕](media/setup-step2a-download-qr.png "電腦端 Step 2A：第一張碼只開啟 https://oysterun.com/download 下載頁；按下 I have the Oysterun App → 才會顯示第二張配對碼。")
 

@@ -83,9 +83,9 @@ Ubuntu 上 Setup 還會顯示 **Start at boot**（電腦重開後自動啟動）
 
 ## 3. 打開 Oysterun {#open-oysterun}
 
-在本機或遠端瀏覽器開啟時，你的 Host 會直接驗證你的身分——可使用 **Sign in with Passkey**（通行金鑰）、**Phone Approval**（用已配對手機 App 核准）或 **Host 密碼**登入，日後隨時可在 **Host Preferences → Authorized Devices** 管理或撤銷已授權的手機與 Passkey。若要用手機，請依下列步驟操作。
+在本機或遠端瀏覽器開啟時，你的 Host 會直接驗證你的身分——可使用 **Sign in with Passkey**（通行金鑰）、**Approve with Phone App**（已於支援的 Oysterun App 版本完成註冊配對時可使用）或 **Host 密碼**登入，日後隨時可在 **Host Preferences → Authorized Devices** 管理或撤銷已授權的手機與 Passkey。若要用手機，請依下列步驟操作。
 
-![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "直接向 Host 進行 Passkey、手機核准或 Host 密碼登入。"){.small}
+![Oysterun 瀏覽器登入畫面](media/browser-sign-in.webp "直接向 Host 進行 Passkey、Approve with Phone App（手機核准）或 Host 密碼登入。"){.small}
 
 **用手機瀏覽器連線（iPhone 與 Android 皆適用）**
 

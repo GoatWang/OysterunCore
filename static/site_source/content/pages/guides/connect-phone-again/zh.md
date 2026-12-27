@@ -60,7 +60,7 @@ Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPho
 
 **配對另一支手機或登入已就緒的 Host（Pairing QR 與零信任瀏覽器登入）**
 
-從 [My Hosts](/login/) 點開 Host 或在瀏覽器直接開啟 Host 網址時，你的 Host 會直接驗證你的身分——可使用 **Sign in with Passkey**（通行金鑰）、**Phone Approval**（用已配對的手機 App 掃描核准碼）或 **Host 密碼**登入，不依賴雲端簽章金鑰。
+從 [My Hosts](/login/) 點開 Host 或在瀏覽器直接開啟 Host 網址時，你的 Host 會直接驗證你的身分——可使用 **Sign in with Passkey**（通行金鑰）、**Approve with Phone App**（已於支援的 Oysterun App 版本完成註冊配對時，可用手機掃描核准碼）或 **Host 密碼**登入，不依賴雲端簽章金鑰。
 
 若要將另一支手機直接配對到已就緒的 Host（與首次帳號綁定分開），請在電腦登入後點左側 **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**，於過期前用 Oysterun App 掃描配對。日後隨時可在 **Host Preferences → Authorized Devices** 查看並撤銷已配對手機或瀏覽器 Passkey 的權限。
 
@@ -81,7 +81,7 @@ Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPho
 <details>
 <summary>更多說明</summary>
 
-若 **Generate Pairing QR** 無法點選，請檢查 **Remote Access**（或自架 HTTPS／固定 IP 設定），等 **Managed Tunnel Status** 顯示 **Ready** 後再試。若對話清單是空的，先確認手機登入的是同一台 Host。
+若 **Generate Pairing QR** 無法點選，請依你的遠端連線方式檢查：使用 **Managed Remote Access**（託管遠端連線）時，請開啟 **Remote Access** 並等 **Managed Tunnel Status** 顯示 **Ready**；使用 **Self-Hosted HTTPS Domain / Fixed IP**（自架 HTTPS／固定 IP，不需要 Managed Tunnel）時，請在 **Host Preferences → Connection & QR** 儲存手機可連線的 HTTPS 或區網網址後再試。若對話清單是空的，先確認手機登入的是同一台 Host。
 
 完整的首次瀏覽器與手機登入教學請看[登入並配對手機 App](/getting-started/install/zh/index.html#browser-and-phone)。
 

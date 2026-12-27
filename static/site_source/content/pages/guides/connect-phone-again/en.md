@@ -60,7 +60,7 @@ Over SSH, run `oysterun bind` on the Host and follow the QR (with a supported Ap
 
 **Pair another phone or sign in to a ready Host (Pairing QR & Zero-Trust Browser Sign-In)**
 
-When you open your Host directly in a browser (or select it from [My Hosts](/login/)), your Host authenticates you directly with **Sign in with Passkey**, **Phone Approval** (scan the approval QR with your paired Oysterun App), or your **Host password**—without relying on Cloud signing keys.
+When you open your Host directly in a browser (or select it from [My Hosts](/login/)), your Host authenticates you directly with **Sign in with Passkey**, **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), or your **Host password**—without relying on Cloud signing keys.
 
 To pair another phone directly with an already-ready Host (separate from initial account binding), sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**, then scan it in the Oysterun App before it expires. You can view and revoke paired phones and browser Passkeys anytime under **Host Preferences → Authorized Devices**.
 
@@ -81,7 +81,7 @@ To pair another phone directly with an already-ready Host (separate from initial
 <details>
 <summary>More details</summary>
 
-If **Generate Pairing QR** is unavailable, check **Remote Access** (or your **Self-Hosted HTTPS Domain / Fixed IP** setup) and wait until **Managed Tunnel Status** shows **Ready**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
+If **Generate Pairing QR** is unavailable, check your remote connection setup: for **Managed Remote Access**, enable **Remote Access** and wait until **Managed Tunnel Status** shows **Ready**; for a **Self-Hosted HTTPS Domain / Fixed IP** setup (which does not require Managed Tunnel), save a valid phone-reachable HTTPS or LAN URL in **Host Preferences → Connection & QR**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
 
 For the full first-time browser and phone sign-in walkthrough, see [Sign in and pair the phone App](/getting-started/install/en/index.html#browser-and-phone).
 
