@@ -1,4 +1,5 @@
 import {
+  isOysterunCapacitorAndroidFCMRuntime,
   isOysterunCapacitorIOSRuntime,
   isOysterunIOSNotificationSoundEnabled,
   isOysterunIOSRemoteAPNsRegistered,
@@ -418,6 +419,11 @@ export async function notifyOysterunCompleteMessage(
     onClick: () => void;
   }
 ): Promise<boolean> {
+  // P871-B: FCM-capable Android App presents notifications natively in OysterunMessagingService;
+  // never apply iOS local fallback or Web browser banner on FCM-capable Android.
+  if (isOysterunCapacitorAndroidFCMRuntime()) {
+    return false;
+  }
   if (isOysterunCapacitorIOSRuntime()) {
     if (isOysterunIOSRemoteAPNsRegistered()) return false;
     return showIOSLocalNotification(candidate);

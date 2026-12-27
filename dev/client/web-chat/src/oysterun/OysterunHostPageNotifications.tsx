@@ -8,8 +8,8 @@ import {
   bindOysterunIOSLocalNotificationActions,
 } from './OysterunCompleteMessageNotification';
 import {
-  bindOysterunIOSRemotePushNotificationActions,
-  isOysterunCapacitorIOSRuntime,
+  bindOysterunNativeRemotePushNotificationActions,
+  isOysterunNativePushRuntime,
   setOysterunInPageNotificationOpener,
 } from './OysterunNotificationRuntime';
 import {
@@ -82,7 +82,7 @@ export function OysterunHostPageNotifications(): null {
       openSessionNotificationInPage(sessionId, focusEventId)
     );
     void bindOysterunIOSLocalNotificationActions();
-    void bindOysterunIOSRemotePushNotificationActions();
+    void bindOysterunNativeRemotePushNotificationActions();
     const serviceWorker = 'serviceWorker' in navigator ? navigator.serviceWorker : undefined;
     const onMessage = (event: MessageEvent) => {
       const data = event.data ?? {};
@@ -100,14 +100,15 @@ export function OysterunHostPageNotifications(): null {
   }, [openSessionNotificationInPage]);
 
   // Single root audio player lifecycle (first gesture unlock + wake health check).
+  // P871-B: disabled on both iOS App and FCM-capable Android App (native push owns sound/banners).
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (isOysterunNativePushRuntime()) return undefined;
     return getOysterunWebNotificationAudioPlayer().bindLifecycle();
   }, []);
 
   // Cross-tab watched Mail tracking so viewing a Mail item suppresses its alert across all tabs.
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (isOysterunNativePushRuntime()) return undefined;
     const coordinator = getOysterunWebNotificationCoordinator();
     const refreshWatchedMail = () => {
       coordinator.setWatchedMail(
@@ -133,7 +134,7 @@ export function OysterunHostPageNotifications(): null {
 
   // Single root Host notification feed subscription for Web presentation.
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (isOysterunNativePushRuntime()) return undefined;
     return subscribeOysterunHostNotificationFeeds((notification) => {
       // When actively on the matching Session's Chat route, its Matrix timeline
       // releases the reply with per-Session policy checks; avoid redundant work here.

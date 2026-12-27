@@ -55,13 +55,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OysterunDownloadsPlugin.class);
         registerPlugin(OysterunKeyboardPlugin.class);
         registerPlugin(OysterunSystemBrowserPlugin.class);
+        registerPlugin(OysterunAndroidPushPlugin.class);
         super.onCreate(savedInstanceState);
+        OysterunPushChannels.ensureChannels(this);
         limitBridgeToAppAndConnectedHosts();
     }
 
     @Override
     public void onPause() {
         super.onPause();
+        OysterunPushPresentation.updateWindowFocus(false);
         // P634: a window-focus loss OysterunWebView withheld (keyboard open) reaches the page when the App really leaves.
         if (bridge != null && bridge.getWebView() instanceof OysterunWebView) {
             ((OysterunWebView) bridge.getWebView()).passWithheldWindowFocusLoss();
@@ -76,6 +79,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        OysterunPushPresentation.updateWindowFocus(hasFocus);
         Log.i(TAG, "window focus " + hasFocus + ": told to the page");
         if (bridge == null) return;
         bridge.getWebView().evaluateJavascript(
@@ -177,6 +181,7 @@ public class MainActivity extends BridgeActivity {
             if (url != null && !url.equals(refusedMainUrl)) {
                 shownOrigin = originOrEmpty(url);
                 loadingOrigin = shownOrigin;
+                OysterunPushPresentation.updateCurrentUrl(url);
             }
             super.onPageStarted(view, url, favicon);
         }

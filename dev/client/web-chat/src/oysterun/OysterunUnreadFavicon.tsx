@@ -5,7 +5,7 @@ import {
   refreshOysterunSessionDecoration,
   subscribeOysterunSessionData,
 } from './OysterunHostClient';
-import { isOysterunCapacitorIOSRuntime } from './OysterunNotificationRuntime';
+import { isOysterunNativePushRuntime } from './OysterunNotificationRuntime';
 import { isOysterunTrafficLimitActive } from './oysterunTrafficLimit';
 import {
   OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH,
@@ -28,7 +28,7 @@ const refreshDecoration = () => {
  */
 export function useOysterunUnreadFavicon(): void {
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (isOysterunNativePushRuntime()) return undefined;
     if (!webFaviconCoordinationAvailable()) {
       console.warn('[oysterun-ui] Favicon dot off: this browser offers no IndexedDB');
       return undefined;
@@ -74,7 +74,7 @@ export function useOysterunUnreadFavicon(): void {
 export function OysterunUnreadFavicon(): null {
   useOysterunUnreadFavicon();
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (isOysterunNativePushRuntime()) return undefined;
     const onVisibility = () => {
       if (document.visibilityState === 'visible') refreshDecoration();
     };

@@ -12,10 +12,11 @@ import {
 } from '../../../../connectivity/host-connection-feedback.mjs';
 import { requestOysterunSessionSurface } from '../OysterunHostClient';
 import {
+  getOysterunNativePushAdapter,
   getOysterunPushReconciliationSnapshot,
-  isOysterunCapacitorIOSRuntime,
-  isOysterunIOSRemoteAPNsRegistered,
-  requestOysterunIOSRemotePushRegistrationFromUser,
+  isOysterunNativePushRegistered,
+  isOysterunNativePushRuntime,
+  requestOysterunNativePushRegistrationFromUser,
   subscribeOysterunPushReconciliation,
 } from '../OysterunNotificationRuntime';
 import { showOysterunShellNotice } from '../OysterunShellNotice';
@@ -48,7 +49,8 @@ export function SessionSurfaceStatus({
 } = {}) {
   const original = appearance === "original";
   const originalNotificationRegionRef = useRef<HTMLDivElement | null>(null);
-  const nativeIOS = isOysterunCapacitorIOSRuntime();
+  const nativePushAdapter = getOysterunNativePushAdapter();
+  const nativePush = isOysterunNativePushRuntime();
   const [connection, setConnection] = useState<ConnectionPresentation>(() =>
     connectionFeedbackPresentation({
       signal: normalizeHostConnectionStatus(hostPageConnectionStatus(getManagedHostConnectionStatus())),
@@ -57,12 +59,12 @@ export function SessionSurfaceStatus({
   const [notificationPermission, setNotificationPermission] = useState(readNotificationPermission);
   const [notificationPromptVisible, setNotificationPromptVisible] = useState(
     () => !notificationPromptDeclined() &&
-      (nativeIOS ? !isOysterunIOSRemoteAPNsRegistered() : readNotificationPermission() === 'default')
+      (nativePush ? !isOysterunNativePushRegistered() : readNotificationPermission() === 'default')
   );
   const [notificationPending, setNotificationPending] = useState(false);
   const [nativePushConfigured, setNativePushConfigured] = useState(false);
   const [nativePushRegistered, setNativePushRegistered] = useState(
-    isOysterunIOSRemoteAPNsRegistered
+    isOysterunNativePushRegistered
   );
 
   useEffect(() => {
@@ -78,7 +80,7 @@ export function SessionSurfaceStatus({
   }, []);
 
   useEffect(() => {
-    if (!nativeIOS) return undefined;
+    if (!nativePush) return undefined;
     let active = true;
     void requestOysterunSessionSurface<{ config?: { enabled?: boolean; cloud_delivery?: boolean } }>('/devices/push/status')
       .then((status) => {
@@ -90,7 +92,7 @@ export function SessionSurfaceStatus({
       });
     const refresh = () => {
       if (!active) return;
-      const registered = isOysterunIOSRemoteAPNsRegistered()
+      const registered = isOysterunNativePushRegistered()
         || getOysterunPushReconciliationSnapshot().state === 'registered';
       setNativePushRegistered(registered);
       if (registered) setNotificationPromptVisible(false);
@@ -101,7 +103,7 @@ export function SessionSurfaceStatus({
       active = false;
       unsubscribe();
     };
-  }, [nativeIOS]);
+  }, [nativePush]);
 
   useLayoutEffect(() => {
     if (!original) return undefined;
@@ -135,19 +137,19 @@ export function SessionSurfaceStatus({
   }, [original]);
 
   const requestNotifications = async () => {
-    if (nativeIOS) {
+    if (nativePush) {
       setNotificationPending(true);
       try {
-        const registered = await requestOysterunIOSRemotePushRegistrationFromUser();
+        const registered = await requestOysterunNativePushRegistrationFromUser();
         setNativePushRegistered(registered);
         if (registered) {
           showOysterunShellNotice('Notifications enabled');
         } else {
-          // P825 H30 (Owner Tweak 5b = A): distinguish iOS permission denial from Cloud/registration/throttle failure.
+          // P825 H30 (Owner Tweak 5b = A): distinguish native permission denial from Cloud/registration/throttle failure.
           const snapshot = getOysterunPushReconciliationSnapshot();
           if (snapshot.cloudStatus === 'permission_denied') {
             showOysterunShellNotice(
-              'Notifications are not enabled. Allow notifications in iOS Settings to receive alerts.',
+              `Notifications are not enabled. Allow notifications in ${nativePushAdapter?.settingsLabel ?? 'device Settings'} to receive alerts.`,
               { error: true }
             );
           } else {
@@ -201,10 +203,18 @@ export function SessionSurfaceStatus({
   const renderNotificationPrompt = () => (
         <section className={original ? "session-notification-row notification-permission-prompt" : "oysterun-session-notification"} role="status" aria-live="polite">
           <div className={original ? "session-notification-copy notification-permission-prompt-copy" : "oysterun-session-notification-copy"}>
-            <strong>{nativeIOS ? 'Enable Oysterun iPhone notifications?' : 'Enable Oysterun notifications?'}</strong>
+            <strong>
+              {nativePush
+                ? nativePushAdapter?.platform === 'android'
+                  ? 'Enable Oysterun Android notifications?'
+                  : 'Enable Oysterun iPhone notifications?'
+                : 'Enable Oysterun notifications?'}
+            </strong>
             <p>
-              {nativeIOS
-                ? 'Oysterun can notify this iPhone when assistant replies complete, even when the app is backgrounded.'
+              {nativePush
+                ? nativePushAdapter?.platform === 'android'
+                  ? 'Oysterun can notify this Android device when assistant replies complete, even when the app is backgrounded.'
+                  : 'Oysterun can notify this iPhone when assistant replies complete, even when the app is backgrounded.'
                 : 'Oysterun can notify this browser when replies, schedules, mail, or agent work need attention.'}
             </p>
           </div>
@@ -239,7 +249,7 @@ export function SessionSurfaceStatus({
         </section>
   );
 
-  const notificationPromptShown = nativeIOS
+  const notificationPromptShown = nativePush
     ? notificationPromptVisible && nativePushConfigured && !nativePushRegistered
     : notificationPromptVisible && notificationPermission === 'default';
 

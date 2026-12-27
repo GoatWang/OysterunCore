@@ -55,11 +55,13 @@ import { markOysterunLifecycleResultSeen, OYSTERUN_RECOVERY_PROMPT_COPIED, readO
 import { showOysterunLifecycleResultNotice } from '../../OysterunLifecycleResultNotice';
 import * as OysterunNotificationRuntime from '../../OysterunNotificationRuntime';
 import {
+  getOysterunNativePushAdapter,
   getOysterunPushReconciliationSnapshot,
   isOysterunCapacitorIOSRuntime,
-  isOysterunIOSRemoteAPNsRegistered,
-  reconcileOysterunIOSPushRegistration,
-  sendOysterunIOSPushTestNotification,
+  isOysterunNativePushRegistered,
+  isOysterunNativePushRuntime,
+  reconcileOysterunNativePushRegistration,
+  sendOysterunNativePushTestNotification,
   subscribeOysterunPushReconciliation,
 } from '../../OysterunNotificationRuntime';
 import { showOysterunShellNotice } from '../../OysterunShellNotice';
@@ -1855,15 +1857,21 @@ export function HostPreferencesSurface() {
 
   // Browser Notifications (beta.32 renderHostNotificationPreferences).
   void notificationVersion;
+  const nativePushAdapter = getOysterunNativePushAdapter();
+  const isNativePush = isOysterunNativePushRuntime();
+  const isAndroidFCM = nativePushAdapter?.platform === 'android';
   const pushSnapshot = getOysterunPushReconciliationSnapshot();
-  const notification = isIOS
+  const notification = isNativePush
     ? (() => {
-      const registered = isOysterunIOSRemoteAPNsRegistered();
+      const registered = isOysterunNativePushRegistered();
       return {
-        state: 'native_ios', supported: true, secure: true, permission: 'ios', nativeIOS: true,
+        state: isAndroidFCM ? 'native_android' : 'native_ios', supported: true, secure: true, permission: isAndroidFCM ? 'android' : 'ios', nativeIOS: true,
         pushConfigured: preferences?.ios_push?.config?.enabled === true, remoteRegistered: registered,
         origin: window.location.origin, serviceWorkerState: 'native_app',
-        deliveryMode: registered ? 'Native APNs' : 'Native local notification fallback', optionalSoundState: '--',
+        deliveryMode: isAndroidFCM
+          ? (registered ? 'Native FCM' : 'FCM not registered')
+          : (registered ? 'Native APNs' : 'Native local notification fallback'),
+        optionalSoundState: '--',
         cloudRegistrationStatus: pushSnapshot.cloudStatus || 'unknown', reconciliationState: pushSnapshot.state || 'idle',
         retryAttempt: pushSnapshot.retryAttempt || 0, lastError: pushSnapshot.lastError || '',
       };
@@ -1881,6 +1889,10 @@ export function HostPreferencesSurface() {
     };
   const notificationCopy = ((): { label: string; summary: string } => {
     switch (notification.state) {
+      case 'native_android':
+        if (!notification.pushConfigured) return { label: 'FCM Missing', summary: 'Cloud FCM registration is not available.' };
+        if (!notification.remoteRegistered) return { label: 'Ready to Register', summary: 'This Android device can register for Oysterun FCM notifications.' };
+        return { label: 'Android Ready', summary: 'This Android device is registered for Cloud FCM notifications.' };
       case 'native_ios':
         if (!notification.pushConfigured) return { label: 'APNs Missing', summary: 'Cloud APNs registration is not available.' };
         if (!notification.remoteRegistered) return { label: 'Ready to Register', summary: 'This iPhone can register for Oysterun APNs notifications.' };
@@ -1896,7 +1908,7 @@ export function HostPreferencesSurface() {
     notification.state === 'blocked'
     || notification.state === 'insecure'
     || notification.state === 'unsupported'
-    || (notification.state === 'native_ios' && (!notification.pushConfigured || !notification.remoteRegistered));
+    || ((notification.state === 'native_ios' || notification.state === 'native_android') && (!notification.pushConfigured || !notification.remoteRegistered));
   const localhostSettingsUrl = `http://localhost:${window.location.port || '4402'}/app/settings`;
   const secureNotice = notification.nativeIOS || notification.secure ? '' : `Open Host through HTTPS or localhost, then re-check. e.g. ${localhostSettingsUrl}`;
   const permissionNotice = notification.nativeIOS || !notification.supported ? ''
@@ -1909,10 +1921,11 @@ export function HostPreferencesSurface() {
     ? `Browser notifications require an HTTPS address. Open ${managedEndpoint} instead.`
     : 'Browser notifications require an HTTPS address (or localhost).';
   const recheckNotifications = () => {
-    if (isIOS) {
-      void reconcileOysterunIOSPushRegistration().then(
-        () => { setNotificationVersion((value) => value + 1); showOysterunShellNotice('iPhone notification status refreshed'); },
-        (reason) => showOysterunShellNotice(errorText(reason) || 'Could not refresh iPhone notification status.', { error: true, durationMs: 4200 })
+    if (isNativePush) {
+      const deviceName = isAndroidFCM ? 'Android' : 'iPhone';
+      void reconcileOysterunNativePushRegistration().then(
+        () => { setNotificationVersion((value) => value + 1); showOysterunShellNotice(`${deviceName} notification status refreshed`); },
+        (reason) => showOysterunShellNotice(errorText(reason) || `Could not refresh ${deviceName} notification status.`, { error: true, durationMs: 4200 })
       );
       return;
     }
@@ -1925,12 +1938,13 @@ export function HostPreferencesSurface() {
   };
   const sendTestNotification = async () => {
     if (notification.nativeIOS) {
+      const deviceTarget = isAndroidFCM ? 'Android device' : 'iPhone';
       try {
-        await sendOysterunIOSPushTestNotification();
+        await sendOysterunNativePushTestNotification();
         setNotificationVersion((value) => value + 1);
-        showOysterunShellNotice('Test notification sent to your iPhone.');
+        showOysterunShellNotice(`Test notification sent to your ${deviceTarget}.`);
       } catch (reason) {
-        showOysterunShellNotice(errorText(reason) || "Couldn't send a test notification to your iPhone.", { error: true, durationMs: 4200 });
+        showOysterunShellNotice(errorText(reason) || `Couldn't send a test notification to your ${deviceTarget}.`, { error: true, durationMs: 4200 });
       }
       return;
     }
@@ -2837,7 +2851,7 @@ export function HostPreferencesSurface() {
                 ['Service Worker', <div className="field-hint" id="host-notification-service-worker">{notification.serviceWorkerState || '--'}</div>],
                 ['Delivery Mode', <div className="field-hint" id="host-notification-delivery-mode">{notification.deliveryMode || '--'}</div>],
                 ['Website Sound', <div className="field-hint" id="host-notification-website-sound">{notification.optionalSoundState || '--'}</div>],
-                ['APNs Registration', <div className="field-hint" id="host-notification-apns-state">{notification.nativeIOS ? notification.cloudRegistrationStatus || 'unknown' : 'n/a'}</div>],
+                [isAndroidFCM ? 'FCM Registration' : 'APNs Registration', <div className="field-hint" id="host-notification-apns-state">{notification.nativeIOS ? notification.cloudRegistrationStatus || 'unknown' : 'n/a'}</div>],
                 ['Retry State', <div className="field-hint" id="host-notification-retry-state">{notification.nativeIOS ? `${notification.reconciliationState || 'idle'}${notification.retryAttempt ? ` (attempt ${notification.retryAttempt})` : ''}${notification.lastError ? `: ${notification.lastError}` : ''}` : notification.lastError || 'No error recorded'}</div>],
               ] as Array<[string, React.ReactNode]>).map(([label, value]) => <React.Fragment key={label}>
                 <div className={`kv-label host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`}>{label}</div>
