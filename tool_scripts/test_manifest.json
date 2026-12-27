@@ -3531,6 +3531,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p876-before-after-overlap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p876-loop-progress-r3-contract.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p890-cli-session-tags-http.mjs",
       "tier": "landing"
     },

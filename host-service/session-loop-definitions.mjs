@@ -2511,7 +2511,10 @@ export class SessionLoopDefinitionService {
     return due;
   }
 
-  refreshDueLoopForDispatch({ runtime, definition, state }) {
+  refreshDueLoopForDispatch(
+    { runtime, definition, state },
+    { now = nowIso(this.clock) } = {}
+  ) {
     const occurrenceId = state.pending_occurrence?.occurrence_id;
     return this.withAgentFolderMutation(runtime.agent_folder, (canonicalFolder) => {
       const storage = this.readDefinitionsForReconciliation(canonicalFolder);
@@ -2524,6 +2527,36 @@ export class SessionLoopDefinitionService {
           currentState.enabled !== true || currentState.status !== "active" ||
           currentState.pending_occurrence?.occurrence_id !== occurrenceId ||
           currentState.pending_occurrence.state === "dispatching") return null;
+      const requestedNowMs = Date.parse(now || "");
+      const clockNowIso = nowIso(this.clock);
+      const clockNowMs = Date.parse(clockNowIso);
+      const effectiveNowMs =
+        Number.isFinite(requestedNowMs) && Number.isFinite(clockNowMs)
+          ? Math.max(requestedNowMs, clockNowMs)
+          : Number.isFinite(requestedNowMs)
+          ? requestedNowMs
+          : clockNowMs;
+      const endAtMs = Date.parse(currentDefinition.end_at || "");
+      if (
+        Number.isFinite(endAtMs) &&
+        Number.isFinite(effectiveNowMs) &&
+        endAtMs <= effectiveNowMs
+      ) {
+        const recordedAt = new Date(effectiveNowMs).toISOString();
+        currentState.enabled = false;
+        currentState.status = "expired";
+        currentState.cadence_anchor_at = null;
+        currentState.next_run_at = null;
+        currentState.pending_occurrence = null;
+        currentState.suspension_reason = "definition_expired";
+        this.appendEvidence(currentState, "expired", {
+          occurrenceId,
+          reason: "end_at_reached_before_dispatch",
+          recordedAt,
+        });
+        this.persistRuntime(runtime);
+        return null;
+      }
       return { runtime, definition: currentDefinition, state: currentState };
     });
   }

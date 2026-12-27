@@ -480,22 +480,23 @@ export class SchedulerAcpProviderRunner {
   constructor({ runCommand = runSchedulerAcpProviderCommand } = {}) {
     this.runCommand = runCommand;
     this.activeRuns = new Set();
+    this.stopping = false;
   }
 
   async run(options = {}) {
     const controller = new AbortController();
     const externalSignal = options.signal;
     const abortFromExternal = () => controller.abort();
-    if (externalSignal?.aborted) controller.abort();
+    if (this.stopping || externalSignal?.aborted) controller.abort();
     externalSignal?.addEventListener?.("abort", abortFromExternal, {
       once: true,
     });
     const entry = { controller, promise: null };
-    const promise = Promise.resolve(
+    this.activeRuns.add(entry);
+    const promise = Promise.resolve().then(() =>
       this.runCommand({ ...options, signal: controller.signal })
     );
     entry.promise = promise;
-    this.activeRuns.add(entry);
     try {
       return await promise;
     } finally {
@@ -504,10 +505,28 @@ export class SchedulerAcpProviderRunner {
     }
   }
 
-  async stopAll() {
-    const active = [...this.activeRuns];
-    for (const entry of active) entry.controller.abort();
-    await Promise.allSettled(active.map((entry) => entry.promise));
+  async stopAll({ timeoutMs = null } = {}) {
+    this.stopping = true;
+    const drain = async () => {
+      while (this.activeRuns.size > 0) {
+        const active = [...this.activeRuns];
+        for (const entry of active) entry.controller.abort();
+        await Promise.allSettled(active.map((entry) => entry.promise));
+      }
+    };
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      await drain();
+      return { settled: true, timed_out: false };
+    }
+    let timer = null;
+    const timedOut = await Promise.race([
+      drain().then(() => false),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    return { settled: !timedOut, timed_out: timedOut };
   }
 
   getActiveRunCount() {

@@ -634,7 +634,10 @@ import {
   normalizeMatrixToolPhysicalRecord,
 } from "./unified-tool-lifecycle-detail.mjs";
 import { SchedulerRunner } from "./scheduler-runner.mjs";
-import { runSchedulerDirectProviderCommand } from "./scheduler-direct-provider-runner.mjs";
+import {
+  SchedulerDirectProviderRunner,
+  runSchedulerDirectProviderCommand,
+} from "./scheduler-direct-provider-runner.mjs";
 import { LATEST_ROUTEC_USER_EVENT_SQL } from "./routec-latest-user-event.mjs";
 import { SchedulerAcpProviderRunner } from "./scheduler-acp-provider-runner.mjs";
 import { getHostSystemTimezone } from "./scheduler-rule-model.mjs";
@@ -3739,7 +3742,15 @@ function schedulerUsageRecorder(manager, schedule, runId, target) {
 async function dispatchHostScheduleThroughTransientAcp(
   activeSessionManager,
   acpProviderRunner,
-  { schedule, targetBinding, text, messageId, runId, mailCapability = null }
+  {
+    schedule,
+    targetBinding,
+    text,
+    messageId,
+    runId,
+    mailCapability = null,
+    shouldContinue = null,
+  }
 ) {
   const target = resolveSchedulerTargetToDirectProviderRun({
     schedule,
@@ -3754,6 +3765,23 @@ async function dispatchHostScheduleThroughTransientAcp(
   }
   // P758: a Scheduler run reads the user's terminal PATH again, like a Session start.
   await activeSessionManager.refreshUserLoginShellPath();
+  if (
+    acpProviderRunner.stopping ||
+    (typeof shouldContinue === "function" && !shouldContinue())
+  ) {
+    return {
+      ok: false,
+      provider: runtime.provider,
+      cancelled_before_spawn: true,
+      signal: "cancelled",
+      error_summary: "scheduler_runner_stopped_before_spawn",
+      log_summary: "Host scheduler stopped before ACP provider spawn",
+      completed_at: new Date().toISOString(),
+      provider_process_exited: true,
+      target_source: target.source,
+      agent_id: target.agentId,
+    };
+  }
   const preparedRuntimeWorkspace =
     activeSessionManager.prepareProviderRuntimeWorkspace({
       cwd: target.agentFolder,
@@ -3782,7 +3810,7 @@ async function dispatchHostScheduleThroughTransientAcp(
 
 function createSchedulerSessionDispatcher(
   activeSessionManager,
-  { acpProviderRunner, matrixFacade } = {}
+  { acpProviderRunner, directProviderRunner = null, matrixFacade } = {}
 ) {
   if (!acpProviderRunner || typeof acpProviderRunner.run !== "function") {
     throw new Error("Scheduler dispatcher requires transient ACP provider runner");
@@ -3793,6 +3821,10 @@ function createSchedulerSessionDispatcher(
   ) {
     throw new Error("Scheduler dispatcher requires Route C Matrix facade authority");
   }
+  const runDirect =
+    directProviderRunner && typeof directProviderRunner.run === "function"
+      ? (options) => directProviderRunner.run(options)
+      : (options) => runSchedulerDirectProviderCommand(options);
   return {
     async dispatchHostScheduleDirect({
       schedule,
@@ -3801,13 +3833,31 @@ function createSchedulerSessionDispatcher(
       messageId,
       runId,
       mailCapability = null,
+      shouldContinue = null,
     }) {
       const target = resolveSchedulerTargetToDirectProviderRun({
         schedule,
         targetBinding,
       });
       await activeSessionManager.refreshUserLoginShellPath();
-      const result = await runSchedulerDirectProviderCommand({
+      if (
+        directProviderRunner?.stopping ||
+        (typeof shouldContinue === "function" && !shouldContinue())
+      ) {
+        return {
+          ok: false,
+          provider: target.resolved.runtime.provider,
+          cancelled_before_spawn: true,
+          signal: "cancelled",
+          error_summary: "scheduler_runner_stopped_before_spawn",
+          log_summary: "Host scheduler stopped before direct provider spawn",
+          completed_at: new Date().toISOString(),
+          provider_process_exited: true,
+          target_source: target.source,
+          agent_id: target.agentId,
+        };
+      }
+      const result = await runDirect({
         runtime: target.resolved.runtime,
         cwd: target.agentFolder,
         prompt: text,
@@ -3831,6 +3881,7 @@ function createSchedulerSessionDispatcher(
       messageId,
       runId,
       mailCapability = null,
+      shouldContinue = null,
     }) {
       return await dispatchHostScheduleThroughTransientAcp(
         activeSessionManager,
@@ -3842,6 +3893,7 @@ function createSchedulerSessionDispatcher(
           messageId,
           runId,
           mailCapability,
+          shouldContinue,
         }
       );
     },
@@ -5176,6 +5228,7 @@ browserRootProjectIndex.subscribeToRefresh((projectIndex) => {
   }
 });
 const schedulerAcpProviderRunner = new SchedulerAcpProviderRunner();
+const schedulerDirectProviderRunner = new SchedulerDirectProviderRunner();
 let routeCMatrixFacade = null;
 let callbackHostIntegration = null;
 routeCMatrixFacade = createRouteCMatrixFacade({
@@ -5413,6 +5466,7 @@ const schedulerSessionDispatcher = createSchedulerSessionDispatcher(
   sessionManager,
   {
     acpProviderRunner: schedulerAcpProviderRunner,
+    directProviderRunner: schedulerDirectProviderRunner,
     matrixFacade: routeCMatrixFacade,
   }
 );
@@ -32561,6 +32615,10 @@ if (!STARTUP_MATRIX_STORAGE_DEGRADED) {
 removeObsoleteAgentRegistry(getConfigDir());
 if (!STARTUP_MATRIX_STORAGE_DEGRADED) {
   browserRootProjectIndex.start();
+  schedulerService.markHostRestartInterruptedRuns({
+    restartId: null,
+    interruptedAt: new Date().toISOString(),
+  });
   schedulerRunner.start();
 }
 
@@ -32968,14 +33026,29 @@ async function runHostShutdownSequence(signal) {
   hostShutdownInProgress = true;
   telegramOwnershipPersistenceSuspended = true;
   callbackHostIntegration?.beginHostShutdown();
+  // P876 R3 §3.2: freeze new scheduler claims/spawns/appends at shutdown entry
+  // before awaiting telemetry flush, and start cancelling active ACP + Direct runs.
+  schedulerRunner.stop();
+  const schedulerProvidersStopped = Promise.allSettled([
+    schedulerAcpProviderRunner.stopAll({ timeoutMs: 8_000 }),
+    schedulerDirectProviderRunner.stopAll({ timeoutMs: 8_000 }),
+  ]);
   if (signal === "SIGINT") console.log("\n[oysterun-host] Shutting down...");
   try {
     const tunnelStopped = tunnelAgent ? tunnelAgent.stop() : null;
     await prepareHostTelemetryForShutdown({ logger: console });
     hostTelemetryScheduler = null;
     browserRootProjectIndex.stop();
-    schedulerRunner.stop();
-    await schedulerAcpProviderRunner.stopAll();
+    await schedulerProvidersStopped;
+    const drainStatus = await schedulerRunner.waitForInFlightDrain({
+      timeoutMs: 5_000,
+    });
+    if (drainStatus?.timed_out) {
+      console.warn(
+        "[oysterun-host] Scheduler in-flight drain timed out during shutdown; blocking post-close writes."
+      );
+      schedulerService.markClosingStores();
+    }
     weeklyProviderUpdates.stop();
     providerModelRefreshRunner.stop();
     schedulerService.close();
