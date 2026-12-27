@@ -49,14 +49,14 @@ try {
       ? [
           "Cloud account record",
           "email",
-          "unbound",
-          "Your Host, local files, active and past Sessions, Scheduler, Loops, Telegram bridge, local Website preview, and Host password stay completely intact on your computer",
+          "Deleting your account immediately unlinks all your Hosts and stops remote access and external website sharing on each one.",
+          "Your Host, local files, active and past Sessions, Scheduler, Loops, Telegram bridge, local Website preview, and Host password stay completely intact on your computer.",
         ]
       : [
           "Cloud 帳號紀錄",
           "Email",
-          "解除綁定",
-          "你的 Host、本機檔案、進行中與過去的 Sessions、Scheduler、Loops、Telegram 橋接、本機網站預覽與 Host 密碼都會完整保留在你的電腦上",
+          "刪除帳號會立即解除名下所有 Host 的綁定，並停止每台 Host 的遠端連線和網站對外分享。",
+          "Host、本機檔案、目前與過往的對話、排程、定時重複的要求、Telegram 連線設定、本機網站預覽和 Host 密碼都留在電腦上。",
         ];
     for (const phrase of scope) assert(deletion.includes(phrase), `account deletion ${locale} says ${phrase}`);
 
@@ -83,16 +83,16 @@ try {
     assert(privacy.includes(`href="/report-abuse/${locale}/index.html"`));
     const privacyFacts = locale === "en"
       ? [
-          "verified Apple or Google Oysterun account",
+          "link a verified Apple or Google account",
           "opt-out toggle (default on) to include that email for follow-up",
-          "unbinds every Host",
-          "Last updated: December 19, 2026",
+          "All your Hosts are immediately unlinked and stop remote access and external website sharing.",
+          "Last updated: December 25, 2026",
         ]
       : [
-          "已驗證的 Apple 或 Google Oysterun 帳號",
+          "綁定已驗證的 Apple 或 Google 帳號",
           "預設開啟的聯絡 Email 勾選項目",
-          "解除所有 Host 的綁定",
-          "最後更新：2026 年 12 月 19 日",
+          "所有 Host 會立即解除綁定，停止遠端連線和網站對外分享。",
+          "最後更新：2026 年 12 月 25 日",
         ];
     assert(privacy.includes("mailto:privacy@oysterun.com"), `privacy ${locale} uses privacy@oysterun.com`);
     assert(deletion.includes("mailto:privacy@oysterun.com"), `account-deletion ${locale} uses privacy@oysterun.com`);

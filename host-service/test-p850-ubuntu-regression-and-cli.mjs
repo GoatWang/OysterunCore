@@ -263,7 +263,12 @@ test("P850 Issue 7 (§5.1–§5.3): Skills and EN/ZH website docs align with Loc
 
     const deletionHtml = readRepoFile(`static/site_source/pages/account-deletion/${locale}.html`);
     assert.match(deletionHtml, /Local only/u);
-    assert.match(deletionHtml, /owner_only/u);
+    assert.match(
+      deletionHtml,
+      locale === "en"
+        ? /If you link a different account later, previously public or password-protected websites stay private until you share them again\./u
+        : /日後若改綁其他帳號，原本公開或受密碼保護的網站只限擁有者查看，須重新分享才會對外開放。/u
+    );
     assert.match(deletionHtml, /30/u);
 
     const bugMd = readRepoFile(`static/site_source/content/pages/guides/report-a-bug/${locale}.md`);
