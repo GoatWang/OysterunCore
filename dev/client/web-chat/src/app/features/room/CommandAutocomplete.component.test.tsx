@@ -457,3 +457,187 @@ test('P647 the same-name decision: the whole draft must be exactly the declared 
   assert.equal(routeCDraftIsProviderCommand('please /loop', ['loop']), false);
   assert.equal(routeCDraftIsProviderCommand('/Loop', ['loop']), false, 'names are exact');
 });
+
+// P889: /oysterun_bug_report_skill in the composer `/` menu (no Usage, no unrequested design).
+test('P889 bare / and bug-report prefixes surface strictly one built-in Bug Report row (and no Usage)', async () => {
+  reset(ROOT);
+  const bare = await render('', '');
+  const bareNames = shown(bare);
+  assert.deepEqual(bareNames, [
+    'loop',
+    'search',
+    'update_oysterun_skill',
+    'oysterun_sessions_skill',
+    'oysterun_session_chat_skill',
+    'oysterun_scheduler_skill',
+    'oysterun_mail_skill',
+    'oysterun_notifications_skill',
+    'oysterun_website_skill',
+    'oysterun_telegram_skill',
+    'oysterun_bug_report_skill',
+  ]);
+  assert.equal(
+    bareNames.filter((name) => name === 'oysterun_bug_report_skill').length,
+    1,
+    'exactly one Bug Report row'
+  );
+  assert.ok(!bareNames.some((name) => name.includes('usage')), 'Usage must not be added');
+  keyListeners.clear();
+
+  for (const typed of [
+    'oysterun-b',
+    'oysterun_b',
+    'oysterun-bug-report',
+    'oysterun_bug_report_skill',
+  ]) {
+    reset(ROOT);
+    const view = await render('', typed);
+    assert.deepEqual(shown(view), ['oysterun_bug_report_skill'], `/${typed} hits single row`);
+    const row = view.option('oysterun_bug_report_skill');
+    assert.equal(row.props['data-oysterun-routec-slash-command-source'], 'oysterun_builtin');
+    assert.equal(
+      row.props['data-oysterun-routec-slash-command-insert-text'],
+      `@${ROOT}/modules/oysterun-bug-report/SKILL.md`
+    );
+    assert.equal(
+      row.props['data-oysterun-routec-provider-skill-helper'],
+      'p88_provider_skill_helper_insert_only_visible_option_v1'
+    );
+    assert.ok(JSON.stringify(view.renderer.toJSON()).includes('Insert oysterun-bug-report provider skill path.'));
+    keyListeners.clear();
+  }
+});
+
+test('P889 click, Enter, and Tab insert the provider-scoped Bug Report skill path with leading text preserved and zero sends', async () => {
+  for (const root of [
+    '.claude/skills/Oysterun',
+    '.codex/skills/Oysterun',
+    '.grok/skills/Oysterun',
+    '.agents/skills/Oysterun',
+    '/agent/.claude/skills/Oysterun',
+  ]) {
+    for (const [typed, pickMode] of [
+      ['oysterun-b', 'click'],
+      ['oysterun_b', 'Enter'],
+      ['oysterun-bug-report', 'Tab'],
+      ['oysterun_bug_report_skill', 'click'],
+    ] as const) {
+      reset(root);
+      const view = await render('Please help ', typed);
+      assert.deepEqual(shown(view), ['oysterun_bug_report_skill']);
+      await act(async () => {
+        if (pickMode === 'click') view.option('oysterun_bug_report_skill').props.onClick();
+        else assert.equal(keyTaken(pickMode), true);
+        await settle();
+      });
+      assert.equal(
+        composerText(view.editor),
+        `Please help @${root}/modules/oysterun-bug-report/SKILL.md\n`,
+        `${root} via ${pickMode}`
+      );
+      assertCursorAtEnd(view.editor);
+      assert.equal(view.closed(), 1);
+      assert.equal(supportState.sends.length, 0, 'picking Bug Report sends zero messages/drafts/reports');
+      keyListeners.clear();
+    }
+  }
+});
+
+test('P889 custom prompt files follow existing reserved-name and prompt-file rules', async () => {
+  // Same-name reserved custom prompt (`oysterun_bug_report_skill`) is suppressed in favor of built-in.
+  reset(ROOT);
+  supportState.promptShortcuts = [
+    {
+      name: 'oysterun_bug_report_skill',
+      title: 'Shadowed custom prompt',
+      insert_path: '@/agent/.claude/commands/oysterun_bug_report_skill.md',
+    },
+    {
+      name: 'oysterun-bug-report',
+      title: 'Custom hyphen prompt',
+      insert_path: '@/agent/.claude/commands/oysterun-bug-report.md',
+    },
+  ];
+  const view = await render('', 'oysterun-bug-report');
+  const opts = view.options();
+  const builtins = opts.filter(
+    (node) => node.props['data-oysterun-routec-slash-command-source'] === 'oysterun_builtin'
+  );
+  const prompts = opts.filter(
+    (node) => node.props['data-oysterun-routec-slash-command-source'] === 'provider_prompt_file'
+  );
+  assert.deepEqual(
+    builtins.map((node) => node.props['data-oysterun-routec-slash-command']),
+    ['oysterun_bug_report_skill'],
+    'exactly one built-in Bug Report row'
+  );
+  assert.deepEqual(
+    prompts.map((node) => node.props['data-oysterun-routec-slash-command']),
+    ['oysterun-bug-report'],
+    'reserved underscore prompt filtered; hyphen prompt keeps existing prompt-file behavior'
+  );
+  await act(async () => {
+    prompts[0].props.onClick();
+    await settle();
+  });
+  assert.equal(composerText(view.editor), '@/agent/.claude/commands/oysterun-bug-report.md ');
+  assert.equal(supportState.sends.length, 0);
+  keyListeners.clear();
+});
+
+test('P889 unavailable skill states and missing root never surface an unusable Bug Report entry', async () => {
+  const unavailableStates: Array<[string, () => void]> = [
+    ['not_installed', () => { reset(undefined); supportState.skillStatus = 'not_installed'; }],
+    ['loading', () => { reset(ROOT); supportState.skillStatus = 'loading'; }],
+    ['error', () => { reset(ROOT); supportState.skillStatus = 'error'; }],
+    ['unsupported', () => { reset(ROOT); supportState.skillStatus = 'unsupported'; }],
+    ['unowned', () => { reset(ROOT); supportState.skillStatus = 'unowned'; }],
+    ['installed_no_root', () => { reset(undefined); supportState.skillStatus = 'installed'; }],
+  ];
+  for (const [label, setup] of unavailableStates) {
+    setup();
+    const bare = await render('', '');
+    assert.ok(
+      !shown(bare).includes('oysterun_bug_report_skill'),
+      `${label}: bare / must not include Bug Report`
+    );
+    keyListeners.clear();
+
+    for (const typed of ['oysterun-b', 'oysterun_b', 'oysterun-bug-report', 'oysterun_bug_report_skill']) {
+      setup();
+      const queryView = await render('', typed);
+      assert.deepEqual(shown(queryView), [], `${label} /${typed}: zero options`);
+      assert.equal(queryView.renderer.toJSON(), null, `${label} /${typed}: menu hidden`);
+      assert.equal(keyTaken('Enter'), false, `${label} /${typed}: Enter untouched`);
+      assert.equal(keyTaken('Tab'), false, `${label} /${typed}: Tab untouched`);
+      assert.equal(keyTaken('Escape'), false, `${label} /${typed}: Escape untouched`);
+      keyListeners.clear();
+    }
+  }
+});
+
+test('P889 non-matching query hides menu without taking keys; provider command keeps P647 Enter rules', async () => {
+  reset(ROOT);
+  const miss = await render('Notes ', 'oysterun-bug-report-zzz');
+  assert.equal(miss.renderer.toJSON(), null);
+  assert.equal(keyTaken('Enter'), false);
+  assert.equal(keyTaken('Escape'), false);
+  assert.equal(composerText(miss.editor), 'Notes /oysterun-bug-report-zzz');
+  assert.equal(supportState.sends.length, 0);
+  keyListeners.clear();
+
+  // Provider-declared `oysterun-bug-report` does not duplicate the built-in row and keeps P647 Enter pass-through.
+  reset(ROOT);
+  supportState.providerCommands = ['oysterun-bug-report'];
+  const declared = await render('', 'oysterun-bug-report');
+  assert.deepEqual(shown(declared), ['oysterun_bug_report_skill']);
+  assert.equal(keyTaken('Enter'), false, 'exact provider command passes Enter through without arrow navigation');
+  assert.equal(composerText(declared.editor), '/oysterun-bug-report');
+  await act(async () => {
+    assert.equal(keyTaken('Tab'), true, 'Tab still picks the Oysterun Bug Report skill row');
+    await settle();
+  });
+  assert.equal(composerText(declared.editor), `@${ROOT}/modules/oysterun-bug-report/SKILL.md\n`);
+  assert.equal(supportState.sends.length, 0);
+  keyListeners.clear();
+});
