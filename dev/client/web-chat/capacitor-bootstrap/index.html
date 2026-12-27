@@ -1540,6 +1540,75 @@
       </section>
     </div>
 
+    <div
+      id="browser-approval-confirm-overlay"
+      class="account-overlay-backdrop"
+      data-testid="app-browser-approval-backdrop"
+      hidden
+    >
+      <section
+        class="account-overlay-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="browser-approval-title"
+        data-testid="app-browser-approval-overlay"
+      >
+        <h2 id="browser-approval-title">Approve browser sign-in?</h2>
+        <p id="browser-approval-lead">
+          Verify the 4-digit code below matches the code shown on your browser screen before approving.
+        </p>
+        <div class="bind-confirm-summary">
+          <span id="browser-approval-host-name" class="bind-confirm-host-name">Oysterun Host</span>
+          <span id="browser-approval-host-url" class="bind-confirm-meta"></span>
+          <span id="browser-approval-browser-label" class="bind-confirm-meta"></span>
+          <span
+            id="browser-approval-code"
+            class="bind-confirm-host-name"
+            style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 28px; letter-spacing: 0.24em; margin-top: 6px;"
+          >----</span>
+        </div>
+        <div id="browser-approval-warning" class="bind-confirm-warning" role="alert" hidden></div>
+        <div class="account-overlay-actions">
+          <button id="browser-approval-approve-btn" class="primary-scan-qr-btn" type="button">
+            Approve Sign-In
+          </button>
+          <button id="browser-approval-decline-btn" class="secondary" type="button">
+            Decline
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div
+      id="http-password-confirm-overlay"
+      class="account-overlay-backdrop"
+      data-testid="app-http-password-confirm-backdrop"
+      hidden
+    >
+      <section
+        class="account-overlay-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="http-password-confirm-title"
+        data-testid="app-http-password-confirm-overlay"
+      >
+        <h2 id="http-password-confirm-title">Sign in over unencrypted HTTP?</h2>
+        <p>
+          You are about to send your Host password to
+          <strong id="http-password-confirm-origin"></strong> over an unencrypted HTTP connection.
+          Use HTTPS or localhost whenever possible.
+        </p>
+        <div class="account-overlay-actions">
+          <button id="http-password-confirm-cancel-btn" class="secondary" type="button">
+            Cancel
+          </button>
+          <button id="http-password-confirm-continue-btn" class="primary-scan-qr-btn" type="button">
+            Continue over HTTP
+          </button>
+        </div>
+      </section>
+    </div>
+
     <div id="qr-scanner-view" class="qr-scanner-view" aria-hidden="true">
       <video id="qr-video" playsinline muted></video>
       <canvas id="qr-canvas"></canvas>
@@ -1643,6 +1712,561 @@
         const ACCOUNT_PENDING_AUTH_INTENT_KEY = 'oysterun.account.pending_auth_intent.v1';
         const ACCOUNT_PENDING_AUTH_INTENT_TTL_MS = 15 * 60 * 1000;
         const ACCOUNT_PENDING_BIND_QR_KEY = 'oysterun.account.pending_bind_qr.v1';
+        const P851_NATIVE_DEVICE_CREDS_KEY = 'oysterun.p851.native_device_creds.v1';
+        const browserApprovalOverlay = document.getElementById('browser-approval-confirm-overlay');
+        const browserApprovalHostName = document.getElementById('browser-approval-host-name');
+        const browserApprovalHostUrl = document.getElementById('browser-approval-host-url');
+        const browserApprovalBrowserLabel = document.getElementById('browser-approval-browser-label');
+        const browserApprovalCodeEl = document.getElementById('browser-approval-code');
+        const browserApprovalWarning = document.getElementById('browser-approval-warning');
+        const browserApprovalApproveBtn = document.getElementById('browser-approval-approve-btn');
+        const browserApprovalDeclineBtn = document.getElementById('browser-approval-decline-btn');
+        const httpPasswordConfirmOverlay = document.getElementById('http-password-confirm-overlay');
+        const httpPasswordConfirmOriginEl = document.getElementById('http-password-confirm-origin');
+        const httpPasswordConfirmCancelBtn = document.getElementById('http-password-confirm-cancel-btn');
+        const httpPasswordConfirmContinueBtn = document.getElementById('http-password-confirm-continue-btn');
+        let activeBrowserApprovalContext = null;
+        let httpPasswordConfirmResolver = null;
+
+        function isLoopbackHostForHttpWarning(rawHost) {
+          const h = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+          if (!h) return false;
+          if (h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1' || h.endsWith('.localhost')) return true;
+          return /^127(?:\.\d{1,3}){3}$/.test(h);
+        }
+
+        function isNonLoopbackHttpOrigin(rawOrigin) {
+          try {
+            const parsed = new URL(String(rawOrigin || '').trim());
+            return parsed.protocol === 'http:' && !isLoopbackHostForHttpWarning(parsed.hostname);
+          } catch {
+            return false;
+          }
+        }
+
+        function confirmNonLoopbackHttpPasswordLogin(origin) {
+          if (!isNonLoopbackHttpOrigin(origin)) return Promise.resolve(true);
+          if (!httpPasswordConfirmOverlay) return Promise.resolve(true);
+          return new Promise((resolveConfirm) => {
+            httpPasswordConfirmResolver = resolveConfirm;
+            if (httpPasswordConfirmOriginEl) httpPasswordConfirmOriginEl.textContent = origin;
+            httpPasswordConfirmOverlay.hidden = false;
+            window.setTimeout(() => {
+              httpPasswordConfirmCancelBtn?.focus?.();
+            }, 0);
+          });
+        }
+
+        function finishHttpPasswordConfirm(allowed) {
+          if (httpPasswordConfirmOverlay) httpPasswordConfirmOverlay.hidden = true;
+          const resolver = httpPasswordConfirmResolver;
+          httpPasswordConfirmResolver = null;
+          if (resolver) resolver(Boolean(allowed));
+        }
+
+        httpPasswordConfirmCancelBtn?.addEventListener('click', () => finishHttpPasswordConfirm(false));
+        httpPasswordConfirmContinueBtn?.addEventListener('click', () => finishHttpPasswordConfirm(true));
+
+        function getDeviceKeyPlugin() {
+          return window.Capacitor?.Plugins?.OysterunDeviceKey || null;
+        }
+
+        function readNativeDeviceCredentialsMap() {
+          try {
+            const raw = localStorage.getItem(P851_NATIVE_DEVICE_CREDS_KEY);
+            const parsed = raw ? JSON.parse(raw) : {};
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+          } catch {
+            return {};
+          }
+        }
+
+        function readNativeDeviceCredential(hostId) {
+          if (!hostId) return null;
+          const map = readNativeDeviceCredentialsMap();
+          const entry = map[hostId];
+          return entry && typeof entry.credential_id === 'string' && entry.credential_id.trim()
+            ? entry
+            : null;
+        }
+
+        function saveNativeDeviceCredential(hostId, entry) {
+          if (!hostId || !entry?.credential_id) return;
+          const map = readNativeDeviceCredentialsMap();
+          map[hostId] = {
+            credential_id: String(entry.credential_id).trim(),
+            host_fingerprint: entry.host_fingerprint || null,
+            backing: entry.backing || null,
+            enrolled_at: new Date().toISOString(),
+          };
+          try {
+            localStorage.setItem(P851_NATIVE_DEVICE_CREDS_KEY, JSON.stringify(map));
+          } catch {
+            // Best-effort local index; private key itself lives in hardware keystore.
+          }
+        }
+
+        function clearNativeDeviceCredential(hostId) {
+          if (!hostId) return;
+          const map = readNativeDeviceCredentialsMap();
+          if (Object.prototype.hasOwnProperty.call(map, hostId)) {
+            delete map[hostId];
+            try {
+              localStorage.setItem(P851_NATIVE_DEVICE_CREDS_KEY, JSON.stringify(map));
+            } catch {
+              // Ignore.
+            }
+          }
+        }
+
+        function defaultNativeDeviceLabel() {
+          const platform = window.Capacitor?.getPlatform?.();
+          if (platform === 'ios') return 'Oysterun iPhone App';
+          if (platform === 'android') return 'Oysterun Android App';
+          return 'Oysterun Mobile App';
+        }
+
+        function utf8ToBase64(text) {
+          const bytes = new TextEncoder().encode(String(text || ''));
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+          return btoa(binary);
+        }
+
+        function pemPublicKeyToSpkiBase64(pem) {
+          return String(pem || '')
+            .replace(/-----BEGIN PUBLIC KEY-----/g, '')
+            .replace(/-----END PUBLIC KEY-----/g, '')
+            .replace(/\s+/g, '');
+        }
+
+        function canonicalizeP851Extra(extra) {
+          if (!extra || typeof extra !== 'object') return '{}';
+          const out = {};
+          for (const key of Object.keys(extra).sort()) {
+            const val = extra[key];
+            if (val === undefined) continue;
+            out[key] = val;
+          }
+          return JSON.stringify(out);
+        }
+
+        function buildP851CanonicalPayload(fields) {
+          return [
+            'oysterun.p851.auth.v1',
+            `operation=${fields.operation}`,
+            `host_id=${fields.host_id}`,
+            `host_fingerprint=${fields.host_fingerprint}`,
+            `credential_id=${fields.credential_id || ''}`,
+            `transaction_id=${fields.transaction_id || ''}`,
+            `nonce=${fields.nonce}`,
+            `expires_at_ms=${fields.expires_at_ms}`,
+            `extra=${canonicalizeP851Extra(fields.extra || {})}`,
+          ].join('\n');
+        }
+
+        async function sha256HexOfBase64(b64) {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        function randomBase64UrlNonce(byteLength = 32) {
+          const bytes = new Uint8Array(byteLength);
+          crypto.getRandomValues(bytes);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+          return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        function classifyNativeKeyErrorCode(err) {
+          const raw = String(err?.code || '').trim().toLowerCase();
+          if (raw) return raw;
+          const msg = String(err?.message || '').toLowerCase();
+          if (msg.includes('cancel')) return 'user_cancelled';
+          if (msg.includes('user authentication') || msg.includes('passcode') || msg.includes('screen lock')) {
+            return 'user_authentication_unavailable';
+          }
+          if (msg.includes('hardware-backed') || msg.includes('secure enclave') || msg.includes('software-only')) {
+            return 'hardware_key_unavailable';
+          }
+          return '';
+        }
+
+        // P851 fix-r4: Require at least one valid host_id and validate EVERY supplied
+        // host_id (nested host_identity.host_id AND top-level host_id) against expectedHostId.
+        function assertEnrollmentHostIdentityMatches(enrollData, expectedHostId) {
+          const expected = typeof expectedHostId === 'string' ? expectedHostId.trim() : '';
+          if (!expected) {
+            throw new Error('Host identity mismatch during enrollment.');
+          }
+          const supplied = [];
+          const hasNested =
+            enrollData?.host_identity &&
+            typeof enrollData.host_identity === 'object' &&
+            Object.prototype.hasOwnProperty.call(enrollData.host_identity, 'host_id') &&
+            enrollData.host_identity.host_id !== null &&
+            enrollData.host_identity.host_id !== undefined;
+          const hasTopLevel =
+            enrollData &&
+            typeof enrollData === 'object' &&
+            Object.prototype.hasOwnProperty.call(enrollData, 'host_id') &&
+            enrollData.host_id !== null &&
+            enrollData.host_id !== undefined;
+          if (hasNested) supplied.push(enrollData.host_identity.host_id);
+          if (hasTopLevel) supplied.push(enrollData.host_id);
+          if (supplied.length === 0) {
+            throw new Error('Host identity mismatch during enrollment.');
+          }
+          for (const rawId of supplied) {
+            if (typeof rawId !== 'string' || !rawId.trim() || rawId.trim() !== expected) {
+              throw new Error('Host identity mismatch during enrollment.');
+            }
+          }
+          return expected;
+        }
+
+        async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
+          const plugin = getDeviceKeyPlugin();
+          if (!plugin) {
+            const err = new Error('Hardware-backed device key plugin is unavailable on this device. Sign in with your Host password instead.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const keyResult = await plugin.ensureHostKey({ hostId, requireBiometric: true });
+          if (!keyResult?.hardwareBacked || !keyResult?.publicKeyPem) {
+            const err = new Error('Hardware-backed key storage is unavailable on this device; software-only keys are rejected.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const spkiB64 = pemPublicKeyToSpkiBase64(keyResult.publicKeyPem);
+          const keyFingerprint = await sha256HexOfBase64(spkiB64);
+          const parsedExpMs = enrollment.expires_at ? parseUtcTimestampMs(enrollment.expires_at) : NaN;
+          const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
+          const canonical = buildP851CanonicalPayload({
+            operation: 'device-enrollment',
+            host_id: hostId,
+            host_fingerprint: enrollment.host_fingerprint || '',
+            credential_id: keyFingerprint,
+            transaction_id: enrollment.enrollment_id || '',
+            nonce: enrollment.enrollment_secret || '',
+            expires_at_ms: expiresAtMs,
+            extra: { public_key_fingerprint: keyFingerprint },
+          });
+          const popSign = await plugin.signPayload({
+            hostId,
+            payloadBase64: utf8ToBase64(canonical),
+            promptTitle: 'Pair this phone with Oysterun Host',
+            requireBiometric: true,
+          });
+          const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
+            method: 'POST',
+            signal,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              enrollment_id: enrollment.enrollment_id,
+              enrollment_secret: enrollment.enrollment_secret,
+              host_id: hostId,
+              host_fingerprint: enrollment.host_fingerprint || undefined,
+              public_key_spki_b64: spkiB64,
+              signature_b64: popSign.signatureBase64Url,
+              nonce: enrollment.enrollment_secret,
+              expires_at_ms: expiresAtMs,
+              label: defaultNativeDeviceLabel(),
+              platform: window.Capacitor?.getPlatform?.() || 'mobile',
+              hardware_backed: true,
+              hardware_attestation_level: keyResult.backing || 'hardware',
+            }),
+          });
+          const enrollData = await readJson(enrollRes);
+          if (!enrollRes.ok || !enrollData?.credential_id) {
+            throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+          }
+          assertEnrollmentHostIdentityMatches(enrollData, hostId);
+          const verifiedFingerprint =
+            enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;
+          if (
+            enrollment.host_fingerprint &&
+            verifiedFingerprint &&
+            enrollment.host_fingerprint !== verifiedFingerprint
+          ) {
+            throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
+          }
+          saveNativeDeviceCredential(hostId, {
+            credential_id: enrollData.credential_id,
+            host_fingerprint: verifiedFingerprint || enrollment.host_fingerprint || null,
+            backing: keyResult.backing || null,
+          });
+          return enrollData;
+        }
+
+        // P851 fix-r2 (Finding #4): Authenticated proof-of-possession device-key enrollment
+        // after Host password sign-in so subsequent logins use the enrolled hardware device key.
+        async function enrollNativeHardwareKeyWithAuthenticatedSession(
+          origin,
+          hostId,
+          hostFingerprint,
+          authToken,
+          signal
+        ) {
+          const plugin = getDeviceKeyPlugin();
+          if (!plugin) {
+            const err = new Error('Hardware-backed device key plugin is unavailable on this device.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const keyResult = await plugin.ensureHostKey({ hostId, requireBiometric: true });
+          if (!keyResult?.hardwareBacked || !keyResult?.publicKeyPem) {
+            const err = new Error('Hardware-backed key storage is unavailable on this device; software-only keys are rejected.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const spkiB64 = pemPublicKeyToSpkiBase64(keyResult.publicKeyPem);
+          const keyFingerprint = await sha256HexOfBase64(spkiB64);
+          const nonce = randomBase64UrlNonce(32);
+          const expiresAtMs = Date.now() + 60_000;
+          const canonical = buildP851CanonicalPayload({
+            operation: 'device-enrollment',
+            host_id: hostId,
+            host_fingerprint: hostFingerprint,
+            credential_id: keyFingerprint,
+            transaction_id: nonce,
+            nonce,
+            expires_at_ms: expiresAtMs,
+            extra: { public_key_fingerprint: keyFingerprint },
+          });
+          const popSign = await plugin.signPayload({
+            hostId,
+            payloadBase64: utf8ToBase64(canonical),
+            promptTitle: 'Pair this phone with Oysterun Host',
+            requireBiometric: true,
+          });
+          const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
+            method: 'POST',
+            signal,
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({
+              host_id: hostId,
+              host_fingerprint: hostFingerprint,
+              public_key_spki_b64: spkiB64,
+              signature_b64: popSign.signatureBase64Url,
+              nonce,
+              expires_at_ms: expiresAtMs,
+              label: defaultNativeDeviceLabel(),
+              platform: window.Capacitor?.getPlatform?.() || 'mobile',
+              hardware_backed: true,
+              hardware_attestation_level: keyResult.backing || 'hardware',
+            }),
+          });
+          const enrollData = await readJson(enrollRes);
+          if (!enrollRes.ok || !enrollData?.credential_id) {
+            throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+          }
+          assertEnrollmentHostIdentityMatches(enrollData, hostId);
+          const verifiedFingerprint =
+            enrollData?.host_identity?.host_fingerprint || enrollData.host_fingerprint || null;
+          if (hostFingerprint && verifiedFingerprint && hostFingerprint !== verifiedFingerprint) {
+            throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
+          }
+          saveNativeDeviceCredential(hostId, {
+            credential_id: enrollData.credential_id,
+            host_fingerprint: verifiedFingerprint || hostFingerprint || null,
+            backing: keyResult.backing || null,
+          });
+          return enrollData;
+        }
+
+        async function fetchHostZeroTrustLoginOptions(origin, signal) {
+          try {
+            const resp = await fetch(`${origin.replace(/\/+$/, '')}/auth/login-options`, {
+              signal,
+              headers: { Accept: 'application/json' },
+            });
+            if (!resp.ok) return null;
+            return await readJson(resp);
+          } catch {
+            return null;
+          }
+        }
+
+        async function loginWithNativeHardwareKey(origin, hostId, credentialId, signal) {
+          const plugin = getDeviceKeyPlugin();
+          if (!plugin) {
+            const err = new Error('Hardware-backed device key plugin is unavailable.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const base = origin.replace(/\/+$/, '');
+          const challengeRes = await fetch(`${base}/auth/challenge`, {
+            method: 'POST',
+            signal,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ credential_id: credentialId }),
+          });
+          const challengeData = await readJson(challengeRes);
+          if (!challengeRes.ok || !challengeData?.challenge_id) {
+            if (challengeRes.status === 401 || challengeData?.code === 'device_not_authorized') {
+              clearNativeDeviceCredential(hostId);
+              const err = new Error(challengeData?.error || 'This phone key was revoked by the Host.');
+              err.code = 'credential_revoked';
+              throw err;
+            }
+            throw new Error(challengeData?.error || `Could not obtain login challenge (HTTP ${challengeRes.status}).`);
+          }
+          const canonical =
+            challengeData.canonical_payload ||
+            buildP851CanonicalPayload({
+              operation: 'native-login',
+              host_id: challengeData.host_id || hostId,
+              host_fingerprint: challengeData.host_fingerprint || '',
+              credential_id: credentialId,
+              transaction_id: challengeData.challenge_id,
+              nonce: challengeData.nonce,
+              expires_at_ms: challengeData.expires_at_ms,
+            });
+          let signRes;
+          try {
+            signRes = await plugin.signPayload({
+              hostId,
+              payloadBase64: utf8ToBase64(canonical),
+              promptTitle: 'Sign in to Oysterun Host',
+              requireBiometric: true,
+            });
+          } catch (signErr) {
+            const code = classifyNativeKeyErrorCode(signErr);
+            if (code === 'key_upgrade_required' || code === 'key_invalidated' || code === 'key_not_found') {
+              clearNativeDeviceCredential(hostId);
+            }
+            if (code && !signErr.code) signErr.code = code;
+            throw signErr;
+          }
+          if (!signRes?.hardwareBacked || !signRes?.signatureBase64Url) {
+            const err = new Error('Hardware key signing was rejected.');
+            err.code = 'hardware_key_unavailable';
+            throw err;
+          }
+          const verifyRes = await fetch(`${base}/auth/verify-key`, {
+            method: 'POST',
+            signal,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              challenge_id: challengeData.challenge_id,
+              credential_id: credentialId,
+              host_id: challengeData.host_id || hostId,
+              host_fingerprint: challengeData.host_fingerprint || '',
+              signature_b64: signRes.signatureBase64Url,
+            }),
+          });
+          const verifyData = await readJson(verifyRes);
+          if (!verifyRes.ok || !verifyData?.token) {
+            if (
+              verifyData?.code === 'credential_revoked' ||
+              verifyData?.code === 'device_not_authorized' ||
+              verifyRes.status === 401 ||
+              verifyRes.status === 403
+            ) {
+              clearNativeDeviceCredential(hostId);
+              const err = new Error(verifyData?.error || 'This phone key was revoked by the Host.');
+              err.code = verifyData?.code || 'credential_revoked';
+              throw err;
+            }
+            throw new Error(verifyData?.error || `Hardware key verification failed (HTTP ${verifyRes.status}).`);
+          }
+          return verifyData.token;
+        }
+
+        function closeBrowserApprovalOverlay() {
+          activeBrowserApprovalContext = null;
+          if (browserApprovalOverlay) browserApprovalOverlay.hidden = true;
+          if (browserApprovalWarning) {
+            browserApprovalWarning.hidden = true;
+            browserApprovalWarning.textContent = '';
+          }
+          if (browserApprovalApproveBtn) {
+            browserApprovalApproveBtn.disabled = false;
+            browserApprovalApproveBtn.textContent = 'Approve Sign-In';
+          }
+          if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = false;
+        }
+
+        async function decideActiveBrowserApproval(decision) {
+          const ctx = activeBrowserApprovalContext;
+          if (!ctx) {
+            closeBrowserApprovalOverlay();
+            return;
+          }
+          const plugin = getDeviceKeyPlugin();
+          if (!plugin) {
+            if (browserApprovalWarning) {
+              browserApprovalWarning.hidden = false;
+              browserApprovalWarning.textContent = 'Hardware key signing is unavailable on this device.';
+            }
+            return;
+          }
+          if (browserApprovalApproveBtn) browserApprovalApproveBtn.disabled = true;
+          if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = true;
+          try {
+            const canonical = buildP851CanonicalPayload({
+              operation: 'browser-approval',
+              host_id: ctx.host_id,
+              host_fingerprint: ctx.host_fingerprint,
+              credential_id: ctx.credential_id,
+              transaction_id: ctx.transaction_id,
+              nonce: ctx.nonce,
+              expires_at_ms: ctx.expires_at_ms,
+              extra: {
+                decision,
+                verification_code: ctx.verification_code,
+              },
+            });
+            const signRes = await plugin.signPayload({
+              hostId: ctx.host_id,
+              payloadBase64: utf8ToBase64(canonical),
+              promptTitle: decision === 'approve' ? 'Approve browser sign-in' : 'Decline browser sign-in',
+              requireBiometric: true,
+            });
+            const decideRes = await fetch(`${ctx.origin.replace(/\/+$/, '')}/auth/browser-approval/decide`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                transaction_id: ctx.transaction_id,
+                decision,
+                credential_id: ctx.credential_id,
+                host_id: ctx.host_id,
+                host_fingerprint: ctx.host_fingerprint,
+                verification_code: ctx.verification_code,
+                signature_b64: signRes.signatureBase64Url,
+              }),
+            });
+            const decideData = await readJson(decideRes);
+            if (!decideRes.ok) {
+              throw new Error(decideData?.error || `Browser approval failed (HTTP ${decideRes.status}).`);
+            }
+            closeBrowserApprovalOverlay();
+            setStatus(
+              decision === 'approve'
+                ? 'Browser sign-in approved.'
+                : 'Browser sign-in request declined.',
+              decision === 'approve' ? 'ok' : ''
+            );
+          } catch (err) {
+            if (browserApprovalApproveBtn) browserApprovalApproveBtn.disabled = false;
+            if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = false;
+            if (browserApprovalWarning) {
+              browserApprovalWarning.hidden = false;
+              browserApprovalWarning.textContent = err?.message || 'Could not sign browser approval.';
+            }
+          }
+        }
+
+        browserApprovalApproveBtn?.addEventListener('click', () => void decideActiveBrowserApproval('approve'));
+        browserApprovalDeclineBtn?.addEventListener('click', () => void decideActiveBrowserApproval('decline'));
         const ACCOUNT_PENDING_BIND_EXPIRED_KEY = 'oysterun.account.pending_bind_expired.v1';
         const ACCOUNT_PENDING_BIND_QR_TTL_MS = 10 * 60 * 1000;
         const BIND_REMOTE_READY_POLL_INTERVAL_MS = 1500;
@@ -3888,10 +4512,30 @@
               setStatus(formatBindErrorMessage(code, data), 'error');
               return;
             }
+            const previewHostId =
+              typeof data.host_id === 'string' && data.host_id.trim() ? data.host_id.trim() : '';
+            const scannedHostId =
+              typeof bindQr.host_id === 'string' && bindQr.host_id.trim() ? bindQr.host_id.trim() : '';
+            if (scannedHostId && previewHostId && scannedHostId !== previewHostId) {
+              writePendingBindQr(null);
+              setStatus('Could not verify the scanned Host identity.', 'error');
+              return;
+            }
+            const verifiedHostId = scannedHostId || previewHostId;
+            if (!verifiedHostId) {
+              writePendingBindQr(null);
+              setStatus('Pairing QR code is missing Host identity.', 'error');
+              return;
+            }
             activeBindContext = {
               bind_code: bindQr.bind_code,
-              host_id: data.host_id || bindQr.host_id,
-              host_display_name: data.host_display_name || bindQr.host_display_name || data.host_id || bindQr.host_id,
+              version: Number(bindQr.version || 1),
+              scanned_host_id: verifiedHostId,
+              host_id: verifiedHostId,
+              host_display_name: data.host_display_name || bindQr.host_display_name || verifiedHostId,
+              host_fingerprint:
+                bindQr.local_enrollment?.host_fingerprint || bindQr.host_fingerprint || null,
+              local_enrollment: bindQr.local_enrollment ? { ...bindQr.local_enrollment } : null,
               expires_at: data.expires_at || bindQr.expires_at || null,
               already_owned_by_you: Boolean(data.already_owned_by_you),
               bound_hosts_count: Number(data.bound_hosts_count ?? 0),
@@ -3970,7 +4614,7 @@
           setStatus('Pairing cancelled.');
         }
 
-        function waitForBoundHostRemoteReady(hostId, hostDisplayName, accountSession) {
+        function waitForBoundHostRemoteReady(hostId, hostDisplayName, accountSession, localEnrollment = null) {
           stopBindRemoteReadyPoll();
           if (!hostId || !isAccountSessionMatching(accountSession)) {
             closeAccountBindOverlay();
@@ -4000,7 +4644,9 @@
             manualEntryOrigin = 'none';
             setConnectSurfaceVisible(true);
             setStatus(
-              `${hostDisplayName} is bound to your account and still enabling Remote Access. Tap Refresh Hosts in a moment to open it.`
+              localEnrollment
+                ? `${hostDisplayName} is bound to your account, but this phone has not completed local Host pairing yet. Once the Host is reachable, tap Refresh Hosts or scan a new Pairing QR.`
+                : `${hostDisplayName} is bound to your account and still enabling Remote Access. Tap Refresh Hosts in a moment to open it.`
             );
           };
 
@@ -4110,6 +4756,7 @@
                       deferTransientTransportError: true,
                       signal: abortController?.signal,
                       shouldContinue: isWaitCurrent,
+                      localEnrollment,
                     });
                     if (handoffResult?.status === 'cancelled') {
                       if (cleanupIfSessionChanged()) return;
@@ -4201,11 +4848,14 @@
               setStatus(formatBindErrorMessage(code, data), 'error');
               return;
             }
+            const expectedScannedHostId = ctx.scanned_host_id || ctx.host_id;
             const boundHostId =
               typeof data.host_id === 'string' && data.host_id.trim()
                 ? data.host_id.trim()
-                : ctx.host_id;
-            const hostIdentityMismatch = Boolean(ctx.host_id && boundHostId && boundHostId !== ctx.host_id);
+                : expectedScannedHostId;
+            const hostIdentityMismatch = Boolean(
+              expectedScannedHostId && boundHostId && boundHostId !== expectedScannedHostId
+            );
             const userIdentityMismatch = Boolean(
               data.user_id && accountSession.user_id && data.user_id !== accountSession.user_id
             );
@@ -4215,12 +4865,28 @@
               setStatus('Could not verify the bound Host identity.', 'error');
               return;
             }
+            const preservedLocalEnrollment = ctx.local_enrollment
+              ? {
+                  ...ctx.local_enrollment,
+                  host_fingerprint: ctx.local_enrollment.host_fingerprint || ctx.host_fingerprint || null,
+                }
+              : null;
+            if (Number(ctx.version) === 2 && !preservedLocalEnrollment) {
+              writePendingBindQr(null);
+              closeAccountBindOverlay();
+              setStatus(
+                'Account was bound, but this QR did not carry a local Host enrollment proof. Scan a new Pairing QR or sign in with your Host password.',
+                'error'
+              );
+              return;
+            }
             activeBindContext = null;
             writePendingBindQr(null);
             waitForBoundHostRemoteReady(
               boundHostId,
               ctx.host_display_name,
-              accountSession
+              accountSession,
+              preservedLocalEnrollment
             );
           } catch {
             if (bindGen !== bindRemoteReadyGen || !isAccountSessionMatching(accountSession)) {
@@ -4434,60 +5100,157 @@
             }
           };
           try {
-            let tokenResp;
-            try {
-              tokenResp = await fetch(
-                `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
-                {
-                  signal: options.signal,
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${accountSession.session_token}`,
-                    Accept: 'application/json',
-                  },
+            // P851 Step 1: Zero-trust direct hardware-key authentication (no Cloud signing key).
+            let dashToken = null;
+            let tokenData = null;
+            const localEnrollment = options.localEnrollment || null;
+            const isZeroTrustHost =
+              Boolean(host?.capabilities?.zero_trust_host_login) ||
+              Boolean(localEnrollment) ||
+              Boolean(readNativeDeviceCredential(pin));
+
+            if (localEnrollment && localEnrollment.enrollment_id && localEnrollment.enrollment_secret) {
+              try {
+                const enrolled = await enrollNativeHardwareKeyOnHost(targetOrigin, pin, localEnrollment, options.signal);
+                if (!enrolled?.credential_id) {
+                  throw new Error('Host did not confirm local device key enrollment.');
                 }
-              );
-            } catch (err) {
+              } catch (enrollErr) {
+                if (isCancelled()) return { status: 'cancelled' };
+                const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
+                if (
+                  enrollErrCode === 'hardware_key_unavailable' ||
+                  enrollErrCode === 'user_authentication_unavailable'
+                ) {
+                  if (deferTransient) closeAccountBindOverlay();
+                  hostInput.value = targetOrigin;
+                  setManualEntryVisible(true);
+                  setStatus(
+                    enrollErr?.message ||
+                      'Hardware-backed key storage is unavailable on this device. Enter your Host password to sign in.',
+                    'error'
+                  );
+                  return { status: 'handled_terminal' };
+                }
+                if (enrollErrCode === 'user_cancelled') {
+                  if (deferTransient) closeAccountBindOverlay();
+                  setStatus('Device pairing authentication was cancelled.', 'error');
+                  return { status: 'handled_terminal' };
+                }
+                throw enrollErr;
+              }
+            }
+
+            const existingNativeCred = readNativeDeviceCredential(pin);
+            if (existingNativeCred) {
+              if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+                throw new Error('Could not verify the permanent Host address.');
+              }
               if (isCancelled()) return { status: 'cancelled' };
-              if (deferTransient) return { status: 'transient_transport_failure' };
-              throw err;
-            }
-            const tokenData = await readJson(tokenResp);
-            if (isCancelled()) return { status: 'cancelled' };
-            if (!tokenResp.ok || !tokenData.access_token) {
-              if (tokenResp.status === 401) {
-                if (deferTransient) closeAccountBindOverlay();
-                writeAccountSession(null);
-                setConnectSurfaceVisible(true);
-                setStatus('Account session expired. Please sign in again.', 'error');
-                return { status: 'handled_terminal' };
-              }
-              const errCode = extractResponseErrorCode(tokenResp, tokenData);
-              if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
-                await handleRevokedHostError({
-                  origin: savedOrigin,
-                  hostId: host.host_id,
-                  code: errCode,
-                  message: tokenData?.detail?.message || tokenData?.detail,
-                });
-                return { status: 'handled_terminal' };
-              }
-              throw new Error(tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.');
-            }
-            if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
-              throw new Error('Could not verify the bound Host identity.');
-            }
-            if (!(await bindCredentialPin(savedOrigin, pin, true))) {
-              throw new Error('Could not verify the permanent Host address.');
-            }
-            if (isCancelled()) return { status: 'cancelled' };
-            if (targetOrigin !== savedOrigin) {
-              if (!(await bindCredentialPin(targetOrigin, pin, true))) {
+              if (targetOrigin !== savedOrigin && !(await bindCredentialPin(targetOrigin, pin, true))) {
                 throw new Error('Could not verify the Host address.');
               }
               if (isCancelled()) return { status: 'cancelled' };
+              try {
+                dashToken = await loginWithNativeHardwareKey(
+                  targetOrigin,
+                  pin,
+                  existingNativeCred.credential_id,
+                  options.signal
+                );
+              } catch (nativeErr) {
+                if (isCancelled()) return { status: 'cancelled' };
+                const nativeErrCode = classifyNativeKeyErrorCode(nativeErr);
+                if (nativeErrCode === 'user_cancelled') {
+                  if (deferTransient) closeAccountBindOverlay();
+                  setStatus('Authentication was cancelled.', 'error');
+                  return { status: 'handled_terminal' };
+                }
+                if (
+                  nativeErrCode === 'credential_revoked' ||
+                  nativeErrCode === 'hardware_key_unavailable' ||
+                  nativeErrCode === 'user_authentication_unavailable' ||
+                  nativeErrCode === 'key_upgrade_required' ||
+                  nativeErrCode === 'key_invalidated' ||
+                  nativeErrCode === 'key_not_found'
+                ) {
+                  if (deferTransient) closeAccountBindOverlay();
+                  hostInput.value = targetOrigin;
+                  setManualEntryVisible(true);
+                  setStatus(
+                    nativeErr.message || 'Pair this phone again or sign in with your Host password.',
+                    'error'
+                  );
+                  return { status: 'handled_terminal' };
+                }
+                throw nativeErr;
+              }
+            } else if (isZeroTrustHost) {
+              // Upgraded P851 Host without an enrolled phone key yet: never send legacy Cloud JWTs.
+              if (deferTransient) closeAccountBindOverlay();
+              hostInput.value = targetOrigin;
+              setManualEntryVisible(true);
+              setStatus(
+                'This Host uses zero-trust sign-in. Scan its Pairing QR or enter your Host password to connect.',
+                'error'
+              );
+              return { status: 'handled_terminal' };
+            } else {
+              let tokenResp;
+              try {
+                tokenResp = await fetch(
+                  `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
+                  {
+                    signal: options.signal,
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${accountSession.session_token}`,
+                      Accept: 'application/json',
+                    },
+                  }
+                );
+              } catch (err) {
+                if (isCancelled()) return { status: 'cancelled' };
+                if (deferTransient) return { status: 'transient_transport_failure' };
+                throw err;
+              }
+              tokenData = await readJson(tokenResp);
+              if (isCancelled()) return { status: 'cancelled' };
+              if (!tokenResp.ok || !tokenData.access_token) {
+                if (tokenResp.status === 401) {
+                  if (deferTransient) closeAccountBindOverlay();
+                  writeAccountSession(null);
+                  setConnectSurfaceVisible(true);
+                  setStatus('Account session expired. Please sign in again.', 'error');
+                  return { status: 'handled_terminal' };
+                }
+                const errCode = extractResponseErrorCode(tokenResp, tokenData);
+                if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
+                  await handleRevokedHostError({
+                    origin: savedOrigin,
+                    hostId: host.host_id,
+                    code: errCode,
+                    message: tokenData?.detail?.message || tokenData?.detail,
+                  });
+                  return { status: 'handled_terminal' };
+                }
+                throw new Error(tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.');
+              }
+              if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
+                throw new Error('Could not verify the bound Host identity.');
+              }
+              if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+                throw new Error('Could not verify the permanent Host address.');
+              }
+              if (isCancelled()) return { status: 'cancelled' };
+              if (targetOrigin !== savedOrigin) {
+                if (!(await bindCredentialPin(targetOrigin, pin, true))) {
+                  throw new Error('Could not verify the Host address.');
+                }
+                if (isCancelled()) return { status: 'cancelled' };
+              }
+              dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
             }
-            const dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
             if (isCancelled()) return { status: 'cancelled' };
             const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath, options.signal);
             if (isCancelled()) return { status: 'cancelled' };
@@ -4558,8 +5321,8 @@
                 origin: targetOrigin,
                 saved_origin: savedOrigin,
                 cloud_origin: ACCOUNT_CLOUD_ORIGIN,
-                token_expires_at: tokenData.expires_at,
-                expires_in_seconds: tokenData.expires_in_seconds || 900,
+                token_expires_at: tokenData?.expires_at || null,
+                expires_in_seconds: tokenData?.expires_in_seconds || 900,
               })
             );
             if (deferTransient) {
@@ -4968,7 +5731,8 @@
           const candidate =
             parsed.qr_payload && typeof parsed.qr_payload === 'object' ? parsed.qr_payload : parsed;
           if (candidate.type !== 'oysterun_account_bind') return null;
-          if (Number(candidate.version) !== 1) {
+          const qrVersion = Number(candidate.version);
+          if (qrVersion !== 1 && qrVersion !== 2) {
             throw new Error('Unsupported pairing QR code version. Update the Oysterun app and try again.');
           }
           const bindCode = typeof candidate.bind_code === 'string' ? candidate.bind_code.trim() : '';
@@ -4976,9 +5740,38 @@
           if (!bindCode || !hostId) {
             throw new Error('Pairing QR code is missing required Host information.');
           }
+          const rawEnrollment =
+            candidate.local_enrollment && typeof candidate.local_enrollment === 'object'
+              ? candidate.local_enrollment
+              : null;
+          const localEnrollment =
+            rawEnrollment &&
+            typeof rawEnrollment.enrollment_id === 'string' &&
+            rawEnrollment.enrollment_id.trim() &&
+            typeof rawEnrollment.enrollment_secret === 'string' &&
+            rawEnrollment.enrollment_secret.trim()
+              ? {
+                  enrollment_id: rawEnrollment.enrollment_id.trim(),
+                  enrollment_secret: rawEnrollment.enrollment_secret.trim(),
+                  host_url:
+                    typeof rawEnrollment.host_url === 'string' && rawEnrollment.host_url.trim()
+                      ? rawEnrollment.host_url.trim()
+                      : null,
+                  host_fingerprint:
+                    typeof rawEnrollment.host_fingerprint === 'string' && rawEnrollment.host_fingerprint.trim()
+                      ? rawEnrollment.host_fingerprint.trim()
+                      : typeof candidate.host_fingerprint === 'string' && candidate.host_fingerprint.trim()
+                        ? candidate.host_fingerprint.trim()
+                        : null,
+                  expires_at:
+                    typeof rawEnrollment.expires_at === 'string' && rawEnrollment.expires_at.trim()
+                      ? rawEnrollment.expires_at.trim()
+                      : null,
+                }
+              : null;
           return {
             type: 'oysterun_account_bind',
-            version: 1,
+            version: qrVersion,
             bind_code: bindCode,
             host_id: hostId,
             host_display_name:
@@ -4989,6 +5782,10 @@
               typeof candidate.expires_at === 'string' && candidate.expires_at.trim()
                 ? candidate.expires_at.trim()
                 : null,
+            ...(typeof candidate.host_fingerprint === 'string' && candidate.host_fingerprint.trim()
+              ? { host_fingerprint: candidate.host_fingerprint.trim() }
+              : {}),
+            ...(localEnrollment ? { local_enrollment: localEnrollment } : {}),
           };
         }
 
@@ -5037,6 +5834,47 @@
               throw new Error(NON_OYSTERUN_QR_NOTICE);
             }
             payload = parsed.qr_payload;
+          }
+          if (payload.type === 'oysterun_device_pair' && Number(payload.version) === 2) {
+            const hostUrl = payload.host_url || payload.u;
+            const enrollmentId = payload.enrollment_id;
+            const enrollmentSecret = payload.enrollment_secret;
+            const pairHostId = payload.host_id || payload.h;
+            if (!hostUrl || !enrollmentId || !enrollmentSecret || !pairHostId) {
+              throw new Error('Pairing QR payload is missing Host URL, Host ID, or enrollment proof.');
+            }
+            return {
+              kind: 'device_pair',
+              origin: normalizeHostOrigin(hostUrl),
+              hostId: String(pairHostId).trim(),
+              enrollmentId: String(enrollmentId).trim(),
+              enrollmentSecret: String(enrollmentSecret).trim(),
+              expiresAt:
+                typeof payload.expires_at === 'string' && payload.expires_at.trim()
+                  ? payload.expires_at.trim()
+                  : null,
+              hostFingerprint:
+                typeof payload.host_fingerprint === 'string' && payload.host_fingerprint.trim()
+                  ? payload.host_fingerprint.trim()
+                  : null,
+              pairing: { host_id: String(pairHostId).trim() },
+            };
+          }
+          if (payload.type === 'oysterun_browser_approval' && Number(payload.version) === 2) {
+            const hostUrl = payload.host_url || payload.u;
+            const transactionId = payload.transaction_id || payload.approval_id;
+            const approvalHostId = payload.host_id || payload.h;
+            if (!hostUrl || !transactionId || !approvalHostId) {
+              throw new Error('Browser approval QR payload is missing required fields.');
+            }
+            return {
+              kind: 'browser_approval',
+              origin: normalizeHostOrigin(hostUrl),
+              hostId: String(approvalHostId).trim(),
+              transactionId: String(transactionId).trim(),
+              verificationCode:
+                typeof payload.verification_code === 'string' ? payload.verification_code.trim() : '',
+            };
           }
           const host = payload.u || payload.direct_host_url || payload.host_url || payload.url;
           const bootstrapToken = payload.b || payload.bootstrap_token;
@@ -5357,6 +6195,11 @@
           let origin = '';
           try {
             origin = normalizeHostOrigin(hostInput.value);
+            if (!(await confirmNonLoopbackHttpPasswordLogin(origin))) {
+              setBusy(false);
+              setStatus('');
+              return;
+            }
             recordCapacitorBootstrapDiagnostic(origin, 'password_submit');
             let savedOrigin = origin;
             let pairing = null;
@@ -5377,10 +6220,66 @@
               origin = await currentDashboardOrigin(origin, pin);
               if (origin !== savedOrigin && pin) pairing = { host_id: pin, custom_host_url: origin };
             }
-            const token = await loginWithPassword(origin, passwordInput.value, pin);
+            let token = await loginWithPassword(origin, passwordInput.value, pin);
             recordCapacitorBootstrapDiagnostic(origin, 'password_login_success', {
               dashboard_token_received: true,
             });
+            // P851 fix-r2 (Finding #4): Enroll hardware-backed device key via authenticated
+            // proof-of-possession during Password Add Host so subsequent logins use the
+            // native hardware key, while preserving password-only access on unsupported hardware.
+            const loginOptions = await fetchHostZeroTrustLoginOptions(origin);
+            const resolvedHostId =
+              typeof loginOptions?.host_id === 'string' && loginOptions.host_id.trim()
+                ? loginOptions.host_id.trim()
+                : '';
+            const resolvedFingerprint =
+              typeof loginOptions?.host_fingerprint === 'string' && loginOptions.host_fingerprint.trim()
+                ? loginOptions.host_fingerprint.trim()
+                : '';
+            if (pin && resolvedHostId && pin !== resolvedHostId) {
+              throw new Error('Host identity mismatch during sign-in.');
+            }
+            const enrollHostId = pin || resolvedHostId;
+            if (enrollHostId && !pin) {
+              pin = enrollHostId;
+              pairing = pairing ? { ...pairing, host_id: enrollHostId } : { host_id: enrollHostId };
+            }
+            if (
+              loginOptions?.zero_trust_login === true &&
+              enrollHostId &&
+              resolvedFingerprint &&
+              getDeviceKeyPlugin()
+            ) {
+              try {
+                setStatus('Enrolling hardware key for this Host...');
+                const enrolled = await enrollNativeHardwareKeyWithAuthenticatedSession(
+                  origin,
+                  enrollHostId,
+                  resolvedFingerprint,
+                  token
+                );
+                if (enrolled?.token) {
+                  token = enrolled.token;
+                }
+                recordCapacitorBootstrapDiagnostic(origin, 'password_device_key_enrolled', {
+                  credential_id_present: Boolean(enrolled?.credential_id),
+                });
+              } catch (enrollErr) {
+                const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
+                recordCapacitorBootstrapDiagnostic(origin, 'password_device_key_enroll_fallback', {
+                  error_code: enrollErrCode || 'enroll_failed',
+                  error_message: enrollErr?.message || String(enrollErr),
+                });
+                // Preserve password-only access cleanly on unsupported hardware or cancelled OS prompt.
+                if (
+                  enrollErrCode !== 'hardware_key_unavailable' &&
+                  enrollErrCode !== 'user_authentication_unavailable' &&
+                  enrollErrCode !== 'user_cancelled'
+                ) {
+                  throw enrollErr;
+                }
+              }
+            }
             const displayName = await fetchHostDisplayName(origin, token, pin);
             await persistDashboardTokenForLogin(savedOrigin, token, 'password');
             recordCapacitorBootstrapDiagnostic(origin, 'host_display_name_fetch_done', {
@@ -5425,6 +6324,68 @@
           let origin = '';
           try {
             const payload = parseQrPayload(value);
+            if (payload.kind === 'browser_approval') {
+              const savedCred = readNativeDeviceCredential(payload.hostId);
+              if (!savedCred) {
+                throw new Error('This phone is not paired to that Host yet. Pair the Host first.');
+              }
+              setStatus('Loading browser sign-in request...');
+              const summaryRes = await fetch(
+                `${payload.origin.replace(/\/+$/, '')}/auth/browser-approval/summary?transaction_id=${encodeURIComponent(payload.transactionId)}`,
+                { headers: { Accept: 'application/json' } }
+              );
+              const summary = await readJson(summaryRes);
+              if (!summaryRes.ok || !summary?.transaction_id || !summary?.nonce) {
+                throw new Error(summary?.error || 'Browser approval request expired or is invalid.');
+              }
+              activeBrowserApprovalContext = {
+                origin: payload.origin,
+                host_id: summary.host_id || payload.hostId,
+                host_fingerprint: summary.host_fingerprint || '',
+                transaction_id: summary.transaction_id,
+                verification_code: summary.verification_code || payload.verificationCode || '',
+                browser_origin: summary.origin || '',
+                nonce: summary.nonce,
+                expires_at_ms: summary.expires_at_ms,
+                credential_id: savedCred.credential_id,
+              };
+              if (browserApprovalHostName) {
+                browserApprovalHostName.textContent = summary.host_display_name || payload.hostId;
+              }
+              if (browserApprovalHostUrl) {
+                browserApprovalHostUrl.textContent = payload.origin;
+              }
+              if (browserApprovalBrowserLabel) {
+                browserApprovalBrowserLabel.textContent = summary.browser_label || 'Web browser';
+              }
+              if (browserApprovalCodeEl) {
+                browserApprovalCodeEl.textContent = summary.verification_code || payload.verificationCode || '----';
+              }
+              if (browserApprovalOverlay) browserApprovalOverlay.hidden = false;
+              setStatus('');
+              return;
+            }
+            if (payload.kind === 'device_pair') {
+              setStatus('Pairing phone hardware key with Host...');
+              origin = payload.origin;
+              hostInput.value = payload.origin;
+              updateHostGuidance();
+              const enrollData = await enrollNativeHardwareKeyOnHost(origin, payload.hostId, {
+                enrollment_id: payload.enrollmentId,
+                enrollment_secret: payload.enrollmentSecret,
+                host_fingerprint: payload.hostFingerprint,
+                expires_at: payload.expiresAt,
+              });
+              const token = await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id);
+              const displayName = await fetchHostDisplayName(origin, token, payload.hostId);
+              await persistDashboardTokenForLogin(origin, token, 'qr');
+              await saveTarget(origin, displayName, payload.pairing, payload.hostId);
+              setStatus('Opening Oysterun...', 'ok');
+              const handoff = await requestAppDashboardHandoff(origin, token, payload.hostId);
+              await allowAppHostOrigin(origin);
+              window.location.assign(buildAppUrl(origin, handoff.code, handoff.target_path));
+              return;
+            }
             setStatus('Connecting with setup QR...');
             origin = payload.origin;
             hostInput.value = payload.origin;

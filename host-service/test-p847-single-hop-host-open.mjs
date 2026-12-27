@@ -223,9 +223,10 @@ test("P847: createPendingAccountLoginStateStore enforces CSRF state+nonce bindin
   assert.match(buildClearHostLoginStateCookie({ secure: true }), /Max-Age=0/);
 });
 
-test("P847: explicit single_hop_account_login capability is advertised across Host registration and heartbeats", () => {
+test("P847 -> P851 Step 1: Host stops advertising single_hop_account_login and advertises zero_trust_host_login across registration and heartbeats", () => {
   assert.equal(HOST_CAPABILITY_SINGLE_HOP_ACCOUNT_LOGIN, "single_hop_account_login");
-  assert.deepEqual(HOST_ADVERTISED_CAPABILITIES, { single_hop_account_login: true });
+  assert.equal(HOST_ADVERTISED_CAPABILITIES.zero_trust_host_login, true);
+  assert.equal(HOST_ADVERTISED_CAPABILITIES.single_hop_account_login, undefined);
   assert.equal(Object.isFrozen(HOST_ADVERTISED_CAPABILITIES), true);
 
   for (const file of ["setup.mjs", "server.mjs", "frp-agent.mjs", "ngrok-agent.mjs"]) {
@@ -236,15 +237,6 @@ test("P847: explicit single_hop_account_login capability is advertised across Ho
       `expected ${file} to advertise capabilities: HOST_ADVERTISED_CAPABILITIES`
     );
   }
-
-  // Backward-compatible legacy auto_account_login & host_login_code handling stays intact
-  const boundarySrc = readFileSync(
-    join(__dirname, "../dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.tsx"),
-    "utf8"
-  );
-  assert.match(boundarySrc, /auto_account_login/);
-  assert.match(boundarySrc, /host_login_code/);
-  assert.match(boundarySrc, /\/auth\/account-login\/complete/);
 });
 
 test("P847 HTTP E2E: single-hop /go + /callback, 0-Cloud-hop already-authed, direct start, CSRF/error/open-redirect fail-closed, and log redaction", async () => {
@@ -411,91 +403,48 @@ test("P847 HTTP E2E: single-hop /go + /callback, 0-Cloud-hop already-authed, dir
   try {
     await waitFor("P847 test Host health", async () => (await fetch(`${hostBaseUrl}/health`)).ok);
 
-    // 1. Unauthenticated GET /auth/account-login/go -> 302 to Cloud with HttpOnly SameSite=Lax cookies, 0 HTML
+    // 1. P851 Step 1 (C1/UAT-09): Unauthenticated GET /auth/account-login/go MUST NOT redirect to Cloud;
+    // it strips to local Host login with 0 Cloud calls.
     const goRes = await fetch(
       `${hostBaseUrl}/auth/account-login/go?next=${encodeURIComponent("/app/sessions?tab=all")}`,
       { redirect: "manual" }
     );
     assert.equal(goRes.status, 302);
     assert.equal(goRes.headers.get("cache-control"), "no-store");
-    const goBody = await goRes.text();
-    assert.equal(goBody, "", "GET /auth/account-login/go must never serve SPA HTML");
+    assert.equal(goRes.headers.get("location"), "/app/sessions?tab=all");
+    assert.equal(cloudStartCalls.length, 0, "P851 Step 1 must make 0 Cloud hops on unauthenticated /go");
 
-    const goLocation = goRes.headers.get("location");
-    assert.ok(goLocation?.startsWith(`${mockCloudBaseUrl}/account/host-login?req=`), `unexpected go location: ${goLocation}`);
-    assert.equal(cloudStartCalls.length, 1);
-
-    const goCookies = parseSetCookies(goRes);
-    const nonce1 = goCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE)?.value;
-    const state1 = goCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE)?.value;
-    assert.ok(nonce1, "expected nonce cookie");
-    assert.ok(state1, "expected state cookie");
-    assert.match(goCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).raw, /HttpOnly/);
-    assert.match(goCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).raw, /SameSite=Lax/);
-    assert.match(goCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).raw, /HttpOnly/);
-    assert.match(goCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).raw, /SameSite=Lax/);
-
-    const registeredReturnUrl = new URL(cloudStartCalls[0].body.return_url);
-    assert.equal(registeredReturnUrl.pathname, HOST_ACCOUNT_LOGIN_CALLBACK_PATH);
-    assert.equal(registeredReturnUrl.searchParams.get("state"), state1);
-    assert.equal(cloudStartCalls[0].body.client_nonce_hash, hashHostLoginNonce(nonce1));
-
-    // 2. Callback with valid state + nonce + single-use host_login_code -> 302 /app/sessions?tab=all + dashboard cookie
-    const code1 = `p847-secret-code-${randomUUID()}`;
-    secretCodesUsed.push(code1);
-    issuedCodes.set(code1, { clientNonceHash: hashHostLoginNonce(nonce1), used: false });
-
-    const cbRes = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state1)}&host_login_code=${encodeURIComponent(code1)}`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({
-            [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: nonce1,
-            [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: state1,
-          }),
-        },
-      }
-    );
-    assert.equal(cbRes.status, 302);
-    assert.equal(cbRes.headers.get("location"), "/app/sessions?tab=all");
-    assert.equal(cbRes.headers.get("cache-control"), "no-store");
-    assert.equal(cloudExchangeCalls.length, 1);
-
-    const cbCookies = parseSetCookies(cbRes);
-    const dashCookie = cbCookies.map.get("oysterun_dashboard_token");
-    assert.ok(dashCookie?.value, "expected Host dashboard session cookie");
-    assert.match(dashCookie.raw, /HttpOnly/);
-    assert.match(dashCookie.raw, /SameSite=Lax/);
-    assert.match(cbCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).raw, /Max-Age=0/);
-    assert.match(cbCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).raw, /Max-Age=0/);
-
-    // Issued cookie authenticates /auth/status immediately
-    const authStatusRes = await fetch(`${hostBaseUrl}/auth/status`, {
-      headers: { Cookie: buildCookieHeader({ oysterun_dashboard_token: dashCookie.value }) },
+    // 2. Legacy Cloud-signed login routes return HTTP 410 by default with 0 Cloud calls.
+    const directStart = await fetch(`${hostBaseUrl}/auth/account-login/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: hostBaseUrl },
+      body: JSON.stringify({ return_origin: hostBaseUrl, return_path: "/app/sessions" }),
     });
-    assert.equal(authStatusRes.status, 200);
-
-    // 3. Replaying same callback fails closed with login_state_mismatch and 0 extra Cloud calls
-    const replayRes = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state1)}&host_login_code=${encodeURIComponent(code1)}`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({
-            [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: nonce1,
-            [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: state1,
-          }),
-        },
-      }
+    assert.equal(directStart.status, 410);
+    const cbRes = await fetch(
+      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=s1&host_login_code=code1`,
+      { redirect: "manual" }
     );
-    assert.equal(replayRes.status, 302);
-    assert.equal(replayRes.headers.get("location"), "/app/sessions?account_login_error=login_state_mismatch");
-    assert.equal(parseSetCookies(replayRes).map.get("oysterun_dashboard_token"), undefined);
-    assert.equal(cloudExchangeCalls.length, 1);
+    assert.equal(cbRes.status, 410);
+    const completeRes = await fetch(`${hostBaseUrl}/auth/account-login/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "code1" }),
+    });
+    assert.equal(completeRes.status, 410);
+    assert.equal(cloudExchangeCalls.length, 0);
 
-    // 4. Already-authenticated GET /auth/account-login/go -> immediate 302 to next with 0 Cloud hops
-    const startCallsBefore = cloudStartCalls.length;
+    // 3. Already-authenticated GET /auth/account-login/go -> immediate 302 to safe `next` with 0 Cloud hops,
+    // and rejects malicious open-redirect `next` strictly back to /app/sessions.
+    const pwdLogin = await fetch(`${hostBaseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "p847-test-password" }),
+    });
+    assert.equal(pwdLogin.status, 200);
+    const dashCookie = parseSetCookies(pwdLogin).map.get("oysterun_dashboard_token");
+    assert.ok(dashCookie?.value, "expected Host dashboard session cookie");
+
     const fastRes = await fetch(
       `${hostBaseUrl}/auth/account-login/go?next=${encodeURIComponent("/app/settings")}`,
       {
@@ -505,9 +454,8 @@ test("P847 HTTP E2E: single-hop /go + /callback, 0-Cloud-hop already-authed, dir
     );
     assert.equal(fastRes.status, 302);
     assert.equal(fastRes.headers.get("location"), "/app/settings");
-    assert.equal(cloudStartCalls.length, startCallsBefore, "already-authed /go must make 0 Cloud calls");
+    assert.equal(cloudStartCalls.length, 0, "already-authed /go must make 0 Cloud calls");
 
-    // 5. Malicious open-redirect next=https://evil.example falls back strictly to /app/sessions
     const evilGo = await fetch(
       `${hostBaseUrl}/auth/account-login/go?next=${encodeURIComponent("https://evil.example/steal")}`,
       {
@@ -518,173 +466,8 @@ test("P847 HTTP E2E: single-hop /go + /callback, 0-Cloud-hop already-authed, dir
     assert.equal(evilGo.status, 302);
     assert.equal(evilGo.headers.get("location"), "/app/sessions");
 
-    // 6. Direct Host button POST /auth/account-login/start targets /auth/account-login/callback?state=...
-    const directStart = await fetch(`${hostBaseUrl}/auth/account-login/start`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: hostBaseUrl },
-      body: JSON.stringify({ return_origin: hostBaseUrl, return_path: "/app/sessions" }),
-    });
-    assert.equal(directStart.status, 200);
-    const directBody = await directStart.json();
-    assert.equal(directBody.provider, "apple");
-    assert.ok(directBody.login_url.startsWith(`${mockCloudBaseUrl}/account/host-login?req=`));
-    const directCookies = parseSetCookies(directStart);
-    const directNonce = directCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE)?.value;
-    const directState = directCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE)?.value;
-    assert.ok(directNonce && directState);
-    const directReturnUrl = new URL(cloudStartCalls.at(-1).body.return_url);
-    assert.equal(directReturnUrl.pathname, HOST_ACCOUNT_LOGIN_CALLBACK_PATH);
-    assert.equal(directReturnUrl.searchParams.get("state"), directState);
-
-    const codeDirect = `p847-direct-code-${randomUUID()}`;
-    secretCodesUsed.push(codeDirect);
-    issuedCodes.set(codeDirect, { clientNonceHash: hashHostLoginNonce(directNonce), used: false });
-    const directCb = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(directState)}&host_login_code=${encodeURIComponent(codeDirect)}`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({
-            [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: directNonce,
-            [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: directState,
-          }),
-        },
-      }
-    );
-    assert.equal(directCb.status, 302);
-    assert.equal(directCb.headers.get("location"), "/app/sessions");
-    assert.ok(parseSetCookies(directCb).map.get("oysterun_dashboard_token")?.value);
-
-    // 7. Error paths fail closed: CSRF state mismatch, missing nonce, account_login_error, expired code, wrong user, Cloud down
-    // 7a. CSRF mismatch
-    const csrfStart = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-    const csrfCookies = parseSetCookies(csrfStart);
-    const csrfRes = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=attacker-forged&host_login_code=fake-code`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({
-            [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: csrfCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).value,
-            [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: csrfCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).value,
-          }),
-        },
-      }
-    );
-    assert.equal(csrfRes.status, 302);
-    assert.equal(csrfRes.headers.get("location"), "/app/sessions?account_login_error=login_state_mismatch");
-    assert.equal(parseSetCookies(csrfRes).map.get("oysterun_dashboard_token"), undefined);
-
-    // 7b. Missing nonce cookie
-    const missingNonceStart = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-    const missingNonceState = parseSetCookies(missingNonceStart).map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).value;
-    const missingNonceRes = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(missingNonceState)}&host_login_code=fake-code`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({ [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: missingNonceState }),
-        },
-      }
-    );
-    assert.equal(missingNonceRes.status, 302);
-    assert.equal(missingNonceRes.headers.get("location"), "/app/sessions?account_login_error=login_nonce_missing");
-    assert.equal(parseSetCookies(missingNonceRes).map.get("oysterun_dashboard_token"), undefined);
-
-    // 7c. Cloud returned account_login_error=not_host_owner / account_suspended
-    for (const errCode of ["not_host_owner", "account_suspended"]) {
-      const errStart = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-      const errCookies = parseSetCookies(errStart);
-      const errState = errCookies.map.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).value;
-      const errNonce = errCookies.map.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).value;
-      const errRes = await fetch(
-        `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(errState)}&account_login_error=${errCode}`,
-        {
-          redirect: "manual",
-          headers: {
-            Cookie: buildCookieHeader({
-              [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: errNonce,
-              [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: errState,
-            }),
-          },
-        }
-      );
-      assert.equal(errRes.status, 302);
-      assert.equal(errRes.headers.get("location"), `/app/sessions?account_login_error=${errCode}`);
-      assert.equal(parseSetCookies(errRes).map.get("oysterun_dashboard_token"), undefined);
-    }
-
-    // 7d. Expired / replayed code from Cloud
-    for (const [mode, expectedErr] of [
-      ["expired_code", "host_login_code_expired"],
-      ["replayed_code", "host_login_code_already_used"],
-    ]) {
-      cloudMode = "ok";
-      const sRes = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-      const cMap = parseSetCookies(sRes).map;
-      const st = cMap.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).value;
-      const nn = cMap.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).value;
-      cloudMode = mode;
-      const badCode = `p847-bad-code-${randomUUID()}`;
-      secretCodesUsed.push(badCode);
-      const cbErr = await fetch(
-        `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(st)}&host_login_code=${encodeURIComponent(badCode)}`,
-        {
-          redirect: "manual",
-          headers: {
-            Cookie: buildCookieHeader({
-              [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: nn,
-              [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: st,
-            }),
-          },
-        }
-      );
-      assert.equal(cbErr.status, 302);
-      assert.equal(cbErr.headers.get("location"), `/app/sessions?account_login_error=${expectedErr}`);
-      assert.equal(parseSetCookies(cbErr).map.get("oysterun_dashboard_token"), undefined);
-    }
-
-    // 7e. Wrong owner user_id in signed JWT -> account_user_mismatch
-    cloudMode = "ok";
-    const wuStart = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-    const wuMap = parseSetCookies(wuStart).map;
-    const wuState = wuMap.get(HOST_ACCOUNT_LOGIN_STATE_COOKIE).value;
-    const wuNonce = wuMap.get(HOST_ACCOUNT_LOGIN_NONCE_COOKIE).value;
-    const wuCode = `p847-wrong-user-code-${randomUUID()}`;
-    secretCodesUsed.push(wuCode);
-    issuedCodes.set(wuCode, { clientNonceHash: hashHostLoginNonce(wuNonce), used: false });
-    cloudMode = "wrong_user_token";
-    const wuCb = await fetch(
-      `${hostBaseUrl}${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(wuState)}&host_login_code=${encodeURIComponent(wuCode)}`,
-      {
-        redirect: "manual",
-        headers: {
-          Cookie: buildCookieHeader({
-            [HOST_ACCOUNT_LOGIN_NONCE_COOKIE]: wuNonce,
-            [HOST_ACCOUNT_LOGIN_STATE_COOKIE]: wuState,
-          }),
-        },
-      }
-    );
-    assert.equal(wuCb.status, 302);
-    assert.equal(wuCb.headers.get("location"), "/app/sessions?account_login_error=account_user_mismatch");
-    assert.equal(parseSetCookies(wuCb).map.get("oysterun_dashboard_token"), undefined);
-
-    // 7f. Cloud unreachable on /go -> clean 302 with cloud_unreachable
-    cloudMode = "down";
-    const downRes = await fetch(`${hostBaseUrl}/auth/account-login/go`, { redirect: "manual" });
-    assert.equal(downRes.status, 302);
-    assert.equal(downRes.headers.get("location"), "/app/sessions?account_login_error=cloud_unreachable");
-
-    // 8. Log redaction proof: raw host_login_code values NEVER appear in Host stdout/stderr logs
+    // 4. Log redaction proof: bound owner email PII never leaks into Host logs.
     const combinedLogs = hostLogs.join("");
-    for (const secretCode of secretCodesUsed) {
-      assert.equal(
-        combinedLogs.includes(secretCode),
-        false,
-        `Host logs must NEVER contain raw host_login_code (${secretCode})`
-      );
-    }
     assert.equal(
       combinedLogs.includes("owner@icloud.com"),
       false,

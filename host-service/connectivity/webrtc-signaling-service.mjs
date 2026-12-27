@@ -905,13 +905,24 @@ export class ManagedWebRtcSignalingService {
   async closeAllClients(reason = "remote_revoked") {
     this.turnCache = null;
     this.quotaCache = null;
-    const clientHashes = Array.from(this.activeClients.keys());
+    const entries = [...this.activeClients.entries()];
     let closedCount = 0;
-    for (const hash of clientHashes) {
+    for (const [browserReferenceHash, record] of entries) {
       try {
-        if (await this.closeClient(hash, reason)) closedCount += 1;
+        if (await this.closeClient(browserReferenceHash, reason, record)) {
+          closedCount += 1;
+        }
       } catch {
-        // Continue closing remaining clients.
+        // Ensure failed peer cleanup never leaks map membership or stops draining remaining peers.
+        if (this.activeClients.get(browserReferenceHash) === record) {
+          this.activeClients.delete(browserReferenceHash);
+        }
+        try {
+          record?.peer?.close?.();
+        } catch {
+          // Best-effort peer teardown.
+        }
+        closedCount += 1;
       }
     }
     return closedCount;
@@ -1745,6 +1756,9 @@ export class ManagedWebRtcSignalingService {
       browserReferenceHash,
       clientInstanceId,
       clientKind: clientAuthorityKind === "app_installation" ? "app" : "browser",
+      dashboardTokenHash: createHash("sha256")
+        .update(String(dashboardToken || ""), "utf8")
+        .digest("hex"),
       connectionAttemptId,
       peer,
       channels,
@@ -2042,6 +2056,32 @@ export class ManagedWebRtcSignalingService {
       status: "managed_webrtc_disconnected",
       disconnected: true,
     };
+  }
+
+  async closeClientsByDashboardTokenHashes(tokenHashes, reason = "credential_revoked") {
+    const hashSet = new Set(Array.isArray(tokenHashes) ? tokenHashes : []);
+    if (hashSet.size === 0) return 0;
+    let closedCount = 0;
+    for (const [browserReferenceHash, record] of [...this.activeClients.entries()]) {
+      if (!record.dashboardTokenHash || !hashSet.has(record.dashboardTokenHash)) continue;
+      try {
+        if (await this.closeClient(browserReferenceHash, reason, record)) {
+          closedCount += 1;
+        }
+      } catch {
+        // Ensure failed peer cleanup never leaks map membership or stops draining remaining peers.
+        if (this.activeClients.get(browserReferenceHash) === record) {
+          this.activeClients.delete(browserReferenceHash);
+        }
+        try {
+          record?.peer?.close?.();
+        } catch {
+          // Best-effort peer teardown.
+        }
+        closedCount += 1;
+      }
+    }
+    return closedCount;
   }
 
   status(browserReferenceHash = null) {

@@ -300,8 +300,34 @@ test("P867 VC-0: real Chromium + isolated Host — stale localStorage.oysterun_t
   const storedBefore = await page.evaluate(() => window.localStorage.getItem("oysterun_token"));
   assert.equal(storedBefore, staleToken);
 
-  // 2. Execute P847 single-hop 302 HttpOnly Cookie login -> /app/sessions.
-  await page.goto(`${hostBaseUrl}/auth/account-login/go?next=${encodeURIComponent("/app/sessions")}`, {
+  // 2. Establish a valid server-issued HttpOnly Cookie session (P851 Cookie-only login)
+  // while localStorage STILL retains the stale/expired oysterun_token, then open /app/sessions.
+  const loginRes = await fetch(`${hostBaseUrl}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin", password: "p867-vc0-password" }),
+  });
+  assert.equal(loginRes.status, 200, "Host /auth/login must issue HttpOnly dashboard cookie");
+  const rawSetCookie =
+    typeof loginRes.headers.getSetCookie === "function"
+      ? loginRes.headers.getSetCookie()
+      : [loginRes.headers.get("set-cookie")].filter(Boolean);
+  const cookiePair = rawSetCookie
+    .map((line) => String(line).split(";")[0])
+    .find((pair) => pair.startsWith("oysterun_dashboard_token="));
+  assert.ok(cookiePair, "Expected Set-Cookie oysterun_dashboard_token from /auth/login");
+  const cookieVal = cookiePair.slice("oysterun_dashboard_token=".length);
+  await context.addCookies([
+    {
+      name: "oysterun_dashboard_token",
+      value: cookieVal,
+      url: hostBaseUrl,
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+
+  await page.goto(`${hostBaseUrl}/app/sessions`, {
     waitUntil: "networkidle",
   });
 

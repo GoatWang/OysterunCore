@@ -52,6 +52,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OysterunVoiceRecorderPlugin.class);
         registerPlugin(OysterunAppHostsPlugin.class);
         registerPlugin(OysterunDashboardAuthPlugin.class);
+        registerPlugin(OysterunDeviceKeyPlugin.class);
         registerPlugin(OysterunDownloadsPlugin.class);
         registerPlugin(OysterunKeyboardPlugin.class);
         registerPlugin(OysterunSystemBrowserPlugin.class);

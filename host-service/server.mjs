@@ -242,6 +242,12 @@ import {
 } from "./macos-permissions.mjs";
 import { authenticateRequest, verifyAccessToken } from "./jwt-auth.mjs";
 import {
+  P851_CUSTOM_HANDOFF_COOKIE,
+  P851_CUSTOM_HANDOFF_COOKIE_HTTP,
+  P851ZeroTrustAuthService,
+  resolveWebAuthnPolicyForOrigin,
+} from "./p851-zero-trust-auth.mjs";
+import {
   readAgentConfigLayers,
   resolveAgentSessionProfileConfig,
   resolveAgentNotificationConfigFromLayers,
@@ -1818,7 +1824,76 @@ const dashboardSessions = new DashboardSessionStore({
   configDir: getConfigDir(),
   now: getCurrentTimeMs,
 });
+// P851 Step 1 (UAT-09): On startup/upgrade, purge legacy Cloud-signed `account` sessions
+// so legacy-derived sessions cannot retain unaccounted authority.
+dashboardSessions.revokeBySource("account");
+
+const zeroTrustAuth = new P851ZeroTrustAuthService({
+  configDir: getConfigDir(),
+  getHostId: () => {
+    const cfg = readConfig();
+    return normalizeString(cfg.host_id || cfg.device_id || DEVICE_ID);
+  },
+  getHostDisplayName: () => readConfig().display_name || getDefaultHostDisplayName(),
+  now: getCurrentTimeMs,
+});
+
+/** @type {Map<import("ws").WebSocket, { tokenHash: string }>} */
+const activeAuthenticatedWsSockets = new Map();
+
+function registerAuthenticatedWebSocket(ws, token) {
+  if (!ws || !token) return;
+  activeAuthenticatedWsSockets.set(ws, { tokenHash: dashboardSessionHash(token) });
+  const unregister = () => activeAuthenticatedWsSockets.delete(ws);
+  ws.on("close", unregister);
+  ws.on("error", unregister);
+}
+
+function closeAuthenticatedWebSocketsByTokenHashes(tokenHashes, reason = "Device revoked") {
+  const hashSet = new Set(Array.isArray(tokenHashes) ? tokenHashes : []);
+  if (hashSet.size === 0) return 0;
+  let closed = 0;
+  for (const [ws, entry] of [...activeAuthenticatedWsSockets.entries()]) {
+    if (!hashSet.has(entry.tokenHash)) continue;
+    activeAuthenticatedWsSockets.delete(ws);
+    terminalStreamLogins?.delete?.(ws);
+    closed += 1;
+    try {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: "error", error: reason, code: "credential_revoked" }));
+        ws.close(4001, String(reason).slice(0, 120));
+      } else {
+        ws.terminate?.();
+      }
+    } catch {
+      // Best-effort close
+    }
+  }
+  return closed;
+}
+
+function closeAllAuthenticatedWebSockets(reason = "Session invalidated") {
+  let closed = 0;
+  for (const [ws] of [...activeAuthenticatedWsSockets.entries()]) {
+    activeAuthenticatedWsSockets.delete(ws);
+    terminalStreamLogins?.delete?.(ws);
+    closed += 1;
+    try {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: "error", error: reason, code: "credential_revoked" }));
+        ws.close(4001, String(reason).slice(0, 120));
+      } else {
+        ws.terminate?.();
+      }
+    } catch {
+      // Best-effort close
+    }
+  }
+  return closed;
+}
+
 const DASHBOARD_COOKIE_NAME = "oysterun_dashboard_token";
+const DASHBOARD_COOKIE_NAME_HTTPS = "__Host-oysterun_dashboard_token";
 const DASHBOARD_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const APP_DASHBOARD_HANDOFF_TTL_MS = 60 * 1000;
 // P484: after a rename the page waits for the tunnel to come back on the new name before it uses the code.
@@ -2781,7 +2856,7 @@ function parseCookieHeader(cookieHeader) {
 
 function getDashboardCookieToken(req) {
   const cookies = parseCookieHeader(req.headers["cookie"]);
-  return cookies[DASHBOARD_COOKIE_NAME] || null;
+  return cookies[DASHBOARD_COOKIE_NAME_HTTPS] || cookies[DASHBOARD_COOKIE_NAME] || null;
 }
 
 function getPresentedDashboardSessionToken(req) {
@@ -2808,8 +2883,9 @@ function isHttpsRequest(req) {
 }
 
 function buildDashboardCookie(token, { clear = false, secure = false } = {}) {
+  const cookieName = secure ? DASHBOARD_COOKIE_NAME_HTTPS : DASHBOARD_COOKIE_NAME;
   const parts = [
-    `${DASHBOARD_COOKIE_NAME}=${clear ? "" : encodeURIComponent(token)}`,
+    `${cookieName}=${clear ? "" : encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
@@ -2828,6 +2904,24 @@ function buildDashboardCookie(token, { clear = false, secure = false } = {}) {
   return parts.join("; ");
 }
 
+function buildClearDashboardCookies({ secure = false } = {}) {
+  const plain = buildDashboardCookie("", { clear: true, secure: false });
+  return secure ? [buildDashboardCookie("", { clear: true, secure: true }), plain] : [plain];
+}
+
+function buildCustomHandoffCookie(secret, { clear = false, secure = true } = {}) {
+  const cookieName = secure ? P851_CUSTOM_HANDOFF_COOKIE : P851_CUSTOM_HANDOFF_COOKIE_HTTP;
+  const parts = [
+    `${cookieName}=${clear ? "" : encodeURIComponent(secret)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (secure) parts.push("Secure");
+  parts.push(clear ? "Max-Age=0" : "Max-Age=60");
+  return parts.join("; ");
+}
+
 // P684: the same sign-in code again, with a fresh 30 days. Only for a request the Host accepted, and not with a
 // debug session lifetime (debug_dashboard_session_ttl_hours other than -1 keeps its fixed lifetime).
 function renewDashboardCookie(req, res) {
@@ -2838,7 +2932,16 @@ function renewDashboardCookie(req, res) {
 
 function issueDashboardLoginSession(
   res,
-  { source = null, userId = null, extraBody = null, extraCookies = null, secure = false } = {}
+  {
+    source = null,
+    userId = null,
+    credentialId = null,
+    approvedByCredentialId = null,
+    browserLabel = null,
+    extraBody = null,
+    extraCookies = null,
+    secure = false,
+  } = {}
 ) {
   const token = randomUUID();
   const nowMs = getCurrentTimeMs();
@@ -2846,6 +2949,9 @@ function issueDashboardLoginSession(
     issuedAtMs: nowMs,
     ...(source ? { source } : {}),
     ...(userId ? { userId } : {}),
+    ...(credentialId ? { credentialId } : {}),
+    ...(approvedByCredentialId ? { approvedByCredentialId } : {}),
+    ...(browserLabel ? { browserLabel } : {}),
   });
   const stored = dashboardSessions.get(token, { touch: false });
   const ttlHours = readConfig().debug_dashboard_session_ttl_hours;
@@ -2858,6 +2964,7 @@ function issueDashboardLoginSession(
   ];
   res.writeHead(200, {
     "Content-Type": "application/json",
+    "Cache-Control": "no-store",
     "Set-Cookie": cookies.length === 1 ? cookies[0] : cookies,
   });
   res.end(
@@ -2874,7 +2981,16 @@ const pendingAccountLoginStates = createPendingAccountLoginStateStore();
 
 function issueDashboardLoginSessionRedirect(
   res,
-  { location = "/app/sessions", source = null, userId = null, extraCookies = null, secure = false } = {}
+  {
+    location = "/app/sessions",
+    source = null,
+    userId = null,
+    credentialId = null,
+    approvedByCredentialId = null,
+    browserLabel = null,
+    extraCookies = null,
+    secure = false,
+  } = {}
 ) {
   const token = randomUUID();
   const nowMs = getCurrentTimeMs();
@@ -2882,6 +2998,9 @@ function issueDashboardLoginSessionRedirect(
     issuedAtMs: nowMs,
     ...(source ? { source } : {}),
     ...(userId ? { userId } : {}),
+    ...(credentialId ? { credentialId } : {}),
+    ...(approvedByCredentialId ? { approvedByCredentialId } : {}),
+    ...(browserLabel ? { browserLabel } : {}),
   });
   const cookies = [
     buildDashboardCookie(token, { secure }),
@@ -2890,10 +3009,126 @@ function issueDashboardLoginSessionRedirect(
   res.writeHead(302, {
     Location: location,
     "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
     "Set-Cookie": cookies.length === 1 ? cookies[0] : cookies,
   });
   res.end();
   return token;
+}
+
+function resolveP851OriginContext(req) {
+  const cfg = readConfig();
+  const isHttpsReq = isHttpsRequest(req);
+  const hostHeader =
+    readFirstHeaderValue(req.headers?.["x-forwarded-host"]) ||
+    readFirstHeaderValue(req.headers?.host);
+  const requestOrigin =
+    normalizeString(req.headers?.origin) ||
+    (hostHeader ? `${isHttpsReq ? "https" : "http"}://${hostHeader}` : `http://localhost:${PORT}`);
+  const permanentOrigin =
+    normalizeString(tunnelAgent?.routeNames?.managed_hostname)
+      ? `https://${tunnelAgent.routeNames.managed_hostname}`
+      : normalizeString(tunnelAgent?.publicUrl) || normalizeString(cfg.managed_endpoint) || null;
+  const customOrigin =
+    normalizeString(tunnelAgent?.routeNames?.custom_endpoint) ||
+    (tunnelAgent?.publicEndpoint && tunnelAgent.publicEndpoint !== tunnelAgent?.publicUrl
+      ? tunnelAgent.publicEndpoint
+      : null) ||
+    (normalizeString(cfg.managed_custom_hostname)
+      ? `https://${cfg.managed_custom_hostname}`
+      : null);
+  const selfHostedOrigin = normalizeString(cfg.self_hosted_dashboard_url) || null;
+  return {
+    isHttpsReq,
+    requestOrigin,
+    permanentOrigin,
+    customOrigin,
+    selfHostedOrigin,
+    port: PORT,
+  };
+}
+
+function isPhoneReachablePairingUrl(rawUrl) {
+  const value = normalizeString(rawUrl);
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || host === "0.0.0.0" || host === "::") return false;
+    if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0:0:0:0:0:0:0:1") {
+      return false;
+    }
+    if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+      const parts = host.split(".").map((part) => Number.parseInt(part, 10));
+      if (parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveValidatedSelfHostedDashboardUrl(cfg = readConfig()) {
+  const raw = normalizeString(cfg?.self_hosted_dashboard_url) || null;
+  return isPhoneReachablePairingUrl(raw) ? raw : null;
+}
+
+function createHostPairingQr(req = null) {
+  const cfg = readConfig();
+  const addresses = readHostAddresses();
+  const identity = zeroTrustAuth.getHostIdentitySummary();
+  if (!identity.host_id) {
+    throw new Error("host_id is required to create a Host Pairing QR.");
+  }
+  const activeCustom =
+    tunnelAgent?.publicEndpoint && tunnelAgent.publicEndpoint !== tunnelAgent?.publicUrl
+      ? tunnelAgent.publicEndpoint
+      : null;
+  const selfHostedUrl = resolveValidatedSelfHostedDashboardUrl(cfg);
+  const requestOrigin = req ? resolveP851OriginContext(req).requestOrigin : null;
+  // Shared reachable-address policy (host-addresses.mjs + P851 UI Issue #1):
+  // Never emit a loopback Pairing QR target (localhost / 127.0.0.1 / [::1]) that a
+  // separate phone cannot reach. addresses.host_address is null when remote is disabled.
+  const hostUrl =
+    [selfHostedUrl, addresses.host_address, requestOrigin].find((candidate) =>
+      isPhoneReachablePairingUrl(candidate)
+    ) || null;
+  if (!hostUrl) {
+    throw new Error(
+      "No phone-reachable Host address is available. Enable Remote Access or open this Host via a LAN or self-hosted address before generating a Pairing QR."
+    );
+  }
+  const proof = zeroTrustAuth.createDeviceEnrollmentProof({ source: "pairing_qr" });
+  const qrPayload = {
+    version: 2,
+    type: "oysterun_device_pair",
+    host_id: identity.host_id,
+    host_display_name: identity.host_display_name,
+    host_fingerprint: identity.host_fingerprint,
+    host_url: hostUrl,
+    ...(activeCustom ? { custom_host_url: activeCustom } : {}),
+    enrollment_id: proof.enrollment_id,
+    enrollment_secret: proof.enrollment_secret,
+    expires_at: proof.expires_at,
+  };
+  const qrText = JSON.stringify(qrPayload);
+  return {
+    status: "pairing_qr_created",
+    host_id: identity.host_id,
+    host_display_name: identity.host_display_name,
+    host_fingerprint: identity.host_fingerprint,
+    host_fingerprint_short: identity.host_fingerprint_short,
+    host_url: hostUrl,
+    direct_host_url: hostUrl,
+    custom_host_url: activeCustom,
+    enrollment_id: proof.enrollment_id,
+    expires_at: proof.expires_at,
+    ttl_seconds: proof.ttl_seconds,
+    qr_payload: qrPayload,
+    qr_payload_compact_text: qrText,
+    qr_svg_data_uri: buildQrSvgDataUri(qrText),
+  };
 }
 
 function resolveHostAccountLoginRequestContext(req) {
@@ -13940,6 +14175,7 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     managed_tunnel_status_detail: managedTunnelRuntime.detail,
     managed_tunnel_setup_status: managedTunnelRuntime.persisted_status,
     managed_endpoint: managedTunnelRuntime.endpoint,
+    self_hosted_dashboard_url: resolveValidatedSelfHostedDashboardUrl(config),
     managed_tunnel_quota:
       managedTunnelQuota && typeof managedTunnelQuota === "object"
         ? { ...managedTunnelQuota }
@@ -15728,42 +15964,16 @@ function authenticate(req, res) {
   // Fall back to ES256 JWT (Cloud auth). A Tunnel URL is never identity proof:
   // the signature, expiry, Host and Session authorization checks still apply.
   // A missing or non-JWT bearer (e.g. an expired dashboard token) keeps the
-  // "Authentication required" response that clients use to detect sign-out.
-  if (getBearerToken(req).split(".").length !== 3) {
-    recordRefusedRequest(req, 401, "dashboard_auth_refused", {
-      refusal_code: "authentication_required",
-    });
-    respond(res, 401, { error: "Authentication required" });
-    return null;
-  }
-  if (!DEVICE_SIGNING_PUBLIC_KEY) {
-    recordRefusedRequest(req, 401, "dashboard_auth_refused", {
-      refusal_code: "device_signing_key_unavailable",
-    });
-    respond(res, 401, { error: "Authentication required" });
-    return null;
-  }
-  if (!DEVICE_ID) {
-    recordRefusedRequest(req, 401, "dashboard_auth_refused", {
-      refusal_code: "device_identity_unavailable",
-    });
-    respond(res, 401, { error: "Authentication required" });
-    return null;
-  }
-  try {
-    return authenticateRequest(
-      req,
-      DEVICE_SIGNING_PUBLIC_KEY,
-      DEVICE_SIGNING_KID,
-      DEVICE_ID
-    );
-  } catch (err) {
-    recordRefusedRequest(req, 401, "dashboard_auth_refused", {
-      refusal_code: "jwt_rejected",
-    });
-    respond(res, 401, { error: err.message });
-    return null;
-  }
+  // P851 Step 1 (UAT-09): Upgraded Host rejects legacy Cloud-signed ES256 Host-login JWTs by default.
+  const isLegacyJwtShape = getBearerToken(req).split(".").length === 3;
+  recordRefusedRequest(req, 401, "dashboard_auth_refused", {
+    refusal_code: isLegacyJwtShape ? "legacy_cloud_jwt_rejected" : "authentication_required",
+  });
+  respond(res, 401, {
+    error: "Authentication required",
+    ...(isLegacyJwtShape ? { code: "legacy_cloud_jwt_rejected" } : {}),
+  });
+  return null;
 }
 
 function authenticateRuntimeCapabilityRequest(req) {
@@ -15792,18 +16002,13 @@ function authenticateContentRequest(req, res) {
     claims = dashboardAuthenticateToken(bearerToken);
     if (claims) return claims;
 
-    if (DEVICE_SIGNING_PUBLIC_KEY && DEVICE_ID && bearerToken.split(".").length === 3) {
-      try {
-        return verifyAccessToken(
-          bearerToken,
-          DEVICE_SIGNING_PUBLIC_KEY,
-          DEVICE_SIGNING_KID,
-          DEVICE_ID
-        );
-      } catch (err) {
-        respond(res, 401, { error: err.message });
-        return null;
-      }
+    // P851 Step 1 (UAT-09): Reject legacy Cloud-signed ES256 JWTs on content downloads too.
+    if (bearerToken.split(".").length === 3) {
+      respond(res, 401, {
+        error: "Cloud-signed Host login JWTs are disabled.",
+        code: "legacy_cloud_jwt_rejected",
+      });
+      return null;
     }
   }
 
@@ -19451,541 +19656,405 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    // ── GET /auth/login-options (P827, no auth, zero PII) ─
+    // ── GET /auth/login-options (P851 zero-trust login options, no auth, zero PII) ─
     if (req.method === "GET" && path === "/auth/login-options") {
-      const options = buildHostAccountLoginOptions();
+      const originCtx = resolveP851OriginContext(req);
+      const passkeyPolicy = resolveWebAuthnPolicyForOrigin(originCtx);
+      const identity = zeroTrustAuth.getHostIdentitySummary();
+      const hasPasskey = passkeyPolicy.allowed
+        ? zeroTrustAuth.hasActivePasskeyForOrigin(originCtx)
+        : false;
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
-      res.end(JSON.stringify(options));
+      res.end(
+        JSON.stringify({
+          zero_trust_login: true,
+          account_login_available: false,
+          provider: null,
+          host_id: identity.host_id,
+          host_display_name: identity.host_display_name,
+          host_fingerprint: identity.host_fingerprint,
+          host_fingerprint_short: identity.host_fingerprint_short,
+          passkey_available: passkeyPolicy.allowed,
+          passkey_enrolled: hasPasskey,
+          passkey_requires_custom_handoff: passkeyPolicy.requiresCustomHandoff === true,
+          passkey_rp_id: passkeyPolicy.allowed ? passkeyPolicy.rpId : null,
+          phone_approval_available: true,
+          has_paired_native_device: zeroTrustAuth.hasActiveNativeDevice(),
+          password_available: true,
+        })
+      );
       return;
     }
 
-    // ── GET /auth/account-login/go (P847 single-hop server entry, no auth) ─
-    if (req.method === "GET" && path === "/auth/account-login/go") {
-      const nextPath = normalizeHostAccountLoginNextPath(
-        url.searchParams.get("next")
+    // ── P851 Native Device Enrollment (QR proof or local Host password / authenticated session) ─
+    if (req.method === "POST" && path === "/auth/devices/enroll") {
+      const body = await readBody(req).catch(() => ({}));
+      const clientKey =
+        readFirstHeaderValue(req.headers?.["x-forwarded-for"]) ||
+        req.socket?.remoteAddress ||
+        "local";
+      const hasEnrollmentProof = Boolean(
+        normalizeString(body?.enrollment_id) || normalizeString(body?.enrollment_secret)
       );
+      let authenticatedByHost = false;
+      if (!hasEnrollmentProof) {
+        if (dashboardAuthenticate(req)?._dashboardAuth === true) {
+          authenticatedByHost = true;
+        } else if (typeof body?.password === "string" && body.password.trim()) {
+          const throttle = zeroTrustAuth.checkPasswordThrottle(clientKey);
+          if (throttle.throttled) {
+            res.setHeader("Retry-After", String(throttle.retry_after_seconds));
+            return respond(res, 429, {
+              error: "Too many failed password attempts. Please try again later.",
+              code: "password_rate_limited",
+              retry_after_seconds: throttle.retry_after_seconds,
+            });
+          }
+          const credentialsError = getDashboardCredentialError();
+          if (credentialsError) {
+            return respond(res, 503, { error: credentialsError });
+          }
+          const credentials = getDashboardCredentialConfig();
+          if (verifyDashboardPassword(body.password, credentials.passwordHash)) {
+            zeroTrustAuth.resetPasswordThrottle(clientKey);
+            authenticatedByHost = true;
+          } else {
+            const nextThrottle = zeroTrustAuth.recordPasswordFailure(clientKey);
+            if (nextThrottle.throttled) {
+              res.setHeader("Retry-After", String(nextThrottle.retry_after_seconds));
+            }
+            return respond(res, nextThrottle.throttled ? 429 : 401, {
+              error: nextThrottle.throttled
+                ? "Too many failed password attempts. Please try again later."
+                : "Invalid credentials",
+              code: nextThrottle.throttled ? "password_rate_limited" : "invalid_credentials",
+            });
+          }
+        }
+      }
+
+      const enrolled = zeroTrustAuth.enrollNativeHardwareDevice({
+        enrollmentId: normalizeString(body?.enrollment_id),
+        enrollmentSecret: normalizeString(body?.enrollment_secret),
+        authenticatedByHost,
+        hostId: normalizeString(body?.host_id),
+        hostFingerprint: normalizeString(body?.host_fingerprint),
+        publicKeySpkiB64: normalizeString(body?.public_key_spki_b64),
+        proofOfPossessionSignatureB64: normalizeString(body?.signature_b64),
+        nonce: normalizeString(body?.nonce),
+        expiresAtMs: Number.isInteger(body?.expires_at_ms) ? body.expires_at_ms : null,
+        label: normalizeString(body?.label),
+        platform: normalizeString(body?.platform),
+        hardwareBacked: body?.hardware_backed === true,
+        hardwareAttestationLevel: normalizeString(body?.hardware_attestation_level),
+      });
+      if (!enrolled.ok) {
+        return respond(res, enrolled.status, {
+          error: enrolled.error,
+          code: enrolled.code,
+        });
+      }
+      issueDashboardLoginSession(res, {
+        source: "native_hardware_key",
+        credentialId: enrolled.credential_id,
+        secure: isHttpsRequest(req),
+        extraBody: {
+          status: "enrolled",
+          credential_id: enrolled.credential_id,
+          device: enrolled.device,
+          host_identity: zeroTrustAuth.getHostIdentitySummary(),
+        },
+      });
+      return;
+    }
+
+    // ── P851 Native Challenge-Response Login (30s single-use, zero URL redirects) ─
+    if (req.method === "POST" && path === "/auth/challenge") {
+      const body = await readBody(req).catch(() => ({}));
+      const issued = zeroTrustAuth.issueNativeLoginChallenge({
+        credentialId: normalizeString(body?.credential_id),
+      });
+      if (!issued.ok) {
+        return respond(res, issued.status, { error: issued.error, code: issued.code });
+      }
+      return respond(res, 200, issued);
+    }
+
+    if (req.method === "POST" && path === "/auth/verify-key") {
+      const body = await readBody(req).catch(() => ({}));
+      const verified = zeroTrustAuth.verifyNativeLoginChallenge({
+        challengeId: normalizeString(body?.challenge_id),
+        credentialId: normalizeString(body?.credential_id),
+        hostId: normalizeString(body?.host_id),
+        hostFingerprint: normalizeString(body?.host_fingerprint),
+        signatureB64: normalizeString(body?.signature_b64),
+      });
+      if (!verified.ok) {
+        return respond(res, verified.status, { error: verified.error, code: verified.code });
+      }
+      issueDashboardLoginSession(res, {
+        source: "native_hardware_key",
+        credentialId: verified.credential_id,
+        secure: isHttpsRequest(req),
+        extraBody: {
+          status: "authenticated",
+          auth_source: "native_hardware_key",
+          credential_id: verified.credential_id,
+          device: verified.device,
+        },
+      });
+      return;
+    }
+
+    // ── P851 WebAuthn Passkey Login & Custom Address Handoff (no auth) ─
+    if (req.method === "POST" && path === "/auth/passkey/login/options") {
+      const originCtx = resolveP851OriginContext(req);
+      const opts = zeroTrustAuth.createPasskeyLoginOptions(originCtx);
+      if (!opts.ok) {
+        return respond(res, opts.status, { error: opts.error, code: opts.code });
+      }
+      return respond(res, 200, opts);
+    }
+
+    if (req.method === "POST" && path === "/auth/passkey/login/verify") {
+      const body = await readBody(req).catch(() => ({}));
+      const verified = zeroTrustAuth.verifyPasskeyLogin({
+        ceremonyId: normalizeString(body?.ceremony_id),
+        credentialIdB64Url: normalizeString(body?.credential_id),
+        clientDataJSONB64Url: normalizeString(body?.client_data_json),
+        authenticatorDataB64Url: normalizeString(body?.authenticator_data),
+        signatureB64Url: normalizeString(body?.signature),
+      });
+      if (!verified.ok) {
+        return respond(res, verified.status, { error: verified.error, code: verified.code });
+      }
+      const handoffState = normalizeString(body?.handoff_state);
+      if (handoffState) {
+        const originCtx = resolveP851OriginContext(req);
+        const minted = zeroTrustAuth.mintCustomAddressHandoffCode({
+          state: handoffState,
+          credentialId: verified.credential_id,
+          currentCustomOrigin: originCtx.customOrigin,
+        });
+        if (!minted.ok) {
+          return respond(res, minted.status, { error: minted.error, code: minted.code });
+        }
+        return respond(res, 200, {
+          status: "handoff_ready",
+          handoff_redirect_url: minted.callback_url,
+          expires_at_ms: minted.expires_at_ms,
+        });
+      }
+      issueDashboardLoginSession(res, {
+        source: "webauthn_passkey",
+        credentialId: verified.credential_id,
+        secure: isHttpsRequest(req),
+        extraBody: {
+          status: "authenticated",
+          auth_source: "webauthn_passkey",
+          credential_id: verified.credential_id,
+          device: verified.device,
+        },
+      });
+      return;
+    }
+
+    if (req.method === "GET" && path === "/auth/passkey/custom-handoff/start") {
+      const originCtx = resolveP851OriginContext(req);
+      if (!originCtx.customOrigin || originCtx.requestOrigin !== originCtx.customOrigin) {
+        return respond(res, 403, {
+          error: "Custom Address Passkey handoff must start on this Host's active Custom Address.",
+          code: "handoff_origin_mismatch",
+        });
+      }
+      const nextPath = normalizeHostAccountLoginNextPath(url.searchParams.get("next"));
+      const started = zeroTrustAuth.startCustomAddressHandoff({
+        customOrigin: originCtx.customOrigin,
+        permanentOrigin: originCtx.permanentOrigin,
+        nextPath,
+      });
+      if (!started.ok) {
+        return respond(res, started.status, { error: started.error, code: started.code });
+      }
+      res.writeHead(302, {
+        Location: started.redirect_url,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Set-Cookie": buildCustomHandoffCookie(started.browser_secret, {
+          secure: originCtx.isHttpsReq,
+        }),
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method === "GET" && path === "/auth/passkey/custom-handoff/callback") {
+      const originCtx = resolveP851OriginContext(req);
+      const cookies = parseCookieHeader(req.headers?.cookie);
+      const browserSecret =
+        cookies[P851_CUSTOM_HANDOFF_COOKIE] || cookies[P851_CUSTOM_HANDOFF_COOKIE_HTTP] || null;
+      const clearHandoffCookie = buildCustomHandoffCookie("", {
+        clear: true,
+        secure: originCtx.isHttpsReq,
+      });
+      const redeemed = zeroTrustAuth.redeemCustomAddressHandoffCode({
+        code: normalizeString(url.searchParams.get("code")),
+        state: normalizeString(url.searchParams.get("state")),
+        browserSecret,
+        requestOrigin: originCtx.requestOrigin,
+        currentCustomOrigin: originCtx.customOrigin,
+      });
+      if (!redeemed.ok) {
+        res.writeHead(redeemed.status, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Set-Cookie": clearHandoffCookie,
+        });
+        res.end(JSON.stringify({ error: redeemed.error, code: redeemed.code }));
+        return;
+      }
+      issueDashboardLoginSessionRedirect(res, {
+        location: redeemed.next_path,
+        source: "webauthn_passkey",
+        credentialId: redeemed.credential_id,
+        extraCookies: [clearHandoffCookie],
+        secure: originCtx.isHttpsReq,
+      });
+      return;
+    }
+
+    // ── P851 60s Phone App QR Browser Approval (§2.4 Q3=A, standard 30-day session) ─
+    if (req.method === "POST" && path === "/auth/browser-approval/start") {
+      const body = await readBody(req).catch(() => ({}));
+      const originCtx = resolveP851OriginContext(req);
+      const addresses = readHostAddresses();
+      const hostUrl =
+        addresses.host_address || originCtx.permanentOrigin || originCtx.requestOrigin;
+      const started = zeroTrustAuth.startBrowserApproval({
+        hostUrl,
+        origin: originCtx.requestOrigin,
+        browserLabel:
+          normalizeString(body?.browser_label) ||
+          normalizeString(req.headers?.["user-agent"])?.slice(0, 80) ||
+          "Web Browser",
+      });
+      if (!started.ok) {
+        return respond(res, started.status, { error: started.error, code: started.code });
+      }
+      const qrText = JSON.stringify(started.qr_payload);
+      return respond(res, 200, {
+        ...started,
+        qr_payload_text: qrText,
+        qr_svg_data_uri: buildQrSvgDataUri(qrText),
+      });
+    }
+
+    if (req.method === "GET" && path === "/auth/browser-approval/summary") {
+      const txId = normalizeString(url.searchParams.get("transaction_id"));
+      const summary = zeroTrustAuth.getBrowserApprovalSummary(txId);
+      if (!summary.ok) {
+        return respond(res, summary.status, { error: summary.error, code: summary.code });
+      }
+      return respond(res, 200, summary);
+    }
+
+    if (req.method === "POST" && path === "/auth/browser-approval/decide") {
+      const body = await readBody(req).catch(() => ({}));
+      const decided = zeroTrustAuth.decideBrowserApproval({
+        transactionId: normalizeString(body?.transaction_id),
+        decision: normalizeString(body?.decision),
+        credentialId: normalizeString(body?.credential_id),
+        hostId: normalizeString(body?.host_id),
+        hostFingerprint: normalizeString(body?.host_fingerprint),
+        verificationCode: normalizeString(body?.verification_code),
+        signatureB64: normalizeString(body?.signature_b64),
+      });
+      if (!decided.ok) {
+        return respond(res, decided.status, { error: decided.error, code: decided.code });
+      }
+      return respond(res, 200, decided);
+    }
+
+    if (req.method === "POST" && path === "/auth/browser-approval/redeem") {
+      const body = await readBody(req).catch(() => ({}));
+      const redeemed = zeroTrustAuth.redeemBrowserApproval({
+        transactionId: normalizeString(body?.transaction_id),
+        browserPollSecret: normalizeString(body?.browser_poll_secret),
+      });
+      if (!redeemed.ok) {
+        return respond(res, redeemed.status, { error: redeemed.error, code: redeemed.code });
+      }
+      if (redeemed.state !== "approved") {
+        return respond(res, 200, {
+          status: redeemed.state,
+          ...(redeemed.expires_at_ms ? { expires_at_ms: redeemed.expires_at_ms } : {}),
+        });
+      }
+      issueDashboardLoginSession(res, {
+        source: "phone_approval",
+        credentialId: redeemed.credential_id,
+        approvedByCredentialId: redeemed.approved_by_credential_id,
+        browserLabel: redeemed.browser_label,
+        secure: isHttpsRequest(req),
+        extraBody: {
+          status: "approved",
+          auth_source: "phone_approval",
+          approved_by_credential_id: redeemed.approved_by_credential_id,
+        },
+      });
+      return;
+    }
+
+    // ── Legacy Cloud-signed Host login endpoints: REJECTED BY DEFAULT (P851 Step 1, UAT-09) ─
+    if (req.method === "GET" && path === "/auth/account-login/go") {
+      const nextPath = normalizeHostAccountLoginNextPath(url.searchParams.get("next"));
+      // Seamless entry preserved when a valid Host session already exists (§2.6 C1)
       if (dashboardAuthenticate(req)?._dashboardAuth === true) {
         renewDashboardCookie(req, res);
         return redirect(res, 302, nextPath, {
           "Cache-Control": "no-store",
         });
       }
-
-      let restartLoginGate;
-      try {
-        restartLoginGate = buildHostRestartLoginGateStatus({
-          configDir: getConfigDir(),
-        });
-      } catch {
-        return redirect(
-          res,
-          302,
-          buildHostAccountLoginErrorRedirectPath(
-            nextPath,
-            "host_restart_state_unavailable"
-          ),
-          { "Cache-Control": "no-store" }
-        );
-      }
-      if (restartLoginGate.login_blocked) {
-        return redirect(
-          res,
-          302,
-          buildHostAccountLoginErrorRedirectPath(
-            nextPath,
-            restartLoginGate.code || "host_restart_in_progress"
-          ),
-          { "Cache-Control": "no-store" }
-        );
-      }
-
-      const options = buildHostAccountLoginOptions();
-      if (!options.account_login_available || !options.provider) {
-        return redirect(
-          res,
-          302,
-          buildHostAccountLoginErrorRedirectPath(
-            nextPath,
-            "account_login_unavailable"
-          ),
-          { "Cache-Control": "no-store" }
-        );
-      }
-
-      const { isHttpsReq, fallbackOrigin, cfg, allowedEndpoints } =
-        resolveHostAccountLoginRequestContext(req);
-      const state = generateHostLoginState();
-      try {
-        const started = await startHostAccountWebLogin({
-          returnOrigin: fallbackOrigin,
-          returnPath: `${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state)}`,
-          allowedEndpoints,
-          config: cfg,
-        });
-        pendingAccountLoginStates.record(state, {
-          nonce: started.nonce,
-          nextPath,
-        });
-        const secureCookie = started.secureCookie || isHttpsReq;
-        return redirect(res, 302, started.login_url, {
-          "Cache-Control": "no-store",
-          "Set-Cookie": [
-            buildHostLoginNonceCookie(started.nonce, { secure: secureCookie }),
-            buildHostLoginStateCookie(state, { secure: secureCookie }),
-          ],
-        });
-      } catch (err) {
-        return redirect(
-          res,
-          302,
-          buildHostAccountLoginErrorRedirectPath(
-            nextPath,
-            err?.code || "account_login_start_failed"
-          ),
-          { "Cache-Control": "no-store" }
-        );
-      }
+      return redirect(res, 302, nextPath, {
+        "Cache-Control": "no-store",
+      });
     }
 
-    // ── GET /auth/account-login/callback (P847 single-hop callback, no auth) ─
     if (req.method === "GET" && path === HOST_ACCOUNT_LOGIN_CALLBACK_PATH) {
       const { isHttpsReq } = resolveHostAccountLoginRequestContext(req);
       const clearCookies = [
         buildClearHostLoginNonceCookie({ secure: isHttpsReq }),
         buildClearHostLoginStateCookie({ secure: isHttpsReq }),
       ];
-      const redirectWithError = (targetPath, code) =>
-        redirect(
-          res,
-          302,
-          buildHostAccountLoginErrorRedirectPath(targetPath, code),
-          {
-            "Cache-Control": "no-store",
-            "Set-Cookie": clearCookies,
-          }
-        );
-
-      const queryState = url.searchParams.get("state");
-      const cookieState = extractCookieValue(
-        req.headers?.cookie,
-        HOST_ACCOUNT_LOGIN_STATE_COOKIE
-      );
-      const cookieNonce = extractCookieValue(
-        req.headers?.cookie,
-        HOST_ACCOUNT_LOGIN_NONCE_COOKIE
-      );
-      const consumed = pendingAccountLoginStates.consume({
-        queryState,
-        cookieState,
-        cookieNonce,
+      res.writeHead(410, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Set-Cookie": clearCookies,
       });
-      if (!consumed.ok) {
-        return redirectWithError("/app/sessions", consumed.code);
-      }
-
-      const rawAccountError = normalizeString(
-        url.searchParams.get("account_login_error")
-      );
-      if (rawAccountError) {
-        return redirectWithError(consumed.nextPath, rawAccountError);
-      }
-
-      const rawCode = normalizeString(url.searchParams.get("host_login_code"));
-      if (!rawCode) {
-        return redirectWithError(consumed.nextPath, "host_login_code_missing");
-      }
-
-      let restartLoginGate;
-      try {
-        restartLoginGate = buildHostRestartLoginGateStatus({
-          configDir: getConfigDir(),
-        });
-      } catch {
-        return redirectWithError(
-          consumed.nextPath,
-          "host_restart_state_unavailable"
-        );
-      }
-      if (restartLoginGate.login_blocked) {
-        return redirectWithError(
-          consumed.nextPath,
-          restartLoginGate.code || "host_restart_in_progress"
-        );
-      }
-
-      const identity = readCloudIdentity();
-      const binding = readAccountBindingSummary(identity);
-      const localHostId =
-        normalizeString(identity.host_id) || normalizeString(identity.device_id);
-      if (!localHostId || !binding.bound || !binding.bound_user_id) {
-        return redirectWithError(consumed.nextPath, "host_not_bound");
-      }
-      const publicKeyPem = normalizeString(identity.device_signing_public_key);
-      if (!publicKeyPem) {
-        return redirectWithError(
-          consumed.nextPath,
-          "host_signing_key_unavailable"
-        );
-      }
-
-      let exchanged;
-      try {
-        exchanged = await exchangeHostAccountWebLoginCode({
-          code: rawCode,
-          loginNonce: consumed.nonce,
-          cloudIdentity: identity,
-        });
-      } catch (err) {
-        return redirectWithError(
-          consumed.nextPath,
-          err?.code || "account_login_exchange_failed"
-        );
-      }
-
-      let verified;
-      try {
-        verified = verifyAccessToken(
-          exchanged.access_token,
-          publicKeyPem,
-          normalizeString(identity.device_signing_kid) || null,
-          localHostId
-        );
-      } catch {
-        return redirectWithError(consumed.nextPath, "cloud_token_invalid");
-      }
-
-      if (verified.role !== "owner" || verified.user_id !== binding.bound_user_id) {
-        return redirectWithError(consumed.nextPath, "account_user_mismatch");
-      }
-
-      issueDashboardLoginSessionRedirect(res, {
-        location: consumed.nextPath,
-        source: "account",
-        userId: verified.user_id,
-        extraCookies: clearCookies,
-        secure: isHttpsReq,
-      });
-      console.log(
-        `[dashboard] Web account login callback succeeded for user ${verified.user_id}`
+      res.end(
+        JSON.stringify({
+          error: "Cloud-signed Host login is retired on this Host. Sign in with Passkey, Phone App approval, or Host Password.",
+          code: "legacy_cloud_login_disabled",
+        })
       );
       return;
     }
 
-    // ── POST /auth/account-login/start (P827 + P847 callback target, no auth) ────
-    if (req.method === "POST" && path === "/auth/account-login/start") {
-      let restartLoginGate;
-      try {
-        restartLoginGate = buildHostRestartLoginGateStatus({
-          configDir: getConfigDir(),
-        });
-      } catch {
-        return respond(res, 503, {
-          status: "restart_state_unavailable",
-          login_blocked: true,
-          code: "host_restart_state_unavailable",
-          error:
-            "Oysterun restart status is unavailable. Please wait for Host readiness before signing in.",
-          retry_after_seconds: 1,
-        });
-      }
-      if (restartLoginGate.login_blocked) {
-        return respond(res, 503, {
-          ...restartLoginGate,
-          error:
-            "Oysterun is restarting. Please wait until the Host is ready before signing in.",
-        });
-      }
-
-      const body = await readBody(req).catch(() => ({}));
-      const { isHttpsReq, fallbackOrigin, cfg, allowedEndpoints } =
-        resolveHostAccountLoginRequestContext(req);
-      const returnOrigin =
-        normalizeString(body?.return_origin) ||
-        normalizeString(req.headers?.origin) ||
-        fallbackOrigin;
-      const nextPath = normalizeHostAccountLoginNextPath(body?.return_path);
-      const state = generateHostLoginState();
-
-      try {
-        const started = await startHostAccountWebLogin({
-          returnOrigin,
-          returnPath: `${HOST_ACCOUNT_LOGIN_CALLBACK_PATH}?state=${encodeURIComponent(state)}`,
-          allowedEndpoints,
-          config: cfg,
-        });
-        pendingAccountLoginStates.record(state, {
-          nonce: started.nonce,
-          nextPath,
-        });
-        const secureCookie = started.secureCookie || isHttpsReq;
-        res.writeHead(200, {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "Set-Cookie": [
-            buildHostLoginNonceCookie(started.nonce, { secure: secureCookie }),
-            buildHostLoginStateCookie(state, { secure: secureCookie }),
-          ],
-        });
-        res.end(
-          JSON.stringify({
-            login_url: started.login_url,
-            provider: started.provider,
-            expires_in_seconds: started.expires_in_seconds,
-          })
-        );
-        return;
-      } catch (err) {
-        return respond(res, err?.httpStatus || 400, {
-          error: err?.message || "Could not start Oysterun account sign-in.",
-          code: err?.code || "account_login_start_failed",
-        });
-      }
-    }
-
-    // ── POST /auth/account-login/complete (P827, no auth) ─
-    if (req.method === "POST" && path === "/auth/account-login/complete") {
-      let restartLoginGate;
-      try {
-        restartLoginGate = buildHostRestartLoginGateStatus({
-          configDir: getConfigDir(),
-        });
-      } catch {
-        return respond(res, 503, {
-          status: "restart_state_unavailable",
-          login_blocked: true,
-          code: "host_restart_state_unavailable",
-          error:
-            "Oysterun restart status is unavailable. Please wait for Host readiness before signing in.",
-          retry_after_seconds: 1,
-        });
-      }
-      if (restartLoginGate.login_blocked) {
-        return respond(res, 503, {
-          ...restartLoginGate,
-          error:
-            "Oysterun is restarting. Please wait until the Host is ready before signing in.",
-        });
-      }
-
-      const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "")
-        .split(",")[0]
-        .trim()
-        .toLowerCase();
-      const isHttpsReq = forwardedProto === "https" || Boolean(req.socket?.encrypted);
-      const clearNonceCookie = buildClearHostLoginNonceCookie({
-        secure: isHttpsReq,
+    if (
+      req.method === "POST" &&
+      (path === "/auth/account-login/start" ||
+        path === "/auth/account-login/complete" ||
+        path === "/auth/cloud-token-login")
+    ) {
+      return respond(res, 410, {
+        error: "Cloud-signed Host login is retired on this Host. Sign in with Passkey, Phone App approval, or Host Password.",
+        code: "legacy_cloud_login_disabled",
+        error_code: "legacy_cloud_login_disabled",
       });
-
-      const body = await readBody(req).catch(() => ({}));
-      const rawCode = normalizeString(body?.code);
-      if (!rawCode) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 400, {
-          error: "Missing Host sign-in code.",
-          code: "host_login_code_missing",
-        });
-      }
-
-      const loginNonce = extractCookieValue(
-        req.headers?.cookie,
-        HOST_ACCOUNT_LOGIN_NONCE_COOKIE
-      );
-      if (!loginNonce) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 403, {
-          error: "Sign-in verification cookie is missing or expired. Please sign in again.",
-          code: "login_nonce_missing",
-        });
-      }
-
-      const identity = readCloudIdentity();
-      const binding = readAccountBindingSummary(identity);
-      const localHostId =
-        normalizeString(identity.host_id) || normalizeString(identity.device_id);
-      if (!localHostId || !binding.bound || !binding.bound_user_id) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 403, {
-          error: "This Host is not bound to an Oysterun account.",
-          code: "host_not_bound",
-        });
-      }
-      const publicKeyPem = normalizeString(identity.device_signing_public_key);
-      if (!publicKeyPem) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 503, {
-          error: "Host device signing public key is unavailable.",
-          code: "host_signing_key_unavailable",
-        });
-      }
-
-      let exchanged;
-      try {
-        exchanged = await exchangeHostAccountWebLoginCode({
-          code: rawCode,
-          loginNonce,
-          cloudIdentity: identity,
-        });
-      } catch (err) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, err?.httpStatus || 400, {
-          error: err?.message || "Could not complete Oysterun account sign-in.",
-          code: err?.code || "account_login_exchange_failed",
-        });
-      }
-
-      let verified;
-      try {
-        verified = verifyAccessToken(
-          exchanged.access_token,
-          publicKeyPem,
-          normalizeString(identity.device_signing_kid) || null,
-          localHostId
-        );
-      } catch (err) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 401, {
-          error: err?.message || "Invalid or expired Cloud access token.",
-          code: "cloud_token_invalid",
-        });
-      }
-
-      if (verified.role !== "owner" || verified.user_id !== binding.bound_user_id) {
-        res.setHeader("Set-Cookie", clearNonceCookie);
-        return respond(res, 403, {
-          error: "Cloud access token does not belong to the bound owner account.",
-          code: "account_user_mismatch",
-        });
-      }
-
-      issueDashboardLoginSession(res, {
-        source: "account",
-        userId: verified.user_id,
-        extraCookies: [clearNonceCookie],
-        secure: isHttpsReq,
-        extraBody: {
-          status: "authenticated",
-          auth_source: "account",
-          host_id: localHostId,
-          user_id: verified.user_id,
-          token_expires_at: verified.exp,
-        },
-      });
-      console.log(
-        `[dashboard] Web account login succeeded for user ${verified.user_id}`
-      );
-      return;
-    }
-
-    // ── POST /auth/cloud-token-login (P699-C Q2=B offline ES256 verification) ─
-    if (req.method === "POST" && path === "/auth/cloud-token-login") {
-      let restartLoginGate;
-      try {
-        restartLoginGate = buildHostRestartLoginGateStatus({
-          configDir: getConfigDir(),
-        });
-      } catch (err) {
-        return respond(res, 503, {
-          status: "restart_state_unavailable",
-          login_blocked: true,
-          code: "host_restart_state_unavailable",
-          error:
-            "Oysterun restart status is unavailable. Please wait for Host readiness before signing in.",
-          retry_after_seconds: 1,
-        });
-      }
-      if (restartLoginGate.login_blocked) {
-        return respond(res, 503, {
-          ...restartLoginGate,
-          error:
-            "Oysterun is restarting. Please wait until the Host is ready before signing in.",
-        });
-      }
-
-      const authHeader = normalizeString(req.headers?.authorization);
-      let bearerToken =
-        authHeader && authHeader.startsWith("Bearer ")
-          ? authHeader.slice(7).trim()
-          : "";
-      if (!bearerToken) {
-        const body = await readBody(req).catch(() => ({}));
-        bearerToken =
-          typeof body?.access_token === "string" ? body.access_token.trim() : "";
-      }
-      if (!bearerToken) {
-        return respond(res, 401, {
-          error: "Missing Cloud access token",
-          error_code: "cloud_token_missing",
-        });
-      }
-
-      const identity = readCloudIdentity();
-      const binding = readAccountBindingSummary(identity);
-      const localHostId =
-        normalizeString(identity.host_id) || normalizeString(identity.device_id);
-      const pairedHostHeader = normalizeString(
-        req.headers?.["x-oysterun-paired-host"]
-      );
-      if (pairedHostHeader && localHostId && pairedHostHeader !== localHostId) {
-        return respond(res, 409, {
-          error: "Paired Host pin does not match this Host.",
-          error_code: "paired_host_mismatch",
-        });
-      }
-      if (!localHostId || !binding.bound || !binding.bound_user_id) {
-        return respond(res, 403, {
-          error: "This Host is not bound to an Oysterun account.",
-          error_code: "host_not_bound",
-        });
-      }
-      const publicKeyPem = normalizeString(identity.device_signing_public_key);
-      if (!publicKeyPem) {
-        return respond(res, 503, {
-          error: "Host device signing public key is unavailable.",
-          error_code: "host_signing_key_unavailable",
-        });
-      }
-
-      let verified;
-      try {
-        verified = verifyAccessToken(
-          bearerToken,
-          publicKeyPem,
-          normalizeString(identity.device_signing_kid) || null,
-          localHostId
-        );
-      } catch (err) {
-        return respond(res, 401, {
-          error: err?.message || "Invalid or expired Cloud access token",
-          error_code: "cloud_token_invalid",
-        });
-      }
-
-      if (verified.role !== "owner" || verified.user_id !== binding.bound_user_id) {
-        return respond(res, 403, {
-          error: "Cloud access token does not belong to the bound owner account.",
-          error_code: "account_user_mismatch",
-        });
-      }
-
-      issueDashboardLoginSession(res, {
-        source: "account",
-        userId: verified.user_id,
-        secure: isHttpsRequest(req),
-        extraBody: {
-          status: "authenticated",
-          auth_source: "account",
-          host_id: localHostId,
-          user_id: verified.user_id,
-          token_expires_at: verified.exp,
-        },
-      });
-      console.log(
-        `[dashboard] Passwordless Cloud token login succeeded for user ${verified.user_id}`
-      );
-      return;
     }
 
     // ── POST /auth/login (no auth required) ────────────────
@@ -20038,6 +20107,19 @@ const server = createServer(async (req, res) => {
       }
       // Password-only login for the single local owner account; a username
       // sent by an older client is ignored.
+      const clientKey =
+        readFirstHeaderValue(req.headers?.["x-forwarded-for"]) ||
+        req.socket?.remoteAddress ||
+        "local";
+      const throttle = zeroTrustAuth.checkPasswordThrottle(clientKey);
+      if (throttle.throttled) {
+        res.setHeader("Retry-After", String(throttle.retry_after_seconds));
+        return respond(res, 429, {
+          error: "Too many failed login attempts. Please wait and try again.",
+          code: "password_rate_limited",
+          retry_after_seconds: throttle.retry_after_seconds,
+        });
+      }
       const password = typeof body.password === "string" ? body.password : "";
       const credentialsError = getDashboardCredentialError();
       if (credentialsError) {
@@ -20051,11 +20133,21 @@ const server = createServer(async (req, res) => {
         password.trim() &&
         verifyDashboardPassword(password, credentials.passwordHash)
       ) {
-        issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
+        zeroTrustAuth.resetPasswordThrottle(clientKey);
+        issueDashboardLoginSession(res, { source: "password", secure: isHttpsRequest(req) });
         console.log(`[dashboard] Login successful for user "${credentials.username}"`);
         return;
       }
+      const nextThrottle = zeroTrustAuth.recordPasswordFailure(clientKey);
       console.warn(`[dashboard] Login failed for user "${credentials.username}"`);
+      if (nextThrottle.throttled) {
+        res.setHeader("Retry-After", String(nextThrottle.retry_after_seconds));
+        return respond(res, 429, {
+          error: "Too many failed login attempts. Please wait and try again.",
+          code: "password_rate_limited",
+          retry_after_seconds: nextThrottle.retry_after_seconds,
+        });
+      }
       return respond(res, 401, { error: "Invalid credentials" });
     }
 
@@ -20529,6 +20621,7 @@ const server = createServer(async (req, res) => {
     // `service-control-token.json` without weakening browser/remote/Agent auth.
     if (
       (req.method === "POST" && path === "/setup/phone-pair/start") ||
+      (req.method === "POST" && path === "/setup/phone-pair/cancel") ||
       (req.method === "GET" && path === "/setup/phone-pair/status")
     ) {
       const serviceControlClaims = authenticateLocalServiceControlRequest(req);
@@ -20603,8 +20696,29 @@ const server = createServer(async (req, res) => {
             qrOnly: !isCliBind,
             localUrl: isCliBind ? null : `http://localhost:${PORT}`,
           });
-          const qrSvgDataUri = started.qr_payload
-            ? buildQrSvgDataUri(JSON.stringify(started.qr_payload))
+          // P851 §2.2 C2: Upgrade single-scan Binding QR to carry BOTH Cloud bind_code AND
+          // Host-generated single-use local device enrollment proof + Host fingerprint.
+          // Clickable Cloud login_url NEVER carries local_enrollment or enrollment_secret!
+          let upgradedQrPayload = started.qr_payload || null;
+          let localEnrollmentProof = null;
+          if (upgradedQrPayload) {
+            localEnrollmentProof = zeroTrustAuth.createDeviceEnrollmentProof({
+              source: "account_bind_qr",
+            });
+            upgradedQrPayload = {
+              ...upgradedQrPayload,
+              version: 2,
+              host_fingerprint: localEnrollmentProof.host_fingerprint,
+              local_enrollment: {
+                enrollment_id: localEnrollmentProof.enrollment_id,
+                enrollment_secret: localEnrollmentProof.enrollment_secret,
+                host_fingerprint: localEnrollmentProof.host_fingerprint,
+                expires_at: localEnrollmentProof.expires_at,
+              },
+            };
+          }
+          const qrSvgDataUri = upgradedQrPayload
+            ? buildQrSvgDataUri(JSON.stringify(upgradedQrPayload))
             : null;
           if (started.bind_code) {
             startPhonePairBackgroundPoller({
@@ -20617,11 +20731,24 @@ const server = createServer(async (req, res) => {
             bind_code: started.bind_code,
             host_id: started.host_id,
             host_display_name: started.host_display_name,
+            host_fingerprint: localEnrollmentProof?.host_fingerprint || zeroTrustAuth.getHostIdentitySummary().host_fingerprint,
+            enrollment_id: localEnrollmentProof?.enrollment_id || null,
             expires_at: started.expires_at,
             expires_in_seconds: started.expires_in_seconds,
             login_url: started.login_url || null,
-            qr_payload: started.qr_payload,
+            qr_payload: upgradedQrPayload,
             qr_svg_data_uri: qrSvgDataUri,
+          });
+        }
+        if (req.method === "POST" && path === "/setup/phone-pair/cancel") {
+          const body = await readBody(req).catch(() => ({}));
+          const enrollmentId = normalizeString(body?.enrollment_id);
+          const cancelledEnrollment = enrollmentId
+            ? zeroTrustAuth.cancelDeviceEnrollmentProof(enrollmentId)
+            : false;
+          return respond(res, 200, {
+            status: "cancelled",
+            cancelled_enrollment: cancelledEnrollment,
           });
         }
         if (req.method === "GET" && path === "/setup/phone-pair/status") {
@@ -21280,30 +21407,134 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && path === "/auth/logout") {
       const authHeader = req.headers["authorization"];
       const cookieToken = getDashboardCookieToken(req);
+      const revokedHashes = [];
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.slice(7);
+        revokedHashes.push(dashboardSessionHash(token));
         dashboardSessions.delete(token);
       }
       if (cookieToken) {
+        revokedHashes.push(dashboardSessionHash(cookieToken));
         dashboardSessions.delete(cookieToken);
       }
       closeTerminalStreamsWithoutValidLogin();
+      closeAuthenticatedWebSocketsByTokenHashes(revokedHashes, "Logged out");
+      void managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
+        revokedHashes,
+        "logged_out"
+      );
+      const clearCookies = buildClearDashboardCookies({ secure: isHttpsRequest(req) });
       res.writeHead(200, {
         "Content-Type": "application/json",
-        "Set-Cookie": buildDashboardCookie("", { clear: true, secure: isHttpsRequest(req) }),
+        "Set-Cookie": clearCookies.length === 1 ? clearCookies[0] : clearCookies,
       });
       res.end(JSON.stringify({ status: "logged_out" }));
       return;
     }
 
-    // ── POST /auth/bootstrap-token (dashboard-authenticated QR generation) ──
-    if (req.method === "POST" && path === "/auth/bootstrap-token") {
+    // ── POST /auth/pairing-qr & /auth/bootstrap-token (P851 single Generate Pairing QR) ──
+    if (req.method === "POST" && (path === "/auth/pairing-qr" || path === "/auth/bootstrap-token")) {
       if (!requireDashboardMode(claims, res)) return;
       try {
-        return respond(res, 201, createHostLoginBootstrapQr());
+        return respond(
+          res,
+          201,
+          path === "/auth/pairing-qr" ? createHostPairingQr(req) : createHostLoginBootstrapQr()
+        );
       } catch (err) {
         return respond(res, 400, { error: err.message });
       }
+    }
+
+    // ── P851 WebAuthn Passkey Registration (authenticated) ──
+    if (req.method === "POST" && path === "/auth/passkey/register/options") {
+      if (!requireDashboardMode(claims, res)) return;
+      const body = await readBody(req).catch(() => ({}));
+      const originCtx = resolveP851OriginContext(req);
+      const opts = zeroTrustAuth.createPasskeyRegistrationOptions({
+        ...originCtx,
+        label: normalizeString(body?.label),
+      });
+      if (!opts.ok) {
+        return respond(res, opts.status, { error: opts.error, code: opts.code });
+      }
+      return respond(res, 200, opts);
+    }
+
+    if (req.method === "POST" && path === "/auth/passkey/register/verify") {
+      if (!requireDashboardMode(claims, res)) return;
+      const body = await readBody(req).catch(() => ({}));
+      const verified = zeroTrustAuth.verifyPasskeyRegistration({
+        ceremonyId: normalizeString(body?.ceremony_id),
+        clientDataJSONB64Url: normalizeString(body?.client_data_json),
+        attestationObjectB64Url: normalizeString(body?.attestation_object),
+        credentialIdB64Url: normalizeString(body?.credential_id),
+        label: normalizeString(body?.label),
+      });
+      if (!verified.ok) {
+        return respond(res, verified.status, { error: verified.error, code: verified.code });
+      }
+      return respond(res, 201, verified);
+    }
+
+    // ── P851 Authorized Devices Inventory & Immediate Revocation Lineage ──
+    if (req.method === "GET" && path === "/auth/devices") {
+      if (!requireDashboardMode(claims, res)) return;
+      const presentedToken = getPresentedDashboardSessionToken(req);
+      const activeRecord = presentedToken
+        ? getDashboardSessionRecord(presentedToken, { touch: false })
+        : null;
+      const summaryMap = dashboardSessions.summarizeByCredentialId();
+      const identity = zeroTrustAuth.getHostIdentitySummary();
+      const originCtx = resolveP851OriginContext(req);
+      const passkeyPolicy = resolveWebAuthnPolicyForOrigin(originCtx);
+      return respond(res, 200, {
+        host_identity: identity,
+        current_credential_id: activeRecord?.credentialId || null,
+        passkey_registration_supported:
+          passkeyPolicy.allowed && !passkeyPolicy.requiresCustomHandoff,
+        passkey_rp_id: passkeyPolicy.allowed ? passkeyPolicy.rpId : null,
+        devices: zeroTrustAuth.listAuthorizedDevices({
+          includeRevoked: url.searchParams.get("include_revoked") === "1",
+          sessionSummaryByCredential: summaryMap,
+        }),
+      });
+    }
+
+    const revokeMatch =
+      req.method === "POST" && path.match(/^\/auth\/devices\/([^/]+)\/revoke$/);
+    if (revokeMatch) {
+      if (!requireDashboardMode(claims, res)) return;
+      const targetCredentialId = decodeURIComponent(revokeMatch[1]);
+      const revokedDevice = zeroTrustAuth.revokeDevice(targetCredentialId);
+      if (!revokedDevice.ok) {
+        return respond(res, revokedDevice.status, {
+          error: revokedDevice.error,
+          code: revokedDevice.code,
+        });
+      }
+      const revokedSessions = dashboardSessions.revokeByCredentialId(targetCredentialId);
+      const closedWsCount = closeAuthenticatedWebSocketsByTokenHashes(
+        revokedSessions.revokedHashes,
+        "Device revoked"
+      );
+      closeTerminalStreamsWithoutValidLogin();
+      const closedWebRtcCount =
+        (await managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
+          revokedSessions.revokedHashes,
+          "credential_revoked"
+        )) || 0;
+      return respond(res, 200, {
+        status: "revoked",
+        credential_id: targetCredentialId,
+        device: revokedDevice.device,
+        revoked_session_count: revokedSessions.count,
+        closed_ws_count: closedWsCount,
+        closed_webrtc_count: closedWebRtcCount,
+        cancelled_challenges: revokedDevice.cancelled_challenges,
+        cancelled_approvals: revokedDevice.cancelled_approvals,
+        cancelled_handoffs: revokedDevice.cancelled_handoffs,
+      });
     }
 
     // ── POST /cloud/notification-bootstrap (P206 app-to-cloud pairing) ──
@@ -21751,14 +21982,35 @@ const server = createServer(async (req, res) => {
         writeConfig({
           dashboard_password_hash: hashDashboardPassword(newPassword),
         });
-        dashboardSessions.clear();
-        closeTerminalStreamsWithoutValidLogin();
+        const clearedSessions = dashboardSessions.clear();
         const chatRevocation = revokeAllRouteCMatrixFacadeTokens();
-        // P539 (P506 G4): every open page, not only a Chat, returns to the login at once; each asks the Host whether
-        // its own sign-in ended (P481).
+        // P539 (P506 G4): notify subscribers, then immediately retire ALL active
+        // authenticated WebSockets, terminal streams, and WebRTC peers (P851 fix-r2 Finding #5).
         notifySessionCollectionSubscribers(["sign_in_ended"]);
+        const closedByHash = closeAuthenticatedWebSocketsByTokenHashes(
+          clearedSessions.revokedHashes,
+          "Password changed"
+        );
+        const closedRemainingWs = closeAllAuthenticatedWebSockets("Password changed");
+        const closedWsCount = closedByHash + closedRemainingWs;
+        closeTerminalStreamsWithoutValidLogin();
+        let closedWebRtcCount = 0;
+        try {
+          const closedWebRtcByHash =
+            (await managedWebRtcSignalingService?.closeClientsByDashboardTokenHashes(
+              clearedSessions.revokedHashes,
+              "password_changed"
+            )) || 0;
+          const closedWebRtcRemaining =
+            (await managedWebRtcSignalingService?.closeAllClients("password_changed")) || 0;
+          closedWebRtcCount = closedWebRtcByHash + closedWebRtcRemaining;
+        } catch (webrtcCloseErr) {
+          console.warn(
+            `[dashboard] Non-fatal WebRTC peer retirement error after password change: ${webrtcCloseErr?.message || String(webrtcCloseErr)}`
+          );
+        }
         console.log(
-          `[dashboard] Password changed for user "${credentials.username}" and dashboard sessions were invalidated; ${chatRevocation.revoked_token_count} chat tokens revoked`
+          `[dashboard] Password changed for user "${credentials.username}" and dashboard sessions were invalidated; ${chatRevocation.revoked_token_count} chat tokens revoked, ${closedWsCount} WebSockets closed, ${closedWebRtcCount} WebRTC peers closed`
         );
         res.writeHead(200, {
           "Content-Type": "application/json",
@@ -31119,6 +31371,8 @@ notificationWss.on("connection", (ws, req) => {
     return;
   }
 
+  const notifToken = getDashboardSessionToken(req);
+  registerAuthenticatedWebSocket(ws, notifToken);
   // P870: on reconnect with `after`, emit replayed events in ascending order FIRST
   // and send the latest status (`replay_complete: true`) ONLY AFTER replay completes,
   // so a mid-replay disconnect never advances the client cursor past undelivered events.
@@ -31160,6 +31414,8 @@ mailNotificationWss.on("connection", (ws, req) => {
     return;
   }
 
+  const mailNotifToken = getDashboardSessionToken(req);
+  registerAuthenticatedWebSocket(ws, mailNotifToken);
   // P870: emit replayed events in order first, then status (`replay_complete: true`).
   const searchParams = new URL(req.url, "http://localhost").searchParams;
   const replayPayloads = mailNotificationJournal.replayAfter(searchParams);
@@ -31198,6 +31454,8 @@ agentNotificationWss.on("connection", (ws, req) => {
     return;
   }
 
+  const agentNotifToken = getDashboardSessionToken(req);
+  registerAuthenticatedWebSocket(ws, agentNotifToken);
   // P870: emit replayed events in order first, then status (`replay_complete: true`).
   const searchParams = new URL(req.url, "http://localhost").searchParams;
   const replayPayloads = agentNotificationJournal.replayAfter(searchParams);
@@ -31229,6 +31487,8 @@ sessionCollectionWss.on("connection", (ws, req) => {
     ws.close(4001, "Authentication failed");
     return;
   }
+  const scToken = getDashboardSessionToken(req);
+  registerAuthenticatedWebSocket(ws, scToken);
   commitSessionCollectionChange(["feed_handshake"]);
   sessionCollectionSubscribers.add(ws);
   const diagnostics = sessionCollectionService.diagnostics();
@@ -31317,6 +31577,7 @@ terminalStreamWss.on("connection", (ws, req) => {
     },
   };
   terminalStreamLogins.set(ws, login.token);
+  registerAuthenticatedWebSocket(ws, login.token);
   const handle = (data, isBinary) => {
     if (!getDashboardSessionRecord(login.token)) {
       closeTerminalStreamsWithoutValidLogin();
@@ -31403,8 +31664,10 @@ wss.on("connection", (ws, req) => {
     return;
   }
 
-  // Authenticate with the same-origin dashboard cookie or an Authorization header.
+  // Authenticate with the same-origin dashboard cookie or an Authorization Bearer dashboard token.
+  // P851 Step 1 (UAT-09): Legacy Cloud-signed ES256 JWTs are rejected by default on /session/stream.
   let claims;
+  let wsAuthToken = null;
   const origin = req.headers.origin;
   const host = req.headers.host;
   const proto =
@@ -31416,35 +31679,35 @@ wss.on("connection", (ws, req) => {
   const expectedOrigin = host ? `${proto}://${host}` : "";
   if (!origin || origin === expectedOrigin) {
     claims = dashboardAuthenticate(req);
+    if (claims?._dashboardAuth) {
+      wsAuthToken = getDashboardSessionToken(req);
+    }
   }
 
   if (!claims) {
-    // Try Authorization header (JWT)
     const authHeader = req.headers["authorization"];
     if (authHeader && authHeader.startsWith("Bearer ")) {
-      // Could be dashboard token or JWT
       const bearerToken = authHeader.slice(7);
       claims = dashboardAuthenticateToken(bearerToken);
+      if (claims?._dashboardAuth) {
+        wsAuthToken = bearerToken;
+      }
     }
   }
 
   if (!claims) {
-    // Try JWT auth
-    try {
-      claims = authenticateRequest(
-        req,
-        DEVICE_SIGNING_PUBLIC_KEY,
-        DEVICE_SIGNING_KID,
-        DEVICE_ID
-      );
-    } catch (err) {
-      ws.send(
-        JSON.stringify({ type: "error", error: `Auth failed: ${err.message}` })
-      );
-      ws.close(4001, "Authentication failed");
-      return;
-    }
+    ws.send(
+      JSON.stringify({
+        type: "error",
+        error: "Auth failed: valid Host session required",
+        code: "authentication_required",
+      })
+    );
+    ws.close(4001, "Authentication failed");
+    return;
   }
+
+  registerAuthenticatedWebSocket(ws, wsAuthToken);
 
   const session = sessionManager.getSession(sessionId);
   if (!session) {

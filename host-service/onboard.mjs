@@ -23,6 +23,8 @@ import {
 } from "./config.mjs";
 import { resolveOnboardLifecycleObservation } from "./onboard-lifecycle-status.mjs";
 import { bootAutostartMessage, bootAutostartStatus } from "./linux-boot-autostart.mjs";
+import { runCliAccountBind } from "./cli-account-bind.mjs";
+import { createInterface } from "node:readline";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const setupScript =
@@ -323,6 +325,64 @@ function runSetup({ deferServiceActivation = false, setupInputFile } = {}) {
   ], { setupInputDescriptor: process.env.OYSTERUN_SETUP_INPUT_FD !== undefined ? Number(process.env.OYSTERUN_SETUP_INPUT_NEXT_FD) : undefined });
 }
 
+async function defaultPromptYesNoDefaultNoOnboard(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await new Promise((resolveAnswer) => {
+      rl.question(`  ${question} [y/N]: `, resolveAnswer);
+    });
+    const normalized = String(answer || "").trim().toLowerCase();
+    return normalized === "y" || normalized === "yes";
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * P851 A010 (1A): When first-run interactive setup deferred service activation
+ * to onboard.mjs, resume the single phone-pairing question exactly once AFTER
+ * final Host health is confirmed. Reinstalls / repairs with existing complete
+ * config (hadReadyConfig === true) or unattended / already-remote runs never re-ask.
+ */
+export async function maybeRunDeferredFirstRunPhonePairing({
+  hadReadyConfig = false,
+  setupActivationDeferred = false,
+  hasActiveRemote = false,
+  setupInputFile = null,
+  hasSetupInputFd = process.env.OYSTERUN_SETUP_INPUT_FD !== undefined,
+  hasTty = Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  port,
+  configDir = getConfigDir(),
+  print = (line) => console.log(line),
+  promptYesNoFn = defaultPromptYesNoDefaultNoOnboard,
+  runBindFn = runCliAccountBind,
+} = {}) {
+  if (
+    hadReadyConfig ||
+    !setupActivationDeferred ||
+    hasActiveRemote ||
+    Boolean(setupInputFile) ||
+    hasSetupInputFd ||
+    !hasTty
+  ) {
+    return { prompted: false, paired: false };
+  }
+  print("\n  Optional — Enable remote access on your phone");
+  const pairPhoneNow = await promptYesNoFn("Enable remote access on your phone now?");
+  if (!pairPhoneNow) {
+    print(
+      "  Skipped phone pairing (Local only). You can enable Remote Access anytime with `oysterun bind` or in Host Preferences.\n"
+    );
+    return { prompted: true, paired: false };
+  }
+  const bindResult = await runBindFn({
+    port,
+    configDir,
+    autoStartStoppedHost: false,
+  });
+  return { prompted: true, paired: Boolean(bindResult?.ok), bindResult };
+}
+
 async function main() {
   const options = parseOnboardArgs(process.argv.slice(2));
   if (options.help) {
@@ -465,9 +525,24 @@ async function main() {
   // P494: Linux start-at-boot result (absent on macOS, which uses launchd).
   const bootAutostart = bootAutostartStatus();
   if (bootAutostart) console.log(bootAutostartMessage(bootAutostart));
+
+  await maybeRunDeferredFirstRunPhonePairing({
+    hadReadyConfig,
+    setupActivationDeferred,
+    hasActiveRemote,
+    setupInputFile: options.setupInputFile,
+    port: localPort,
+    configDir: getConfigDir(),
+  });
 }
 
-main().catch((error) => {
-  console.error(`Oysterun onboarding failed: ${error.message}`);
-  process.exitCode = 1;
-});
+const isDirectOnboardMain =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isDirectOnboardMain) {
+  main().catch((error) => {
+    console.error(`Oysterun onboarding failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

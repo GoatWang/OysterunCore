@@ -4,7 +4,7 @@ import { HOST_ADVERTISED_CAPABILITIES } from "./host-capabilities.mjs";
 import { initializeHostStorage, storageMigrationFiles } from "./storage-migration.mjs";
 import {readSetupInputFile, applySetupInput} from "./setup-input-file.mjs";
 import { parseSetupArgs, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
-import { runCliAccountBind } from "./cli-account-bind.mjs";
+import { probeLocalHostHealth, runCliAccountBind } from "./cli-account-bind.mjs";
 import {
   buildLinuxSetupMemoryWarning,
   OYSTERUN_UPDATE_MEMORY_HELP_URL,
@@ -558,7 +558,7 @@ function printLinuxBootAutostart(opts) {
 
 async function maybeInstallOrStartReleaseService(
   opts,
-  { hostUrl, openBrowserUrl = hostUrl }
+  { hostUrl, openBrowserUrl = hostUrl, suppressReadyBanner = false }
 ) {
   if (!opts.installService && !opts.startService && !opts.noStartService) {
     return { handled: false, started: false, serviceAlreadyRunning: false };
@@ -601,8 +601,10 @@ async function maybeInstallOrStartReleaseService(
     } else {
       runReleaseService("install", [], opts, { quiet: true });
     }
-    console.log(`\n  ✓ Oysterun Host is running at ${hostUrl}/app/sessions`);
-    printLinuxBootAutostart(opts);
+    if (!suppressReadyBanner) {
+      console.log(`\n  ✓ Oysterun Host is running at ${hostUrl}/app/sessions`);
+      printLinuxBootAutostart(opts);
+    }
     if (openBrowserUrl) {
       await maybeOpenSetupBrowser(`${openBrowserUrl}/app/sessions`);
     }
@@ -1424,16 +1426,141 @@ function isSshOrHeadlessSetupEnv() {
   return process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 }
 
-function printLocalOnlyReadySummary({ port, localHostUrl }) {
+export async function waitForLocalHostReadyAfterSetup({
+  port,
+  expectedLocalHostId = null,
+  expectedDeviceId = null,
+  timeoutMs = 15_000,
+  pollIntervalMs = 250,
+  serviceStarted = true,
+  probeFn = probeLocalHostHealth,
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+  nowFn = () => Date.now(),
+} = {}) {
+  const deadline = nowFn() + Math.max(0, Number(timeoutMs) || 0);
+  let lastProbe = { state: "stopped", error: "Host readiness check did not run." };
+  while (true) {
+    lastProbe = await probeFn(port, globalThis.fetch, {
+      expectedLocalHostId,
+      expectedDeviceId,
+    });
+    if (lastProbe.state === "ready") {
+      return { ready: true, probe: lastProbe };
+    }
+    if (
+      lastProbe.state === "identity_mismatch" ||
+      lastProbe.state === "identity_missing" ||
+      lastProbe.state === "port_conflict"
+    ) {
+      return { ready: false, probe: lastProbe };
+    }
+    // P851 A010 (1A): Keep polling while state === "restarting" (HTTP 202) or
+    // "not_ready" until lifecycle completes and final process is ready!
+    if (!serviceStarted && lastProbe.state !== "restarting" && lastProbe.state !== "not_ready") {
+      return { ready: false, probe: lastProbe };
+    }
+    if (nowFn() >= deadline) {
+      return { ready: false, probe: lastProbe };
+    }
+    await sleepFn(pollIntervalMs);
+  }
+}
+
+export async function finalizeLocalFirstSetupPostService({
+  opts = {},
+  serviceResult = { handled: false, started: false, deferred: false },
+  port,
+  localHostUrl,
+  expectedLocalHostId = null,
+  expectedDeviceId = null,
+  isInteractive = true,
+  hasTty = true,
+  print = (line) => console.log(line),
+  waitReadyFn = waitForLocalHostReadyAfterSetup,
+  promptYesNoFn = promptYesNoDefaultNo,
+  runBindFn = runCliAccountBind,
+  configDir = getConfigDir(),
+} = {}) {
+  if (serviceResult?.deferred) {
+    return { readyPrinted: false, promptedPhonePairing: false, deferred: true };
+  }
+
+  const startExplicitlySkipped =
+    opts.noStartService === true || (serviceResult?.handled === true && serviceResult?.started === false);
+
+  if (startExplicitlySkipped) {
+    // P851 A010: --no-start-service MUST NOT claim running/ready, ask phone pairing, or emit QR.
+    if (!serviceResult?.handled) {
+      print("\n  Configuration saved. Oysterun Host was not started (--no-start-service).");
+      print("  Start later with `oysterun start`, or start and pair your phone with `oysterun bind`.\n");
+    }
+    return { readyPrinted: false, promptedPhonePairing: false, startSkipped: true };
+  }
+
+  const readyCheck = await waitReadyFn({
+    port,
+    expectedLocalHostId,
+    expectedDeviceId,
+    timeoutMs: serviceResult?.started ? 15_000 : 2_000,
+    serviceStarted: Boolean(serviceResult?.started),
+  });
+
+  if (!readyCheck.ready) {
+    print(
+      "\n  Configuration saved, but the local Oysterun Host is not ready yet. Start the Host with `oysterun start` and run `oysterun bind` anytime to pair your phone.\n"
+    );
+    return { readyPrinted: false, promptedPhonePairing: false, hostReady: false, probe: readyCheck.probe };
+  }
+
+  printLocalOnlyReadySummary({ port, localHostUrl, print });
+  if (serviceResult?.handled && serviceResult?.started) {
+    printLinuxBootAutostart(opts);
+  }
+
+  // Unattended / --setup-input-file / --local-only stops cleanly at Local only with ZERO QR codes.
+  if (
+    opts.nonInteractive ||
+    opts.setupInputFile ||
+    opts.localOnly ||
+    !isInteractive ||
+    !hasTty
+  ) {
+    return { readyPrinted: true, promptedPhonePairing: false, hostReady: true };
+  }
+
+  print("\n  Optional — Enable remote access on your phone");
+  const pairPhoneNow = await promptYesNoFn("Enable remote access on your phone now?");
+  if (!pairPhoneNow) {
+    print(
+      "  Skipped phone pairing (Local only). You can enable Remote Access anytime with `oysterun bind` or in Host Preferences.\n"
+    );
+    return { readyPrinted: true, promptedPhonePairing: true, paired: false, hostReady: true };
+  }
+  const bindResult = await runBindFn({
+    port,
+    configDir,
+    promptYesNoDefaultYes,
+    autoStartStoppedHost: false,
+  });
+  return {
+    readyPrinted: true,
+    promptedPhonePairing: true,
+    paired: Boolean(bindResult?.ok),
+    bindResult,
+    hostReady: true,
+  };
+}
+
+function printLocalOnlyReadySummary({ port, localHostUrl, print = (line) => console.log(line) }) {
   const sessionsUrl = `${localHostUrl}/app/sessions`;
-  console.log("\n  ✓ Oysterun Host is running");
-  console.log("  ✓ Local access is ready");
-  console.log(`\n  Open Oysterun\n  ${sessionsUrl}`);
+  print("\n  ✓ Oysterun Host is running");
+  print("  ✓ Local access is ready");
+  print(`\n  Open Oysterun\n  ${sessionsUrl}`);
   if (isSshOrHeadlessSetupEnv()) {
     const user = process.env.USER || process.env.LOGNAME || "<user>";
-    console.log("\n  Accessing over SSH? Run this on your local computer:");
-    console.log(`  ssh -L ${port}:127.0.0.1:${port} ${user}@<this-server-host>`);
-    console.log(`  Then open ${sessionsUrl} in your local browser.`);
+    print("\n  Accessing over SSH? Run this on your local computer:");
+    print(`  ssh -L ${port}:127.0.0.1:${port} ${user}@<this-server-host>`);
+    print(`  Then open ${sessionsUrl} in your local browser.`);
   }
 }
 
@@ -1509,37 +1636,18 @@ async function configureLocalFirstMode(opts, config, providerState) {
   const serviceResult = await maybeInstallOrStartReleaseService(opts, {
     hostUrl: localHostUrl,
     openBrowserUrl: null,
+    suppressReadyBanner: true,
   });
-  if (serviceResult.deferred) return;
-
-  printLocalOnlyReadySummary({ port, localHostUrl });
-
-  // Unattended / --setup-input-file / --local-only stops cleanly at Local only with ZERO QR codes.
-  if (
-    opts.nonInteractive ||
-    opts.setupInputFile ||
-    opts.localOnly ||
-    !isInteractiveSetup() ||
-    !process.stdin.isTTY ||
-    !process.stdout.isTTY
-  ) {
-    return;
-  }
-
-  console.log("\n  Optional — Enable remote access on your phone");
-  const pairPhoneNow = await promptYesNoDefaultNo(
-    "Enable remote access on your phone now?"
-  );
-  if (!pairPhoneNow) {
-    console.log(
-      "  Skipped phone pairing (Local only). You can enable Remote Access anytime with `oysterun bind` or in Host Preferences.\n"
-    );
-    return;
-  }
-
-  await runCliAccountBind({
+  const latestCfg = readConfig();
+  await finalizeLocalFirstSetupPostService({
+    opts,
+    serviceResult,
     port,
-    promptYesNoDefaultYes,
+    localHostUrl,
+    expectedLocalHostId: latestCfg.local_host_id || null,
+    expectedDeviceId: latestCfg.device_id || null,
+    isInteractive: isInteractiveSetup(),
+    hasTty: Boolean(process.stdin.isTTY && process.stdout.isTTY),
   });
 }
 
@@ -1678,7 +1786,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("Setup error:", err.message);
-  process.exit(1);
-});
+const isDirectSetupMain =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isDirectSetupMain) {
+  main().catch((err) => {
+    console.error("Setup error:", err.message);
+    process.exit(1);
+  });
+}

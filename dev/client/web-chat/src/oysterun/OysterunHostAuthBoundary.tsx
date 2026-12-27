@@ -12,7 +12,15 @@ import { isManagedHostUnavailableResponse } from '../../../connectivity/managed-
 import './OysterunHostAuthBoundary.css';
 import { isOysterunNativeApp } from './device/OysterunDevice';
 import { OysterunChevron } from './OysterunControls';
+import { OysterunOverlay } from './OysterunOverlay';
 import { OysterunPageLoadingCard } from './OysterunPageLoadingCard';
+import {
+  buildWebAuthnPublicKeyRequestOptions,
+  HostZeroTrustLoginOptions,
+  isNonLoopbackHttpUrl,
+  isWebAuthnPasskeySupported,
+  serializeWebAuthnAssertionCredential,
+} from './OysterunZeroTrustAuthHelpers';
 import {
   clearOysterunCapacitorDashboardToken,
   isOysterunCapacitorAppRuntime,
@@ -1399,6 +1407,15 @@ async function recoverStaleCleanSessionPath(): Promise<void> {
   }
 }
 
+type BrowserApprovalState = {
+  transactionId: string;
+  browserPollSecret: string;
+  verificationCode: string;
+  qrSvgDataUri: string;
+  expiresAtMs: number;
+  status: 'pending' | 'declined' | 'expired';
+};
+
 function LoginScreen({
   onAuthenticated,
   expiredLifecycleKind,
@@ -1409,26 +1426,47 @@ function LoginScreen({
   const [error, setError] = useState('');
   const [accountErrorCode, setAccountErrorCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [accountBusy, setAccountBusy] = useState(false);
-  const [accountOptions, setAccountOptions] = useState<HostAccountLoginOptions>({
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalState, setApprovalState] = useState<BrowserApprovalState | null>(null);
+  const [approvalRemainingSeconds, setApprovalRemainingSeconds] = useState(0);
+  const [pendingHttpConfirmOrigin, setPendingHttpConfirmOrigin] = useState<string | null>(null);
+  const pendingHttpPasswordRef = useRef<string>('');
+  const pendingHttpFormRef = useRef<HTMLFormElement | null>(null);
+  const [handoffStateToken, setHandoffStateToken] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('passkey_handoff_state')?.trim() || null;
+    } catch {
+      return null;
+    }
+  });
+  const [loginOptions, setLoginOptions] = useState<HostZeroTrustLoginOptions>({
+    zero_trust_host_login: true,
+    host_name: null,
+    passkey_available: false,
+    passkey_count: 0,
+    passkey_rp_id: null,
+    passkey_custom_handoff_url: null,
+    phone_approval_available: false,
+    phone_approval_count: 0,
+    password_login_available: true,
     account_login_available: false,
     provider: null,
   });
-  const [accountOptionsLoaded, setAccountOptionsLoaded] = useState(false);
-  const autoLoginTriggeredRef = useRef(false);
-  const pendingAutoLoginRef = useRef(false);
   const gate = useSyncExternalStore(subscribeRestartLoginGate, () => restartLoginGate);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const gateBlocked = gate.phase === 'blocked' || gate.phase === 'checking';
-  const originEligible =
-    typeof window !== 'undefined' && isAllowedHostAccountLoginOrigin(window.location.origin);
-  const showAccountButton =
-    originEligible &&
-    accountOptions.account_login_available &&
-    (accountOptions.provider === 'apple' || accountOptions.provider === 'google');
+  const webAuthnSupported = isWebAuthnPasskeySupported();
+  const showPasskeyButton =
+    Boolean(loginOptions.passkey_custom_handoff_url) ||
+    (loginOptions.passkey_available && webAuthnSupported);
+  const showPhoneApprovalButton = loginOptions.phone_approval_available;
+  const showZeroTrustPrimary = showPasskeyButton || showPhoneApprovalButton;
+  const anyMethodBusy = busy || passkeyBusy || approvalBusy;
   const displayError =
     error ||
-    (accountErrorCode ? formatAccountLoginErrorMessage(accountErrorCode, accountOptions.provider) : '');
+    (accountErrorCode ? formatAccountLoginErrorMessage(accountErrorCode, loginOptions.provider) : '');
   // P578: when the Host cannot be reached, the expired notice is not the cause; show only the
   // Host-unavailable error.
   const gateNotice =
@@ -1439,14 +1477,18 @@ function LoginScreen({
       : gate.notice;
 
   const finalizeAuthenticatedSession = useCallback(
-    async (token: string, form?: HTMLFormElement | null) => {
+    async (token?: string | null, form?: HTMLFormElement | null) => {
       clearAutoAccountLoginGuard();
       const nextEpoch = bumpHostAuthBoundarySessionEpoch();
-      window.localStorage.setItem('oysterun_token', token);
+      if (token && token.trim()) {
+        window.localStorage.setItem('oysterun_token', token);
+        // beta.32 doLogin saveOysterunCapacitorDashboardToken: the App keeps this sign-in (R1027-OW18).
+        saveOysterunCapacitorDashboardToken(token);
+      } else {
+        window.localStorage.removeItem('oysterun_token');
+      }
       clearPendingLogout();
       setHostSignInExpiredMark(false);
-      // beta.32 doLogin saveOysterunCapacitorDashboardToken: the App keeps this sign-in (R1027-OW18).
-      saveOysterunCapacitorDashboardToken(token);
       if (typeof setManagedHostConfirmedAuthentication === 'function') {
         setManagedHostConfirmedAuthentication(true, { authEpoch: nextEpoch });
       }
@@ -1455,6 +1497,7 @@ function LoginScreen({
       if (consumeRestartLoginReturnPending()) replaceRouteForRestartLoginReturn();
       else returnToPageAfterExpiredSignIn();
       setRestartLoginGate({ phase: 'none', notice: '' });
+      setApprovalState(null);
       form?.reset();
       onAuthenticated();
       window.dispatchEvent(new CustomEvent(OYSTERUN_HOST_AUTH_CHANGED_EVENT));
@@ -1462,98 +1505,64 @@ function LoginScreen({
     [onAuthenticated]
   );
 
-  const startAccountLogin = useCallback(async () => {
-    if (gateBlocked || busy || accountBusy || !showAccountButton) return;
-    setAccountBusy(true);
-    setError('');
-    setAccountErrorCode(null);
-    try {
-      const response = await fetch('/auth/account-login/start', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          return_origin: window.location.origin,
-          return_path: `${window.location.pathname}${window.location.search}`,
-        }),
-      });
-      const hostUnavailable = await isManagedHostUnavailableResponse(response);
-      const payload = (await response.json().catch(() => ({}))) as {
-        login_url?: string;
-        error?: string;
-        code?: string;
-      };
-      if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
-      if (
-        payload.code === 'host_restart_in_progress' ||
-        payload.code === 'host_restart_state_unavailable'
-      ) {
-        startOysterunHostRestartLoginGatePoll({
-          restartReturn: true,
-          sawBlocked: payload.code === 'host_restart_in_progress',
-        });
-        return;
-      }
-      if (!response.ok || !payload.login_url) {
-        throw new Error(payload.error || 'Could not start Oysterun account sign-in.');
-      }
-      window.location.assign(payload.login_url);
-    } catch (accountErr) {
-      if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
-      setError(
-        accountErr instanceof Error ? accountErr.message : 'Could not start Oysterun account sign-in.'
-      );
-      setAccountBusy(false);
-    }
-  }, [accountBusy, busy, gateBlocked, showAccountButton]);
-
   useEffect(() => {
     if (gate.phase !== 'blocked') return;
     // beta.32 showHostRestartLoginBlockedState empties the password field.
     if (passwordRef.current) passwordRef.current.value = '';
     setError('');
     setAccountErrorCode(null);
+    setApprovalState(null);
+    setPendingHttpConfirmOrigin(null);
+    pendingHttpPasswordRef.current = '';
   }, [gate.phase]);
 
-  // P827: fetch minimal login options (/auth/login-options, zero PII) on mount.
+  // P851: fetch minimal zero-trust login options (/auth/login-options, zero PII) on mount.
   useEffect(() => {
     let cancelled = false;
-    if (!originEligible) {
-      setAccountOptionsLoaded(true);
-      return;
-    }
     void fetch('/auth/login-options', {
       method: 'GET',
       cache: 'no-store',
       headers: { Accept: 'application/json' },
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { account_login_available?: unknown; provider?: unknown } | null) => {
-        if (cancelled) return;
+      .then((data: Record<string, unknown> | null) => {
+        if (cancelled || !data) return;
         const provider =
-          data?.provider === 'apple' || data?.provider === 'google' ? data.provider : null;
-        setAccountOptions({
-          account_login_available: data?.account_login_available === true && provider !== null,
+          data.provider === 'apple' || data.provider === 'google' ? data.provider : null;
+        const passkeyEnrolled = data.passkey_enrolled === true || data.passkey_available === true && (Number(data.passkey_count) || 0) > 0;
+        const requiresCustomHandoff = data.passkey_requires_custom_handoff === true;
+        setLoginOptions({
+          zero_trust_host_login: data.zero_trust_login !== false && data.zero_trust_host_login !== false,
+          host_name:
+            typeof data.host_display_name === 'string' && data.host_display_name.trim()
+              ? data.host_display_name.trim()
+              : typeof data.host_name === 'string' && data.host_name.trim()
+                ? data.host_name.trim()
+                : null,
+          passkey_available: data.passkey_available === true && (data.passkey_enrolled === true || requiresCustomHandoff),
+          passkey_count: Number(data.passkey_count) || (passkeyEnrolled ? 1 : 0),
+          passkey_rp_id: typeof data.passkey_rp_id === 'string' ? data.passkey_rp_id : null,
+          passkey_custom_handoff_url: requiresCustomHandoff ? '/auth/passkey/custom-handoff/start' : null,
+          phone_approval_available:
+            data.phone_approval_available === true && data.has_paired_native_device === true,
+          phone_approval_count: Number(data.phone_approval_count) || (data.has_paired_native_device === true ? 1 : 0),
+          password_login_available: data.password_available !== false && data.password_login_available !== false,
+          account_login_available: false,
           provider,
         });
       })
       .catch(() => {
         if (cancelled) return;
-        setAccountOptions({ account_login_available: false, provider: null });
-      })
-      .finally(() => {
-        if (!cancelled) setAccountOptionsLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [originEligible]);
+  }, []);
 
-  // P827: handle captured host_login_code / account_login_error / auto_account_login params.
+  // P851: strip any legacy query parameters or Custom Address handoff error from the URL cleanly.
   useEffect(() => {
     const captured = takePendingAccountLoginParams();
     if (captured.accountLoginError) {
-      pendingAutoLoginRef.current = false;
       if (
         captured.accountLoginError === 'host_restart_in_progress' ||
         captured.accountLoginError === 'host_restart_state_unavailable'
@@ -1568,124 +1577,150 @@ function LoginScreen({
       }
       setAccountErrorCode(captured.accountLoginError);
       setError('');
-      return;
     }
-    if (captured.hostLoginCode) {
-      pendingAutoLoginRef.current = false;
-      let cancelled = false;
-      setAccountBusy(true);
-      setError('');
-      setAccountErrorCode(null);
-      void (async () => {
-        try {
-          const response = await fetch('/auth/account-login/complete', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: captured.hostLoginCode }),
-          });
-          if (cancelled) return;
-          const hostUnavailable = await isManagedHostUnavailableResponse(response);
-          const payload = (await response.json().catch(() => ({}))) as {
-            token?: string;
-            error?: string;
-            code?: string;
-          };
-          if (cancelled) return;
-          if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
-          if (
-            payload.code === 'host_restart_in_progress' ||
-            payload.code === 'host_restart_state_unavailable'
-          ) {
-            startOysterunHostRestartLoginGatePoll({
-              restartReturn: true,
-              sawBlocked: payload.code === 'host_restart_in_progress',
-            });
-            return;
-          }
-          if (!response.ok || !payload.token) {
-            if (payload.code) {
-              setAccountErrorCode(payload.code);
-              setError('');
-            } else {
-              setError(payload.error || 'Account sign-in could not be completed.');
-            }
-            return;
-          }
-          await finalizeAuthenticatedSession(payload.token);
-        } catch (completeErr) {
-          if (cancelled) return;
-          setError(
-            completeErr instanceof Error
-              ? completeErr.message
-              : 'Account sign-in could not be completed.'
-          );
-        } finally {
-          if (!cancelled) setAccountBusy(false);
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
+    try {
+      const current = new URL(window.location.href);
+      const handoffError = current.searchParams.get('passkey_handoff_error');
+      const handoffState = current.searchParams.get('passkey_handoff_state');
+      if (handoffError) {
+        setError(
+          handoffError === 'invalid_or_expired'
+            ? 'Passkey sign-in expired or could not be verified for this Custom Address. Try again.'
+            : `Passkey sign-in failed (${handoffError}).`
+        );
+        current.searchParams.delete('passkey_handoff_error');
+        window.history.replaceState(null, '', `${current.pathname}${current.search}${current.hash}`);
+      }
+      if (handoffState && handoffState.trim()) {
+        setHandoffStateToken(handoffState.trim());
+      }
+    } catch {
+      // Ignore URL parsing errors.
     }
-    if (captured.autoAccountLogin) {
-      pendingAutoLoginRef.current = true;
-    }
-  }, [finalizeAuthenticatedSession]);
+  }, []);
 
-  // P827: one-time auto-trigger when landing with ?auto_account_login=1 and Host is ready.
-  useEffect(() => {
-    if (
-      !pendingAutoLoginRef.current ||
-      autoLoginTriggeredRef.current ||
-      !accountOptionsLoaded ||
-      !showAccountButton ||
-      gateBlocked ||
-      accountBusy ||
-      busy ||
-      accountErrorCode ||
-      error
-    ) {
-      return;
-    }
-    const pathname = window.location.pathname;
-    if (!canTriggerAutoAccountLogin(pathname)) {
-      pendingAutoLoginRef.current = false;
-      return;
-    }
-    autoLoginTriggeredRef.current = true;
-    pendingAutoLoginRef.current = false;
-    markAutoAccountLoginAttempted(pathname);
-    void startAccountLogin();
-  }, [
-    accountBusy,
-    accountErrorCode,
-    accountOptionsLoaded,
-    busy,
-    error,
-    gateBlocked,
-    showAccountButton,
-    startAccountLogin,
-  ]);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const password = String(new FormData(form).get('password') ?? '');
-    if (!password || gateBlocked) return;
-    setBusy(true);
+  const startPasskeyLogin = useCallback(async () => {
+    if (gateBlocked || anyMethodBusy) return;
     setError('');
     setAccountErrorCode(null);
+    setApprovalState(null);
+    // Custom Address login-time handoff to permanent h-<id> RP ID origin:
+    if (loginOptions.passkey_custom_handoff_url && !handoffStateToken) {
+      const nextPath = `${window.location.pathname}${window.location.search}`;
+      const sep = loginOptions.passkey_custom_handoff_url.includes('?') ? '&' : '?';
+      window.location.assign(
+        `${loginOptions.passkey_custom_handoff_url}${sep}next=${encodeURIComponent(nextPath)}`
+      );
+      return;
+    }
+    if (!isWebAuthnPasskeySupported()) {
+      setError('Passkey sign-in requires HTTPS (or localhost) in a supported browser.');
+      return;
+    }
+    setPasskeyBusy(true);
     try {
-      const response = await fetch('/auth/login', {
+      const optionsRes = await fetch('/auth/passkey/login/options', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password }),
+        body: JSON.stringify(handoffStateToken ? { handoff_state: handoffStateToken } : {}),
+      });
+      const hostUnavailable = await isManagedHostUnavailableResponse(optionsRes);
+      const optionsPayload = (await optionsRes.json().catch(() => ({}))) as {
+        ceremony_id?: string;
+        publicKey?: Parameters<typeof buildWebAuthnPublicKeyRequestOptions>[0];
+        error?: string;
+        code?: string;
+      };
+      if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+      if (
+        optionsPayload.code === 'host_restart_in_progress' ||
+        optionsPayload.code === 'host_restart_state_unavailable'
+      ) {
+        startOysterunHostRestartLoginGatePoll({
+          restartReturn: true,
+          sawBlocked: optionsPayload.code === 'host_restart_in_progress',
+        });
+        return;
+      }
+      if (!optionsRes.ok || !optionsPayload.ceremony_id || !optionsPayload.publicKey) {
+        throw new Error(optionsPayload.error || 'Could not start Passkey sign-in.');
+      }
+
+      const credential = (await navigator.credentials.get({
+        publicKey: buildWebAuthnPublicKeyRequestOptions(optionsPayload.publicKey),
+      })) as PublicKeyCredential | null;
+      if (!credential) {
+        throw new Error('Passkey sign-in was cancelled.');
+      }
+
+      const serialized = serializeWebAuthnAssertionCredential(credential);
+      const verifyRes = await fetch('/auth/passkey/login/verify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ceremony_id: optionsPayload.ceremony_id,
+          credential_id: serialized.rawId || serialized.id,
+          client_data_json: serialized.response.clientDataJSON,
+          authenticator_data: serialized.response.authenticatorData,
+          signature: serialized.response.signature,
+          ...(handoffStateToken ? { handoff_state: handoffStateToken } : {}),
+        }),
+      });
+      const verifyUnavailable = await isManagedHostUnavailableResponse(verifyRes);
+      const verifyPayload = (await verifyRes.json().catch(() => ({}))) as {
+        token?: string;
+        handoff_redirect_url?: string;
+        redirect_url?: string;
+        error?: string;
+        code?: string;
+      };
+      if (verifyUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+      if (!verifyRes.ok) {
+        throw new Error(verifyPayload.error || `Passkey verification failed (HTTP ${verifyRes.status}).`);
+      }
+      const nextRedirect = verifyPayload.handoff_redirect_url || verifyPayload.redirect_url;
+      if (nextRedirect) {
+        window.location.assign(nextRedirect);
+        return;
+      }
+      await finalizeAuthenticatedSession(verifyPayload.token ?? null);
+    } catch (passkeyErr) {
+      if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
+      const msg =
+        passkeyErr instanceof Error
+          ? passkeyErr.name === 'NotAllowedError'
+            ? 'Passkey sign-in was cancelled or timed out.'
+            : passkeyErr.message
+          : 'Passkey sign-in failed.';
+      setError(msg);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }, [anyMethodBusy, finalizeAuthenticatedSession, gateBlocked, handoffStateToken, loginOptions.passkey_custom_handoff_url]);
+
+  const startPhoneApproval = useCallback(async () => {
+    if (gateBlocked || anyMethodBusy) return;
+    setApprovalBusy(true);
+    setError('');
+    setAccountErrorCode(null);
+    try {
+      const response = await fetch('/auth/browser-approval/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
       });
       const hostUnavailable = await isManagedHostUnavailableResponse(response);
       const payload = (await response.json().catch(() => ({}))) as {
-        token?: string;
+        transaction_id?: string;
+        browser_poll_secret?: string;
+        verification_code?: string;
+        qr_svg_data_uri?: string;
+        expires_at?: string;
+        expires_at_ms?: number;
+        expires_in_seconds?: number;
         error?: string;
         code?: string;
       };
@@ -1694,32 +1729,186 @@ function LoginScreen({
         payload.code === 'host_restart_in_progress' ||
         payload.code === 'host_restart_state_unavailable'
       ) {
-        // beta.32 doLogin: a restart-gate answer enters the gate, not an error.
-        startOysterunHostRestartLoginGatePoll({ restartReturn: true, sawBlocked: payload.code === 'host_restart_in_progress' });
+        startOysterunHostRestartLoginGatePoll({
+          restartReturn: true,
+          sawBlocked: payload.code === 'host_restart_in_progress',
+        });
         return;
       }
-      if (!response.ok || !payload.token) {
-        throw new Error(payload.error || `Login failed (HTTP ${response.status})`);
+      if (
+        !response.ok ||
+        !payload.transaction_id ||
+        !payload.browser_poll_secret ||
+        !payload.verification_code ||
+        !payload.qr_svg_data_uri
+      ) {
+        throw new Error(payload.error || 'Could not start phone approval QR.');
       }
-      await finalizeAuthenticatedSession(payload.token, form);
-    } catch (loginError) {
-      // beta.32 doLogin clears the login notice beside an ordinary error.
+      const parsedExpiry = Number.isFinite(payload.expires_at_ms)
+        ? Number(payload.expires_at_ms)
+        : payload.expires_at
+          ? Date.parse(payload.expires_at)
+          : NaN;
+      const expiresAtMs = Number.isFinite(parsedExpiry)
+        ? parsedExpiry
+        : Date.now() + (Number(payload.expires_in_seconds) || 60) * 1000;
+      setApprovalState({
+        transactionId: payload.transaction_id,
+        browserPollSecret: payload.browser_poll_secret,
+        verificationCode: payload.verification_code,
+        qrSvgDataUri: payload.qr_svg_data_uri,
+        expiresAtMs,
+        status: 'pending',
+      });
+      setApprovalRemainingSeconds(Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000)));
+    } catch (approvalErr) {
       if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
-      setError(loginError instanceof Error ? loginError.message : 'Could not open Oysterun.');
+      setError(approvalErr instanceof Error ? approvalErr.message : 'Could not start phone approval.');
     } finally {
-      setBusy(false);
+      setApprovalBusy(false);
     }
+  }, [anyMethodBusy, gateBlocked]);
+
+  // Live 60s countdown + polling for Phone App QR browser approval.
+  useEffect(() => {
+    if (!approvalState || approvalState.status !== 'pending') return;
+    let cancelled = false;
+    const tickTimer = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((approvalState.expiresAtMs - Date.now()) / 1000));
+      setApprovalRemainingSeconds(remaining);
+      if (remaining <= 0) {
+        setApprovalState((current) =>
+          current && current.transactionId === approvalState.transactionId && current.status === 'pending'
+            ? { ...current, status: 'expired' }
+            : current
+        );
+      }
+    }, 500);
+    const pollTimer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const res = await fetch('/auth/browser-approval/redeem', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              transaction_id: approvalState.transactionId,
+              browser_poll_secret: approvalState.browserPollSecret,
+            }),
+          });
+          if (cancelled) return;
+          const payload = (await res.json().catch(() => ({}))) as {
+            status?: string;
+            token?: string;
+            error?: string;
+          };
+          if (cancelled) return;
+          if (res.ok && payload.status === 'approved') {
+            await finalizeAuthenticatedSession(payload.token ?? null);
+            return;
+          }
+          if (payload.status === 'declined' || res.status === 403) {
+            setApprovalState((current) =>
+              current && current.transactionId === approvalState.transactionId
+                ? { ...current, status: 'declined' }
+                : current
+            );
+            setError('Sign-in request was declined on your phone.');
+            return;
+          }
+          if (payload.status === 'expired' || res.status === 410 || res.status === 404) {
+            setApprovalState((current) =>
+              current && current.transactionId === approvalState.transactionId
+                ? { ...current, status: 'expired' }
+                : current
+            );
+          }
+        } catch {
+          // Transient poll failure: retry on next interval until expiry.
+        }
+      })();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(tickTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [approvalState, finalizeAuthenticatedSession]);
+
+  const performPasswordLogin = useCallback(
+    async (password: string, form?: HTMLFormElement | null) => {
+      if (!password || gateBlocked) return;
+      setBusy(true);
+      setError('');
+      setAccountErrorCode(null);
+      try {
+        const response = await fetch('/auth/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'admin', password }),
+        });
+        const hostUnavailable = await isManagedHostUnavailableResponse(response);
+        const payload = (await response.json().catch(() => ({}))) as {
+          token?: string;
+          error?: string;
+          code?: string;
+        };
+        if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
+        if (
+          payload.code === 'host_restart_in_progress' ||
+          payload.code === 'host_restart_state_unavailable'
+        ) {
+          // beta.32 doLogin: a restart-gate answer enters the gate, not an error.
+          startOysterunHostRestartLoginGatePoll({
+            restartReturn: true,
+            sawBlocked: payload.code === 'host_restart_in_progress',
+          });
+          return;
+        }
+        if (!response.ok || !payload.token) {
+          throw new Error(payload.error || `Login failed (HTTP ${response.status})`);
+        }
+        await finalizeAuthenticatedSession(payload.token, form);
+      } catch (loginError) {
+        // beta.32 doLogin clears the login notice beside an ordinary error.
+        if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
+        setError(loginError instanceof Error ? loginError.message : 'Could not open Oysterun.');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [finalizeAuthenticatedSession, gateBlocked]
+  );
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const password = String(new FormData(form).get('password') ?? '');
+    if (!password || gateBlocked || anyMethodBusy) return;
+    // Owner 2026-12-24 P851/P852 amendment: non-loopback http:// Host Password sign-in
+    // requires an explicit P449 OysterunOverlay security confirmation naming the exact http:// origin,
+    // with default focus on Cancel so Enter never bypasses the warning.
+    if (isNonLoopbackHttpUrl(window.location.origin)) {
+      pendingHttpPasswordRef.current = password;
+      pendingHttpFormRef.current = form;
+      setPendingHttpConfirmOrigin(window.location.origin);
+      return;
+    }
+    await performPasswordLogin(password, form);
   };
 
   return (
     <div className="oysterun-host-login" data-oysterun-react-login="true">
       <form className="oysterun-host-login-card" onSubmit={submit}>
-        <span className="oysterun-host-login-eyebrow">This Host</span>
+        <span className="oysterun-host-login-eyebrow">
+          {loginOptions.host_name || 'This Host'}
+        </span>
         <h1>Oysterun</h1>
         <p>
-          Host-served Oysterun access for managing sessions from desktop or phone. Chat stays
-          central, session controls stay compact, and local browsing stays available without turning
-          the page into a full admin dashboard.
+          {handoffStateToken
+            ? 'Verify with your Passkey on this Host to finish signing in to your Custom Address.'
+            : 'Host-controlled zero-trust sign-in. Authenticate directly with your Host using a Passkey, your paired Phone App, or your Host password.'}
         </p>
         {expiredLifecycleKind !== undefined ? (
           <div className="oysterun-host-login-notice is-error" role="status">
@@ -1737,63 +1926,114 @@ function LoginScreen({
             {displayError}
           </div>
         ) : null}
-        {showAccountButton ? (
+        {showZeroTrustPrimary ? (
           <>
-            <button
-              type="button"
-              className={`oysterun-host-login-provider-btn ${accountOptions.provider === 'apple' ? 'is-apple' : 'is-google'}`}
-              data-oysterun-account-login-provider={accountOptions.provider || undefined}
-              disabled={busy || accountBusy || gateBlocked}
-              onClick={() => void startAccountLogin()}
-            >
-              {accountOptions.provider === 'apple' ? (
-                <>
-                  <svg
-                    width="15"
-                    height="18"
-                    viewBox="0 0 814 1000"
-                    preserveAspectRatio="xMidYMid meet"
-                    fill="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path d="M788.1 340.9c-5.8 4.5-108.2 62.2-108.2 190.5 0 148.4 130.3 200.9 134.2 202.2-.6 3.2-20.7 71.9-68.7 141.9-42.8 61.6-87.5 123.1-155.5 123.1s-85.5-39.5-164-39.5c-76.5 0-103.7 40.8-165.9 40.8s-105.6-57-155.5-127C46.7 790.7 0 663 0 541.8c0-194.4 126.4-297.5 250.8-297.5 66.1 0 121.2 43.4 162.7 43.4 39.5 0 101.1-46 176.3-46 28.5 0 130.9 2.6 198.3 99.2zm-234-181.5c31.1-36.9 53.1-88.1 53.1-139.3 0-7.1-.6-14.3-1.9-20.1-50.6 1.9-110.8 33.7-147.1 75.8-28.5 32.4-55.1 83.6-55.1 135.5 0 7.8 1.3 15.6 1.9 18.1 3.2.6 8.4 1.3 13.6 1.3 45.4 0 102.5-30.4 135.5-71.3z" />
-                  </svg>
-                  <span>{accountBusy ? 'Signing in…' : 'Continue with Apple'}</span>
-                </>
-              ) : (
-                <>
-                  <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"
+            <div className="oysterun-host-login-primary-actions" data-testid="oysterun-zero-trust-login-actions">
+              {showPasskeyButton ? (
+                <button
+                  type="button"
+                  className="oysterun-host-login-primary-btn is-passkey"
+                  data-testid="oysterun-passkey-login-btn"
+                  disabled={anyMethodBusy || gateBlocked}
+                  onClick={() => void startPasskeyLogin()}
+                >
+                  <span>
+                    {passkeyBusy
+                      ? 'Waiting for Passkey…'
+                      : handoffStateToken
+                        ? 'Continue with Passkey'
+                        : 'Sign in with Passkey'}
+                  </span>
+                </button>
+              ) : null}
+              {showPhoneApprovalButton ? (
+                <button
+                  type="button"
+                  className="oysterun-host-login-primary-btn is-phone-qr"
+                  data-testid="oysterun-phone-approval-btn"
+                  disabled={anyMethodBusy || gateBlocked}
+                  onClick={() => void startPhoneApproval()}
+                >
+                  <span>
+                    {approvalBusy
+                      ? 'Generating approval QR…'
+                      : approvalState?.status === 'pending'
+                        ? 'Refresh Phone Approval QR'
+                        : 'Approve with Phone App'}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+            {approvalState ? (
+              <div
+                className="oysterun-host-login-approval-panel"
+                data-testid="oysterun-browser-approval-panel"
+              >
+                {approvalState.status === 'pending' ? (
+                  <>
+                    <div className="oysterun-host-login-approval-header">
+                      <strong>Scan with your paired Oysterun Phone App</strong>
+                      <span
+                        className="oysterun-host-login-approval-countdown"
+                        data-testid="oysterun-browser-approval-countdown"
+                      >
+                        Expires in {approvalRemainingSeconds}s
+                      </span>
+                    </div>
+                    <img
+                      src={approvalState.qrSvgDataUri}
+                      alt="Phone approval QR code"
+                      className="oysterun-host-login-approval-qr"
+                      data-testid="oysterun-browser-approval-qr"
                     />
-                    <path
-                      fill="#34A853"
-                      d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"
-                    />
-                  </svg>
-                  <span>{accountBusy ? 'Signing in…' : 'Continue with Google'}</span>
-                </>
-              )}
-            </button>
+                    <div className="oysterun-host-login-approval-code-block">
+                      <span className="oysterun-host-login-approval-code-label">
+                        Match this 4-digit code on your phone
+                      </span>
+                      <code
+                        className="oysterun-host-login-approval-code"
+                        data-testid="oysterun-browser-approval-code"
+                      >
+                        {approvalState.verificationCode}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      className="oysterun-host-login-secondary-link"
+                      onClick={() => setApprovalState(null)}
+                    >
+                      Cancel QR approval
+                    </button>
+                  </>
+                ) : (
+                  <div className="oysterun-host-login-approval-ended">
+                    <span>
+                      {approvalState.status === 'declined'
+                        ? 'Approval was declined on your phone.'
+                        : 'Approval QR expired.'}
+                    </span>
+                    <button
+                      type="button"
+                      className="oysterun-host-login-secondary-link"
+                      disabled={anyMethodBusy || gateBlocked}
+                      onClick={() => void startPhoneApproval()}
+                    >
+                      Generate new approval QR
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : null}
             <div className="oysterun-host-login-divider" aria-hidden="true">
-              <span>or</span>
+              <span>or use Host Password</span>
             </div>
           </>
         ) : null}
         <label
           htmlFor="oysterun-host-login-password"
-          className={showAccountButton ? 'has-account-divider' : undefined}
+          className={showZeroTrustPrimary ? 'has-account-divider' : undefined}
         >
-          Password
+          Host Password
         </label>
         <input
           id="oysterun-host-login-password"
@@ -1801,11 +2041,11 @@ function LoginScreen({
           autoComplete="current-password"
           type="password"
           placeholder="••••••••"
-          autoFocus={!showAccountButton}
+          autoFocus={!showZeroTrustPrimary}
           ref={passwordRef}
-          disabled={gateBlocked || accountBusy}
+          disabled={gateBlocked || passkeyBusy || approvalBusy}
         />
-        <button type="submit" disabled={busy || accountBusy || gateBlocked}>
+        <button type="submit" disabled={anyMethodBusy || gateBlocked}>
           {gate.phase === 'checking'
             ? 'Checking...'
             : gate.phase === 'blocked'
@@ -1815,6 +2055,52 @@ function LoginScreen({
                 : 'Open Oysterun'}
         </button>
       </form>
+      <OysterunOverlay
+        open={Boolean(pendingHttpConfirmOrigin)}
+        title="Sign in over unencrypted HTTP?"
+        testId="oysterun-http-password-confirm-overlay"
+        backdropClassName="oysterun-host-login-overlay-backdrop"
+        actions={[
+          {
+            label: 'Cancel',
+            kind: 'secondary',
+            buttonProps: {
+              autoFocus: true,
+              'data-testid': 'oysterun-http-confirm-cancel',
+            },
+            onClick: () => {
+              setPendingHttpConfirmOrigin(null);
+              pendingHttpPasswordRef.current = '';
+              pendingHttpFormRef.current = null;
+            },
+          },
+          {
+            label: 'Continue over HTTP',
+            kind: 'danger',
+            buttonProps: {
+              'data-testid': 'oysterun-http-confirm-continue',
+            },
+            onClick: () => {
+              const pwd = pendingHttpPasswordRef.current;
+              const frm = pendingHttpFormRef.current;
+              setPendingHttpConfirmOrigin(null);
+              pendingHttpPasswordRef.current = '';
+              pendingHttpFormRef.current = null;
+              void performPasswordLogin(pwd, frm);
+            },
+          },
+        ]}
+      >
+        <p>
+          You are about to send your Host password to{' '}
+          <strong data-testid="oysterun-http-confirm-origin">{pendingHttpConfirmOrigin}</strong> over
+          an unencrypted HTTP connection.
+        </p>
+        <p>
+          Anyone on this network may be able to read your password in transit. Use HTTPS or local
+          SSH port forwarding whenever possible.
+        </p>
+      </OysterunOverlay>
     </div>
   );
 }

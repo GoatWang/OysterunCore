@@ -979,6 +979,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p851-ui-gates.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p857-android-gboard-cursor.mjs",
       "tier": "landing"
     },
@@ -3508,6 +3512,10 @@
     },
     {
       "path": "host-service/test-p850-ubuntu-regression-and-cli.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p851-zero-trust-login.mjs",
       "tier": "landing"
     },
     {
