@@ -86,21 +86,72 @@ export const VoiceStatus = style({
 });
 
 export const VoiceNotice = style({
-  position: 'relative',
-  paddingRight: 62,
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'flex-end',
+  gap: 4,
+  minWidth: 0,
+  padding: '6px 4px 0 12px',
   fontSize: 12,
   lineHeight: 1.35,
   color: '#c63c3c',
-  margin: '4px 4px 0',
+  boxSizing: 'border-box',
+});
+
+export const VoiceNoticeText = style({
+  flex: '1 1 auto',
+  minWidth: 0,
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
 });
 
 export const NoticeActions = style({
-  position: 'absolute',
-  right: 0,
-  top: 0,
+  flex: '0 0 auto',
   display: 'flex',
-  height: 16.2,
+  alignItems: 'center',
+  marginLeft: 'auto',
+  height: 24,
 });
+
+export const VoiceNoticeAction = style({
+  width: 29,
+  height: 24,
+  minHeight: 0,
+  padding: 0,
+  border: 0,
+  background: 'transparent',
+  color: 'inherit',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  selectors: {
+    '&:disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+});
+
+export const VoiceNoticeDismissAction = style([
+  VoiceNoticeAction,
+  {
+    color: '#5f6368',
+  },
+]);
+
+export const VoiceNoticeLiveAnnouncement = style({
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  padding: 0,
+  margin: -1,
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+});
+
 export const StatusActions = style({
   position: 'absolute',
   right: 4,
