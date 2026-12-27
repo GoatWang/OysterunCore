@@ -173,8 +173,19 @@ vm.runInNewContext(compiled, {
     if (id === '../../OysterunSaveFile') return { saveOysterunFile: async () => ({ where: 'browser' }) };
     if (id === '../../OysterunNotificationRuntime') {
       return {
+        beginOysterunHostPreferencesSync: () => ({ seq: 1 }),
+        commitOysterunHostPreferencesSync: () => true,
+        invalidateOysterunHostPreferencesSync: () => {},
+        applyOysterunHostNotificationSoundPreferences: () => ({ webSoundEnabled: true, appSoundEnabled: true, loaded: true }),
+        getOysterunNotificationSoundPreferences: () => ({ webSoundEnabled: true, appSoundEnabled: true, loaded: true }),
+        subscribeOysterunNotificationSoundPreferences: () => () => undefined,
+        getOysterunNativePushAdapter: () => null,
         getOysterunPushReconciliationSnapshot: () => ({}),
         isOysterunCapacitorIOSRuntime: () => false,
+        isOysterunNativePushRuntime: () => false,
+        isOysterunNativePushRegistered: () => false,
+        reconcileOysterunNativePushRegistration: async () => undefined,
+        sendOysterunNativePushTestNotification: async () => undefined,
         isOysterunIOSRemoteAPNsRegistered: () => false,
         reconcileOysterunIOSPushRegistration: async () => undefined,
         sendOysterunIOSPushTestNotification: async () => undefined,
@@ -203,6 +214,19 @@ vm.runInNewContext(compiled, {
     }
     if (id === './ManagedCustomAddress') return { ManagedCustomAddressField: () => null };
     if (id === './useMacLoginPreference') return { useMacLoginPreference: () => ({ supported: false, loaded: false, loading: false, saving: false, unknown: false, enabled: false, indeterminate: false, snapshot: null, inlineStatusText: '', inlineStatusWarning: false, toggle: async () => {}, refresh: async () => {} }) };
+    if (id === './AuthorizedDevicesSection') {
+      return {
+        AuthorizedDevicesSection: () => null,
+        HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID: 'host-preferences-authorized-devices-section',
+      };
+    }
+    if (id === '../../OysterunOverlay') return { OysterunOverlay: () => null };
+    if (id === '../../OysterunZeroTrustAuthHelpers') {
+      return {
+        isNonLoopbackHttpUrl: () => false,
+        resolvePhoneReachablePairingUrl: (u) => u || '',
+      };
+    }
     if (id === './HostAccountSection') {
       return {
         HostAccountSection: () => React.createElement('section', { id: 'host-preferences-account-section', className: 'table-panel' }, 'Account'),

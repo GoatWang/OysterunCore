@@ -146,7 +146,12 @@ const bundle = await esbuild.build({
                   exports.getOysterunNotificationSoundPreferences = () => ({ webSoundEnabled: true, appSoundEnabled: true, loaded: true });
                   exports.subscribeOysterunNotificationSoundPreferences = () => () => {};
                   exports.getOysterunPushReconciliationSnapshot = () => ({});
+                  exports.getOysterunNativePushAdapter = () => null;
                   exports.isOysterunCapacitorIOSRuntime = () => false;
+                  exports.isOysterunNativePushRuntime = () => false;
+                  exports.isOysterunNativePushRegistered = () => false;
+                  exports.reconcileOysterunNativePushRegistration = async () => {};
+                  exports.sendOysterunNativePushTestNotification = async () => {};
                   exports.isOysterunIOSRemoteAPNsRegistered = () => false;
                   exports.reconcileOysterunIOSPushRegistration = async () => {};
                   exports.sendOysterunIOSPushTestNotification = async () => {};

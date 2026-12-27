@@ -400,6 +400,19 @@ test('U2 (CP-07 & N03): HostPreferencesSurface Send test notification obeys SAVE
           storeHostPreferencesDraftHandoff: () => {},
         };
       }
+      if (id === './AuthorizedDevicesSection') {
+        return {
+          AuthorizedDevicesSection: () => null,
+          HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID: 'host-preferences-authorized-devices-section',
+        };
+      }
+      if (id === '../../OysterunOverlay') return { OysterunOverlay: () => null };
+      if (id === '../../OysterunZeroTrustAuthHelpers') {
+        return {
+          isNonLoopbackHttpUrl: () => false,
+          resolvePhoneReachablePairingUrl: (u) => u || '',
+        };
+      }
       if (id === '../shared/SharedHostFrame') return { SharedHostFrame: ({ children }) => React.createElement('main', null, children) };
       throw new Error(`Unexpected HostPreferencesSurface dep: ${id}`);
     },
@@ -1515,6 +1528,19 @@ test('U10 (fix-r3 #1 / CP-07): HostPreferencesSurface + Runtime + WebNotificatio
             hasActiveHostPreferencesSubRouteHandoff: () => false,
             isHostPreferencesSelfPath: (p) => /^\/app\/(?:settings|host-preferences)\/?$/.test(p),
             storeHostPreferencesDraftHandoff: () => {},
+          };
+        }
+        if (id === './AuthorizedDevicesSection') {
+          return {
+            AuthorizedDevicesSection: () => null,
+            HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID: 'host-preferences-authorized-devices-section',
+          };
+        }
+        if (id === '../../OysterunOverlay') return { OysterunOverlay: () => null };
+        if (id === '../../OysterunZeroTrustAuthHelpers') {
+          return {
+            isNonLoopbackHttpUrl: () => false,
+            resolvePhoneReachablePairingUrl: (u) => u || '',
           };
         }
         if (id === '../shared/SharedHostFrame') return { SharedHostFrame: ({ children }) => React.createElement('div', null, children) };
