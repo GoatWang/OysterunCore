@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { OYSTERUN_HOST_AUTH_CHANGED_EVENT } from '../../OysterunHostAuthBoundary';
 import { OysterunInfoButton } from '../../OysterunInfoButton';
 import { resolveOysterunShellNotice, showOysterunShellNotice } from '../../OysterunShellNotice';
+import { getSetupTabSessionId, resolveSetupStep2aBackDecision } from './setupReturnPath';
 import OysterunAvatarUrl from '../../../../public/res/oysterun/avatars/oysterun.png';
 import './OysterunSetupSurface.css';
 
@@ -220,6 +221,8 @@ export function OysterunSetupSurface({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [step, setStep] = useState<SetupStep>(() => (requestedStep === 'phone' ? 'step2a' : 'step1'));
+  const [enteredStep2aFromStep2, setEnteredStep2aFromStep2] = useState(false);
+  const statusGenRef = useRef(0);
 
   const [displayName, setDisplayName] = useState('');
   const [browseRoot, setBrowseRoot] = useState('');
@@ -258,11 +261,13 @@ export function OysterunSetupSurface({
 
   useEffect(() => {
     return () => {
+      statusGenRef.current += 1;
       stopStep2bPolling();
     };
   }, [stopStep2bPolling]);
 
   const loadStatus = useCallback(async () => {
+    const gen = (statusGenRef.current += 1);
     setLoading(true);
     setLoadError('');
     try {
@@ -276,6 +281,7 @@ export function OysterunSetupSurface({
         throw new Error(`Unable to check setup status (${response.status})`);
       }
       const payload = (await response.json()) as HostSetupStatusPayload;
+      if (gen !== statusGenRef.current) return;
       setStatus(payload);
       if (payload.default_display_name && !displayName) {
         setDisplayName(payload.default_display_name);
@@ -287,14 +293,17 @@ export function OysterunSetupSurface({
         setTelemetryEnabled(payload.default_telemetry_enabled);
       }
       if (payload.initialized) {
+        setEnteredStep2aFromStep2(false);
         setStep(requestedStep === 'phone' ? 'step2a' : 'step2');
       } else {
+        setEnteredStep2aFromStep2(false);
         setStep('step1');
       }
     } catch (err) {
+      if (gen !== statusGenRef.current) return;
       setLoadError(err instanceof Error ? err.message : 'Unable to reach Oysterun Host.');
     } finally {
-      setLoading(false);
+      if (gen === statusGenRef.current) setLoading(false);
     }
   }, [initToken, requestedStep]);
 
@@ -384,6 +393,7 @@ export function OysterunSetupSurface({
       );
       window.dispatchEvent(new Event(OYSTERUN_HOST_AUTH_CHANGED_EVENT));
       onSetupCompleted?.();
+      setEnteredStep2aFromStep2(false);
       setStep('step2');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save setup.');
@@ -620,6 +630,32 @@ export function OysterunSetupSurface({
   const openSessionsLocal = () => {
     stopStep2bPolling();
     navigate('/app/sessions', { replace: true });
+  };
+
+  const handleStep2aBack = () => {
+    stopStep2bPolling();
+    const historyIdx =
+      typeof window !== 'undefined' && typeof window.history?.state?.idx === 'number'
+        ? (window.history.state.idx as number)
+        : null;
+    const decision = resolveSetupStep2aBackDecision({
+      enteredFromStep2: enteredStep2aFromStep2,
+      locationState: location.state,
+      search: location.search,
+      historyIdx,
+      currentTabSessionId: getSetupTabSessionId(),
+      fallbackPath: '/app/sessions',
+    });
+    if (decision.action === 'step2') {
+      setEnteredStep2aFromStep2(false);
+      setStep('step2');
+      return;
+    }
+    if (decision.action === 'history_back') {
+      navigate(-1);
+      return;
+    }
+    navigate(decision.to, { replace: true });
   };
 
   const validStep2bRemoteUrl = useMemo(
@@ -901,7 +937,10 @@ export function OysterunSetupSurface({
                 id="setup-choose-phone-btn"
                 type="button"
                 className="oysterun-setup-choice-btn"
-                onClick={() => setStep('step2a')}
+                onClick={() => {
+                  setEnteredStep2aFromStep2(true);
+                  setStep('step2a');
+                }}
               >
                 <strong>Use on Phone App (Remote Access)</strong>
                 <span>
@@ -939,8 +978,9 @@ export function OysterunSetupSurface({
               <button
                 id="setup-phone-back-btn"
                 type="button"
+                data-oysterun-back-action="primary"
                 className="oysterun-setup-btn-secondary"
-                onClick={() => setStep('step2')}
+                onClick={handleStep2aBack}
               >
                 ← Back
               </button>
@@ -1132,7 +1172,9 @@ export function OysterunSetupSurface({
                           className="oysterun-setup-btn-secondary"
                           onClick={() => {
                             stopStep2bPolling();
-                            navigate('/app/settings#host-preferences-account-section');
+                            navigate('/app/settings#host-preferences-account-section', {
+                              replace: true,
+                            });
                           }}
                         >
                           Sign in on this computer instead
@@ -1165,7 +1207,9 @@ export function OysterunSetupSurface({
                           showOysterunShellNotice(
                             'Sign in under Account & Remote to enable Remote Access.'
                           );
-                          navigate('/app/settings#host-preferences-account-section');
+                          navigate('/app/settings#host-preferences-account-section', {
+                            replace: true,
+                          });
                         }}
                       >
                         Sign in in Host Preferences
@@ -1179,6 +1223,7 @@ export function OysterunSetupSurface({
               <button
                 id="setup-pair-back-btn"
                 type="button"
+                data-oysterun-back-action="primary"
                 className="oysterun-setup-btn-secondary"
                 onClick={() => {
                   stopStep2bPolling();

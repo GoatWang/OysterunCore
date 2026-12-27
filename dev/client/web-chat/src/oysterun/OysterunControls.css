@@ -20,7 +20,8 @@ input.oysterun-switch[type="checkbox"]::after {
 }
 input.oysterun-switch[type="checkbox"]:checked {background:rgba(185,99,53,.72) !important;border-color:rgba(185,99,53,.4);}
 input.oysterun-switch[type="checkbox"]:checked::after {transform:translateX(16px);}
-input.oysterun-switch:disabled {opacity:.68;}
+input.oysterun-switch:disabled,
+input.oysterun-switch[aria-disabled="true"] {opacity:.68;}
 .oysterun-empty-state {display:grid;align-content:center;justify-items:center;gap:8px;min-height:280px;padding:32px;border:1px dashed rgba(62,47,31,.2);border-radius:18px;background:rgba(255,255,255,.48);text-align:center;line-height:1.6;}
 .oysterun-empty-state strong {font-size:16px;}
 .oysterun-empty-state > div {margin-top:4px;color:#66594d;}
