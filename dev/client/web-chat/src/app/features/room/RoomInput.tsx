@@ -31,6 +31,7 @@ import {
 } from '../../../oysterun/OysterunShellNotice';
 import { OYSTERUN_TRAFFIC_LIMIT_MESSAGE } from '../../../oysterun/oysterunTrafficLimit';
 import { oysterunHostActionErrorText } from '../../../oysterun/oysterunUserError';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from '../../../oysterun/OysterunSafeArea';
 import React, {
   CompositionEventHandler,
   FormEventHandler,
@@ -3910,6 +3911,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     <UseStateProvider initial={undefined}>
                       {(emojiBoardTab: EmojiBoardTab | undefined, setEmojiBoardTab) => (
                         <PopOut
+                          className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
                           offset={16}
                           alignOffset={-44}
                           position="Top"

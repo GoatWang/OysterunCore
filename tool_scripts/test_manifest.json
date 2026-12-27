@@ -3499,6 +3499,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p856-safe-area-close.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p86-cli-boundary.mjs",
       "tier": "landing"
     },

@@ -1,8 +1,9 @@
 import { style } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
+import { SAFE_AREA_TOP } from '../../../oysterun/OysterunSafeArea';
 
-const iOSSafeAreaTop = 'env(safe-area-inset-top, 0px)';
+const iOSSafeAreaTop = SAFE_AREA_TOP;
 const pageHeaderHeight = toRem(54);
 const pageHeaderMinHeightWithSafeArea = `calc(${pageHeaderHeight} + ${iOSSafeAreaTop})`;
 

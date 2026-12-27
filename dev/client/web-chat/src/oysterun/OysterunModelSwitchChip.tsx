@@ -10,6 +10,7 @@
 // shows a red "!" until the card is opened once.
 import React, { MouseEventHandler, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { OysterunChevron, OysterunSaveButton, OysterunSwitch } from './OysterunControls';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from './OysterunSafeArea';
 import { oysterunTranslateUserError } from './oysterunUserError';
 import FocusTrap from 'focus-trap-react';
 import { Chip, Icon, Icons, PopOut, RectCords, Text } from 'folds';
@@ -306,6 +307,7 @@ export function OysterunModelSwitchChip({ sessionId }: { sessionId: string }) {
         )}
       </Chip>
       <PopOut
+        className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
         anchor={anchor}
         position="Bottom"
         align="Start"

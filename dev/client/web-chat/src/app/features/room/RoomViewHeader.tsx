@@ -92,6 +92,7 @@ import type { OysterunRouteCWebsiteTarget } from '../../../oysterun/OysterunHost
 // P598 item 9 (Owner Q2 A): the App opens Host websites and Host pages in the App on iOS and Android.
 import { isOysterunDesktopBrowser, isOysterunNativeApp } from '../../../oysterun/device/OysterunDevice';
 import { OysterunModelSwitchChip } from '../../../oysterun/OysterunModelSwitchChip';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from '../../../oysterun/OysterunSafeArea';
 import {
   OysterunSessionSwitcher,
   OysterunSessionOpeningStatus,
@@ -988,8 +989,18 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             )}
           </TooltipProvider>
           <PopOut
+            className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
             anchor={pinMenuAnchor}
             position="Bottom"
+            align="End"
+            offset={8}
+            style={
+              pinMenuAnchor
+                ? ({
+                    '--oysterun-pin-menu-top-clearance': `${Math.ceil(pinMenuAnchor.bottom + 8)}px`,
+                  } as React.CSSProperties)
+                : undefined
+            }
             content={
               <FocusTrap
                 focusTrapOptions={{
@@ -1062,6 +1073,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             )}
           </TooltipProvider>
           <PopOut
+            className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
             anchor={menuAnchor}
             position="Bottom"
             align="End"

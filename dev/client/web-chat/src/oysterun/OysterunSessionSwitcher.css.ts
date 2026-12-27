@@ -1,4 +1,5 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
+import { SAFE_AREA_TOP } from './OysterunSafeArea';
 
 export const Trigger = style({
   position: 'relative',
@@ -34,18 +35,19 @@ export const AggregateDot = style({
 export const Backdrop = style({
   position: 'fixed',
   zIndex: 100,
-  inset: '56px 0 0',
+  inset: `calc(56px + ${SAFE_AREA_TOP}) 0 0`,
   border: 0,
   padding: 0,
   background: 'rgb(25 24 23 / 32%)',
 });
 
 export const Drawer = style({
+  boxSizing: 'border-box',
   position: 'fixed',
   zIndex: 101,
-  top: 56,
+  top: `calc(56px + ${SAFE_AREA_TOP})`,
   bottom: 'auto',
-  height: 'calc(100dvh - 56px)',
+  height: `calc(100dvh - 56px - ${SAFE_AREA_TOP})`,
   left: 0,
   width: '88vw',
   maxWidth: 360,
@@ -61,10 +63,11 @@ export const Drawer = style({
 // P535 (Owner 2026-11-14): on a phone the open drawer covers the whole screen height (the page title bar and |< are
 // under it); its own top bar starts below the iOS safe area. Tablet keeps the drawer below the 56px title bar.
 export const PhoneDrawer = style({
+  boxSizing: 'border-box',
   top: 0,
   bottom: 0,
   height: 'auto',
-  paddingTop: 'env(safe-area-inset-top, 0px)',
+  paddingTop: SAFE_AREA_TOP,
 });
 
 export const PhoneBackdrop = style({
@@ -72,6 +75,7 @@ export const PhoneBackdrop = style({
 });
 
 export const DesktopSidebar = style({
+  boxSizing: 'border-box',
   position: 'relative',
   zIndex: 1,
   top: 'auto',
@@ -80,6 +84,9 @@ export const DesktopSidebar = style({
   maxWidth: 'none',
   height: '100%',
   minHeight: 0,
+  // P856: Pixel Fold unfolded & tablets (>= 660px) render DesktopSidebar under edge-to-edge
+  // status bars; align top toolbar cleanly below safe-area-inset-top (0px no-op on desktop).
+  paddingTop: SAFE_AREA_TOP,
   gridColumn: '1',
   gridRow: '1',
   boxShadow: 'none',
