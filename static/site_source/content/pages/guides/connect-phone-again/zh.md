@@ -64,7 +64,7 @@ Android App 目前僅供 Google Play 內部測試，請用手機瀏覽器。iPho
 
 若要將另一支手機直接配對到已就緒的 Host（與首次帳號綁定分開），請在電腦登入後點左側 **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**，於過期前用 Oysterun App 掃描配對。日後隨時可在 **Host Preferences → Authorized Devices** 查看並撤銷已配對手機或瀏覽器 Passkey 的權限。
 
-![Connection & QR 裡的 Generate Pairing QR 控制項](media/login-qr-button.webp "手機準備好掃描時再產生配對碼（現行版本按鈕標示為 Generate Pairing QR）。"){.small}
+![Connection & QR 裡的 Generate Pairing QR 控制項](media/login-qr-button.webp "手機準備好掃描時，再產生配對碼。"){.small}
 
 ## 在手機接續你的對話 {#steps}
 

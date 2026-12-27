@@ -64,7 +64,7 @@ When you open your Host directly in a browser (or select it from [My Hosts](/log
 
 To pair another phone directly with an already-ready Host (separate from initial account binding), sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**, then scan it in the Oysterun App before it expires. You can view and revoke paired phones and browser Passkeys anytime under **Host Preferences → Authorized Devices**.
 
-![Generate Pairing QR control in Connection & QR](media/login-qr-button.webp "Generate a Pairing QR when your phone is ready to scan (current builds label this control Generate Pairing QR)."){.small}
+![Generate Pairing QR control in Connection & QR](media/login-qr-button.webp "Generate a Pairing QR when your phone is ready to scan."){.small}
 
 ## Continue your conversation on your phone {#steps}
 
