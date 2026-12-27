@@ -606,6 +606,26 @@ export function isOysterunNativePushRuntime(): boolean {
   return isOysterunCapacitorIOSRuntime() || isOysterunCapacitorAndroidFCMRuntime();
 }
 
+export function subscribeOysterunNativePushRuntime(
+  listener: (nativeRuntime: boolean) => void
+): () => void {
+  if (typeof OysterunHostClient.subscribeOysterunAndroidNativePushCapability !== 'function') {
+    return () => undefined;
+  }
+  return OysterunHostClient.subscribeOysterunAndroidNativePushCapability(() => {
+    listener(isOysterunNativePushRuntime());
+  });
+}
+
+async function ensureAndroidPushCapabilitiesChecked(): Promise<void> {
+  if (
+    !isOysterunCapacitorIOSRuntime() &&
+    typeof OysterunHostClient.refreshOysterunAndroidPushCapabilities === 'function'
+  ) {
+    await OysterunHostClient.refreshOysterunAndroidPushCapabilities().catch(() => null);
+  }
+}
+
 export function getOysterunNativePushAdapter(): OysterunNativePushAdapter | null {
   if (isOysterunCapacitorIOSRuntime()) return IOS_APNS_ADAPTER;
   if (isOysterunCapacitorAndroidFCMRuntime()) return ANDROID_FCM_ADAPTER;
@@ -1049,6 +1069,7 @@ export async function reconcileOysterunNativePushRegistration({
   requestPermission?: boolean;
   explicitUserAction?: boolean;
 } = {}): Promise<void> {
+  await ensureAndroidPushCapabilitiesChecked();
   const adapter = getOysterunNativePushAdapter();
   if (!adapter) return;
   if (oysterunPushReconciliationPromise) {
@@ -1175,6 +1196,7 @@ export async function sendOysterunIOSPushTestNotification(): Promise<OysterunPus
 }
 
 export async function bindOysterunNativePushLifecycleReconciliation(): Promise<void> {
+  await ensureAndroidPushCapabilitiesChecked();
   if (oysterunPushLifecycleBound || !isOysterunNativePushRuntime()) return;
   oysterunPushLifecycleBound = true;
   await bindOysterunNativePushRegistrationListeners();
@@ -1221,6 +1243,7 @@ export function openOysterunSessionNotificationInPage(target: {
 }
 
 export async function bindOysterunNativeRemotePushNotificationActions(): Promise<void> {
+  await ensureAndroidPushCapabilitiesChecked();
   if (oysterunPushActionBound || !isOysterunNativePushRuntime()) return;
   oysterunPushActionBound = true;
   try {

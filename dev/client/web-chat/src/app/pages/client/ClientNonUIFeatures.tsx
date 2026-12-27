@@ -25,10 +25,13 @@ import { OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH } from '../../../../../session-d
 import { useOysterunUnreadFavicon } from '../../../oysterun/OysterunUnreadFavicon';
 import {
   ensureOysterunNativePushRegistered,
-  isOysterunCapacitorAndroidFCMRuntime,
   isOysterunCapacitorIOSRuntime,
-  isOysterunNativePushRuntime,
 } from '../../../oysterun/OysterunNotificationRuntime';
+import {
+  useOysterunAndroidForegroundRouteSync,
+  useOysterunCapacitorAndroidFCMRuntime,
+  useOysterunNativePushRuntime,
+} from '../../../oysterun/useOysterunNativePushRuntime';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { getHomeRoomPath } from '../pathUtils';
 import { attachOysterunCompletedTurnTimelineConsumer } from '../../../oysterun/OysterunCompletedTurnTimelineConsumer.mjs';
@@ -114,7 +117,7 @@ function FaviconUpdater() {
 }
 
 function OysterunIOSPushLifecycle() {
-  const nativePushRuntime = isOysterunNativePushRuntime();
+  const nativePushRuntime = useOysterunNativePushRuntime();
 
   useEffect(() => {
     if (!nativePushRuntime) return;
@@ -127,10 +130,11 @@ function OysterunIOSPushLifecycle() {
 function OysterunCompleteMessageNotifications() {
   const mx = useMatrixClient();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const capacitorIOSRuntime = isOysterunCapacitorIOSRuntime();
-  const capacitorAndroidFCMRuntime = isOysterunCapacitorAndroidFCMRuntime();
+  const capacitorAndroidFCMRuntime = useOysterunCapacitorAndroidFCMRuntime();
   const nativePushRuntime = capacitorIOSRuntime || capacitorAndroidFCMRuntime;
+  useOysterunAndroidForegroundRouteSync(`${pathname}${search}${hash}`);
   const pendingCompleteMessageCandidatesRef = useRef<
     Map<string, OysterunCompleteMessageNotificationCandidate>
   >(new Map());

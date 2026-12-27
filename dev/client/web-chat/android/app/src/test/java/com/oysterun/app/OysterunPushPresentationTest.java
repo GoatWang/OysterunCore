@@ -216,4 +216,66 @@ public class OysterunPushPresentationTest {
             hash
         );
     }
+
+    @Test
+    public void spaRouteSyncFlipsPresentationAndHostTransitionClearsObsoleteContext() {
+        OysterunPushPresentation.updateWindowFocus(true);
+        OysterunPushPresentation.updateActiveHostContext(
+            "host-1",
+            "https://my-host.tunnel.oysterun.com/app/sessions/sess-a/chat"
+        );
+
+        OysterunPushPresentation.IncomingMessage msgA = new OysterunPushPresentation.IncomingMessage(
+            "m-a",
+            "Session A",
+            "Reply A",
+            "host-1",
+            "sess-a",
+            "/app/sessions/sess-a/chat",
+            "message.assistant",
+            true,
+            Collections.emptyMap()
+        );
+        OysterunPushPresentation.IncomingMessage msgB = new OysterunPushPresentation.IncomingMessage(
+            "m-b",
+            "Session B",
+            "Reply B",
+            "host-1",
+            "sess-b",
+            "/app/sessions/sess-b/chat",
+            "message.assistant",
+            true,
+            Collections.emptyMap()
+        );
+
+        // Initially on Session A: A plays sound only, B shows banner.
+        assertEquals(
+            OysterunPushPresentation.Action.PLAY_SOUND_ONLY,
+            OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgA).action
+        );
+        assertEquals(
+            OysterunPushPresentation.Action.SHOW_BANNER_SOUND,
+            OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgB).action
+        );
+
+        // Same-document SPA navigation from Session A -> Session B updates currentUrl while preserving host-1.
+        OysterunPushPresentation.updateCurrentUrl("https://my-host.tunnel.oysterun.com/app/sessions/sess-b/chat");
+        assertEquals("host-1", OysterunPushPresentation.getForegroundState().verifiedHostId);
+        assertEquals(
+            OysterunPushPresentation.Action.SHOW_BANNER_SOUND,
+            OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgA).action
+        );
+        assertEquals(
+            OysterunPushPresentation.Action.PLAY_SOUND_ONLY,
+            OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgB).action
+        );
+
+        // Host switch / logout / return to start screen clears obsolete verifiedHostId.
+        OysterunPushPresentation.updateActiveHostContext("", "https://localhost/index.html");
+        assertEquals("", OysterunPushPresentation.getForegroundState().verifiedHostId);
+        assertEquals(
+            OysterunPushPresentation.Action.SHOW_BANNER_SOUND,
+            OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgB).action
+        );
+    }
 }

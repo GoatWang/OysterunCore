@@ -4061,6 +4061,9 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
   oysterunHostSignedOut = !signedIn;
   oysterunHostSignInEpoch += 1;
   notifyOysterunHostAuthEpochChange();
+  if (!signedIn) {
+    void clearOysterunAndroidActiveHostContext();
+  }
   if (typeof invalidateManagedHostAvailabilityProbes === 'function') {
     invalidateManagedHostAvailabilityProbes();
   }
@@ -4621,6 +4624,7 @@ type OysterunAppAttestPlugin = {
 
 export type OysterunAndroidPushCapabilities = {
   supported: boolean;
+  operational?: boolean;
   platform: 'android';
   transport: 'fcm';
   firebaseConfigured: boolean;
@@ -4636,7 +4640,11 @@ type OysterunAndroidIntegrityProof = {
 
 type OysterunAndroidPushPlugin = {
   getCapabilities: () => Promise<OysterunAndroidPushCapabilities>;
-  setActiveHostContext: (options: { hostId: string; currentUrl?: string }) => Promise<unknown>;
+  setActiveHostContext: (options: {
+    hostId?: string;
+    clearHost?: boolean;
+    currentUrl?: string;
+  }) => Promise<unknown>;
   loadIdentity: (options: { key: string }) => Promise<{ identity?: string | null }>;
   saveIdentity: (options: { key: string; identity: string }) => Promise<unknown>;
   clearIdentity?: (options: { key: string }) => Promise<unknown>;
@@ -4649,6 +4657,35 @@ type OysterunAndroidPushPlugin = {
 };
 
 let cachedAndroidPushCapabilities: OysterunAndroidPushCapabilities | null = null;
+let pendingAndroidPushCapabilitiesPromise: Promise<OysterunAndroidPushCapabilities | null> | null =
+  null;
+const androidPushCapabilityListeners = new Set<(capable: boolean) => void>();
+let activeAndroidHostId = '';
+let androidRouteSyncBindCount = 0;
+let unbindAndroidRouteSyncImpl: (() => void) | null = null;
+
+function isOperationalAndroidPushCapabilities(
+  caps: OysterunAndroidPushCapabilities | null | undefined
+): boolean {
+  if (!caps) return false;
+  return (
+    caps.supported === true &&
+    caps.transport === 'fcm' &&
+    caps.firebaseConfigured === true &&
+    caps.playIntegritySupported === true &&
+    caps.operational !== false
+  );
+}
+
+function notifyAndroidPushCapabilityListeners(capable: boolean): void {
+  for (const listener of Array.from(androidPushCapabilityListeners)) {
+    try {
+      listener(capable);
+    } catch {
+      /* ignore listener error */
+    }
+  }
+}
 
 function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
   const capacitor = window.Capacitor;
@@ -4703,48 +4740,193 @@ function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
 }
 
 /**
- * P871-B: distinguishes an FCM-capable Android App build (with OysterunAndroidPush)
- * from older Android App builds (which keep legacy Web fallback behavior).
+ * P871-B / fix-r2: returns true ONLY when Android native FCM capability has been
+ * positively confirmed operational (supported + transport='fcm' + firebaseConfigured +
+ * playIntegritySupported). Never suppresses Web delivery merely from plugin presence
+ * or when Firebase/Play Integrity is unconfigured.
  */
 export function isOysterunAndroidNativePushCapable(): boolean {
   if (!isOysterunAndroidApp()) return false;
-  if (cachedAndroidPushCapabilities) {
-    return (
-      cachedAndroidPushCapabilities.supported === true &&
-      cachedAndroidPushCapabilities.transport === 'fcm'
-    );
+  return isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+}
+
+export function subscribeOysterunAndroidNativePushCapability(
+  listener: (capable: boolean) => void
+): () => void {
+  androidPushCapabilityListeners.add(listener);
+  return () => {
+    androidPushCapabilityListeners.delete(listener);
+  };
+}
+
+export function resetOysterunAndroidPushCapabilitiesForTesting(): void {
+  cachedAndroidPushCapabilities = null;
+  pendingAndroidPushCapabilitiesPromise = null;
+  activeAndroidHostId = '';
+  if (unbindAndroidRouteSyncImpl) {
+    unbindAndroidRouteSyncImpl();
+    unbindAndroidRouteSyncImpl = null;
   }
-  return getOysterunAndroidPushPlugin() !== null;
+  androidRouteSyncBindCount = 0;
+  notifyAndroidPushCapabilityListeners(false);
 }
 
 export async function refreshOysterunAndroidPushCapabilities(): Promise<OysterunAndroidPushCapabilities | null> {
   if (!isOysterunAndroidApp()) return null;
   const plugin = getOysterunAndroidPushPlugin();
-  if (!plugin) return null;
-  try {
-    const caps = await plugin.getCapabilities();
-    if (caps && caps.supported === true) {
-      cachedAndroidPushCapabilities = caps;
-      return caps;
-    }
-  } catch {
-    /* ignore capability read error */
+  if (!plugin) {
+    const prevCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+    cachedAndroidPushCapabilities = null;
+    if (prevCapable) notifyAndroidPushCapabilityListeners(false);
+    return null;
   }
-  return cachedAndroidPushCapabilities;
+  if (pendingAndroidPushCapabilitiesPromise) {
+    return await pendingAndroidPushCapabilitiesPromise;
+  }
+  const prevCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+  pendingAndroidPushCapabilitiesPromise = (async () => {
+    try {
+      const caps = await plugin.getCapabilities();
+      if (caps && typeof caps === 'object') {
+        cachedAndroidPushCapabilities = caps;
+      } else {
+        cachedAndroidPushCapabilities = {
+          supported: false,
+          operational: false,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: false,
+          playIntegritySupported: false,
+          applicationId: '',
+        };
+      }
+    } catch {
+      cachedAndroidPushCapabilities = {
+        supported: false,
+        operational: false,
+        platform: 'android',
+        transport: 'fcm',
+        firebaseConfigured: false,
+        playIntegritySupported: false,
+        applicationId: '',
+      };
+    } finally {
+      pendingAndroidPushCapabilitiesPromise = null;
+    }
+    const nextCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+    if (nextCapable !== prevCapable) {
+      notifyAndroidPushCapabilityListeners(nextCapable);
+    }
+    return cachedAndroidPushCapabilities;
+  })();
+  return await pendingAndroidPushCapabilitiesPromise;
 }
 
-export async function syncOysterunAndroidActiveHostContext(hostId: string): Promise<void> {
-  if (!isOysterunAndroidNativePushCapable()) return;
+export async function syncOysterunAndroidActiveHostContext(
+  hostId: string,
+  currentUrl?: string
+): Promise<void> {
+  if (!isOysterunAndroidApp()) return;
   const plugin = getOysterunAndroidPushPlugin();
   if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
   const cleanHostId = String(hostId || '').trim();
   if (!cleanHostId) return;
+  activeAndroidHostId = cleanHostId;
   await plugin
     .setActiveHostContext({
       hostId: cleanHostId,
-      currentUrl: window.location.href,
+      currentUrl: currentUrl ?? window.location.href,
     })
     .catch(() => undefined);
+}
+
+export async function syncOysterunAndroidForegroundRoute(currentUrl?: string): Promise<void> {
+  if (!isOysterunAndroidApp()) return;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
+  const resolvedUrl = currentUrl ?? window.location.href;
+  await plugin
+    .setActiveHostContext(
+      activeAndroidHostId
+        ? { hostId: activeAndroidHostId, currentUrl: resolvedUrl }
+        : { currentUrl: resolvedUrl }
+    )
+    .catch(() => undefined);
+}
+
+export async function clearOysterunAndroidActiveHostContext(currentUrl?: string): Promise<void> {
+  activeAndroidHostId = '';
+  if (!isOysterunAndroidApp()) return;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
+  await plugin
+    .setActiveHostContext({
+      hostId: '',
+      clearHost: true,
+      currentUrl: currentUrl ?? (typeof window !== 'undefined' ? window.location.href : ''),
+    })
+    .catch(() => undefined);
+}
+
+export function bindOysterunAndroidForegroundRouteSync(): () => void {
+  if (!isOysterunAndroidApp() || typeof window === 'undefined') return () => undefined;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return () => undefined;
+
+  androidRouteSyncBindCount += 1;
+  if (!unbindAndroidRouteSyncImpl) {
+    const syncNow = () => {
+      void syncOysterunAndroidForegroundRoute(window.location.href);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    const onPageHide = () => {
+      void clearOysterunAndroidActiveHostContext('');
+    };
+    const origPushState = window.history.pushState.bind(window.history);
+    const origReplaceState = window.history.replaceState.bind(window.history);
+    window.history.pushState = function patchedPushState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      origPushState(data, unused, url);
+      syncNow();
+    };
+    window.history.replaceState = function patchedReplaceState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      origReplaceState(data, unused, url);
+      syncNow();
+    };
+    window.addEventListener('popstate', syncNow);
+    window.addEventListener('hashchange', syncNow);
+    window.addEventListener('focus', syncNow);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
+    syncNow();
+
+    unbindAndroidRouteSyncImpl = () => {
+      window.history.pushState = origPushState;
+      window.history.replaceState = origReplaceState;
+      window.removeEventListener('popstate', syncNow);
+      window.removeEventListener('hashchange', syncNow);
+      window.removeEventListener('focus', syncNow);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }
+
+  return () => {
+    androidRouteSyncBindCount = Math.max(0, androidRouteSyncBindCount - 1);
+    if (androidRouteSyncBindCount === 0 && unbindAndroidRouteSyncImpl) {
+      unbindAndroidRouteSyncImpl();
+      unbindAndroidRouteSyncImpl = null;
+    }
+  };
 }
 
 const OYSTERUN_CLOUD_INSTALLATION_IDENTITY_KEY_PREFIX = 'oysterun-cloud-installation-identity-v1';

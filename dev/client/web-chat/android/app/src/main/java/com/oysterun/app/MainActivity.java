@@ -178,10 +178,15 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            String prevOrigin = shownOrigin;
             if (url != null && !url.equals(refusedMainUrl)) {
                 shownOrigin = originOrEmpty(url);
                 loadingOrigin = shownOrigin;
-                OysterunPushPresentation.updateCurrentUrl(url);
+                if (startScreenOrigin.equals(shownOrigin) || (!prevOrigin.isEmpty() && !prevOrigin.equals(shownOrigin))) {
+                    OysterunPushPresentation.updateActiveHostContext("", url);
+                } else {
+                    OysterunPushPresentation.updateCurrentUrl(url);
+                }
             }
             super.onPageStarted(view, url, favicon);
         }
@@ -361,6 +366,7 @@ public class MainActivity extends BridgeActivity {
 
     private void returnToStartScreen(WebView view, String reason) {
         Log.i(TAG, "Host page unavailable (" + reason + "); returning to the App start screen");
+        OysterunPushPresentation.updateActiveHostContext("", startScreenOrigin + "/index.html?host_unavailable=1");
         view.post(() -> view.loadUrl(startScreenOrigin + "/index.html?host_unavailable=1"));
     }
 

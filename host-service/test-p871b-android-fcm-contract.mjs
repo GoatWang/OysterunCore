@@ -234,15 +234,35 @@ function readRepoFile(relPath) {
     /const isOysterunCapacitorIOSRuntime = \(\) => runtime\.internalBrowser\(\);/
   );
 
-  // Verify FCM-capable Android disables Web <audio>/Banner/Favicon while leaving legacy Android intact
+  // Verify FCM-capable Android disables Web <audio>/Banner/Favicon reactively ONLY when confirmed operational,
+  // and syncs foreground SPA routes cleanly (P871-B fix-r2 Findings 3 & 4).
+  const pluginJava2 = readRepoFile(
+    "dev/client/web-chat/android/app/src/main/java/com/oysterun/app/OysterunAndroidPushPlugin.java"
+  );
+  assert.match(pluginJava2, /boolean operational = firebaseConfigured;/);
+  assert.match(pluginJava2, /result\.put\("supported", operational\);/);
+  assert.match(pluginJava2, /result\.put\("operational", operational\);/);
+  assert.doesNotMatch(pluginJava2, /result\.put\("supported", true\);/);
+
   const hostPageNotif = readRepoFile(
     "dev/client/web-chat/src/oysterun/OysterunHostPageNotifications.tsx"
   );
-  assert.match(hostPageNotif, /if \(isOysterunNativePushRuntime\(\)\) return undefined;/);
+  assert.match(hostPageNotif, /const nativePushRuntime = useOysterunNativePushRuntime\(\);/);
+  assert.match(hostPageNotif, /if \(nativePushRuntime\) return undefined;/);
+  assert.match(hostPageNotif, /useOysterunAndroidForegroundRouteSync\(/);
+
   const unreadFavicon = readRepoFile(
     "dev/client/web-chat/src/oysterun/OysterunUnreadFavicon.tsx"
   );
-  assert.match(unreadFavicon, /if \(isOysterunNativePushRuntime\(\)\) return undefined;/);
+  assert.match(unreadFavicon, /const nativePushRuntime = useOysterunNativePushRuntime\(\);/);
+  assert.match(unreadFavicon, /if \(nativePushRuntime\) return undefined;/);
+
+  const clientNonUi = readRepoFile(
+    "dev/client/web-chat/src/app/pages/client/ClientNonUIFeatures.tsx"
+  );
+  assert.match(clientNonUi, /useOysterunCapacitorAndroidFCMRuntime\(\)/);
+  assert.match(clientNonUi, /useOysterunAndroidForegroundRouteSync\(/);
+
   const completeMsg = readRepoFile(
     "dev/client/web-chat/src/oysterun/OysterunCompleteMessageNotification.ts"
   );

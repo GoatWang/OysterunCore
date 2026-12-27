@@ -39,6 +39,7 @@ const entries = [
   'src/oysterun/surfaces/standalone/OriginalStandaloneChrome.component.test.tsx',
   'src/oysterun/surfaces/standalone/StandaloneSurface.component.test.tsx',
   'src/oysterun/OysterunCompleteMessageNotification.runtime.test.ts',
+  'src/oysterun/OysterunAndroidPushRuntime.test.tsx',
 ];
 
 const testBoundaryPlugin = {

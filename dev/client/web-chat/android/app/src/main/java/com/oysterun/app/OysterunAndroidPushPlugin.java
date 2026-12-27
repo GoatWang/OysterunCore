@@ -50,22 +50,31 @@ public class OysterunAndroidPushPlugin extends Plugin {
         String pkg = context.getPackageName();
         long projectNumber = readCloudProjectNumber(context);
         boolean firebaseConfigured = projectNumber > 0L;
+        boolean operational = firebaseConfigured;
 
         JSObject result = new JSObject();
-        result.put("supported", true);
+        result.put("supported", operational);
+        result.put("operational", operational);
         result.put("platform", "android");
         result.put("transport", "fcm");
         result.put("firebaseConfigured", firebaseConfigured);
-        result.put("playIntegritySupported", firebaseConfigured);
+        result.put("playIntegritySupported", operational);
         result.put("applicationId", pkg);
         call.resolve(result);
     }
 
     @PluginMethod
     public void setActiveHostContext(PluginCall call) {
-        String hostId = call.getString("hostId", "");
+        boolean clearHost = Boolean.TRUE.equals(call.getBoolean("clearHost", false));
         String currentUrl = call.getString("currentUrl", "");
-        OysterunPushPresentation.updateActiveHostContext(hostId, currentUrl);
+        if (clearHost) {
+            OysterunPushPresentation.updateActiveHostContext("", currentUrl);
+        } else if (call.hasOption("hostId")) {
+            String hostId = call.getString("hostId", "");
+            OysterunPushPresentation.updateActiveHostContext(hostId, currentUrl);
+        } else {
+            OysterunPushPresentation.updateCurrentUrl(currentUrl);
+        }
         JSObject result = new JSObject();
         result.put("updated", true);
         call.resolve(result);
