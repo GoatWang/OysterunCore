@@ -11,6 +11,9 @@ target_gid=""
 canonical_home=""
 config_dir=""
 setup_input_file=""
+self_hosted_url=""
+self_hosted_sites_url=""
+test_self_hosted=false
 setup_input_root_memory=false
 onboarding_input_failed=false
 profile_file=""
@@ -121,7 +124,18 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --config-dir=*) config_dir="${1#--config-dir=}" ;;
-    *) fail "supported options: --channel latest|beta, --reinstall (preserve config; stops sessions), --dry-run, --install-only, --no-modify-path, --config-dir PATH, --setup-input-file PATH" ;;
+    --self-hosted-url)
+      [[ $# -ge 2 ]] || fail "--self-hosted-url requires a URL"
+      self_hosted_url="$2"; shift
+      ;;
+    --self-hosted-url=*) self_hosted_url="${1#--self-hosted-url=}" ;;
+    --self-hosted-sites-url)
+      [[ $# -ge 2 ]] || fail "--self-hosted-sites-url requires a URL"
+      self_hosted_sites_url="$2"; shift
+      ;;
+    --self-hosted-sites-url=*) self_hosted_sites_url="${1#--self-hosted-sites-url=}" ;;
+    --test-self-hosted) test_self_hosted=true ;;
+    *) fail "supported options: --channel latest|beta, --reinstall (preserve config; stops sessions), --dry-run, --install-only, --no-modify-path, --config-dir PATH, --setup-input-file PATH, --self-hosted-url URL, --self-hosted-sites-url URL, --test-self-hosted" ;;
   esac
   shift
 done
@@ -306,13 +320,14 @@ setup_input_validate() {
       [[ -z "$line" || "$line" == \#* ]] && continue
       [[ "$line" == *=* ]] || { setup_input_error 'Invalid setup input format'; return 1; }
       key=${line%%=*}; value=${line#*=}
-      case "$key" in display_name|default_browse_root|dashboard_password|daily_telemetry_enabled) ;; *) setup_input_error 'Unknown setup input field'; return 1;; esac
+      case "$key" in display_name|default_browse_root|dashboard_password|daily_telemetry_enabled|self_hosted_url|self_hosted_sites_url) ;; *) setup_input_error 'Unknown setup input field'; return 1;; esac
       [[ "$seen" != *"|$key|"* ]] || { setup_input_error 'Duplicate setup input field'; return 1; }; seen="$seen$key|"
       case "$key" in
         display_name) name="$value" ;;
         default_browse_root) [[ -z "$value" || "$value" == /* ]] || { setup_input_error 'Setup Browse Root must be absolute'; return 1; }; root="$value" ;;
         dashboard_password) password="$value" ;;
         daily_telemetry_enabled) [[ "$value" == true || "$value" == false ]] || { setup_input_error 'Setup telemetry consent must be true or false'; return 1; }; consent="$value" ;;
+        self_hosted_url|self_hosted_sites_url) ;;
       esac
     done < <(builtin printf '%s' "$setup_input_snapshot")
     [[ -z "$root" || -d "$root" ]] || { setup_input_error "Setup Browse Root must be an existing directory"; return 1; }
@@ -913,6 +928,9 @@ else
   # Reinstall and already-current Hosts intentionally have no mode flags.
   # The guarded expansion also works with macOS system Bash 3.2 and set -u.
   [[ -z "$setup_input_file" ]] || onboard_mode+=(--setup-input-file "$setup_input_file")
+  [[ -z "$self_hosted_url" ]] || onboard_mode+=(--self-hosted-url "$self_hosted_url")
+  [[ -z "$self_hosted_sites_url" ]] || onboard_mode+=(--self-hosted-sites-url "$self_hosted_sites_url")
+  ! $test_self_hosted || onboard_mode+=(--test-self-hosted)
   onboard_command=(env OYSTERUN_CONFIG_DIR="$config_dir" "$node_bin" "$onboard_cli_module" onboard --channel "$selected_channel" ${onboard_mode[@]+"${onboard_mode[@]}"})
   if [[ "$setup_input_root_memory" == true ]]; then
     # target_uid is the verified existing or canonically created account UID.

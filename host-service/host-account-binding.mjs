@@ -29,6 +29,7 @@ import {
 } from "./config.mjs";
 import { assertCloudDestinationSafe, CloudIsolationGuardError } from "./connectivity/cloud-isolation-guard.mjs";
 import { resolveTaskEnvironmentRegistrationBinding, TaskEnrollmentError } from "./task-enrollment.mjs";
+import { readSelfHostedConfig } from "./self-hosted.mjs";
 
 export const ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE =
   "account_required_for_website_sharing";
@@ -850,20 +851,34 @@ export function isWebsiteSharingBlockedByOwnerEpoch(
   return false;
 }
 
-export function assertAccountBoundForWebsiteAccess(access, identity = readCloudIdentity()) {
+export function assertAccountBoundForWebsiteAccess(
+  access,
+  identity = readCloudIdentity(),
+  config = null
+) {
   if (!isWebsiteSharingAccess(access)) return;
   const summary = readAccountBindingSummary(identity);
-  if (!summary.bound) {
-    throw createHostAccountError(
-      ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
-      ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_MESSAGE,
-      403,
-      {
-        account_bound: false,
-        host_preferences_path: "/app/settings#host-preferences-account-section",
-      }
-    );
-  }
+  if (summary.bound) return;
+  // P852: Account-free password/public Website sharing is allowed when Self-Hosted
+  // access is enabled with an isolated Websites URL configured.
+  const effectiveConfig = config || (() => {
+    try {
+      return readConfig();
+    } catch {
+      return {};
+    }
+  })();
+  const selfHosted = readSelfHostedConfig(effectiveConfig);
+  if (selfHosted.enabled && selfHosted.active_sites_url) return;
+  throw createHostAccountError(
+    ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_CODE,
+    ACCOUNT_REQUIRED_FOR_WEBSITE_SHARING_MESSAGE,
+    403,
+    {
+      account_bound: false,
+      host_preferences_path: "/app/settings#host-preferences-account-section",
+    }
+  );
 }
 
 // P699 D1: an account deleted or unbound on the Cloud side (App, web, another

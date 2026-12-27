@@ -79,8 +79,19 @@ function managedLabels(routeNames) {
 /**
  * The websites origin for a Dashboard request, or null when this address has none available now (then the Host shows
  * an explanation, never the websites on the Dashboard origin). sitesProxyActive: { managed, custom } frp proxy states.
+ * P852: supports explicit selfHostedDashboardOrigin <-> selfHostedSitesOrigin mapping without guessing an external
+ * HTTP websites port when selfHostedSitesOrigin is omitted.
  */
-export function siteOriginForDashboardRequest({ hostHeader, routeNames, sitesProxyActive, siteListening, sitePort }) {
+export function siteOriginForDashboardRequest({
+  hostHeader,
+  forwardedProto,
+  routeNames,
+  sitesProxyActive,
+  siteListening,
+  sitePort,
+  selfHostedDashboardOrigin = null,
+  selfHostedSitesOrigin = null,
+}) {
   const host = parseRequestHost(hostHeader);
   if (!host) return null;
   const names = managedLabels(routeNames);
@@ -88,10 +99,38 @@ export function siteOriginForDashboardRequest({ hostHeader, routeNames, sitesPro
     entry && sitesProxyActive?.[entry.kind] === true ? `https://${siteLabelFor(entry.label)}.${entry.domain}` : null;
   const named = names.find((entry) => host.hostname === `${entry.label}.${entry.domain}`);
   if (named) return managedOrigin(named);
+
+  // Explicit self-hosted Dashboard -> self-hosted Websites origin mapping (exact host+port match).
+  if (selfHostedDashboardOrigin) {
+    try {
+      const shDash = new URL(selfHostedDashboardOrigin);
+      const reqProto =
+        String(forwardedProto || "").split(",")[0].trim().toLowerCase() === "https"
+          ? "https:"
+          : shDash.protocol;
+      const reqOrigin = new URL(`${reqProto}//${host.hostname}${host.port ? `:${host.port}` : ""}`).origin;
+      if (reqOrigin === shDash.origin) {
+        // When accessed via the configured self-hosted Dashboard origin, NEVER guess an external HTTP port:
+        // return ONLY the explicitly configured selfHostedSitesOrigin (or null if omitted).
+        return selfHostedSitesOrigin ? new URL(selfHostedSitesOrigin).origin : null;
+      }
+    } catch {
+      // Fall through if malformed.
+    }
+  }
+
   if (isLocalAddressHostname(host.hostname)) {
     return siteListening ? `http://${host.hostname}:${sitePort}` : null;
   }
-  // Another name (the user's own domain or proxy): the Managed websites address (Owner Q-A2 A).
+  // Another name (the user's own domain or proxy): prefer configured self-hosted Websites origin if set,
+  // else active Managed websites address (Owner Q-A2 A).
+  if (selfHostedSitesOrigin) {
+    try {
+      return new URL(selfHostedSitesOrigin).origin;
+    } catch {
+      // Ignore malformed origin.
+    }
+  }
   const publicName = names.find((entry) => entry.kind === "custom" && sitesProxyActive?.custom === true) ||
     names.find((entry) => entry.kind === "managed");
   return managedOrigin(publicName);
@@ -99,14 +138,40 @@ export function siteOriginForDashboardRequest({ hostHeader, routeNames, sitesPro
 
 /**
  * The Dashboard origin a websites-address request belongs to (auto handoff and the frame bridge's parent), or null.
- * Managed: <label>--sites.<domain> -> https://<label>.<domain> for this Host's own labels only. Websites port: the same
- * name on the Host port.
+ * Managed: <label>--sites.<domain> -> https://<label>.<domain> for this Host's own labels only.
+ * Self-hosted (P852): exact configured selfHostedSitesOrigin -> selfHostedDashboardOrigin.
+ * Websites port: the same name on the Host port.
  */
-export function dashboardOriginForSiteRequest({ hostHeader, routeNames, port, sitePort, localPort }) {
+export function dashboardOriginForSiteRequest({
+  hostHeader,
+  forwardedProto,
+  routeNames,
+  port,
+  sitePort,
+  localPort,
+  selfHostedDashboardOrigin = null,
+  selfHostedSitesOrigin = null,
+}) {
   const host = parseRequestHost(hostHeader);
   if (!host) return null;
   for (const entry of managedLabels(routeNames)) {
     if (host.hostname === `${siteLabelFor(entry.label)}.${entry.domain}`) return `https://${entry.label}.${entry.domain}`;
+  }
+  if (selfHostedSitesOrigin && selfHostedDashboardOrigin) {
+    try {
+      const shSites = new URL(selfHostedSitesOrigin);
+      const shDash = new URL(selfHostedDashboardOrigin);
+      const reqProto =
+        String(forwardedProto || "").split(",")[0].trim().toLowerCase() === "https"
+          ? "https:"
+          : shSites.protocol;
+      const reqOrigin = new URL(`${reqProto}//${host.hostname}${host.port ? `:${host.port}` : ""}`).origin;
+      if (reqOrigin === shSites.origin) {
+        return shDash.origin;
+      }
+    } catch {
+      // Ignore malformed origins.
+    }
   }
   // On the websites port the Oysterun page is the same name on the Host port (a local or LAN address, or the
   // user's own domain pointing at this Host: Verifier D2).
@@ -116,14 +181,27 @@ export function dashboardOriginForSiteRequest({ hostHeader, routeNames, port, si
   return null;
 }
 
-// /health site_origins: this Host's websites addresses it can name (Managed names once active, loopback port).
-export function listSiteOrigins({ routeNames, sitesProxyActive, siteListening, sitePort }) {
+// /health site_origins: this Host's websites addresses it can name (Managed names once active, active self-hosted sites, loopback port).
+export function listSiteOrigins({
+  routeNames,
+  sitesProxyActive,
+  siteListening,
+  sitePort,
+  selfHostedSitesOrigin = null,
+}) {
   const origins = [];
+  if (selfHostedSitesOrigin) {
+    try {
+      origins.push(new URL(selfHostedSitesOrigin).origin);
+    } catch {
+      // Ignore malformed origin.
+    }
+  }
   for (const entry of managedLabels(routeNames)) {
     if (sitesProxyActive?.[entry.kind] === true) origins.push(`https://${siteLabelFor(entry.label)}.${entry.domain}`);
   }
   if (siteListening) origins.push(`http://localhost:${sitePort}`, `http://127.0.0.1:${sitePort}`);
-  return origins;
+  return [...new Set(origins)];
 }
 
 // The origin a browser gives this request's page: Host header and the Relay's x-forwarded-proto.

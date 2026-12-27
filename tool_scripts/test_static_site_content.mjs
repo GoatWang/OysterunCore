@@ -764,8 +764,8 @@ async function verifyP132RepositoryBuildAndSharedShell() {
   const release = await verifyStaticSiteRelease({ siteRoot: SITE_ROOT });
   assert.equal(release.published.docs_articles, 5);
   assert.equal(release.published.blog_articles, 2);
-  assert.equal(release.published_page_pairs, 34);
-  assert.equal(release.markdown_pages, 68);
+  assert.equal(release.published_page_pairs, 35);
+  assert.equal(release.markdown_pages, 70);
   // -2: understand-agent-activity was taken down (Owner 2026-11-24, site map option A).
   // -2: the quick start no longer has its "Skills your Agent can use" section (Owner 2026-11-24).
   // +2: check-connection added the direct fixed-IP / domain section in zh and en (Owner 2026-12-12).
@@ -774,7 +774,8 @@ async function verifyP132RepositoryBuildAndSharedShell() {
   // +8: added managed-relay-usage guide (page + 3 headings in en and zh) and how-oysterun-connects blog (Owner 2026-12-14).
   // +16: P835 added report-a-bug guide (page + headings in en and zh) and sidebar-header-controls heading in get-to-know-oysterun-screen (Owner 2026-12-18).
   // +14: P100 P0 fixes added usage-dashboard guide (page + 4 headings in en and zh) and 2 subsections in set-default-models (Owner 2026-12-19).
-  assert.equal(release.search_entries, 186);
+  // +14: P852 added self-hosted-https-domain guide (page + 6 headings in en and zh).
+  assert.equal(release.search_entries, 200);
   assert.equal(release.tutorial_routes, 0);
   assert.equal(release.drafts_emitted, 0);
 }

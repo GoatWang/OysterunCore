@@ -199,12 +199,15 @@ export function buildWebsiteCanonicalUrlPayload({
   requestedPath = "",
   routeReadback,
   localSiteOrigin = null,
+  selfHostedSitesOrigin = null,
+  agentUrlPreference = "self_hosted",
 }) {
   const normalizedProjectId = normalizedString(projectId);
   if (!normalizedProjectId) {
     fail("website_project_id_missing", "Website project id is required.", 400);
   }
   const normalizedLocalSiteOrigin = normalizedString(localSiteOrigin).replace(/\/+$/, "");
+  const normalizedSelfHostedOrigin = normalizedString(selfHostedSitesOrigin).replace(/\/+$/, "");
   const deliverable = resolveWebsiteDeliverable({ siteRoot, requestedPath });
   const indexPath = `/sites/${encodeURIComponent(normalizedProjectId)}/`;
   const canonicalPath = `${indexPath}${deliverable.relative_route}`;
@@ -216,15 +219,52 @@ export function buildWebsiteCanonicalUrlPayload({
     : null;
 
   let validatedManagedOrigin = null;
+  let managedErr = null;
   try {
     // P744: website links name the Host's websites address (<name>--sites), never the Oysterun page address.
     validatedManagedOrigin = websitesOriginForManagedOrigin(
       validateRegisteredManagedRouteReadback(routeReadback)
     );
   } catch (err) {
-    // P848: When Local only (no active Managed Tunnel) and a local preview origin is available,
-    // separate local preview URL from shareable remote URL instead of failing with 503.
-    if (!normalizedLocalSiteOrigin) throw err;
+    managedErr = err;
+  }
+
+  let validatedSelfHostedOrigin = null;
+  if (normalizedSelfHostedOrigin) {
+    try {
+      const parsed = new URL(normalizedSelfHostedOrigin);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        validatedSelfHostedOrigin = parsed.origin;
+      }
+    } catch {
+      validatedSelfHostedOrigin = null;
+    }
+  }
+
+  // Dual-mode: respect agentUrlPreference ("self_hosted" default | "managed_tunnel").
+  let chosenOrigin = null;
+  let chosenOriginKind = null;
+  if (validatedSelfHostedOrigin && validatedManagedOrigin) {
+    if (agentUrlPreference === "managed_tunnel") {
+      chosenOrigin = validatedManagedOrigin;
+      chosenOriginKind = MANAGED_ORIGIN_KIND;
+    } else {
+      chosenOrigin = validatedSelfHostedOrigin;
+      chosenOriginKind = "self_hosted";
+    }
+  } else if (validatedSelfHostedOrigin) {
+    chosenOrigin = validatedSelfHostedOrigin;
+    chosenOriginKind = "self_hosted";
+  } else if (validatedManagedOrigin) {
+    chosenOrigin = validatedManagedOrigin;
+    chosenOriginKind = MANAGED_ORIGIN_KIND;
+  }
+
+  if (!chosenOrigin) {
+    // P848 / P852: When no active external Websites origin is available (Local only or
+    // Dashboard-only self-hosted without Websites URL), return local preview without
+    // fabricating an external HTTP Websites port.
+    if (!normalizedLocalSiteOrigin) throw managedErr || new Error("No external Websites origin is configured.");
     return {
       status: "website_url",
       origin_kind: "local_preview_only",
@@ -240,21 +280,35 @@ export function buildWebsiteCanonicalUrlPayload({
       deliverable_kind: deliverable.route_kind,
       raw_local_path_returned: false,
       message:
-        "This Host is in Local only mode. Use local_preview_url on this computer; enable Remote Access to get a shareable remote URL.",
+        "No external Websites origin is configured. Use local_preview_url on this computer, or configure a Websites URL under Host Preferences → Connection & QR.",
     };
   }
 
+  const canonicalUrl = new URL(canonicalPath, `${chosenOrigin}/`).toString();
+  const indexUrl = new URL(indexPath, `${chosenOrigin}/`).toString();
   return {
     status: "website_url",
-    origin_kind: MANAGED_ORIGIN_KIND,
-    canonical_origin: validatedManagedOrigin,
+    origin_kind: chosenOriginKind,
+    canonical_origin: chosenOrigin,
     canonical_path: canonicalPath,
-    canonical_url: new URL(canonicalPath, `${validatedManagedOrigin}/`).toString(),
-    index_url: new URL(indexPath, `${validatedManagedOrigin}/`).toString(),
-    ...(normalizedLocalSiteOrigin
+    canonical_url: canonicalUrl,
+    index_url: indexUrl,
+    open_path: canonicalPath,
+    ...(validatedSelfHostedOrigin
+      ? {
+          self_hosted_origin: validatedSelfHostedOrigin,
+          self_hosted_url: new URL(canonicalPath, `${validatedSelfHostedOrigin}/`).toString(),
+        }
+      : {}),
+    ...(validatedManagedOrigin
+      ? {
+          managed_origin: validatedManagedOrigin,
+          managed_url: new URL(canonicalPath, `${validatedManagedOrigin}/`).toString(),
+        }
+      : {}),
+    ...(localPreviewUrl
       ? {
           remote_ready: true,
-          open_path: canonicalPath,
           local_preview_origin: normalizedLocalSiteOrigin,
           local_preview_url: localPreviewUrl,
           local_index_url: localIndexUrl,

@@ -7,11 +7,16 @@ struct HostMenuState: Equatable {
   var reachable: Bool = false
   var setupRequired: Bool = false
   var remoteReady: Bool = false
+  var anyRemoteReady: Bool = false
+  var managedRemoteReady: Bool = false
+  var selfHostedActive: Bool = false
+  var pairingQrAvailable: Bool = false
   var remoteState: String = "local_only"
   var hostName: String = Host.current().localizedName ?? "This Mac"
   var port: Int = 8802
   var localUrl: String = "http://localhost:8802"
   var remoteUrl: String? = nil
+  var selfHostedUrl: String? = nil
   var updateAvailable: Bool = false
   var newestVersion: String? = nil
   var activeSessionsCount: Int = 0
@@ -43,10 +48,26 @@ func statusTitle(for state: HostMenuState) -> String {
   if state.setupRequired {
     return "Setup required · Local only"
   }
-  if state.remoteReady {
+  if state.managedRemoteReady || (state.remoteReady && !state.selfHostedActive) {
+    return "Running · Remote Ready"
+  }
+  if state.selfHostedActive {
+    return "Running · Self-Hosted"
+  }
+  if state.anyRemoteReady || state.remoteReady {
     return "Running · Remote Ready"
   }
   return "Running · Local only"
+}
+
+func formatDisplayHostLabel(rawUrl: String) -> String? {
+  guard let url = URL(string: rawUrl), let host = url.host, !host.isEmpty else {
+    return nil
+  }
+  if let port = url.port {
+    return "\(host):\(port)"
+  }
+  return host
 }
 
 func statusSubtitle(for state: HostMenuState) -> String {
@@ -55,8 +76,11 @@ func statusSubtitle(for state: HostMenuState) -> String {
   }
   let name = state.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
   let prefix = name.isEmpty ? "This Mac" : name
-  if state.remoteReady, let raw = state.remoteUrl, let host = URL(string: raw)?.host, !host.isEmpty {
-    return "\(prefix) · \(host)"
+  let effectiveRemote = state.remoteUrl ?? state.selfHostedUrl
+  if (state.anyRemoteReady || state.remoteReady || state.selfHostedActive),
+     let raw = effectiveRemote,
+     let hostLabel = formatDisplayHostLabel(rawUrl: raw) {
+    return "\(prefix) · \(hostLabel)"
   }
   return "\(prefix) · localhost:\(state.port)"
 }
@@ -107,15 +131,19 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
     )
   )
 
-  // Override 1 (P848):
-  // - Local only: single honest item "Enable Remote Access…" opening /app/setup?step=phone (NO Copy Remote URL row).
-  // - Remote Ready: expand to both "Generate QR Code" and "Copy Remote URL (⌘C)".
-  if state.remoteReady {
+  // Override 1 (P848) & D1-A (P852):
+  // - Local only (both Managed and Self-Hosted off): single honest item "Enable Remote Access…"
+  //   opening /app/setup?step=phone&intent=managed_bind (NO Copy Remote URL row).
+  // - Managed Remote Ready OR Self-Hosted Active: expand to both "Generate QR Code"
+  //   (/app/setup?step=phone&intent=direct_pair) and "Copy Remote URL (⌘C)".
+  let showRemoteActions = state.anyRemoteReady || state.remoteReady || state.selfHostedActive
+  let effectiveRemoteUrl = state.remoteUrl ?? state.selfHostedUrl
+  if showRemoteActions {
     items.append(
       MenuItemDescriptor(
         id: "generate_qr_code",
         title: "Generate QR Code",
-        enabled: !state.runtimeUnavailable,
+        enabled: !state.runtimeUnavailable && (state.pairingQrAvailable || state.remoteReady || state.selfHostedActive),
         keyEquivalent: "",
         separatorBefore: true
       )
@@ -124,7 +152,7 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "copy_remote_url",
         title: "Copy Remote URL",
-        enabled: !state.runtimeUnavailable && (state.remoteUrl?.isEmpty == false),
+        enabled: !state.runtimeUnavailable && (effectiveRemoteUrl?.isEmpty == false),
         keyEquivalent: "c",
         separatorBefore: false
       )
@@ -865,7 +893,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
           self.handlePopoverAction("stop_host")
           return nil
         }
-        if chars == "c" && self.state.remoteReady && (self.state.remoteUrl?.isEmpty == false) {
+        if chars == "c" && (self.state.anyRemoteReady || self.state.remoteReady || self.state.selfHostedActive) && ((self.state.remoteUrl ?? self.state.selfHostedUrl)?.isEmpty == false) {
           self.handlePopoverAction("copy_remote_url")
           return nil
         }
@@ -1108,7 +1136,11 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
       if ok, let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
         next.setupRequired = (json["setup_required"] as? Bool) ?? false
         next.remoteReady = (json["remote_ready"] as? Bool) ?? false
-        next.remoteState = (json["remote_state"] as? String) ?? (next.remoteReady ? "remote_ready" : "local_only")
+        next.managedRemoteReady = (json["managed_remote_ready"] as? Bool) ?? next.remoteReady
+        next.selfHostedActive = (json["self_hosted_active"] as? Bool) ?? false
+        next.anyRemoteReady = (json["any_remote_ready"] as? Bool) ?? (next.remoteReady || next.selfHostedActive)
+        next.pairingQrAvailable = (json["pairing_qr_available"] as? Bool) ?? next.anyRemoteReady
+        next.remoteState = (json["remote_state"] as? String) ?? (next.managedRemoteReady ? "remote_ready" : (next.selfHostedActive ? "self_hosted" : "local_only"))
         if let hostDisplay = (json["display_name"] as? String) ?? (json["host_name"] as? String),
            !hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           next.hostName = hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1116,8 +1148,15 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
         if let local = json["local_url"] as? String, !local.isEmpty {
           next.localUrl = local
         }
+        if let shUrl = json["self_hosted_url"] as? String, !shUrl.isEmpty {
+          next.selfHostedUrl = shUrl
+        } else {
+          next.selfHostedUrl = nil
+        }
         if let remote = json["remote_url"] as? String, !remote.isEmpty {
           next.remoteUrl = remote
+        } else if next.selfHostedActive, let shUrl = next.selfHostedUrl {
+          next.remoteUrl = shUrl
         } else {
           next.remoteUrl = nil
         }
@@ -1177,16 +1216,16 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
 
   @objc private func enableRemoteAccess() {
     let base = state.localUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    openURLString("\(base)/app/setup?step=phone")
+    openURLString("\(base)/app/setup?step=phone&intent=managed_bind")
   }
 
   @objc private func generateQrCode() {
     let base = state.localUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    openURLString("\(base)/app/setup?step=phone")
+    openURLString("\(base)/app/setup?step=phone&intent=direct_pair")
   }
 
   @objc private func copyRemoteUrl() {
-    guard let remote = state.remoteUrl, !remote.isEmpty else { return }
+    guard let remote = state.remoteUrl ?? state.selfHostedUrl, !remote.isEmpty else { return }
     let pb = NSPasteboard.general
     pb.clearContents()
     pb.setString(remote, forType: .string)
@@ -1327,8 +1366,20 @@ if let idx = CommandLine.arguments.firstIndex(of: "--dump-menu-state"), idx + 1 
   )
   if mode == "remote-ready" {
     sample.remoteReady = true
+    sample.managedRemoteReady = true
+    sample.anyRemoteReady = true
+    sample.pairingQrAvailable = true
     sample.remoteState = "remote_ready"
     sample.remoteUrl = "https://example.oysterun.app"
+  } else if mode == "self-hosted" {
+    sample.remoteReady = false
+    sample.managedRemoteReady = false
+    sample.selfHostedActive = true
+    sample.anyRemoteReady = true
+    sample.pairingQrAvailable = true
+    sample.remoteState = "self_hosted"
+    sample.selfHostedUrl = "https://oysterun.example.com"
+    sample.remoteUrl = "https://oysterun.example.com"
   } else if mode == "update-available" {
     sample.updateAvailable = true
     sample.newestVersion = "2.0.0"

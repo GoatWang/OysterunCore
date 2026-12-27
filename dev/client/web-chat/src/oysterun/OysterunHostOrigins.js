@@ -53,6 +53,24 @@ export function loadOysterunKnownHostOrigins(fetchImpl = globalThis.fetch?.bind(
 }
 
 /**
+ * P852: Immediately refresh host_origins & site_origins after saving/toggling/clearing
+ * self-hosted URLs so in-page link recognition updates without requiring a page reload.
+ *
+ * @param {(input: string) => Promise<{ ok: boolean, json(): Promise<unknown> }>} [fetchImpl]
+ * @returns {Promise<readonly string[]>}
+ */
+export function refreshOysterunKnownHostOrigins(fetchImpl = globalThis.fetch?.bind(globalThis)) {
+  knownHostOriginsRequest = null;
+  return loadOysterunKnownHostOrigins(fetchImpl);
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('oysterun:refresh-host-origins', () => {
+    void refreshOysterunKnownHostOrigins();
+  });
+}
+
+/**
  * False until /health has answered once (a link decided earlier is decided
  * again when it does).
  *

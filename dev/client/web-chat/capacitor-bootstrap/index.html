@@ -3554,7 +3554,11 @@
               : defaultDisplayName || normalizedOrigin;
           const saved = readSavedTargets();
           if (!['absent', 'valid'].includes(saved.status)) return false;
-          const previous = saved.targets.find((entry) => entry.direct_host_url === normalizedOrigin);
+          const previous = saved.targets.find(
+            (entry) =>
+              entry.direct_host_url === normalizedOrigin ||
+              (verifiedId && entry.host_id && entry.host_id === verifiedId)
+          );
           const target = {
             direct_host_url: normalizedOrigin,
             display_name: normalizedName,
@@ -3563,14 +3567,15 @@
             ...normalizePairingFields(pairing || previous),
             ...(verifiedId ? { host_id: verifiedId } : {}),
           };
-          // P797 (Owner 2026-12-12 A): once a verified h- pairing claims its custom origin,
-          // drop any duplicate pre-upgrade legacy record (no host_id) for that same custom origin.
+          // P797 / P852: deduplicate by origin, verified host_id (so self-hosted -> Managed upgrades
+          // never create duplicate Saved Hosts), and pre-upgrade custom origin.
           const boundCustomOrigin = verifiedId && target.custom_host_url ? target.custom_host_url : '';
           const nextTargets = [
             target,
             ...saved.targets.filter(
               (entry) =>
                 entry.direct_host_url !== normalizedOrigin &&
+                !(verifiedId && entry.host_id && entry.host_id === verifiedId) &&
                 !(boundCustomOrigin && !entry.host_id && entry.direct_host_url === boundCustomOrigin)
             ),
           ];
@@ -5843,6 +5848,30 @@
             if (!hostUrl || !enrollmentId || !enrollmentSecret || !pairHostId) {
               throw new Error('Pairing QR payload is missing Host URL, Host ID, or enrollment proof.');
             }
+            const rawCloudPush =
+              payload.cloud_push && typeof payload.cloud_push === 'object' ? payload.cloud_push : null;
+            const cloudPush =
+              rawCloudPush &&
+              typeof rawCloudPush.backend_url === 'string' &&
+              rawCloudPush.backend_url.trim() &&
+              typeof rawCloudPush.host_id === 'string' &&
+              rawCloudPush.host_id.trim() &&
+              typeof rawCloudPush.bootstrap_token === 'string' &&
+              rawCloudPush.bootstrap_token.trim()
+                ? {
+                    backend_url: rawCloudPush.backend_url.trim().replace(/\/+$/, ''),
+                    host_id: rawCloudPush.host_id.trim(),
+                    bootstrap_token: rawCloudPush.bootstrap_token.trim(),
+                    expires_at:
+                      typeof rawCloudPush.expires_at === 'string' && rawCloudPush.expires_at.trim()
+                        ? rawCloudPush.expires_at.trim()
+                        : null,
+                  }
+                : null;
+            const parsedFingerprint =
+              typeof payload.host_fingerprint === 'string' && payload.host_fingerprint.trim()
+                ? payload.host_fingerprint.trim()
+                : null;
             return {
               kind: 'device_pair',
               origin: normalizeHostOrigin(hostUrl),
@@ -5853,11 +5882,16 @@
                 typeof payload.expires_at === 'string' && payload.expires_at.trim()
                   ? payload.expires_at.trim()
                   : null,
-              hostFingerprint:
-                typeof payload.host_fingerprint === 'string' && payload.host_fingerprint.trim()
-                  ? payload.host_fingerprint.trim()
+              hostFingerprint: parsedFingerprint,
+              targetKind:
+                typeof payload.target_kind === 'string' && payload.target_kind.trim()
+                  ? payload.target_kind.trim()
                   : null,
-              pairing: { host_id: String(pairHostId).trim() },
+              cloudPush,
+              pairing: {
+                host_id: String(pairHostId).trim(),
+                ...(parsedFingerprint ? { host_fingerprint: parsedFingerprint } : {}),
+              },
             };
           }
           if (payload.type === 'oysterun_browser_approval' && Number(payload.version) === 2) {
@@ -6370,6 +6404,20 @@
               origin = payload.origin;
               hostInput.value = payload.origin;
               updateHostGuidance();
+              // P852: Reject Websites origins as Dashboard targets before enrolling.
+              try {
+                const probeRes = await fetch(`${origin.replace(/\/+$/, '')}/health`, {
+                  headers: { Accept: 'application/json' },
+                });
+                const probeData = probeRes.ok ? await probeRes.json().catch(() => null) : null;
+                if (probeData && probeData.surface === 'websites') {
+                  throw new Error('Enter the Host’s Dashboard address, not its Websites URL.');
+                }
+              } catch (probeErr) {
+                if (probeErr && /Dashboard address/i.test(String(probeErr.message || ''))) {
+                  throw probeErr;
+                }
+              }
               const enrollData = await enrollNativeHardwareKeyOnHost(origin, payload.hostId, {
                 enrollment_id: payload.enrollmentId,
                 enrollment_secret: payload.enrollmentSecret,
@@ -6379,7 +6427,44 @@
               const token = await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id);
               const displayName = await fetchHostDisplayName(origin, token, payload.hostId);
               await persistDashboardTokenForLogin(origin, token, 'qr');
-              await saveTarget(origin, displayName, payload.pairing, payload.hostId);
+              await saveTarget(
+                origin,
+                displayName,
+                {
+                  ...(payload.pairing || {}),
+                  ...(enrollData?.host_fingerprint ? { host_fingerprint: enrollData.host_fingerprint } : {}),
+                },
+                payload.hostId
+              );
+              // P852: Best-effort optional anonymous push-only pairing (never blocks offline local pairing).
+              if (payload.cloudPush && payload.cloudPush.backend_url && payload.cloudPush.bootstrap_token) {
+                try {
+                  const nativePushPlugin = window.Capacitor?.Plugins?.OysterunPushRegistration;
+                  const installCred =
+                    nativePushPlugin && typeof nativePushPlugin.getInstallationCredential === 'function'
+                      ? await nativePushPlugin.getInstallationCredential().catch(() => null)
+                      : null;
+                  const installToken =
+                    installCred?.installation_credential || installCred?.credential || null;
+                  if (installToken) {
+                    await fetch(`${payload.cloudPush.backend_url}/api/host-installations/pair`, {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                        Authorization: `Bearer ${installToken}`,
+                      },
+                      body: JSON.stringify({
+                        host_id: payload.cloudPush.host_id,
+                        bootstrap_token: payload.cloudPush.bootstrap_token,
+                        purpose: 'push_only',
+                      }),
+                    }).catch(() => undefined);
+                  }
+                } catch {
+                  // Offline or unavailable Cloud push never blocks self-hosted pairing.
+                }
+              }
               setStatus('Opening Oysterun...', 'ok');
               const handoff = await requestAppDashboardHandoff(origin, token, payload.hostId);
               await allowAppHostOrigin(origin);

@@ -27,11 +27,21 @@ def build_menu_descriptors(state):
             "separator_before": False,
         })
 
+    managed_ready = bool(state.get("managed_remote_ready", state.get("remote_ready")))
+    self_hosted_active = bool(state.get("self_hosted_active"))
+    any_remote_ready = bool(state.get("any_remote_ready", managed_ready or self_hosted_active))
+    pairing_qr_available = bool(state.get("pairing_qr_available", any_remote_ready))
+    effective_remote_url = state.get("remote_url") or (state.get("self_hosted_url") if self_hosted_active else None)
+
     if not state.get("reachable"):
         status_title = "Starting Oysterun Host…"
     elif state.get("setup_required"):
         status_title = "Setup required · Local only"
-    elif state.get("remote_ready"):
+    elif managed_ready:
+        status_title = "Running · Remote Ready"
+    elif self_hosted_active:
+        status_title = "Running · Self-Hosted"
+    elif any_remote_ready:
         status_title = "Running · Remote Ready"
     else:
         status_title = "Running · Local only"
@@ -49,17 +59,17 @@ def build_menu_descriptors(state):
         "separator_before": True,
     })
 
-    if state.get("remote_ready"):
+    if any_remote_ready:
         items.append({
             "id": "generate_qr_code",
             "title": "Generate QR Code",
-            "enabled": True,
+            "enabled": pairing_qr_available,
             "separator_before": False,
         })
         items.append({
             "id": "copy_remote_url",
             "title": "Copy Remote URL",
-            "enabled": bool(state.get("remote_url")),
+            "enabled": bool(effective_remote_url),
             "separator_before": False,
         })
     else:
@@ -86,11 +96,22 @@ def build_menu_descriptors(state):
 
 
 def dump_menu_state(mode):
+    is_remote = mode == "remote-ready"
+    is_self_hosted = mode == "self-hosted"
     sample = {
         "reachable": True,
         "setup_required": mode == "setup-required",
-        "remote_ready": mode == "remote-ready",
-        "remote_url": "https://example.oysterun.app" if mode == "remote-ready" else None,
+        "remote_ready": is_remote,
+        "managed_remote_ready": is_remote,
+        "self_hosted_active": is_self_hosted,
+        "any_remote_ready": is_remote or is_self_hosted,
+        "pairing_qr_available": is_remote or is_self_hosted,
+        "remote_url": (
+            "https://example.oysterun.app"
+            if is_remote
+            else ("https://oysterun.example.com" if is_self_hosted else None)
+        ),
+        "self_hosted_url": "https://oysterun.example.com" if is_self_hosted else None,
         "update_available": mode == "update-available",
         "newest_version": "2.0.0" if mode == "update-available" else None,
     }
@@ -117,8 +138,13 @@ def poll_health(port):
         "reachable": False,
         "setup_required": False,
         "remote_ready": False,
+        "managed_remote_ready": False,
+        "self_hosted_active": False,
+        "any_remote_ready": False,
+        "pairing_qr_available": False,
         "local_url": f"http://localhost:{port}",
         "remote_url": None,
+        "self_hosted_url": None,
         "update_available": False,
         "newest_version": None,
     }
@@ -129,8 +155,13 @@ def poll_health(port):
                 state["reachable"] = True
                 state["setup_required"] = bool(data.get("setup_required"))
                 state["remote_ready"] = bool(data.get("remote_ready"))
+                state["managed_remote_ready"] = bool(data.get("managed_remote_ready", state["remote_ready"]))
+                state["self_hosted_active"] = bool(data.get("self_hosted_active"))
+                state["any_remote_ready"] = bool(data.get("any_remote_ready", state["remote_ready"] or state["self_hosted_active"]))
+                state["pairing_qr_available"] = bool(data.get("pairing_qr_available", state["any_remote_ready"]))
                 state["local_url"] = data.get("local_url") or state["local_url"]
-                state["remote_url"] = data.get("remote_url") or None
+                state["self_hosted_url"] = data.get("self_hosted_url") or None
+                state["remote_url"] = data.get("remote_url") or (state["self_hosted_url"] if state["self_hosted_active"] else None)
                 state["update_available"] = bool(data.get("update_available"))
                 state["newest_version"] = data.get("newest_version") or None
     except Exception:
@@ -212,10 +243,13 @@ def main():
             elif item_id == "open_oysterun":
                 dest = f"{base}/app/setup" if state["setup_required"] else f"{base}/app/sessions"
                 item.connect("activate", lambda _w, u=dest: open_url(u))
-            elif item_id in ("enable_remote_access", "generate_qr_code"):
-                item.connect("activate", lambda _w: open_url(f"{base}/app/setup?step=phone"))
+            elif item_id == "enable_remote_access":
+                item.connect("activate", lambda _w: open_url(f"{base}/app/setup?step=phone&intent=managed_bind"))
+            elif item_id == "generate_qr_code":
+                item.connect("activate", lambda _w: open_url(f"{base}/app/setup?step=phone&intent=direct_pair"))
             elif item_id == "copy_remote_url":
-                item.connect("activate", lambda _w, u=state.get("remote_url") or "": copy_text(u))
+                effective_url = state.get("remote_url") or state.get("self_hosted_url") or ""
+                item.connect("activate", lambda _w, u=effective_url: copy_text(u))
             elif item_id == "host_preferences":
                 item.connect("activate", lambda _w: open_url(f"{base}/app/settings"))
             elif item_id == "stop_host":

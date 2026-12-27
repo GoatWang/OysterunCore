@@ -983,6 +983,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p852-self-hosted-ui.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p857-android-gboard-cursor.mjs",
       "tier": "landing"
     },
@@ -3516,6 +3520,10 @@
     },
     {
       "path": "host-service/test-p851-zero-trust-login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p852-self-hosted.mjs",
       "tier": "landing"
     },
     {

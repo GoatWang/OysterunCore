@@ -214,7 +214,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     if (req.pathname === '/setup/phone-pair/start') {
       return jsonResponse(defaultBindStartPayload('bind-t1-cutover', BIND_QR_SVG));
     }
-    if (req.pathname === '/auth/bootstrap-token') {
+    if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
     }
     if (req.pathname === '/setup/phone-pair/status') {
@@ -227,11 +227,11 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     await clickById('setup-phone-next-btn');
 
     const syncCalls = fetchLog.filter(isStep2bAccountSyncRequest);
-    const loginCalls = fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token');
+    const loginCalls = fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token');
     const bindCalls = fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start');
 
     assert.equal(syncCalls.length, 1, 'T1: Step 2B entry must perform live authoritative account/eligibility sync');
-    assert.equal(loginCalls.length, 0, 'T1: Cut-off unbound Host MUST NOT call POST /auth/bootstrap-token');
+    assert.equal(loginCalls.length, 0, 'T1: Cut-off unbound Host MUST NOT call POST /auth/pairing-qr or /auth/bootstrap-token');
     assert.equal(bindCalls.length, 1, 'T1: Cut-off unbound Host MUST immediately call POST /setup/phone-pair/start');
 
     const img = document.getElementById('setup-pair-qr-image') as HTMLImageElement | null;
@@ -275,7 +275,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     if (req.pathname === '/setup/phone-pair/start') {
       return jsonResponse(defaultBindStartPayload('bind-t2-already-open', BIND_QR_SVG));
     }
-    if (req.pathname === '/auth/bootstrap-token') {
+    if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
     }
     if (req.pathname === '/setup/phone-pair/status') {
@@ -291,9 +291,9 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     await clickById('setup-phone-next-btn');
 
     assert.equal(
-      fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length,
+      fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token').length,
       0,
-      'T2: Already-open stale page MUST NOT issue legacy Login QR after cutover'
+      'T2: Already-open stale page MUST NOT issue Pairing/Login QR after cutover'
     );
     assert.equal(
       fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length,
@@ -348,7 +348,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
         remote_url: 'https://h-boundhost0001.tunnel.oysterun.com',
       });
     }
-    if (req.pathname === '/auth/bootstrap-token') {
+    if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
     }
     if (req.pathname === '/setup/phone-pair/start') {
@@ -385,7 +385,8 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
       BIND_QR_SVG,
       'T3b: Re-entering Step 2B after cutover must switch from Login QR to Account Binding QR'
     );
-    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 1);
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 1);
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 0);
 
     // 3c. Clicking "Generate New QR Code" while still cutover_unbound re-checks sync and issues fresh Binding QR.
     const syncBeforeRegen = fetchLog.filter(isStep2bAccountSyncRequest).length;
@@ -419,7 +420,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     // 3e. Cloud unreachable fails closed (neither Login QR nor Binding QR); Try Again after recovery restores Login QR (no bind_code).
     mode = 'cloud_down';
     await clickById('setup-pair-back-btn');
-    const loginBeforeDown = fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length;
+    const loginBeforeDown = fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length;
     const bindBeforeDown = fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length;
     await clickById('setup-phone-next-btn');
     assert.equal(
@@ -427,15 +428,15 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
       'error',
       'T3e: Cloud unreachable must fail closed to error state'
     );
-    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, loginBeforeDown);
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, loginBeforeDown);
     assert.equal(fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length, bindBeforeDown);
 
     mode = 'eligible_bound';
     await clickById('setup-pair-retry-btn');
     assert.equal(
-      fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length,
+      fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length,
       loginBeforeDown + 1,
-      'T3e: Try Again after Cloud recovery on eligible bound Host must issue Login QR'
+      'T3e: Try Again after Cloud recovery on eligible bound Host must issue Pairing QR'
     );
     assert.equal(
       fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length,
@@ -463,12 +464,13 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
         remote_url: 'https://h-open0001.tunnel.oysterun.com',
       });
     }
-    if (req.pathname === '/auth/bootstrap-token') return jsonResponse(defaultLoginQrPayload(), 201);
+    if (req.pathname === '/auth/pairing-qr') return jsonResponse(defaultLoginQrPayload(), 201);
     return jsonResponse({ error: `unexpected ${req.method} ${req.url}` }, 404);
   });
   try {
     await clickById('setup-phone-next-btn');
-    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 1, 'T4a: Disabled enforcement + remote_ready must preserve Login QR');
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 1, 'T4a: Disabled enforcement + remote_ready must preserve Pairing QR');
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 0);
     assert.equal(fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length, 0);
   } finally {
     await appReady.unmount();
@@ -667,9 +669,9 @@ for (const tc of [
       `T6 (${tc.name}): must fail closed to error state`
     );
     assert.equal(
-      fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length,
+      fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token').length,
       0,
-      `T6 (${tc.name}): must NOT issue Login QR`
+      `T6 (${tc.name}): must NOT issue Pairing/Login QR`
     );
     assert.equal(
       fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length,
@@ -708,7 +710,7 @@ for (const tc of [
     if (req.pathname === '/setup/phone-pair/start') {
       return jsonResponse(defaultBindStartPayload('bind-t7-fresh', BIND_QR_SVG));
     }
-    if (req.pathname === '/auth/bootstrap-token') {
+    if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
     }
     if (req.pathname === '/setup/phone-pair/status') {
@@ -745,9 +747,9 @@ for (const tc of [
     });
     await flush(15);
     assert.equal(
-      fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length,
+      fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token').length,
       0,
-      'T7: stale sync response must NOT trigger /auth/bootstrap-token'
+      'T7: stale sync response must NOT trigger /auth/pairing-qr or /auth/bootstrap-token'
     );
     assert.equal(
       (document.getElementById('setup-pair-qr-image') as HTMLImageElement | null)?.getAttribute('src'),
