@@ -13,11 +13,13 @@ import "./production-isolation-test-guard.mjs";
 // 4. Scoped uninstall (sibling Host A + Host B + user personal tmux + ~/.tmux.conf + unowned
 //    legacy socket + adopted owned legacy socket + busy vs idle preservation + rollback-pinned
 //    runtime protection + unused private-tmux GC + fail-loud on control error).
+import { testStorageEnv } from "./production-isolation-test-guard.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -53,6 +55,7 @@ import {
 import { TerminalSessionManager, hostSocketKey } from "./terminal-session-manager.mjs";
 import { classifyPaneListOutput, removeHostTerminals } from "./host-terminal-cleanup.mjs";
 import {
+  applyRollbackEnvironmentOverridesToPlistBytes,
   renderServiceDefinition,
   snapshotServiceDefinition,
   restoreServiceDefinitionSnapshot,
@@ -62,6 +65,22 @@ import {
   bootAutostartPaths,
   renderBootUnit,
 } from "./linux-boot-autostart.mjs";
+import {
+  digestContinuityPackage,
+  restoreContinuityAssets,
+  retainContinuityFile,
+  verifyContinuityAssets,
+} from "./lifecycle-continuity-assets.mjs";
+import {
+  continuityDigest,
+  prepareContinuity,
+  readContinuity,
+  recordContinuityRestartAttempt,
+  writeContinuityAtomic,
+} from "./lifecycle-continuity.mjs";
+import { runContinuityTransaction } from "../tool_scripts/oysterun_continuity_transaction.mjs";
+import { resolveNodeNpmRuntimeIdentity, writeNodeNpmRuntimeIdentity } from "./node-npm-runtime-identity.mjs";
+import { writeUpdateOperationState } from "./update-reminder-state.mjs";
 import { classifyHostErrorForUser, formatHostActionError } from "./user-error-translation.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -1606,4 +1625,690 @@ console.log(JSON.stringify({ tmuxCommand: mgr.tmuxCommand, count: listed.length,
     if (prevOverride !== undefined) process.env.OYSTERUN_TMUX_COMMAND = prevOverride;
     for (const sock of socketsToCleanup) killSocketBestEffort(bundled.binaryPath, sock);
   }
+});
+
+// =============================================================================
+// 13. Fix-r4 #1: Padded / Unicode / Control / NUL / Zero-Width Pane Rows &
+//     Positive OS Shell Identity (Spoofed Node " sh " Process Preserved)
+// =============================================================================
+test("13. Fix-r4 #1: rejects padded/unicode/control pane commands, verifies positive OS shell identity, and preserves spoofed Node ' sh ' live process", async (t) => {
+  // 13a. Classifier matrix (both 2-field and 3-field with PID)
+  const adjacentMalformed2 = [
+    "0| sh ",
+    "0|sh\u2028",
+    "0|sh\u2029",
+    "0|sh\u200b",
+    "0|\u200b",
+    "0|\x00",
+    "0|\ufeff",
+    "0|sh\r",
+    "0|\tsh",
+    "0|sh\u00a0",
+  ];
+  for (const sample of adjacentMalformed2) {
+    assert.equal(
+      classifyPaneListOutput(sample).state,
+      "uncertain",
+      `2-field malformed ${JSON.stringify(sample)} must be uncertain`
+    );
+  }
+  for (const sample of adjacentMalformed2.map((s) => s.replace(/^0\|/, "0|4242|"))) {
+    assert.equal(
+      classifyPaneListOutput(sample, { requirePid: true }).state,
+      "uncertain",
+      `3-field malformed ${JSON.stringify(sample)} must be uncertain`
+    );
+  }
+  assert.equal(classifyPaneListOutput("0|4242|sh\n", { requirePid: true }).state, "idle");
+  assert.equal(classifyPaneListOutput("0|notapid|sh\n", { requirePid: true }).state, "uncertain");
+  assert.equal(classifyPaneListOutput("0|sh\n", { requirePid: true }).state, "uncertain");
+
+  // 13b. Real tmux confirmation on padded/unicode/NUL/zero-width rows -> 0 kill calls, uncertain=1, deferred=true
+  const root = makeShortTemp(t, "p881r41-");
+  const homePath = join(root, "home");
+  const configDir = join(root, "host-a");
+  const socketRoot = join(homePath, ".otx");
+  for (const d of [homePath, configDir, socketRoot]) mkdirSync(d, { recursive: true });
+
+  const bundled = resolveBundledPrivateTmux({ packageRoot: REPO_ROOT });
+  const socketsToCleanup = [];
+  let spoofedRec = null;
+  let idleRec = null;
+  try {
+    const mgr = new TerminalSessionManager({
+      packageRoot: REPO_ROOT,
+      configDir,
+      homePath,
+      socketRoot,
+      shellPath: "/bin/sh",
+      sleepFn: async () => {},
+    });
+    const tab = await mgr.startSession("alice", root);
+    const rec = mgr.getSessionRecord(tab.terminal_id, "alice");
+    socketsToCleanup.push(rec.socketPath);
+    await mgr.runTmux(rec, ["send-keys", "-t", rec.target, "sleep 120", "C-m"]);
+    await waitFor("sleep busy", async () => (await mgr.refreshSession(tab.terminal_id, "alice"))?.process_running === true);
+    const livePanePid = execFileSync(
+      bundled.binaryPath,
+      ["-f", "/dev/null", "-S", rec.socketPath, "display-message", "-p", "#{pane_pid}"],
+      { encoding: "utf8" }
+    ).trim();
+
+    for (const badCmd of [" sh ", "sh\u2028", "sh\u200b", "\x00", "\u200b", "sh\r"]) {
+      let killServerCalls = 0;
+      const res = removeHostTerminals({
+        configDir,
+        homePath,
+        packageRoot: REPO_ROOT,
+        preserveBusy: true,
+        prunePrivateTmux: true,
+        spawn: (cmd, args, opts) => {
+          if (args.includes("list-panes")) {
+            return { status: 0, stdout: `0|${livePanePid}|${badCmd}\n`, stderr: "" };
+          }
+          if (args.includes("kill-server")) killServerCalls += 1;
+          return spawnSync(cmd, args, opts);
+        },
+      });
+      assert.equal(killServerCalls, 0, `kill-server must NEVER run for ${JSON.stringify(badCmd)}`);
+      assert.equal(res.preserved_busy, 1);
+      assert.equal(res.preserved_uncertain, 1, `uncertain=1 required for ${JSON.stringify(badCmd)}`);
+      assert.equal(res.pruning_deferred, true, `pruning_deferred=true required for ${JSON.stringify(badCmd)}`);
+      assert.equal(existsSync(rec.socketPath), true);
+    }
+
+    // 13c. Exact Astra r3 repro: copied Node binary named " sh " (and plain "sh")
+    //      running a live timer inside a genuine tmux pane (ZERO list-panes substitution!)
+    //      tmux genuinely reports `0|<pid>|sh` -> MUST be preserved as uncertain with pruning_deferred=true!
+    for (const [label, binName] of [
+      ["padded-sh", " sh "],
+      ["plain-sh", "sh"],
+    ]) {
+      const spoofCfg = join(root, `host-spoof-${label}`);
+      mkdirSync(spoofCfg, { recursive: true });
+      const spoofHostRoot = join(socketRoot, "hosts", hostSocketKey(spoofCfg));
+      mkdirSync(spoofHostRoot, { recursive: true });
+      const spoofSock = join(spoofHostRoot, `spoof-${label}.sock`);
+      socketsToCleanup.push(spoofSock);
+      const spoofBin = join(root, binName);
+      copyFileSync(process.execPath, spoofBin);
+      chmodSync(spoofBin, 0o755);
+      const launchRes = spawnSync(
+        bundled.binaryPath,
+        [
+          "-f",
+          "/dev/null",
+          "-S",
+          spoofSock,
+          "new-session",
+          "-d",
+          "-s",
+          `oysterm-${label}`,
+          spoofBin,
+          "-e",
+          "setTimeout(() => {}, 120000)",
+        ],
+        { encoding: "utf8" }
+      );
+      assert.equal(launchRes.status, 0, launchRes.stderr);
+      let observedSpoofRow = "";
+      await waitFor(`spoofed node (${label}) started with pane_current_command=sh`, () => {
+        const q = spawnSync(
+          bundled.binaryPath,
+          ["-f", "/dev/null", "-S", spoofSock, "list-panes", "-a", "-F", "#{pane_dead}|#{pane_pid}|#{pane_current_command}"],
+          { encoding: "utf8" }
+        );
+        if (q.status === 0 && q.stdout.trim().length > 0) {
+          observedSpoofRow = q.stdout.trim();
+          return observedSpoofRow.endsWith("|sh");
+        }
+        return false;
+      });
+      const spoofPid = Number(observedSpoofRow.split("|")[1]);
+      assert.ok(Number.isInteger(spoofPid) && spoofPid > 0, `unexpected spoof row: ${observedSpoofRow}`);
+
+      const spoofCleanup = removeHostTerminals({
+        configDir: spoofCfg,
+        homePath,
+        packageRoot: REPO_ROOT,
+        preserveBusy: true,
+        prunePrivateTmux: true,
+      });
+      assert.equal(spoofCleanup.ended_servers, 0, `spoofed Node (${label}) pane must NEVER be killed`);
+      assert.equal(spoofCleanup.preserved_busy, 1);
+      assert.equal(spoofCleanup.preserved_uncertain, 1, `spoofed Node (${label}) must classify as uncertain`);
+      assert.equal(spoofCleanup.pruning_deferred, true, `spoofed Node (${label}) must defer pruning`);
+      assert.equal(spoofCleanup.removed, false);
+      assert.equal(existsSync(spoofSock), true);
+      assert.equal(isPidAlive(spoofPid), true, `spoofed Node (${label}) live timer PID must survive cleanup`);
+    }
+
+    // 13d. Positive control: real idle /bin/sh pane with zero children IS cleaned when ps succeeds,
+    //      and preserved (uncertain + pruning_deferred=true) if OS process inspection throws!
+    const idleCfg = join(root, "host-idle");
+    mkdirSync(idleCfg, { recursive: true });
+    const idleMgr = new TerminalSessionManager({
+      packageRoot: REPO_ROOT,
+      configDir: idleCfg,
+      homePath,
+      socketRoot,
+      shellPath: "/bin/sh",
+      sleepFn: async () => {},
+    });
+    const idleTab = await idleMgr.startSession("alice", root);
+    idleRec = idleMgr.getSessionRecord(idleTab.terminal_id, "alice");
+    socketsToCleanup.push(idleRec.socketPath);
+
+    const failedInspectRes = removeHostTerminals({
+      configDir: idleCfg,
+      homePath,
+      packageRoot: REPO_ROOT,
+      preserveBusy: true,
+      prunePrivateTmux: true,
+      inspectLivePaneProcesses: () => {
+        throw new Error("ps failed");
+      },
+    });
+    assert.equal(failedInspectRes.ended_servers, 0);
+    assert.equal(failedInspectRes.preserved_uncertain, 1);
+    assert.equal(failedInspectRes.pruning_deferred, true);
+    assert.equal(existsSync(idleRec.socketPath), true);
+
+    const realIdleRes = removeHostTerminals({
+      configDir: idleCfg,
+      homePath,
+      packageRoot: REPO_ROOT,
+      preserveBusy: true,
+      prunePrivateTmux: true,
+    });
+    assert.equal(realIdleRes.ended_servers, 1, "genuine idle shell with 0 children is cleanly removed");
+    assert.equal(realIdleRes.preserved_busy, 0);
+    assert.equal(realIdleRes.preserved_uncertain, 0);
+    assert.equal(realIdleRes.removed, true);
+  } finally {
+    for (const sock of socketsToCleanup) killSocketBestEffort(bundled.binaryPath, sock);
+    if (spoofedRec) killSocketBestEffort(bundled.binaryPath, spoofedRec.socketPath);
+    if (idleRec) killSocketBestEffort(bundled.binaryPath, idleRec.socketPath);
+  }
+});
+
+// =============================================================================
+// 14. Fix-r4 #2 & #3: Full P233 Rollback Qualification, Idempotent Repeat
+//     Restore, Tampering Fail-Closed & Absent-Definition service:start Handoff
+// =============================================================================
+test("14. Fix-r4 #2 & #3: P233 rollback binds patched plist digest for qualification & repeat restore, fails closed on tampering, and forwards rollbackTmuxCompat to service:start", async (t) => {
+  const buildP233Fixture = ({ absentDefinition = false, label = "p233" }) => {
+    const root = makeShortTemp(t, `p881${label}-`);
+    const homeDir = join(root, "home");
+    const prefix = join(root, "prefix");
+    const active = join(prefix, "lib", "node_modules", "oysterun");
+    const opId = `p881-${label}-001`;
+    const opRoot = join(prefix, `.oysterun-update-${opId}`);
+    const previous = join(opRoot, "previous-oysterun");
+    const config = join(root, "host");
+    for (const d of [homeDir, join(homeDir, ".otx"), join(active, "bin"), join(active, "host-service"), config, opRoot]) {
+      mkdirSync(d, { recursive: true });
+    }
+
+    // Source pre-P881 package (hook-capable, NO private-tmux assets)
+    writeFileSync(join(active, "bin", "oysterun.mjs"), "// pre-p881 source\n", { mode: 0o755 });
+    writeFileSync(join(active, "host-service", "lifecycle-user-path.mjs"), "// hook capable\n");
+    writeFileSync(join(active, "package.json"), JSON.stringify({ name: "oysterun", version: "1.5.7" }));
+    const sourceHash = digestContinuityPackage(active);
+    cpSync(active, previous, { recursive: true });
+
+    // Target P881 package (WITH bundled private-tmux assets)
+    writeFileSync(join(active, "package.json"), JSON.stringify({ name: "oysterun", version: "2.0.0-p881" }));
+    cpSync(join(REPO_ROOT, "host-service", "assets", "private-tmux"), join(active, "host-service", "assets", "private-tmux"), { recursive: true });
+
+    const identity = resolveNodeNpmRuntimeIdentity({ nodeBin: process.execPath });
+    writeNodeNpmRuntimeIdentity(config, identity);
+
+    const restartPath = join(config, "restart-restore-state.json");
+    writeFileSync(
+      restartPath,
+      JSON.stringify({
+        schema: "oysterun_host_restart_restore_state",
+        version: 1,
+        storage_owner: "host_config_dir_restart_restore_state_json",
+        state: "prepared",
+        restart_id: "fresh-restart",
+        stack_name: "p881_unit",
+        prompt_replay_policy: "never_replay_prompts_or_terminal_commands",
+      })
+    );
+
+    let definition = null;
+    let snapshotPath = null;
+    let authority = null;
+    let sourceDefSha = "absent";
+    let targetDefSha = "absent";
+    let snapshotDigest = null;
+    let authorityBinding;
+    const savedAuthorityPath = join(opRoot, "service-definition-authority.json");
+
+    if (!absentDefinition) {
+      definition = join(root, "task.plist");
+      authority = join(config, "service-definition-authority.json");
+      snapshotPath = join(opRoot, "service-definition-snapshot.json");
+      const baseBundle = {
+        schema_version: 1,
+        artifact: {
+          package_root: active,
+          package_realpath: realpathSync(active),
+          package_version: "1.5.7",
+          integrity_sha256: "b".repeat(64),
+        },
+        host: {
+          launch_domain: "gui/501",
+          user: "fixture-user",
+          stack_name: "p881_unit",
+          port: 49881,
+          config_dir: config,
+          stack_root: join(root, "stacks", "p881_unit"),
+          log_dir: join(root, "stacks", "p881_unit", "logs"),
+          host_log: join(root, "stacks", "p881_unit", "logs", "host.log"),
+          service_label: "com.oysterun.host.p881-unit",
+          stack_kind: "custom",
+          production: false,
+        },
+        runtime: {
+          node_path: identity.node_path,
+          node_realpath: identity.node_realpath,
+          node_version: identity.node_version,
+          node_abi: identity.node_abi,
+          npm_cli_path: identity.npm_cli_path,
+          npm_cli_realpath: identity.npm_cli_realpath,
+          npm_version: identity.npm_version,
+          platform: identity.platform,
+          architecture: identity.architecture,
+          toolchain_identity_digest: identity.toolchain_identity_digest,
+        },
+        update: {
+          registry_authority: "task_registry",
+          registry_url: "http://127.0.0.1:49882",
+          state_path: join(config, "update-registry.json"),
+        },
+        provider_resolution: { path_entries: ["/usr/bin", "/bin"], environment: {} },
+        version_owned: { environment: {}, top_level: {}, run_at_load: true, keep_alive: true, throttle_interval: 12 },
+      };
+      const sourceRendered = renderServiceDefinition(baseBundle);
+      const targetRendered = renderServiceDefinition({
+        ...baseBundle,
+        artifact: { ...baseBundle.artifact, package_version: "2.0.0-p881" },
+        version_owned: { ...baseBundle.version_owned, environment: { P881_TARGET_MARKER: "1" } },
+      });
+      writeFileSync(definition, sourceRendered.bytes);
+      const snapshot = snapshotServiceDefinition({ definitionPath: definition, snapshotPath });
+      sourceDefSha = snapshot.sha256;
+      targetDefSha = targetRendered.sha256;
+      snapshotDigest = continuityDigest(snapshot);
+      writeFileSync(definition, targetRendered.bytes);
+      writeFileSync(authority, JSON.stringify({ schema_version: 1, service_definition_sha256: sourceDefSha }));
+      authorityBinding = retainContinuityFile(authority, savedAuthorityPath);
+    } else {
+      authorityBinding = {
+        path: null,
+        saved_path: savedAuthorityPath,
+        existed: false,
+        mode: null,
+        sha256: null,
+      };
+    }
+
+    const path = join(config, "operation_logs", `continuity-${opId}.json`);
+    const sessions = [
+      {
+        session_id: "session-1",
+        provider: "codex",
+        provider_resume_id: "resume-1",
+        provider_thread_id: "resume-1",
+        agent_id: "agent-1",
+        agent_folder: join(root, "agent-1"),
+        alive: true,
+        ready: true,
+        matrix_binding_host_session_id: "session-1",
+        matrix_room_id: "!session-1:task",
+        adapter_resume_identity_kind: "provider_metadata",
+        adapter_registered: true,
+        history_anchors: [{ event_id: "$event-1", sha256: "event-hash-1" }],
+      },
+    ];
+    const host = {
+      version: "1.5.7",
+      pid: 100,
+      package_root: active,
+      process_cwd: join(active, "host-service"),
+      node_version: identity.node_version,
+      runtime_identity_digest: identity.toolchain_identity_digest,
+      device_id: "task-device",
+      config_dir: config,
+      host_folder: config,
+      browser_root: root,
+      port: 49881,
+      stack: "p881_unit",
+      connection_mode: "direct",
+      managed_endpoint: null,
+      direct_host_url: "http://127.0.0.1:49881",
+      service_definition_path: definition,
+      service_definition_sha256: sourceDefSha,
+    };
+    prepareContinuity({
+      path,
+      operationId: opId,
+      operationRoot: opRoot,
+      source: { version: "1.5.7", runtime_identity_digest: identity.toolchain_identity_digest },
+      target: { version: "2.0.0-p881", runtime_identity_digest: identity.toolchain_identity_digest },
+      baseline: { host, sessions, captured_at: new Date().toISOString() },
+    });
+
+    const globalLock = join(prefix, "lib", "node_modules", ".package-lock.json");
+    writeFileSync(globalLock, "source-lock");
+    const resources = {
+      active_package_root: active,
+      previous_package_root: previous,
+      failed_package_root: join(opRoot, "failed-oysterun"),
+      global_lock_path: globalLock,
+      saved_global_lock_path: join(opRoot, "global-package-lock.json"),
+      restart_restore_state_path: restartPath,
+      saved_pre_handoff_restart_restore_state_path: join(opRoot, "pre-handoff-restart-restore-state.json"),
+      service_definition_path: definition,
+      service_definition_snapshot_path: snapshotPath,
+      service_definition_authority_path: authority,
+      saved_service_definition_authority_path: savedAuthorityPath,
+      source_service_render_bundle_path: join(opRoot, "source-service-render-bundle.json"),
+      mutation_journal_path: join(opRoot, "update-mutation-journal.json"),
+    };
+    const receipt = readContinuity(path, opId);
+    writeContinuityAtomic(path, {
+      ...receipt,
+      restart_id: "fresh-restart",
+      resources,
+      source: {
+        ...receipt.source,
+        package_tree_sha256: sourceHash,
+        definition_snapshot_digest: snapshotDigest,
+        service_definition_sha256: sourceDefSha,
+      },
+      target: { ...receipt.target, service_definition_sha256: targetDefSha },
+      retained_files: {
+        runtime_identity: retainContinuityFile(
+          join(config, "node-npm-runtime-identity.json"),
+          join(opRoot, "node-npm-runtime-identity.json")
+        ),
+        service_authority: authorityBinding,
+        global_lock: retainContinuityFile(globalLock, resources.saved_global_lock_path),
+        fresh_restart_state: retainContinuityFile(restartPath, join(opRoot, "restart-restore-state.pre-restart.json")),
+      },
+    });
+    writeUpdateOperationState(
+      {
+        operation_id: opId,
+        continuity_path: path,
+        status: "restart_scheduled",
+        running: true,
+        transaction_kind: "update_latest_and_restart",
+        current_version: "1.5.7",
+        target_version: "2.0.0-p881",
+        restart_id: "fresh-restart",
+      },
+      { configDir: config }
+    );
+
+    const storageEnv = { ...testStorageEnv({ root, configDir: config }), HOME: homeDir };
+    const args = {
+      operation_id: opId,
+      active_package_root: active,
+      config_dir: config,
+      node_bin: identity.node_path,
+      npm_cli: identity.npm_cli_path,
+      identity_digest: identity.toolchain_identity_digest,
+      stack: "p881_unit",
+      health_url: "http://127.0.0.1:49881/health",
+      restart_id: "fresh-restart",
+    };
+
+    let pid = 100;
+    const serviceCalls = [];
+    const overrides = {
+      env: storageEnv,
+      inspectListener: () => (pid ? [pid] : []),
+      confirmStoppedService: () => !pid,
+      qualificationTimeoutMs: 5,
+      runService: (command, options) => {
+        serviceCalls.push({ cmd: command, opts: options });
+        if (command === "service:stop") {
+          pid = 0;
+          return;
+        }
+        recordContinuityRestartAttempt(path, opId);
+        pid = command === "service:start" ? 300 : 200;
+      },
+      observeContinuity: async ({ origin }) => {
+        const version = JSON.parse(readFileSync(join(active, "package.json"), "utf8")).version;
+        const observedDefSha = definition && existsSync(definition) ? continuityDigest(readFileSync(definition)) : "absent";
+        return {
+          host: {
+            ...host,
+            pid,
+            version,
+            // Force target 2.0.0-p881 to fail Host check so P233 triggers authentic paired rollback!
+            device_id: version === "1.5.7" ? host.device_id : "target-failed-host-check",
+            service_definition_sha256: observedDefSha,
+          },
+          sessions,
+          restart_state: "consumed",
+          restart_id: "fresh-restart",
+          restore_result: {
+            session_restore: {
+              restored: sessions.map((row) => ({
+                session_id: row.session_id,
+                restored_as_runtime: true,
+                prompt_replay: false,
+              })),
+              failed: [],
+              skipped: [],
+            },
+          },
+          authenticated_user_path: { pid },
+          route: { origin, device_id: host.device_id, operation_id: opId, authenticated: true, http_status: 200 },
+        };
+      },
+    };
+    return { root, path, opId, active, config, definition, authority, storageEnv, args, overrides, serviceCalls };
+  };
+
+  // 14a. LaunchAgent plist: authentic P233 rollback qualification PASSES with patched plist digest!
+  {
+    const fx = buildP233Fixture({ absentDefinition: false, label: "plist" });
+    const result = await runContinuityTransaction(fx.args, fx.overrides);
+    assert.equal(result.status, "rolled_back", "P233 rollback qualification must PASS with patched plist digest");
+    const savedReceipt = readContinuity(fx.path, fx.opId);
+    assert.equal(savedReceipt.state, "ROLLED_BACK_HEALTHY");
+    assert.ok(savedReceipt.restored_service_definition_sha256);
+    assert.equal(
+      continuityDigest(readFileSync(fx.definition)),
+      savedReceipt.restored_service_definition_sha256
+    );
+    const savedAuthority = JSON.parse(readFileSync(fx.authority, "utf8"));
+    assert.equal(savedAuthority.service_definition_sha256, savedReceipt.restored_service_definition_sha256);
+
+    const startCall = fx.serviceCalls.find((c) => c.cmd === "service:start");
+    assert.ok(startCall?.opts?.rollbackTmuxCompat?.needed, "service:start must receive rollbackTmuxCompat");
+    assert.equal(
+      startCall.opts.rollbackTmuxCompat.envPatch.OYSTERUN_TMUX_COMMAND,
+      savedReceipt.rollback_private_tmux_compat
+    );
+    assert.equal("PATH" in startCall.opts.rollbackTmuxCompat.envPatch, false, "envPatch must NEVER include PATH");
+
+    // 14b. Idempotent repeat restore on non-terminal receipt succeeds cleanly (zero p233_definition_changed)
+    const nonTerminalTransitions = savedReceipt.transitions.filter((tr) => tr.state !== "ROLLED_BACK_HEALTHY");
+    writeContinuityAtomic(fx.path, {
+      ...savedReceipt,
+      state: nonTerminalTransitions.at(-1).state,
+      transitions: nonTerminalTransitions,
+    });
+    const verifiedRepeat = verifyContinuityAssets({
+      path: fx.path,
+      operationId: fx.opId,
+      configDir: fx.config,
+      activePackageRoot: fx.active,
+    });
+    assert.equal(verifiedRepeat.activeIsSource, true);
+    const repeatRestore = restoreContinuityAssets({
+      path: fx.path,
+      operationId: fx.opId,
+      configDir: fx.config,
+      activePackageRoot: fx.active,
+      env: fx.storageEnv,
+    });
+    assert.equal(repeatRestore.passed, true);
+    assert.equal(
+      continuityDigest(readFileSync(fx.definition)),
+      savedReceipt.restored_service_definition_sha256,
+      "repeat restore must preserve exact patched plist digest"
+    );
+
+    // 14c. Genuine tampering of plist bytes STILL FAILS CLOSED (p233_definition_changed)!
+    writeFileSync(fx.definition, `${readFileSync(fx.definition, "utf8")}\n<!-- tampered -->\n`);
+    assert.throws(
+      () =>
+        verifyContinuityAssets({
+          path: fx.path,
+          operationId: fx.opId,
+          configDir: fx.config,
+          activePackageRoot: fx.active,
+        }),
+      (err) => err?.code === "p233_definition_changed"
+    );
+  }
+
+  // 14d. Absent-definition (Linux pid-file geometry): service:start receives validated rollbackTmuxCompat!
+  {
+    const fx = buildP233Fixture({ absentDefinition: true, label: "absent" });
+    const result = await runContinuityTransaction(fx.args, fx.overrides);
+    assert.equal(result.status, "rolled_back");
+    const startCall = fx.serviceCalls.find((c) => c.cmd === "service:start");
+    assert.ok(
+      startCall?.opts?.rollbackTmuxCompat?.needed,
+      "absent-definition pid-file service:start MUST receive rollbackTmuxCompat"
+    );
+    assert.ok(
+      startCall.opts.rollbackTmuxCompat.envPatch.OYSTERUN_TMUX_COMMAND?.endsWith("/rollback-compat/tmux")
+    );
+    assert.equal("PATH" in startCall.opts.rollbackTmuxCompat.envPatch, false);
+  }
+});
+
+// =============================================================================
+// 15. Fix-r4 #4: Plist Literal Callback Escaping ($&, $', $`, $1, $$, XML),
+//     Empty/Self-Closing/Absent Dict Shapes, & Single-Pass Systemd % Escaping
+// =============================================================================
+test("15. Fix-r4 #4: plist patching preserves literal $&/$'/$`/$1/$$ across all dict shapes and systemd unit escapes % once idempotently", (t) => {
+  const root = makeShortTemp(t, "p881enc-");
+  const trickyWrapper = "/tmp/p881 $& $' $` $1 $$ <tag> \"q\"/rollback-compat/tmux";
+  const trickyTerminfo = "/tmp/ti $& $' $1 $$:/usr/share/terminfo";
+
+  const plistVariants = [
+    {
+      name: "populated-new-key",
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>com.oysterun.test</string>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>/usr/bin:/bin</string>\n  </dict>\n</dict>\n</plist>\n`,
+    },
+    {
+      name: "populated-replace-existing-key",
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>com.oysterun.test</string>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>OYSTERUN_TMUX_COMMAND</key>\n    <string>/old/tmux</string>\n    <key>PATH</key>\n    <string>/usr/bin:/bin</string>\n  </dict>\n</dict>\n</plist>\n`,
+    },
+    {
+      name: "empty-dict",
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>com.oysterun.test</string>\n  <key>EnvironmentVariables</key>\n  <dict></dict>\n</dict>\n</plist>\n`,
+    },
+    {
+      name: "self-closing-dict",
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>com.oysterun.test</string>\n  <key>EnvironmentVariables</key>\n  <dict/>\n</dict>\n</plist>\n`,
+    },
+    {
+      name: "absent-env-dict",
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>com.oysterun.test</string>\n</dict>\n</plist>\n`,
+    },
+  ];
+
+  for (const variant of plistVariants) {
+    const patched = applyRollbackEnvironmentOverridesToPlistBytes(Buffer.from(variant.xml, "utf8"), {
+      OYSTERUN_TMUX_COMMAND: trickyWrapper,
+      TERMINFO_DIRS: trickyTerminfo,
+    });
+    const outPath = join(root, `${variant.name}.plist`);
+    writeFileSync(outPath, patched.bytes);
+    if (process.platform === "darwin") {
+      execFileSync("/usr/bin/plutil", ["-lint", outPath]);
+      const parsed = JSON.parse(
+        execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", outPath], { encoding: "utf8" })
+      );
+      assert.equal(
+        parsed.EnvironmentVariables.OYSTERUN_TMUX_COMMAND,
+        trickyWrapper,
+        `${variant.name}: OYSTERUN_TMUX_COMMAND must round-trip exact literal $&/$'/$1/$$/XML`
+      );
+      assert.equal(
+        parsed.EnvironmentVariables.TERMINFO_DIRS,
+        trickyTerminfo,
+        `${variant.name}: TERMINFO_DIRS must round-trip exact literal value`
+      );
+    }
+    // Idempotent second patch produces identical bytes & SHA-256
+    const patchedTwice = applyRollbackEnvironmentOverridesToPlistBytes(patched.bytes, {
+      OYSTERUN_TMUX_COMMAND: trickyWrapper,
+      TERMINFO_DIRS: trickyTerminfo,
+    });
+    assert.equal(patchedTwice.sha256, patched.sha256, `${variant.name}: double-patch must be idempotent`);
+  }
+
+  // Systemd single-pass `%` escaping (%u -> %%u, NEVER %%%%u) & idempotent double-patching
+  const percentWrapper = "/tmp/oysterun-%u-%%-dir/rollback-compat/tmux";
+  const renderedUnit = renderBootUnit({
+    nodeBin: "/opt/task/node/bin/node",
+    packageRoot: "/opt/task/pkg",
+    configDir: "/opt/task/cfg",
+    homeDir: root,
+    environmentOverrides: { OYSTERUN_TMUX_COMMAND: percentWrapper },
+  });
+  assert.ok(
+    renderedUnit.includes('Environment="OYSTERUN_TMUX_COMMAND=/tmp/oysterun-%%u-%%%%-dir/rollback-compat/tmux"'),
+    `renderBootUnit must escape % strictly once: ${renderedUnit}`
+  );
+  assert.equal(renderedUnit.includes("%%%%u"), false, "renderBootUnit must NEVER double-escape %u to %%%%u");
+
+  const unitPaths = bootAutostartPaths({ homeDir: root });
+  mkdirSync(unitPaths.unitDir, { recursive: true });
+  writeFileSync(
+    unitPaths.unitPath,
+    renderBootUnit({
+      nodeBin: "/opt/task/node/bin/node",
+      packageRoot: "/opt/task/pkg",
+      configDir: "/opt/task/cfg",
+      homeDir: root,
+    }),
+    { mode: 0o600 }
+  );
+  const firstPatch = applyRollbackEnvironmentOverridesToBootUnit({
+    homeDir: root,
+    environmentOverrides: { OYSTERUN_TMUX_COMMAND: percentWrapper },
+    run: () => ({ status: 0, stdout: "", stderr: "" }),
+  });
+  assert.equal(firstPatch.applied, true);
+  assert.equal(firstPatch.changed, true);
+  const unitAfterFirst = readFileSync(unitPaths.unitPath, "utf8");
+  assert.ok(
+    unitAfterFirst.includes('Environment="OYSTERUN_TMUX_COMMAND=/tmp/oysterun-%%u-%%%%-dir/rollback-compat/tmux"')
+  );
+  assert.equal(unitAfterFirst.includes("%%%%u"), false, "applyRollbackEnvironmentOverridesToBootUnit must NEVER double-escape %u");
+
+  const secondPatch = applyRollbackEnvironmentOverridesToBootUnit({
+    homeDir: root,
+    environmentOverrides: { OYSTERUN_TMUX_COMMAND: percentWrapper },
+    run: () => ({ status: 0, stdout: "", stderr: "" }),
+  });
+  assert.equal(secondPatch.applied, true);
+  assert.equal(secondPatch.changed, false, "second identical patch must be a strict idempotent no-op");
+  assert.equal(readFileSync(unitPaths.unitPath, "utf8"), unitAfterFirst);
 });

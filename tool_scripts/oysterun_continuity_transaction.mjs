@@ -202,6 +202,44 @@ async function continueTransaction(args, overrides, path) {
     return overrides.runCanonicalService({ identity, activeRoot: resolve(args.active_package_root), stack: args.stack,
       command, operationId: args.operation_id, continuityPath: path, ...options });
   };
+  const expectedRollbackDefinitionDigest = (r) => {
+    if (r.paired_restore_completed_at && r.restored_service_definition_sha256) {
+      return r.restored_service_definition_sha256;
+    }
+    if (r.compatibility && r.paired_restore_completed_at) {
+      return readCompatibility(r.compatibility.descriptor_path).descriptor.definition_sha256;
+    }
+    return r.source.service_definition_sha256 || r.baseline.host.service_definition_sha256;
+  };
+  const buildRollbackServiceStartOptions = (restoreResult) => {
+    const receipt = get();
+    const compat = restoreResult?.rollbackTmuxCompat?.needed
+      ? restoreResult.rollbackTmuxCompat
+      : receipt.rollback_private_tmux_compat && receipt.rollback_private_tmux_compat_env
+        ? {
+            needed: true,
+            wrapperPath: receipt.rollback_private_tmux_compat,
+            terminfoDir: null,
+            envPatch: receipt.rollback_private_tmux_compat_env,
+          }
+        : null;
+    if (!compat?.needed || !compat.wrapperPath) return {};
+    const allowlistedPatch = {};
+    if (compat.envPatch?.OYSTERUN_TMUX_COMMAND) {
+      allowlistedPatch.OYSTERUN_TMUX_COMMAND = String(compat.envPatch.OYSTERUN_TMUX_COMMAND);
+    }
+    if (compat.envPatch?.TERMINFO_DIRS) {
+      allowlistedPatch.TERMINFO_DIRS = String(compat.envPatch.TERMINFO_DIRS);
+    }
+    return {
+      rollbackTmuxCompat: {
+        needed: true,
+        wrapperPath: compat.wrapperPath,
+        terminfoDir: compat.terminfoDir || null,
+        envPatch: allowlistedPatch,
+      },
+    };
+  };
   const qualify = async (rollback, requireRestore, installedVersion = null) => {
     const r = get();
     const bound = rollback ? r.source : r.target;
@@ -213,8 +251,8 @@ async function continueTransaction(args, overrides, path) {
     };
     return qualifyLifecycleContinuity({ path, operationId: args.operation_id, configDir: args.config_dir,
       healthUrl: args.health_url, version: installedVersion || bound.version,
-      definitionDigest: rollback && r.compatibility && r.paired_restore_completed_at
-        ? readCompatibility(r.compatibility.descriptor_path).descriptor.definition_sha256
+      definitionDigest: rollback
+        ? expectedRollbackDefinitionDigest(r)
         : bound.service_definition_sha256 || r.baseline.host.service_definition_sha256,
       rollback, requireRestore, restartId: r.restart_id || args.restart_id,
       observe: checkedObserve, timeoutMs: overrides.qualificationTimeoutMs ?? 180_000, onStage: phase, env: storageEnv });
@@ -333,8 +371,7 @@ async function continueTransaction(args, overrides, path) {
       if (!returned.length || returned.length !== (live.sessions || []).length) return null;
       host = qualifyContinuityHost(r.baseline.host, live.host, { version: r.source.version,
         runtimeIdentityDigest: r.source.runtime_identity_digest, expectNewPid: true,
-        definitionDigest: r.compatibility ? readCompatibility(r.compatibility.descriptor_path).descriptor.definition_sha256
-          : r.source.service_definition_sha256 || r.baseline.host.service_definition_sha256 });
+        definitionDigest: expectedRollbackDefinitionDigest(r) });
     } catch { return null; }
     const reattach = await reattachOnce();
     const after = listeners(r.baseline.host.port);
@@ -543,14 +580,14 @@ async function continueTransaction(args, overrides, path) {
         if (!retryProviders) return await finishReturn(failure, true);
         qualifyContinuityHost(r.baseline.host, live.host, { version: r.source.version,
           runtimeIdentityDigest: r.source.runtime_identity_digest,
-          definitionDigest: r.compatibility ? readCompatibility(r.compatibility.descriptor_path).descriptor.definition_sha256 : r.source.service_definition_sha256 });
+          definitionDigest: expectedRollbackDefinitionDigest(r) });
         if ([...live.sessions, ...(desired?.valid === true ? desired.sessions : [])].some((row) => !r.baseline.sessions.some((expected) => expected.session_id === row.session_id))) {
           throw continuityFailure("recovery", "unexpected_live_session", "An unretained Session appeared; preserve the live Host and stop for a fresh recovery review.");
         }
         qualifyContinuitySessions(r.baseline.sessions.filter((row) => live.sessions.some((seen) => seen.session_id === row.session_id)), live.sessions, null, { requireRestore: false, path, operationId: args.operation_id });
         await runService("service:stop");
-        restorePairedAssets();
-        await runService("service:start");
+        const retryRestored = restorePairedAssets();
+        await runService("service:start", buildRollbackServiceStartOptions(retryRestored));
         releaseHostRestartLoginGate({ configDir: args.config_dir, gateId: args.login_gate_id || null,
           restartId: r.restart_id || args.restart_id, reason: "prior_providers_retried_for_qualification" });
         return await finishReturn(failure, true);
@@ -585,8 +622,8 @@ async function continueTransaction(args, overrides, path) {
         throw continuityFailure("recovery", "service_stop_unproven", "No listener is present; confirm the exact service job is stopped before offline paired recovery.");
       }
     }
-    restorePairedAssets();
-    if (restartPrior) await runService("service:start");
+    const restoredAssets = restorePairedAssets();
+    if (restartPrior) await runService("service:start", buildRollbackServiceStartOptions(restoredAssets));
     releaseHostRestartLoginGate({ configDir: args.config_dir, gateId: args.login_gate_id || null,
       restartId: get().restart_id || args.restart_id, reason: "prior_host_available_for_qualification" });
     return await finishReturn(failure, restartPrior);

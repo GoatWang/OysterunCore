@@ -5,8 +5,8 @@
 // private-tmux cache copies without disturbing sibling Hosts, user tmux, or active
 // rollback dependencies.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { hostSocketKey } from "./terminal-session-manager.mjs";
 import {
   buildPrivateTmuxEnv,
@@ -42,44 +42,239 @@ function parseTmuxEnv(output) {
   return values;
 }
 
+// Reject empty, whitespace-padded/containing, control-char, zero-width, or
+// Unicode line/paragraph/space characters BEFORE any normalization.
+const MALFORMED_PANE_CMD_RE = /[\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|\p{Cf}|\p{Zl}|\p{Zp}/u;
+
+function hasMalformedPaneCommand(rawCmd) {
+  return typeof rawCmd !== "string" || rawCmd.length === 0 || MALFORMED_PANE_CMD_RE.test(rawCmd);
+}
+
 function isIdleShellCommand(command) {
-  const trimmed = String(command ?? "").trim();
-  if (!trimmed) return false;
-  const name = basename(trimmed).replace(/^-/, "");
+  if (hasMalformedPaneCommand(command)) return false;
+  const name = basename(command).replace(/^-/, "");
   return Boolean(name) && IDLE_SHELLS.has(name);
 }
 
-// P881 fix-r3: require positive, unambiguous proof that every pane row is valid
-// (`<0|1>|<non-empty-command>` with exact field count === 2) before inferring idle.
-// Any empty, blank-mixed, missing-field, extra-delimiter, invalid-flag, or empty-command
-// row fails closed as `uncertain` so live jobs are never terminated on ambiguous output.
-export function classifyPaneListOutput(stdout) {
+// P881 fix-r4: require positive, unambiguous proof that every pane row is valid
+// (`<0|1>|<command>` for 2-field unit checks or `<0|1>|<pane_pid>|<command>` when
+// requirePid is true) with zero leading/trailing whitespace, control chars, or
+// Unicode zero-width/separator chars before inferring idle. Any malformed row
+// fails closed as `uncertain` so live jobs are preserved AND pruning is deferred.
+export function classifyPaneListOutput(stdout, { requirePid = false } = {}) {
   const raw = String(stdout ?? "");
-  const normalized = raw.replace(/\r?\n$/, "");
-  if (!normalized) return { state: "uncertain", reason: "empty_pane_list" };
-  const lines = normalized.split(/\r?\n/);
-  if (lines.length === 0) return { state: "uncertain", reason: "empty_pane_list" };
+  // Strip at most ONE standard POSIX line terminator (`\n`); preserve any
+  // literal `\r` (e.g. `sh\r\n` -> `sh\r`) or internal blank lines so malformed
+  // command fields fail closed as `uncertain`.
+  const normalized = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  if (!normalized) return { state: "uncertain", reason: "empty_pane_list", panes: [] };
+  const lines = normalized.split("\n");
+  if (lines.length === 0) return { state: "uncertain", reason: "empty_pane_list", panes: [] };
 
+  const expectedFields = requirePid ? 3 : 2;
+  const panes = [];
   let anyBusy = false;
   for (const line of lines) {
-    if (!line) return { state: "uncertain", reason: "empty_pane_row" };
+    if (!line) return { state: "uncertain", reason: "empty_pane_row", panes: [] };
     const parts = line.split("|");
-    if (parts.length !== 2) return { state: "uncertain", reason: "invalid_pane_field_count" };
-    const [deadFlag, rawCmd] = parts;
+    if (parts.length !== expectedFields) {
+      return { state: "uncertain", reason: "invalid_pane_field_count", panes: [] };
+    }
+    const deadFlag = parts[0];
     if (deadFlag !== "0" && deadFlag !== "1") {
-      return { state: "uncertain", reason: "invalid_pane_dead_flag" };
+      return { state: "uncertain", reason: "invalid_pane_dead_flag", panes: [] };
     }
-    const trimmedCmd = rawCmd.trim();
-    if (!trimmedCmd) {
-      return { state: "uncertain", reason: "empty_pane_command" };
+    let pid = null;
+    let rawCmd;
+    if (requirePid) {
+      const rawPid = parts[1];
+      if (!/^[1-9]\d*$/.test(rawPid)) {
+        return { state: "uncertain", reason: "invalid_pane_pid", panes: [] };
+      }
+      pid = Number(rawPid);
+      rawCmd = parts[2];
+    } else {
+      rawCmd = parts[1];
     }
-    if (deadFlag === "0" && !isIdleShellCommand(trimmedCmd)) {
+    if (hasMalformedPaneCommand(rawCmd)) {
+      return { state: "uncertain", reason: "malformed_pane_command", panes: [] };
+    }
+    const dead = deadFlag === "1";
+    panes.push({ dead, pid, command: rawCmd });
+    if (!dead && !isIdleShellCommand(rawCmd)) {
       anyBusy = true;
     }
   }
   return anyBusy
-    ? { state: "busy", reason: "active_foreground_command" }
-    : { state: "idle", reason: "all_panes_idle_or_dead" };
+    ? { state: "busy", reason: "active_foreground_command", panes }
+    : { state: "idle", reason: "all_panes_idle_or_dead", panes };
+}
+
+const TRUSTED_SHELL_DIRS = new Set([
+  "/bin",
+  "/usr/bin",
+  "/usr/local/bin",
+  "/opt/homebrew/bin",
+  "/run/current-system/sw/bin",
+]);
+const IDLE_INTERACTIVE_SHELL_FLAGS = new Set([
+  "-l",
+  "-i",
+  "--login",
+  "--interactive",
+  "--posix",
+  "--noprofile",
+  "--norc",
+  "-f",
+  "--no-rcs",
+]);
+
+function readRegisteredShellPaths() {
+  const registered = new Set();
+  try {
+    const raw = readFileSync("/etc/shells", "utf8");
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || !isAbsolute(trimmed)) continue;
+      registered.add(trimmed);
+      try {
+        registered.add(realpathSync(trimmed));
+      } catch {
+        // Ignore entries that do not exist on disk.
+      }
+    }
+  } catch {
+    // /etc/shells may be absent in minimal containers; fall back to TRUSTED_SHELL_DIRS.
+  }
+  return registered;
+}
+
+function isVerifiedShellBinaryPath(candidatePath, registeredShells) {
+  if (typeof candidatePath !== "string" || !isAbsolute(candidatePath) || hasMalformedPaneCommand(candidatePath)) {
+    return false;
+  }
+  let resolvedPath;
+  try {
+    resolvedPath = realpathSync(candidatePath);
+  } catch {
+    return false;
+  }
+  if (hasMalformedPaneCommand(resolvedPath)) return false;
+  const resolvedBase = basename(resolvedPath).replace(/^-/, "");
+  if (!IDLE_SHELLS.has(resolvedBase)) return false;
+  return (
+    registeredShells.has(candidatePath) ||
+    registeredShells.has(resolvedPath) ||
+    TRUSTED_SHELL_DIRS.has(dirname(candidatePath)) ||
+    TRUSTED_SHELL_DIRS.has(dirname(resolvedPath))
+  );
+}
+
+function defaultInspectLivePaneProcesses(livePanes, { platform = process.platform } = {}) {
+  const psKernelCol = platform === "darwin" ? "ucomm=" : "comm=";
+  const tableRes = spawnSync("/bin/ps", ["-axo", `pid=,ppid=,${psKernelCol}`], {
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  if (tableRes.error || tableRes.status !== 0) {
+    return { state: "uncertain", reason: "pane_process_inspection_failed" };
+  }
+  const byPid = new Map();
+  const childrenByPpid = new Map();
+  for (const line of String(tableRes.stdout || "").split("\n")) {
+    if (!line.trim()) continue;
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    // macOS `ps -o ucomm=` right-pads to 16 chars; untrimmed exact-path/whitespace
+    // validation is enforced strictly on `comm=` below.
+    const kernelName = match[3].trim();
+    byPid.set(pid, { ppid, kernelName });
+    if (!childrenByPpid.has(ppid)) childrenByPpid.set(ppid, new Set());
+    childrenByPpid.get(ppid).add(pid);
+  }
+  if (byPid.size === 0) {
+    return { state: "uncertain", reason: "pane_process_table_empty" };
+  }
+
+  const registeredShells = readRegisteredShellPaths();
+
+  for (const pane of livePanes) {
+    const proc = byPid.get(pane.pid);
+    if (!proc) {
+      return { state: "uncertain", reason: "pane_pid_missing_in_ps" };
+    }
+    const children = childrenByPpid.get(pane.pid);
+    if (children && children.size > 0) {
+      return { state: "busy", reason: "pane_shell_has_child_process" };
+    }
+    // Check OS executable identity before allowing idle classification.
+    const detailRes = spawnSync("/bin/ps", ["-p", String(pane.pid), "-o", "comm="], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    if (detailRes.error || detailRes.status !== 0) {
+      return { state: "uncertain", reason: "pane_process_comm_inspection_failed" };
+    }
+    const rawCommOut = String(detailRes.stdout || "");
+    const rawComm = rawCommOut.endsWith("\n") ? rawCommOut.slice(0, -1) : rawCommOut;
+    if (hasMalformedPaneCommand(rawComm)) {
+      return { state: "uncertain", reason: "pane_process_comm_malformed" };
+    }
+    if (isAbsolute(rawComm)) {
+      if (!isVerifiedShellBinaryPath(rawComm, registeredShells)) {
+        return { state: "uncertain", reason: "pane_process_not_verified_shell_path" };
+      }
+    } else if (!IDLE_SHELLS.has(rawComm.replace(/^-/, ""))) {
+      return { state: "uncertain", reason: "pane_process_comm_not_shell" };
+    }
+
+    if (hasMalformedPaneCommand(proc.kernelName)) {
+      return { state: "uncertain", reason: "pane_process_kernel_name_malformed" };
+    }
+    const kernelBase = basename(proc.kernelName).replace(/^-/, "");
+    if (!IDLE_SHELLS.has(kernelBase)) {
+      return { state: "uncertain", reason: "pane_process_not_verified_shell" };
+    }
+    if (platform === "linux") {
+      try {
+        const exePath = readlinkSync(`/proc/${pane.pid}/exe`);
+        if (!isVerifiedShellBinaryPath(exePath, registeredShells)) {
+          return { state: "uncertain", reason: "pane_process_exe_not_shell" };
+        }
+      } catch {
+        return { state: "uncertain", reason: "pane_process_exe_unreadable" };
+      }
+    }
+
+    const argsRes = spawnSync("/bin/ps", ["-p", String(pane.pid), "-o", "args="], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    if (argsRes.error || argsRes.status !== 0) {
+      return { state: "uncertain", reason: "pane_process_args_inspection_failed" };
+    }
+    const rawArgsOut = String(argsRes.stdout || "");
+    const rawArgs = rawArgsOut.endsWith("\n") ? rawArgsOut.slice(0, -1) : rawArgsOut;
+    const trimmedArgs = rawArgs.trim();
+    if (!trimmedArgs) {
+      return { state: "uncertain", reason: "pane_process_args_empty" };
+    }
+    // Only pure interactive/login shell startup flags are considered idle.
+    // Non-interactive flags/scripts (e.g. `-c`, `-e`, script files) are active work.
+    const tokens = trimmedArgs.split(/\s+/);
+    const argv0Base = basename(tokens[0]).replace(/^-/, "");
+    if (!IDLE_SHELLS.has(argv0Base)) {
+      return { state: "uncertain", reason: "pane_process_argv0_not_shell" };
+    }
+    for (const arg of tokens.slice(1)) {
+      if (!IDLE_INTERACTIVE_SHELL_FLAGS.has(arg)) {
+        return { state: "busy", reason: "pane_shell_running_non_idle_args" };
+      }
+    }
+  }
+  return { state: "idle", reason: "all_live_panes_verified_idle_shells" };
 }
 
 function resolveDefaultCleanupClient({ packageRoot, tmuxCommand, platform, arch }) {
@@ -207,6 +402,7 @@ export function removeHostTerminals({
   prunePrivateTmux = false,
   protectedRuntimeKeys = [],
   listRunningCommandLines,
+  inspectLivePaneProcesses,
   platform = process.platform,
   arch = process.arch,
   spawn = spawnSync,
@@ -353,11 +549,27 @@ export function removeHostTerminals({
         "list-panes",
         "-a",
         "-F",
-        "#{pane_dead}|#{pane_current_command}",
+        "#{pane_dead}|#{pane_pid}|#{pane_current_command}",
       ]);
       const paneOutcome = inspectSpawnOutcome(paneCheck);
       if (paneOutcome.ok) {
-        const paneState = classifyPaneListOutput(paneCheck.stdout);
+        let paneState = classifyPaneListOutput(paneCheck.stdout, { requirePid: true });
+        if (paneState.state === "idle") {
+          const livePanes = paneState.panes.filter((p) => !p.dead);
+          if (livePanes.length > 0) {
+            try {
+              const inspectFn = inspectLivePaneProcesses || defaultInspectLivePaneProcesses;
+              const verified = inspectFn(livePanes, { platform });
+              if (!verified || (verified.state !== "idle" && verified.state !== "busy")) {
+                paneState = { state: "uncertain", reason: verified?.reason || "pane_process_unverified", panes: paneState.panes };
+              } else if (verified.state === "busy") {
+                paneState = { state: "busy", reason: verified.reason || "pane_process_busy", panes: paneState.panes };
+              }
+            } catch {
+              paneState = { state: "uncertain", reason: "pane_process_inspection_threw", panes: paneState.panes };
+            }
+          }
+        }
         if (paneState.state === "uncertain" || paneState.state === "busy") {
           preservedBusy += 1;
           if (paneState.state === "uncertain") preservedUncertain += 1;

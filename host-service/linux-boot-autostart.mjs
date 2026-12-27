@@ -38,11 +38,15 @@ export function lingerCommand(userName = userInfo().username) {
   return `sudo loginctl enable-linger ${userName}`;
 }
 
-function unitValue(value, label) {
+function assertSingleLineUnitValue(value, label) {
   if (typeof value !== "string" || !value || /[\n\r\0]/.test(value)) {
     throw new Error(`Boot item ${label} is missing or not a single line.`);
   }
-  return value.replace(/%/g, "%%");
+  return value;
+}
+
+function unitValue(value, label) {
+  return assertSingleLineUnitValue(value, label).replace(/%/g, "%%");
 }
 
 function quotedAssignment(name, value) {
@@ -63,7 +67,8 @@ function validateBootUnitCompatOverrides(environmentOverrides) {
     if (key === "OYSTERUN_TMUX_COMMAND" && !isAbsolute(String(value))) {
       throw new Error("Boot item OYSTERUN_TMUX_COMMAND must be an absolute path.");
     }
-    entries.push([key, unitValue(String(value), key)]);
+    // Validate raw value once; escape `%` -> `%%` strictly once at serialization inside quotedAssignment().
+    entries.push([key, assertSingleLineUnitValue(String(value), key)]);
   }
   return entries.sort(([a], [b]) => a.localeCompare(b));
 }

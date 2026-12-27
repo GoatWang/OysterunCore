@@ -691,37 +691,63 @@ export function applyRollbackEnvironmentOverridesToPlistBytes(bytes, environment
   }
   const xml = sourceBuffer.toString("utf8");
   const envDictRe = /(<key>EnvironmentVariables<\/key>\s*<dict>)([\s\S]*?)(<\/dict>)/;
+  const selfClosingEnvDictRe = /([ \t]*)<key>EnvironmentVariables<\/key>\s*<dict\s*\/>/;
   const match = xml.match(envDictRe);
-  if (!match) {
-    throw new Error("service definition plist is missing EnvironmentVariables dictionary");
-  }
-  const [fullMatch, openTag, innerBody, closeTag] = match;
-  let updatedInner = innerBody;
-  for (const [key, value] of entries) {
-    const escapedKey = xmlEscape(key);
-    const escapedVal = xmlEscape(value);
-    const keyPattern = new RegExp(
-      `([ \\t]*)<key>${escapedKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/key>\\s*<string>[\\s\\S]*?<\\/string>`,
-      "g"
-    );
-    if (keyPattern.test(updatedInner)) {
-      updatedInner = updatedInner.replace(
-        keyPattern,
-        `$1<key>${escapedKey}</key>\n$1<string>${escapedVal}</string>`
+  let updatedXml;
+
+  if (match) {
+    const [fullMatch, openTag, innerBody, closeTag] = match;
+    let updatedInner = innerBody;
+    for (const [key, value] of entries) {
+      const escapedKey = xmlEscape(key);
+      const escapedVal = xmlEscape(value);
+      const keyPattern = new RegExp(
+        `([ \\t]*)<key>${escapedKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/key>\\s*<string>[\\s\\S]*?<\\/string>`,
+        "g"
       );
-    } else {
-      const indentMatch = updatedInner.match(/\n([ \t]+)<key>/);
-      const itemIndent = indentMatch ? indentMatch[1] : "    ";
-      const trailingMatch = updatedInner.match(/(\n[ \t]*)$/);
-      const suffix = trailingMatch ? trailingMatch[1] : "\n  ";
-      const prefix = trailingMatch
-        ? updatedInner.slice(0, updatedInner.length - suffix.length)
-        : updatedInner;
-      const inserted = `\n${itemIndent}<key>${escapedKey}</key>\n${itemIndent}<string>${escapedVal}</string>`;
-      updatedInner = `${prefix}${inserted}${suffix}`;
+      if (keyPattern.test(updatedInner)) {
+        // Callback replacer keeps literal $&, $', $`, $1, $$ untouched.
+        updatedInner = updatedInner.replace(
+          keyPattern,
+          (_m, indent) => `${indent}<key>${escapedKey}</key>\n${indent}<string>${escapedVal}</string>`
+        );
+      } else {
+        const indentMatch = updatedInner.match(/\n([ \t]+)<key>/);
+        const itemIndent = indentMatch ? indentMatch[1] : "    ";
+        const trailingMatch = updatedInner.match(/(\n[ \t]*)$/);
+        const suffix = trailingMatch ? trailingMatch[1] : "\n  ";
+        const prefix = trailingMatch
+          ? updatedInner.slice(0, updatedInner.length - suffix.length)
+          : updatedInner;
+        const inserted = `\n${itemIndent}<key>${escapedKey}</key>\n${itemIndent}<string>${escapedVal}</string>`;
+        updatedInner = `${prefix}${inserted}${suffix}`;
+      }
     }
+    updatedXml = xml.replace(fullMatch, () => `${openTag}${updatedInner}${closeTag}`);
+  } else if (selfClosingEnvDictRe.test(xml)) {
+    updatedXml = xml.replace(selfClosingEnvDictRe, (_m, keyIndent) => {
+      const itemIndent = `${keyIndent}  `;
+      const body = entries
+        .map(([k, v]) => `${itemIndent}<key>${xmlEscape(k)}</key>\n${itemIndent}<string>${xmlEscape(v)}</string>`)
+        .join("\n");
+      return `${keyIndent}<key>EnvironmentVariables</key>\n${keyIndent}<dict>\n${body}\n${keyIndent}</dict>`;
+    });
+  } else {
+    const lastDictClose = xml.lastIndexOf("</dict>");
+    if (lastDictClose < 0) {
+      throw new Error("service definition plist is missing root dictionary");
+    }
+    const keyIndent = "  ";
+    const itemIndent = "    ";
+    const body = entries
+      .map(([k, v]) => `${itemIndent}<key>${xmlEscape(k)}</key>\n${itemIndent}<string>${xmlEscape(v)}</string>`)
+      .join("\n");
+    const block = `${keyIndent}<key>EnvironmentVariables</key>\n${keyIndent}<dict>\n${body}\n${keyIndent}</dict>\n`;
+    const before = xml.slice(0, lastDictClose);
+    const sep = before.endsWith("\n") ? "" : "\n";
+    updatedXml = `${before}${sep}${block}${xml.slice(lastDictClose)}`;
   }
-  const updatedXml = xml.replace(fullMatch, `${openTag}${updatedInner}${closeTag}`);
+
   const outBytes = Buffer.from(updatedXml, "utf8");
   return {
     bytes: outBytes,
