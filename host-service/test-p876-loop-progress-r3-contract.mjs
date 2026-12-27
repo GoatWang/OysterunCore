@@ -3390,3 +3390,138 @@ test("P876-22 (Verifier r4 fix-r5): retire absent/replaced descendants on valid 
     assert.equal(result.verificationStatus, "verified");
   }
 });
+
+// =============================================================================
+// 23. P876 fix-r6 (Verifier r5): Identity-keyed signal tracking across direct
+//     descendant replacement WITHOUT an intervening absent scan in BOTH grace
+//     phase (replacement gets its own SIGTERM before SIGKILL) AND forced phase
+//     (replacement gets its own SIGKILL and exits cleanly).
+// =============================================================================
+test("23. P876 fix-r6: direct descendant PID replacement without intervening absence receives fresh SIGTERM in grace phase and fresh SIGKILL in forced phase", async () => {
+  const startOld = "Sun Dec 27 15:00:00 2026";
+  const startNew = "Sun Dec 27 15:00:02 2026";
+  const row = (pid, ppid, pgid, start = startOld, stat = "S") => ({ pid, ppid, pgid, start, stat });
+  const A = 860001;
+  const B = 860002;
+  const D = 860004;
+
+  // 23a. Direct replacement in grace phase (no intervening absent scan):
+  //      Scan 1 has A, B(startOld), D(startOld).
+  //      Scan 2 (still in grace phase) has D(startOld) + new B(startNew, ppid=D).
+  //      New B must receive its own SIGTERM before forced escalation (and D must NOT receive duplicate SIGTERM).
+  {
+    let scanIdx = 0;
+    let dKilled = false;
+    let newBTermed = false;
+    let newBKilled = false;
+    const calls = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: A,
+      processGroupId: A,
+      initialRootStart: startOld,
+      gracefulMs: 50,
+      forcedMs: 40,
+      pollMs: 4,
+      isChildExited: () => scanIdx >= 1,
+      killFn: (target, sig) => {
+        calls.push([scanIdx, target, sig]);
+        if (target === B && scanIdx >= 2 && sig === "SIGTERM") newBTermed = true;
+        if (target === B && scanIdx >= 2 && sig === "SIGKILL") newBKilled = true;
+        if (target === D && sig === "SIGKILL") dKilled = true;
+      },
+      processTableWithIdentityFn: () => {
+        scanIdx += 1;
+        if (scanIdx === 1) {
+          return [row(A, 100, A, startOld), row(B, A, A, startOld), row(D, A, D, startOld)];
+        }
+        const rows = [];
+        if (!dKilled) rows.push(row(D, 1, D, startOld));
+        if (!newBKilled) rows.push(row(B, D, D, startNew));
+        return rows;
+      },
+    });
+    assert.equal(newBTermed, true, "direct replacement B(startNew) in grace phase must receive its own SIGTERM");
+    assert.equal(newBKilled, true, "stubborn direct replacement B(startNew) must escalate to SIGKILL");
+    assert.equal(
+      calls.filter(([, target, sig]) => target === B && sig === "SIGTERM").length,
+      2,
+      "old B and replacement B must each receive exactly one SIGTERM"
+    );
+    assert.equal(
+      calls.filter(([, target, sig]) => target === D && sig === "SIGTERM").length,
+      1,
+      "continuous survivor D must NOT receive duplicate SIGTERM"
+    );
+    assert.equal(result.exited, true);
+    assert.equal(result.forceKilled, true);
+    assert.deepEqual(result.remainingPids, []);
+    assert.equal(result.verificationStatus, "verified");
+  }
+
+  // 23b. Direct replacement in forced phase (no intervening absent scan):
+  //      Old B survives grace phase and receives first SIGKILL in forced phase; on the very next scan,
+  //      still-visible verified D has directly spawned new B(startNew, ppid=D) at the same PID.
+  //      New B must receive its own SIGKILL and exit cleanly (not survivors_present).
+  {
+    let scanIdx = 0;
+    let oldBKilled = false;
+    let newBSeen = false;
+    let newBKilled = false;
+    let dKillCount = 0;
+    const calls = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: A,
+      processGroupId: A,
+      initialRootStart: startOld,
+      gracefulMs: 25,
+      forcedMs: 60,
+      pollMs: 4,
+      isChildExited: () => scanIdx >= 1,
+      killFn: (target, sig) => {
+        calls.push([scanIdx, target, sig]);
+        if (target === B && sig === "SIGKILL") {
+          if (!oldBKilled) {
+            oldBKilled = true;
+          } else if (newBSeen) {
+            newBKilled = true;
+          }
+        }
+        if (target === D && sig === "SIGKILL") {
+          dKillCount += 1;
+        }
+      },
+      processTableWithIdentityFn: () => {
+        scanIdx += 1;
+        if (scanIdx === 1) {
+          return [row(A, 100, A, startOld), row(B, A, B, startOld), row(D, A, D, startOld)];
+        }
+        if (!oldBKilled) {
+          // Grace phase and first forced-phase scan: old B and D are still present.
+          return [row(B, 1, B, startOld), row(D, 1, D, startOld)];
+        }
+        // Immediately after first SIGKILL on old B (zero intervening absent scan):
+        // verified parent D is still briefly visible with newly spawned child B(startNew, ppid=D).
+        const rows = [];
+        if (!newBKilled) {
+          newBSeen = true;
+          rows.push(row(D, 1, D, startOld));
+          rows.push(row(B, D, D, startNew));
+        }
+        return rows;
+      },
+    });
+    assert.equal(oldBKilled, true, "old B must receive initial SIGKILL in forced phase");
+    assert.equal(newBSeen, true, "new B(startNew) must appear directly after first SIGKILL without absent scan");
+    assert.equal(newBKilled, true, "direct replacement B(startNew) in forced phase must receive its own SIGKILL");
+    assert.equal(
+      calls.filter(([, target, sig]) => target === B && sig === "SIGKILL").length,
+      2,
+      "old B and replacement B must each receive their own SIGKILL"
+    );
+    assert.equal(dKillCount, 1, "continuous survivor D must NOT receive duplicate SIGKILL");
+    assert.equal(result.exited, true, "must exit cleanly rather than reporting survivors_present");
+    assert.equal(result.forceKilled, true);
+    assert.deepEqual(result.remainingPids, []);
+    assert.equal(result.verificationStatus, "verified");
+  }
+});
