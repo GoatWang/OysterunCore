@@ -3122,6 +3122,10 @@ function recordDisabledSelfHostedOrigins(origins) {
           browserHandoffTokens.delete(tok);
         }
       }
+      // P852: Immediately invalidate persisted Website Owner & password sessions bound to this disabled origin.
+      if (typeof websiteSessions !== "undefined" && websiteSessions?.deleteByOrigins) {
+        websiteSessions.deleteByOrigins([origin], { channel: "self_hosted" });
+      }
       // Immediately close any live WebSocket connections opened over this disabled origin.
       if (typeof HOST_WEBSOCKET_SERVERS !== "undefined" && Array.isArray(HOST_WEBSOCKET_SERVERS)) {
         for (const wsServer of HOST_WEBSOCKET_SERVERS) {
@@ -3237,11 +3241,12 @@ async function mintOptionalCloudPushBootstrapToken() {
     const data = await res.json().catch(() => null);
     if (!data?.notification_registration_token || !data?.host_id) return null;
     return {
-      cloud_push_host_id: String(data.host_id),
-      cloud_push_registration_token: String(data.notification_registration_token),
-      cloud_push_purpose: "push_only",
-      cloud_api_url: BACKEND_URL,
+      host_id: String(data.host_id),
+      notification_registration_token: String(data.notification_registration_token),
+      purpose: "push_only",
+      cloud_api_url: String(BACKEND_URL).replace(/\/+$/, ""),
       cloud_api_stage: BACKEND_STAGE || "prod",
+      expires_at: typeof data.expires_at === "string" && data.expires_at.trim() ? data.expires_at.trim() : null,
     };
   } catch {
     return null;
@@ -3604,14 +3609,84 @@ function getDeliverableCookieToken(req) {
   return getNamedCookieToken(req, DELIVERABLE_COOKIE_NAME);
 }
 
+function resolveDashboardHandoffChannel(req, cfg = readConfig()) {
+  if (req?.[MANAGED_TUNNEL_INGRESS_SYMBOL]) return "managed";
+  const reqOrigin = requestOwnOrigin(req?.headers || {});
+  const sh = readSelfHostedConfig(cfg);
+  if (sh.active_dashboard_url && reqOrigin && reqOrigin === sh.active_dashboard_url) {
+    return "self_hosted";
+  }
+  return "local";
+}
+
+function resolveSiteRequestSessionContext(req, cfg = readConfig()) {
+  const origin = requestOwnOrigin(req?.headers || {});
+  const isManagedIngress = Boolean(req?.[MANAGED_TUNNEL_INGRESS_SYMBOL]);
+  const sh = readSelfHostedConfig(cfg);
+  if (!origin) {
+    return { origin: null, channel: null, authorized: false };
+  }
+  if (isManagedIngress) {
+    return { origin, channel: "managed", authorized: true };
+  }
+  if (sh.active_sites_url && origin === sh.active_sites_url && !isOriginDisabledSelfHosted(origin, cfg)) {
+    return { origin, channel: "self_hosted", authorized: true };
+  }
+  if (isOriginDisabledSelfHosted(origin, cfg)) {
+    return { origin, channel: "self_hosted", authorized: false };
+  }
+  const matchedDashboard = dashboardOriginForSiteRequest({
+    hostHeader: req?.headers?.host,
+    forwardedProto: req?.headers?.["x-forwarded-proto"],
+    routeNames: null,
+    port: PORT,
+    sitePort: SITE_PORT,
+    localPort: req?.socket?.localPort,
+    selfHostedDashboardOrigin: null,
+    selfHostedSitesOrigin: null,
+  });
+  if (matchedDashboard) {
+    return { origin, channel: "local", authorized: true };
+  }
+  return { origin, channel: null, authorized: false };
+}
+
+function isPersistedWebsiteSessionOriginAllowed(recordOrigin, recordChannel, cfg = readConfig()) {
+  if (!recordOrigin || !recordChannel) return false;
+  if (recordChannel === "self_hosted") {
+    const sh = readSelfHostedConfig(cfg);
+    return (
+      sh.enabled === true &&
+      Boolean(sh.active_sites_url) &&
+      recordOrigin === sh.active_sites_url &&
+      !isOriginDisabledSelfHosted(recordOrigin, cfg)
+    );
+  }
+  if (recordChannel === "managed") {
+    return true;
+  }
+  if (recordChannel === "local") {
+    return !isOriginDisabledSelfHosted(recordOrigin, cfg);
+  }
+  return false;
+}
+
 // P675: a sign-in for the website as it is configured now (access mode and password).
 // P744: dashboardBinding ties it to the Dashboard sign-in that issued it (normal-tab automatic handoff only).
-function createDeliverableSession(agentId, site, dashboardBinding = null, { ownerHandoff = false } = {}) {
+// P852: origin + channel bind every Website session to the exact normalized Websites origin and trusted ingress channel.
+function createDeliverableSession(
+  agentId,
+  site,
+  dashboardBinding = null,
+  { ownerHandoff = false, origin = null, channel = null } = {}
+) {
   return websiteSessions.create(agentId, {
     access: site.web.access,
     password: site.web.password,
     dashboardBinding,
     ownerHandoff: Boolean(ownerHandoff || dashboardBinding),
+    origin,
+    channel,
   });
 }
 
@@ -3656,11 +3731,28 @@ function consumeBrowserHandoffToken(token) {
 }
 
 // P675: a changed password or access mode, or 30 days, ends the sign-in.
+// P852: every Website session (Owner or password) must match the exact normalized Websites origin & ingress channel.
 function authenticateDeliverableSession(req, agentId, site) {
-  return websiteSessions.verifySession(getDeliverableCookieToken(req), agentId, {
-    access: site.web.access,
-    password: site.web.password,
-  }, { dashboardActive: (hash) => dashboardSessions.hasHash(hash) });
+  const cfg = readConfig();
+  const ctx = resolveSiteRequestSessionContext(req, cfg);
+  if (!ctx.authorized || !ctx.origin || !ctx.channel) {
+    return { valid: false, ownerSession: false };
+  }
+  return websiteSessions.verifySession(
+    getDeliverableCookieToken(req),
+    agentId,
+    {
+      access: site.web.access,
+      password: site.web.password,
+    },
+    {
+      dashboardActive: (hash) => dashboardSessions.hasHash(hash),
+      expectedOrigin: ctx.origin,
+      expectedChannel: ctx.channel,
+      originAllowed: (recordOrigin, recordChannel) =>
+        isPersistedWebsiteSessionOriginAllowed(recordOrigin, recordChannel, cfg),
+    }
+  );
 }
 
 function clearDeliverableSession(req) {
@@ -18993,10 +19085,13 @@ function serveSiteBrowserHandoff(req, res, path) {
       }
     );
   }
-  // P852: Verify handoff origin is still authorized (not disabled/cleared and matches request origin).
-  const reqOrigin = requestOwnOrigin(req.headers);
+  // P852: Verify handoff origin & ingress channel are still authorized (not disabled/cleared and match request).
+  const siteSessionCtx = resolveSiteRequestSessionContext(req);
+  const reqOrigin = siteSessionCtx.origin;
   if (
+    !siteSessionCtx.authorized ||
     (record.targetOrigin && reqOrigin && record.targetOrigin !== reqOrigin) ||
+    (record.channel && siteSessionCtx.channel && record.channel !== siteSessionCtx.channel) ||
     (record.targetOrigin && isOriginDisabledSelfHosted(record.targetOrigin)) ||
     (record.dashboardOrigin && isOriginDisabledSelfHosted(record.dashboardOrigin))
   ) {
@@ -19020,6 +19115,8 @@ function serveSiteBrowserHandoff(req, res, path) {
   }
   const siteToken = createDeliverableSession(record.agentId, handoffSite, record.dashboardBinding, {
     ownerHandoff: true,
+    origin: siteSessionCtx.origin,
+    channel: siteSessionCtx.channel,
   });
   return redirect(res, 302, record.targetPath, {
     "Cache-Control": "no-store",
@@ -19181,7 +19278,19 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
         }
       );
     }
-    const token = createDeliverableSession(agentId, site);
+    const siteSessionCtx = resolveSiteRequestSessionContext(req);
+    if (!siteSessionCtx.authorized || !siteSessionCtx.origin || !siteSessionCtx.channel) {
+      return respondText(
+        res,
+        403,
+        "This self-hosted Website origin is not active.",
+        { "Cache-Control": "no-store" }
+      );
+    }
+    const token = createDeliverableSession(agentId, site, null, {
+      origin: siteSessionCtx.origin,
+      channel: siteSessionCtx.channel,
+    });
     return redirect(res, 302, next, {
       "Cache-Control": "no-store",
       "Set-Cookie": buildPasswordCookie(token),
@@ -19974,6 +20083,7 @@ const server = createServer(async (req, res) => {
         dashboardBinding: dashboardSessionHash(getDashboardSessionToken(req)),
         targetOrigin: siteOrigin,
         dashboardOrigin: requestOwnOrigin(req.headers),
+        channel: resolveDashboardHandoffChannel(req),
       });
       return redirect(res, 302, `${siteOrigin}${buildBrowserHandoffPath(handoff.token)}`, { "Cache-Control": "no-store" });
     }
@@ -22424,6 +22534,7 @@ const server = createServer(async (req, res) => {
         ...target,
         targetOrigin: siteOrigin,
         dashboardOrigin: requestOwnOrigin(req.headers),
+        channel: resolveDashboardHandoffChannel(req),
       });
       return respond(res, 200, {
         launch_url: `${siteOrigin}${buildBrowserHandoffPath(handoff.token)}`,

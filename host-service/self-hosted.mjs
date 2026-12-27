@@ -660,6 +660,34 @@ function classifyNetworkError(err, urlObj) {
   };
 }
 
+function createTimeoutError(message = "Self-hosted connectivity probe timed out") {
+  const err = new Error(message);
+  err.code = "SELF_HOSTED_TIMEOUT";
+  return err;
+}
+
+async function resolveTargetAddressesWithDeadline(hostname, resolveDns, deadlineMs) {
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw createTimeoutError("Self-hosted connectivity probe timed out before DNS resolution");
+  }
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(createTimeoutError("Self-hosted connectivity probe timed out during DNS resolution"));
+    }, remainingMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  try {
+    return await Promise.race([
+      resolveTargetAddresses(hostname, resolveDns),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function pinnedHealthRequest({
   urlObj,
   pinnedIp,
@@ -669,6 +697,11 @@ function pinnedHealthRequest({
   tlsRejectUnauthorized = true,
   tlsCa = undefined,
 }) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return Promise.reject(
+      createTimeoutError("Self-hosted connectivity probe timed out before opening connection")
+    );
+  }
   return new Promise((resolve, reject) => {
     const isHttps = urlObj.protocol === "https:";
     const mod = isHttps ? https : http;
@@ -759,6 +792,7 @@ async function probeSingleSurface({
   probeStore,
   resolveDns,
   perOriginTimeoutMs,
+  deadlineMs = null,
   allowLoopback,
   tlsRejectUnauthorized,
   tlsCa,
@@ -766,11 +800,20 @@ async function probeSingleSurface({
   const urlObj = new URL(rawUrl);
   const label = expectedSurface === "dashboard" ? "Dashboard" : "Websites";
   const isHttps = urlObj.protocol === "https:";
+  const effectiveDeadlineMs =
+    typeof deadlineMs === "number" && Number.isFinite(deadlineMs)
+      ? Math.min(deadlineMs, Date.now() + perOriginTimeoutMs)
+      : Date.now() + perOriginTimeoutMs;
 
-  // 1. Resolve DNS and validate EVERY resolved IP against anti-SSRF before opening any socket.
+  // 1. Resolve DNS within the per-origin deadline and validate EVERY resolved IP against anti-SSRF
+  //    before opening any socket.
   let resolved;
   try {
-    resolved = await resolveTargetAddresses(urlObj.hostname, resolveDns);
+    resolved = await resolveTargetAddressesWithDeadline(
+      urlObj.hostname,
+      resolveDns,
+      effectiveDeadlineMs
+    );
   } catch (err) {
     const classified = classifyNetworkError(err, urlObj);
     return {
@@ -795,6 +838,22 @@ async function probeSingleSurface({
     }
   }
 
+  // Re-check remaining budget AFTER DNS resolution so expired probes NEVER open a late socket.
+  const remainingIoMs = effectiveDeadlineMs - Date.now();
+  if (remainingIoMs <= 0) {
+    const classified = classifyNetworkError(
+      createTimeoutError("Self-hosted connectivity probe timed out during DNS resolution"),
+      urlObj
+    );
+    return {
+      url: urlObj.origin,
+      ok: false,
+      surface: expectedSurface,
+      tls: isHttps ? "unverified" : "none",
+      ...classified,
+    };
+  }
+
   const pinned = resolved[0];
   const { challengeId, secret } = probeStore.mint({ expectedSurface, hostId });
 
@@ -805,7 +864,7 @@ async function probeSingleSurface({
       pinnedIp: pinned.address,
       pinnedFamily: pinned.family,
       challengeId,
-      timeoutMs: perOriginTimeoutMs,
+      timeoutMs: remainingIoMs,
       tlsRejectUnauthorized,
       tlsCa,
     });
@@ -937,6 +996,7 @@ export async function testSelfHostedConnectivity({
   }
 
   const startedAt = Date.now();
+  const overallDeadlineMs = startedAt + overallTimeoutMs;
   const effectivePerOrigin = Math.min(perOriginTimeoutMs, overallTimeoutMs);
 
   const dashboardPromise = probeSingleSurface({
@@ -946,6 +1006,7 @@ export async function testSelfHostedConnectivity({
     probeStore,
     resolveDns,
     perOriginTimeoutMs: effectivePerOrigin,
+    deadlineMs: overallDeadlineMs,
     allowLoopback,
     tlsRejectUnauthorized,
     tlsCa,
@@ -959,6 +1020,7 @@ export async function testSelfHostedConnectivity({
         probeStore,
         resolveDns,
         perOriginTimeoutMs: effectivePerOrigin,
+        deadlineMs: overallDeadlineMs,
         allowLoopback,
         tlsRejectUnauthorized,
         tlsCa,

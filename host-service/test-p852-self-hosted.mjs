@@ -34,6 +34,7 @@ import { parseSetupArgs } from "./setup-cli-args.mjs";
 import { applySetupInput, readSetupInputFile } from "./setup-input-file.mjs";
 import { hashDashboardPassword } from "./dashboard-password.mjs";
 import { runCliSelfHosted, runCliShowQr } from "./cli-self-hosted.mjs";
+import { WebsiteSessionStore } from "./website-session-store.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -457,9 +458,32 @@ function readServiceControlToken(configDir) {
   const sitePort = await findFreePort();
   const passwordHash = hashDashboardPassword("p852-test-pass-123");
 
-  // Seed minimal Local-only unbound Host config.
+  // Seed minimal Local-only unbound Host config + two projects for Finding #1 Website session origin tests.
   const cfgPath = join(configDir, "config.json");
   spawnSync("mkdir", ["-p", configDir, browseRoot, join(configDir, "matrix", "media")]);
+  const ownerProjDir = join(browseRoot, "p852-owner-site");
+  const ownerSiteDir = join(ownerProjDir, ".oysterun", "site", "nested");
+  mkdirSync(ownerSiteDir, { recursive: true });
+  writeFileSync(
+    join(ownerProjDir, ".oysterun", "config.json"),
+    JSON.stringify({ web: { enabled: true, access: "owner_only" } }, null, 2)
+  );
+  writeFileSync(join(ownerProjDir, ".oysterun", "site", "index.html"), "<html><body>OWNER_INDEX</body></html>");
+  writeFileSync(join(ownerSiteDir, "page 1.html"), "<html><body>PRIVATE_P852_OWNER_PAGE</body></html>");
+
+  const passProjDir = join(browseRoot, "p852-pass-site");
+  const passSiteDir = join(passProjDir, ".oysterun", "site");
+  mkdirSync(passSiteDir, { recursive: true });
+  writeFileSync(
+    join(passProjDir, ".oysterun", "config.json"),
+    JSON.stringify({ web: { enabled: true, access: "password" } }, null, 2)
+  );
+  writeFileSync(
+    join(passProjDir, ".oysterun", "local.json"),
+    JSON.stringify({ web: { password: "site-pass-9501" } }, null, 2),
+    { mode: 0o600 }
+  );
+  writeFileSync(join(passSiteDir, "index.html"), "<html><body>PRIVATE_P852_PASS_PAGE</body></html>");
   writeFileSync(
     cfgPath,
     JSON.stringify(
@@ -487,8 +511,11 @@ function readServiceControlToken(configDir) {
     env: {
       ...process.env,
       OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_DEFAULT_BROWSE_PATH: browseRoot,
       OYSTERUN_PORT: String(port),
       OYSTERUN_SITE_PORT: String(sitePort),
+      OYSTERUN_BACKEND_URL: "http://127.0.0.1:1",
+      OYSTERUN_EXPECTED_CLOUD_URL: "http://127.0.0.1:1",
       OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(configDir, "matrix", "homeserver.db"),
       OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(configDir, "matrix", "media"),
       OYSTERUN_BOUNDARY_TEST: "1",
@@ -585,6 +612,7 @@ function readServiceControlToken(configDir) {
     }
 
     // 4e. Offline Pairing QR works with zero Cloud account and targets https://dash.p852.invalid!
+    // P864 loopback guard: with OYSTERUN_BACKEND_URL=http://127.0.0.1:1, cloud_push_available MUST be false!
     const qrRes = await fetch(`http://127.0.0.1:${port}/auth/pairing-qr`, {
       method: "POST",
       headers: {
@@ -598,6 +626,140 @@ function readServiceControlToken(configDir) {
     assert.equal(qrBody.host_url, "https://dash.p852.invalid");
     assert.equal(qrBody.qr_payload?.type, "oysterun_device_pair");
     assert.equal(qrBody.qr_payload?.target_kind, "self_hosted");
+    assert.equal(qrBody.cloud_push_available, false, "Loopback Cloud failure must keep cloud_push_available=false");
+    assert.equal(qrBody.qr_payload?.cloud_push, undefined);
+
+    // 4e-2 (Finding #1): Website Owner & Password session origin+channel binding across same-host port change (9501 -> 9502)!
+    {
+      // Configure mapped same-host fixed IP with Websites on port 9501.
+      const set9501 = await runCliSelfHosted(
+        ["set", "--url", "http://198.51.100.10:9500", "--sites-url", "http://198.51.100.10:9501", "--json"],
+        { port, configDir, stdout: { write: () => {} }, stderr: { write: () => {} } }
+      );
+      assert.equal(set9501, 0);
+
+      // Sign in to Dashboard over 198.51.100.10:9500 to get a Dashboard cookie.
+      const rawHttpReq = (targetPort, method, reqPath, headers = {}, body = null) =>
+        new Promise((resolveReq, rejectReq) => {
+          const req = http.request(
+            { host: "127.0.0.1", port: targetPort, method, path: reqPath, headers },
+            (res) => {
+              let data = "";
+              res.on("data", (c) => { data += c; });
+              res.on("end", () => resolveReq({ status: res.statusCode, headers: res.headers, body: data }));
+            }
+          );
+          req.once("error", rejectReq);
+          if (body) req.write(body);
+          req.end();
+        });
+
+      const loginPayload = JSON.stringify({ username: "admin", password: "p852-test-pass-123" });
+      const loginResp = await rawHttpReq(
+        port,
+        "POST",
+        "/auth/login",
+        {
+          Host: "198.51.100.10:9500",
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(loginPayload)),
+        },
+        loginPayload
+      );
+      assert.equal(loginResp.status, 200);
+      const dashCookie = (loginResp.headers["set-cookie"] || [])
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("oysterun_dashboard_token="));
+      assert.ok(dashCookie, "Expected dashboard session cookie");
+
+      // Mint Owner handoff from 9500 -> redeem on 9501 -> receive Website session cookie.
+      const nestedTarget = "/sites/p852-owner-site/nested/page%201.html?k=v";
+      const handoffStart = await rawHttpReq(
+        port,
+        "GET",
+        `/site-owner-handoff?target=${encodeURIComponent(nestedTarget)}`,
+        { Host: "198.51.100.10:9500", Cookie: dashCookie }
+      );
+      assert.equal(handoffStart.status, 302);
+      const handoffLoc = new URL(handoffStart.headers.location);
+      assert.equal(handoffLoc.origin, "http://198.51.100.10:9501");
+
+      const handoffRedeem = await rawHttpReq(
+        sitePort,
+        "GET",
+        `${handoffLoc.pathname}${handoffLoc.search}`,
+        { Host: "198.51.100.10:9501" }
+      );
+      assert.equal(handoffRedeem.status, 302);
+      assert.equal(handoffRedeem.headers.location, nestedTarget);
+      const ownerSiteCookie = (handoffRedeem.headers["set-cookie"] || [])
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("oysterun_deliverable_token="));
+      assert.ok(ownerSiteCookie, "Expected owner Website session cookie");
+
+      // Owner cookie works on port 9501.
+      const ok9501 = await rawHttpReq(sitePort, "GET", nestedTarget, {
+        Host: "198.51.100.10:9501",
+        Cookie: ownerSiteCookie,
+      });
+      assert.equal(ok9501.status, 200);
+      assert.match(ok9501.body, /PRIVATE_P852_OWNER_PAGE/);
+
+      // Password website login on port 9501 issues password cookie that works on 9501.
+      const passForm = "password=site-pass-9501&next=%2Fsites%2Fp852-pass-site%2F";
+      const passAuth = await rawHttpReq(
+        sitePort,
+        "POST",
+        "/sites/p852-pass-site/__auth",
+        {
+          Host: "198.51.100.10:9501",
+          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Length": String(Buffer.byteLength(passForm)),
+        },
+        passForm
+      );
+      assert.equal(passAuth.status, 302);
+      const passSiteCookie = (passAuth.headers["set-cookie"] || [])
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("oysterun_deliverable_token="));
+      assert.ok(passSiteCookie, "Expected password Website session cookie");
+      const passOk9501 = await rawHttpReq(sitePort, "GET", "/sites/p852-pass-site/", {
+        Host: "198.51.100.10:9501",
+        Cookie: passSiteCookie,
+      });
+      assert.equal(passOk9501.status, 200);
+      assert.match(passOk9501.body, /PRIVATE_P852_PASS_PAGE/);
+
+      // Reconfigure Websites origin to port 9502 on the SAME hostname!
+      const set9502 = await runCliSelfHosted(
+        ["set", "--url", "http://198.51.100.10:9500", "--sites-url", "http://198.51.100.10:9502", "--json"],
+        { port, configDir, stdout: { write: () => {} }, stderr: { write: () => {} } }
+      );
+      assert.equal(set9502, 0);
+
+      // Presenting the OLD 9501 Owner cookie to 9502 MUST NOT return 200!
+      const staleOwnerOn9502 = await rawHttpReq(sitePort, "GET", nestedTarget, {
+        Host: "198.51.100.10:9502",
+        Cookie: ownerSiteCookie,
+      });
+      assert.notEqual(staleOwnerOn9502.status, 200, "Old port-9501 Owner cookie must be rejected on port 9502");
+      assert.doesNotMatch(staleOwnerOn9502.body, /PRIVATE_P852_OWNER_PAGE/);
+
+      // Presenting the OLD 9501 Password cookie to 9502 MUST NOT return 200!
+      const stalePassOn9502 = await rawHttpReq(sitePort, "GET", "/sites/p852-pass-site/", {
+        Host: "198.51.100.10:9502",
+        Cookie: passSiteCookie,
+      });
+      assert.notEqual(stalePassOn9502.status, 200, "Old port-9501 password cookie must be rejected on port 9502");
+      assert.doesNotMatch(stalePassOn9502.body, /PRIVATE_P852_PASS_PAGE/);
+
+      // Restore dash.p852.invalid / sites.p852.invalid for subsequent test steps.
+      const restoreSet = await runCliSelfHosted(
+        ["set", "--url", "https://dash.p852.invalid", "--sites-url", "https://sites.p852.invalid", "--json"],
+        { port, configDir, stdout: { write: () => {} }, stderr: { write: () => {} } }
+      );
+      assert.equal(restoreSet, 0);
+    }
 
     // 4f. Websites port serves /health with surface: "websites".
     const siteHealth = await (await fetch(`http://127.0.0.1:${sitePort}/health`)).json();
@@ -799,6 +961,57 @@ function readServiceControlToken(configDir) {
       );
       await page.screenshot({ path: join(shotDir, "05-mobile-expanded.png"), fullPage: false });
       assert.equal(pageErrors.length, 0, `Unexpected browser page errors: ${JSON.stringify(pageErrors)}`);
+
+      // Finding #4: Fresh sign-in at BOTH 390px mobile AND 1280px desktop MUST hydrate saved
+      // self-hosted URLs, auto-expand the disclosure, and enable Test Connection!
+      for (const [label, vp] of [
+        ["390", { width: 390, height: 844 }],
+        ["1280", { width: 1280, height: 800 }],
+      ]) {
+        const freshCtx = await browser.newContext({ viewport: vp });
+        const freshPage = await freshCtx.newPage();
+        const freshErrors = [];
+        freshPage.on("pageerror", (e) => freshErrors.push(e.message));
+        try {
+          await freshPage.goto(`${baseUrl}/app/settings`, { waitUntil: "domcontentloaded" });
+          const freshPw = freshPage.locator('input[type="password"]').first();
+          await freshPw.waitFor({ state: "visible", timeout: 15_000 });
+          await freshPw.fill("p852-test-pass-123");
+          await freshPage.locator('button[type="submit"]').first().click();
+
+          const freshDisclosure = freshPage.locator("#host-self-hosted-section");
+          await freshDisclosure.waitFor({ state: "visible", timeout: 15_000 });
+          await freshPage.locator("#host-self-hosted-panel").waitFor({ state: "visible", timeout: 10_000 });
+          assert.equal(
+            await freshDisclosure.getAttribute("data-oysterun-self-hosted-expanded"),
+            "true",
+            `Fresh ${label}px sign-in must auto-expand saved self-hosted disclosure`
+          );
+          assert.equal(
+            await freshPage.locator("#host-self-hosted-url-input").inputValue(),
+            "http://203.0.113.10:8802",
+            `Fresh ${label}px sign-in must hydrate saved Dashboard URL`
+          );
+          assert.equal(
+            await freshPage.locator("#host-self-hosted-sites-url-input").inputValue(),
+            "https://sites.p852.invalid",
+            `Fresh ${label}px sign-in must hydrate saved Websites URL`
+          );
+          assert.equal(
+            await freshPage.locator("#host-self-hosted-test-btn").isDisabled(),
+            false,
+            `Fresh ${label}px sign-in must enable Test Connection for saved URL`
+          );
+          await freshDisclosure.scrollIntoViewIfNeeded();
+          await freshPage.screenshot({
+            path: join(shotDir, `06-fresh-signin-${label}-hydrated.png`),
+            fullPage: false,
+          });
+          assert.equal(freshErrors.length, 0, `Fresh ${label}px page errors: ${JSON.stringify(freshErrors)}`);
+        } finally {
+          await freshCtx.close();
+        }
+      }
     } finally {
       if (browser) await browser.close();
     }
@@ -883,4 +1096,168 @@ function readServiceControlToken(configDir) {
   assert.match(installSrc, /--test-self-hosted/);
 }
 
-console.log("test-p852-self-hosted: all 7 test groups passed (including real Chromium desktop+mobile E2E)");
+// ── T8 (Finding #1): WebsiteSessionStore reload persistence & origin/channel isolation ──
+{
+  const tmpStoreDir = mkdtempSync(join(tmpdir(), "oysterun-p852-wsstore-"));
+  try {
+    const store1 = new WebsiteSessionStore({ configDir: tmpStoreDir });
+    const ownerTok = store1.create("agent-1", {
+      access: "owner_only",
+      ownerHandoff: true,
+      origin: "http://198.51.100.10:9501",
+      channel: "self_hosted",
+    });
+    const passTok = store1.create("agent-2", {
+      access: "password",
+      password: "hash-value",
+      origin: "http://198.51.100.10:9501",
+      channel: "self_hosted",
+    });
+
+    // Reload from disk to verify origin + channel survive Host restart.
+    const store2 = new WebsiteSessionStore({ configDir: tmpStoreDir });
+    assert.equal(
+      store2.verifySession(ownerTok, "agent-1", { access: "owner_only" }, {
+        expectedOrigin: "http://198.51.100.10:9501",
+        expectedChannel: "self_hosted",
+      }).valid,
+      true
+    );
+    assert.equal(
+      store2.verifySession(ownerTok, "agent-1", { access: "owner_only" }, {
+        expectedOrigin: "http://198.51.100.10:9502",
+        expectedChannel: "self_hosted",
+      }).valid,
+      false,
+      "Different port on same hostname must be rejected after reload"
+    );
+    assert.equal(
+      store2.verifySession(ownerTok, "agent-1", { access: "owner_only" }, {
+        expectedOrigin: "http://198.51.100.10:9501",
+        expectedChannel: "managed",
+      }).valid,
+      false,
+      "Cross-channel replay must be rejected after reload"
+    );
+    assert.equal(
+      store2.verifySession(passTok, "agent-2", { access: "password", password: "hash-value" }, {
+        expectedOrigin: "http://198.51.100.10:9502",
+        expectedChannel: "self_hosted",
+      }).valid,
+      false,
+      "Password session on port 9501 must be rejected on port 9502"
+    );
+    const evicted = store2.deleteByOrigins(["http://198.51.100.10:9501"], { channel: "self_hosted" });
+    assert.equal(evicted, 2);
+    const store3 = new WebsiteSessionStore({ configDir: tmpStoreDir });
+    assert.equal(
+      store3.verifySession(ownerTok, "agent-1", { access: "owner_only" }, {
+        expectedOrigin: "http://198.51.100.10:9501",
+        expectedChannel: "self_hosted",
+      }).valid,
+      false
+    );
+  } finally {
+    rmSync(tmpStoreDir, { recursive: true, force: true });
+  }
+}
+
+// ── T9 (Finding #5): Per-origin probe deadline includes DNS resolution & prevents late sockets ──
+{
+  let socketsOpened = 0;
+  const probeSrv = http.createServer((_req, res) => {
+    socketsOpened += 1;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: "ok", surface: "dashboard" }));
+  });
+  await new Promise((r) => probeSrv.listen(0, "127.0.0.1", r));
+  const probePort = probeSrv.address().port;
+  try {
+    const store = createSelfHostedProbeStore();
+    const t0 = Date.now();
+    const slowDnsRes = await testSelfHostedConnectivity({
+      dashboardUrl: `http://slow-dns.p852.invalid:${probePort}`,
+      hostId: "lh-slow-dns-001",
+      probeStore: store,
+      perOriginTimeoutMs: 120,
+      overallTimeoutMs: 500,
+      allowLoopback: true,
+      resolveDns: async () => {
+        await new Promise((r) => setTimeout(r, 450));
+        return [{ address: "127.0.0.1", family: 4 }];
+      },
+    });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(slowDnsRes.ok, false);
+    assert.equal(slowDnsRes.dashboard.code, "timeout");
+    assert.ok(elapsedMs < 350, `Expected DNS timeout within per-origin bound, got ${elapsedMs}ms`);
+    // Wait past the slow DNS settlement to prove zero late sockets are opened!
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(socketsOpened, 0, `Late socket opened after DNS deadline expiry: ${socketsOpened}`);
+  } finally {
+    await new Promise((r) => probeSrv.close(r));
+  }
+}
+
+// ── T10 (Findings #2, #3, #4, #6): Host QR <-> Bootstrap Push Contract, Managed Upgrade Opt-In,
+//        HostPreferencesSurface Reconciled Hydration & EN/ZH Guide Completeness ──
+{
+  const bootstrapHtml = readFileSync(
+    join(repoRoot, "dev/client/web-chat/capacitor-bootstrap/index.html"),
+    "utf8"
+  );
+  const serverSrc = readFileSync(join(repoRoot, "host-service/server.mjs"), "utf8");
+  const hostClientSrc = readFileSync(
+    join(repoRoot, "dev/client/web-chat/src/oysterun/OysterunHostClient.ts"),
+    "utf8"
+  );
+  const prefsSrc = readFileSync(
+    join(repoRoot, "dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx"),
+    "utf8"
+  );
+
+  // Finding #2: Host server.mjs & capacitor-bootstrap/index.html share ONE typed cloud_push wire format
+  // matching Cloud HostInstallationPairRequest (host_id, notification_registration_token, purpose: 'push_only'),
+  // using OysterunAppAttest.loadIdentity (NOT missing OysterunPushRegistration.getInstallationCredential).
+  assert.match(serverSrc, /notification_registration_token:\s*String\(data\.notification_registration_token\)/);
+  assert.doesNotMatch(bootstrapHtml, /OysterunPushRegistration/);
+  assert.doesNotMatch(bootstrapHtml, /getInstallationCredential/);
+  assert.match(bootstrapHtml, /OysterunAppAttest/);
+  assert.match(bootstrapHtml, /rawCloudPush\.notification_registration_token/);
+  assert.match(bootstrapHtml, /notification_registration_token:\s*\n?\s*payload\.cloudPush\.notification_registration_token/);
+  assert.match(bootstrapHtml, /qrCloudOrigin === ACCOUNT_CLOUD_ORIGIN/);
+  assert.match(bootstrapHtml, /oysterun_stage/);
+  assert.match(bootstrapHtml, /!pairResp \|\| !pairResp\.ok/);
+
+  // Finding #3: OysterunHostClient & Managed QR upgrade pass allow_upgrade_from_push_only: true
+  // ONLY on verified user-initiated same-phone Managed upgrade (omitted on default calls).
+  assert.match(hostClientSrc, /buildOysterunCloudHostPairRequestBody/);
+  assert.match(hostClientSrc, /if \(purpose === 'managed' && allowUpgradeFromPushOnly === true\)/);
+  assert.match(hostClientSrc, /body\.allow_upgrade_from_push_only = true/);
+  assert.match(bootstrapHtml, /allow_upgrade_from_push_only:\s*true/);
+
+  // Finding #4: HostPreferencesSurface shares hydrateSelfHostedFromPreferences across BOTH normal
+  // load() AND reconcilePreferencesFromHost() (initial load + refresh) while preserving dirty drafts.
+  assert.match(prefsSrc, /const hydrateSelfHostedFromPreferences = useCallback/);
+  assert.match(prefsSrc, /hydrateSelfHostedFromPreferences\(fresh, \{ initialLoad: true \}\)/);
+  assert.match(prefsSrc, /hydrateSelfHostedFromPreferences\(fresh, \{ initialLoad: false \}\)/);
+  assert.match(prefsSrc, /hydrateSelfHostedFromPreferences\(data, \{ initialLoad: true \}\)/);
+  assert.match(prefsSrc, /hydrateSelfHostedFromPreferences\(data, \{ initialLoad: false \}\)/);
+
+  // Finding #6: EN & ZH official guides cover §2.4 requirements accurately.
+  for (const lang of ["en", "zh"]) {
+    const guide = readFileSync(
+      join(repoRoot, `static/site_source/content/pages/guides/self-hosted-https-domain/${lang}.md`),
+      "utf8"
+    );
+    assert.match(guide, /Managed Tunnel/);
+    assert.match(guide, /proxy_buffering off/);
+    assert.match(guide, /8802/);
+    assert.match(guide, /8803/);
+    assert.match(guide, /Service Worker/);
+    assert.match(guide, /Clipboard/);
+    assert.match(guide, /My Hosts/);
+  }
+}
+
+console.log("test-p852-self-hosted: all 10 test groups passed (including real Chromium desktop+mobile hydration E2E)");

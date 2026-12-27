@@ -619,7 +619,111 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
   }
 }
 
+// ── U7 (Finding #4): Saved Self-Hosted hydration across BOTH normal-first AND reconciled-first
+//    response orders + preserving dirty user edits during background/reconciled refresh ──
+{
+  const notifRuntime = await import('../src/oysterun/OysterunNotificationRuntime');
+  const savedPrefs = basePreferences({
+    self_hosted_dashboard_url: 'https://dash.saved.invalid',
+    website_sharing_available: true,
+    self_hosted: {
+      self_hosted_enabled: true,
+      self_hosted_configured: true,
+      self_hosted_url: 'https://dash.saved.invalid',
+      self_hosted_sites_url: 'https://sites.saved.invalid',
+      self_hosted_agent_url_preference: 'self_hosted',
+      self_hosted_qr_target_preference: 'self_hosted',
+      local_port: 8802,
+      site_port: 8803,
+      last_verified: {
+        ok: true,
+        summary: 'Dashboard HTTPS OK (42 ms) · Websites origin OK (38 ms)',
+      },
+      phone_notifications: {
+        ios_registered: false,
+        android_registered: false,
+        ios_count: 0,
+        android_count: 0,
+        cloud_available: false,
+      },
+    },
+  });
+
+  for (const mode of ['normal_first', 'reconciled_first'] as const) {
+    let prefCalls = 0;
+    fetchLog = [];
+    currentResponder = (req) => {
+      if (req.pathname === '/dev/preferences') {
+        prefCalls += 1;
+        if (mode === 'reconciled_first' && prefCalls === 1) {
+          // Simulate an interleaved Host preferences sync token while the first GET is in flight
+          // so commitOysterunHostPreferencesSync returns false and load() enters reconcilePreferencesFromHost!
+          const writeTok = notifRuntime.beginOysterunHostPreferencesSync('write');
+          notifRuntime.commitOysterunHostPreferencesSync(writeTok, savedPrefs, { broadcast: false });
+        }
+        return jsonResponse(savedPrefs);
+      }
+      if (req.pathname === '/providers') return jsonResponse({ providers: [] });
+      if (req.pathname === '/sessions/provider-updates') return jsonResponse({ report: null });
+      if (req.pathname === '/auth/devices') return jsonResponse({ devices: [] });
+      if (req.pathname === '/dev/skills') return jsonResponse({ skills: [] });
+      return jsonResponse({});
+    };
+
+    const container = document.createElement('div');
+    document.body.innerHTML = '';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const router = createMemoryRouter(
+      [{ path: '/app/settings', element: React.createElement(HostPreferencesSurface) }],
+      { initialEntries: ['/app/settings'] }
+    );
+    try {
+      await act(async () => {
+        root.render(React.createElement(RouterProvider, { router }));
+      });
+      await flush(24);
+      if (mode === 'reconciled_first') {
+        assert.ok(prefCalls >= 2, `reconciled_first must execute reconcilePreferencesFromHost (prefCalls=${prefCalls})`);
+      }
+
+      const disclosure = document.getElementById('host-self-hosted-section');
+      assert.ok(disclosure, `U7 (${mode}): self-hosted disclosure must render`);
+      assert.equal(
+        disclosure.getAttribute('data-oysterun-self-hosted-expanded'),
+        'true',
+        `U7 (${mode}): saved self-hosted config must auto-expand disclosure`
+      );
+      const urlInput = document.getElementById('host-self-hosted-url-input') as HTMLInputElement;
+      const sitesInput = document.getElementById('host-self-hosted-sites-url-input') as HTMLInputElement;
+      const testBtn = document.getElementById('host-self-hosted-test-btn') as HTMLButtonElement;
+      assert.equal(urlInput.value, 'https://dash.saved.invalid', `U7 (${mode}): Dashboard URL must hydrate`);
+      assert.equal(sitesInput.value, 'https://sites.saved.invalid', `U7 (${mode}): Websites URL must hydrate`);
+      assert.equal(testBtn.disabled, false, `U7 (${mode}): Test Connection must be enabled`);
+
+      // User edits Dashboard URL -> subsequent refresh must preserve the user's unsaved edit!
+      await act(async () => {
+        setNativeInputValue(urlInput, 'https://edited.user.invalid');
+      });
+      await flush();
+      assert.equal(urlInput.value, 'https://edited.user.invalid');
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.Event('focus'));
+      });
+      await flush(16);
+      assert.equal(
+        urlInput.value,
+        'https://edited.user.invalid',
+        `U7 (${mode}): refresh must preserve dirty user edit`
+      );
+    } finally {
+      await act(async () => { root.unmount(); });
+      container.remove();
+    }
+  }
+}
+
 globalThis.fetch = origFetch;
 dom.window.close();
-console.log('test-p852-self-hosted-ui: all 6 UI test groups passed');
+console.log('test-p852-self-hosted-ui: all 7 UI test groups passed (incl. reconciled-first hydration)');
 process.exit(0);

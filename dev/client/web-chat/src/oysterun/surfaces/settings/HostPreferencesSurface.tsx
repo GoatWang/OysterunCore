@@ -195,6 +195,11 @@ type SelfHostedPreferencesState = {
   local_port?: number;
   site_port?: number;
   verified?: boolean;
+  last_verified?: {
+    ok?: boolean;
+    verified_at?: string | null;
+    summary?: string | null;
+  } | null;
   last_verification?: {
     ok?: boolean;
     verified_at?: string | null;
@@ -1363,6 +1368,37 @@ export function HostPreferencesSurface() {
     }
     return true;
   };
+  const hydrateSelfHostedFromPreferences = useCallback(
+    (data: Preferences | null | undefined, { initialLoad }: { initialLoad: boolean }) => {
+      const shData = data?.self_hosted || null;
+      if (!initialLoad && selfHostedDirtyRef.current) {
+        return;
+      }
+      setSelfHostedEnabledDraft(shData?.self_hosted_enabled === true);
+      setSelfHostedUrlDraft(clean(shData?.self_hosted_url));
+      setSelfHostedSitesUrlDraft(clean(shData?.self_hosted_sites_url));
+      setSelfHostedAgentPrefDraft(
+        shData?.self_hosted_agent_url_preference === 'managed_tunnel'
+          ? 'managed_tunnel'
+          : 'self_hosted'
+      );
+      setSelfHostedQrPrefDraft(
+        shData?.self_hosted_qr_target_preference === 'managed_tunnel'
+          ? 'managed_tunnel'
+          : 'self_hosted'
+      );
+      const lastVerified = shData?.last_verified || null;
+      const verifiedSummary =
+        (lastVerified?.ok && lastVerified.summary) ||
+        (shData?.verified && shData?.last_verification?.summary) ||
+        '';
+      setSelfHostedVerifiedText(verifiedSummary ? `✓ ${verifiedSummary}` : '');
+      if (!selfHostedUserToggledRef.current) {
+        setSelfHostedExpanded(Boolean(shData?.self_hosted_configured || shData?.self_hosted_url));
+      }
+    },
+    []
+  );
   const reconcilePreferencesFromHost = useCallback(
     async ({
       submittedBaseline,
@@ -1415,6 +1451,7 @@ export function HostPreferencesSurface() {
           setDraft(restored);
           setUpdate(fresh.update || null);
           setDebugDraft(restoredDebug);
+          hydrateSelfHostedFromPreferences(fresh, { initialLoad: true });
           setVoiceToken(restoredVoiceToken);
           if (restoredCustomAddressDraft !== null) {
             customAddressDraftRef.current = restoredCustomAddressDraft;
@@ -1438,6 +1475,7 @@ export function HostPreferencesSurface() {
           setDraft((current) => mergeOysterunSettingsRead(current, previousBaseline, saved));
           setDebugDraft((current) => pruneEqualDebugDraft(current, fresh.debug_options?.entries));
           setPreferences(fresh);
+          hydrateSelfHostedFromPreferences(fresh, { initialLoad: false });
           if (fresh.update) setUpdate(fresh.update);
           if (forInitialLoad) setLoading(false);
         }
@@ -1445,7 +1483,7 @@ export function HostPreferencesSurface() {
         if (forInitialLoad && mountedRef.current) setLoading(false);
       }
     },
-    [consumeRememberedDraft, loadDiagnostics, loadProviders]
+    [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders]
   );
   const refreshPreferencesPreservingDrafts = useCallback(async () => {
     if (!mountedRef.current) return;
@@ -1479,17 +1517,7 @@ export function HostPreferencesSurface() {
       setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
       setPreferences(data);
       if (data.update) setUpdate(data.update);
-      if (!selfHostedDirtyRef.current && data.self_hosted) {
-        setSelfHostedEnabledDraft(data.self_hosted.self_hosted_enabled === true);
-        setSelfHostedUrlDraft(clean(data.self_hosted.self_hosted_url));
-        setSelfHostedSitesUrlDraft(clean(data.self_hosted.self_hosted_sites_url));
-        setSelfHostedAgentPrefDraft(
-          data.self_hosted.self_hosted_agent_url_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
-        );
-        setSelfHostedQrPrefDraft(
-          data.self_hosted.self_hosted_qr_target_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
-        );
-      }
+      hydrateSelfHostedFromPreferences(data, { initialLoad: false });
       if (typeof window !== 'undefined') {
         try {
           window.dispatchEvent(new window.Event('oysterun:refresh-host-origins'));
@@ -1500,7 +1528,7 @@ export function HostPreferencesSurface() {
     } catch {
       /* preserve user drafts on failed partial refresh */
     }
-  }, [reconcilePreferencesFromHost]);
+  }, [hydrateSelfHostedFromPreferences, reconcilePreferencesFromHost]);
   const load = useCallback(async () => {
     setLoading(true); setError(''); setTrafficLimited(false);
     const genAtStart = prefsSaveGenRef.current;
@@ -1534,24 +1562,7 @@ export function HostPreferencesSurface() {
         customAddressDraft: restoredCustomAddressDraft,
       } = consumeRememberedDraft(saved, data);
       setPreferences(data); setDraft(restored); setUpdate(data.update || null); setDebugDraft(restoredDebug);
-      const shData = data.self_hosted || null;
-      setSelfHostedEnabledDraft(shData?.self_hosted_enabled === true);
-      setSelfHostedUrlDraft(clean(shData?.self_hosted_url));
-      setSelfHostedSitesUrlDraft(clean(shData?.self_hosted_sites_url));
-      setSelfHostedAgentPrefDraft(
-        shData?.self_hosted_agent_url_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
-      );
-      setSelfHostedQrPrefDraft(
-        shData?.self_hosted_qr_target_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
-      );
-      setSelfHostedVerifiedText(
-        shData?.verified && shData?.last_verification?.summary
-          ? `✓ ${shData.last_verification.summary}`
-          : ''
-      );
-      if (!selfHostedUserToggledRef.current) {
-        setSelfHostedExpanded(Boolean(shData?.self_hosted_configured || shData?.self_hosted_url));
-      }
+      hydrateSelfHostedFromPreferences(data, { initialLoad: true });
       setUpdateStatus(''); setUpdateError(''); lifecycleController.cancelUpdateConfirmation(); setRestoreStatus(''); setRestartStatus('');
       setRecoveryDiagnosticLoading(false); setRecoveryDiagnosticStatus('');
       setQrError(''); setVoiceToken(restoredVoiceToken); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
@@ -1575,7 +1586,7 @@ export function HostPreferencesSurface() {
       if (!mountedRef.current) return;
       setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false);
     }
-  }, [consumeRememberedDraft, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
+  }, [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadProviderUpdates(); }, [loadProviderUpdates]);
   const anyProviderUpdating = Boolean(providerUpdates?.rows?.some((row) => row.status === 'updating'));

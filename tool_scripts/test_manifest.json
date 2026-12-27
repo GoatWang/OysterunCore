@@ -983,6 +983,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p852-client-contracts.ts",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p852-self-hosted-ui.tsx",
       "tier": "landing"
     },

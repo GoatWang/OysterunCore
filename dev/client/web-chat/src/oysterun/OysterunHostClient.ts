@@ -5000,12 +5000,43 @@ async function ensureOysterunCloudInstallationIdentity({
   return identity;
 }
 
-async function ensureOysterunCloudHostPairing({
+export type OysterunCloudHostPairRequestBody = {
+  host_id: string;
+  notification_registration_token: string;
+  purpose?: 'managed' | 'push_only';
+  allow_upgrade_from_push_only?: boolean;
+};
+
+export function buildOysterunCloudHostPairRequestBody({
+  hostId,
+  notificationRegistrationToken,
+  purpose = 'managed',
+  allowUpgradeFromPushOnly = false,
+}: {
+  hostId: string;
+  notificationRegistrationToken: string;
+  purpose?: 'managed' | 'push_only';
+  allowUpgradeFromPushOnly?: boolean;
+}): OysterunCloudHostPairRequestBody {
+  const body: OysterunCloudHostPairRequestBody = {
+    host_id: String(hostId || '').trim(),
+    notification_registration_token: String(notificationRegistrationToken || '').trim(),
+    purpose,
+  };
+  if (purpose === 'managed' && allowUpgradeFromPushOnly === true) {
+    body.allow_upgrade_from_push_only = true;
+  }
+  return body;
+}
+
+export async function ensureOysterunCloudHostPairing({
   configuration,
   identity,
+  allowUpgradeFromPushOnly = false,
 }: {
   configuration: OysterunManagedWebRtcConfiguration;
   identity: OysterunCloudInstallationIdentity;
+  allowUpgradeFromPushOnly?: boolean;
 }): Promise<void> {
   const authorization = `Bearer ${identity.installation_credential}`;
   const pairs = await cloudJson<Array<{ host_id?: string; status?: string }>>(
@@ -5017,7 +5048,8 @@ async function ensureOysterunCloudHostPairing({
       headers: { Authorization: authorization },
     }
   );
-  if (pairs.some((pair) => pair.host_id === configuration.host_id && pair.status === 'paired')) {
+  const existingPair = pairs.find((pair) => pair.host_id === configuration.host_id);
+  if (existingPair?.status === 'paired') {
     recordOysterunCloudHostPaired({
       cloudApiUrl: configuration.cloud_api_url,
       cloudApiStage: configuration.cloud_api_stage,
@@ -5026,10 +5058,24 @@ async function ensureOysterunCloudHostPairing({
     });
     return;
   }
+  // P852: Do NOT silently upgrade an existing push-only pairing to Managed unless the
+  // caller explicitly passed allowUpgradeFromPushOnly=true from a verified, user-initiated
+  // same-phone Managed upgrade flow.
+  const explicitSamePhoneUpgrade =
+    existingPair?.status === 'paired_push_only' && allowUpgradeFromPushOnly === true;
+  if (existingPair?.status === 'paired_push_only' && !explicitSamePhoneUpgrade) {
+    return;
+  }
   const bootstrap = await createOysterunCloudNotificationBootstrap();
   if (bootstrap.host_id !== configuration.host_id) {
     throw new Error('Managed WebRTC Host pairing bootstrap targeted a different Host.');
   }
+  const pairBody = buildOysterunCloudHostPairRequestBody({
+    hostId: configuration.host_id,
+    notificationRegistrationToken: bootstrap.notification_registration_token,
+    purpose: 'managed',
+    allowUpgradeFromPushOnly: explicitSamePhoneUpgrade,
+  });
   await cloudJson(
     configuration.cloud_api_url,
     configuration.cloud_api_stage,
@@ -5037,10 +5083,7 @@ async function ensureOysterunCloudHostPairing({
     {
       method: 'POST',
       headers: { Authorization: authorization },
-      body: JSON.stringify({
-        host_id: configuration.host_id,
-        notification_registration_token: bootstrap.notification_registration_token,
-      }),
+      body: JSON.stringify(pairBody),
     }
   );
   recordOysterunCloudHostPaired({
@@ -5051,7 +5094,9 @@ async function ensureOysterunCloudHostPairing({
   });
 }
 
-async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = {}): Promise<{
+async function resolveOysterunPushCloudContext(
+  body: OysterunPushRegisterBody & { allow_upgrade_from_push_only?: boolean } = {}
+): Promise<{
   configuration: OysterunManagedWebRtcConfiguration;
   identity: OysterunCloudInstallationIdentity;
   bundleId: string;
@@ -5063,8 +5108,27 @@ async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = 
     cloudApiStage: configuration.cloud_api_stage,
     bundleId,
   });
-  await ensureOysterunCloudHostPairing({ configuration, identity });
+  await ensureOysterunCloudHostPairing({
+    configuration,
+    identity,
+    allowUpgradeFromPushOnly: body.allow_upgrade_from_push_only === true,
+  });
   return { configuration, identity, bundleId };
+}
+
+export async function upgradeOysterunSamePhoneManagedPairing(): Promise<void> {
+  const configuration = await readOysterunHostPushConfiguration();
+  const bundleId = await resolveOysterunCloudBundleId();
+  const identity = await ensureOysterunCloudInstallationIdentity({
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
+    bundleId,
+  });
+  await ensureOysterunCloudHostPairing({
+    configuration,
+    identity,
+    allowUpgradeFromPushOnly: true,
+  });
 }
 
 // P867: iOS App, Android App, and desktop/mobile browsers all use the unified Host
