@@ -14,15 +14,33 @@ export function formatMailUnreadCount(unread: number): string {
 // P421 / P870: the Mail page reads the count again after each read, unread,
 // archive and delete; the always-mounted sidebar Mail tile follows it in this
 // tab AND across other Oysterun tabs in real time via BroadcastChannel + storage.
-// A shared monotonic `mailUnreadRevision` invalidates any outstanding GET when
-// a newer local mutation, cross-tab publication, or auth-epoch change arrives.
+// A shared monotonic epoch + read sequence invalidates any outstanding GET or
+// out-of-order mutation response when a newer local mutation, cross-tab
+// publication, Host Mail WS event, or auth-epoch change arrives.
 const countListeners = new Set<(count: number) => void>();
+const conflictReconcileListeners = new Set<() => void>();
 const localTabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 let crossTabChannel: BroadcastChannel | null = null;
 let crossTabBound = false;
-let mailUnreadRevision = 0;
+let mailUnreadEpoch = 0;
+let mailUnreadReadSeq = 0;
+let lastAcceptedReadSeq = 0;
 let localPublishSeq = 0;
 let lastAcceptedWatermark = { at: 0, seq: 0, tabId: '' };
+
+export type MailUnreadReadToken = {
+  seq: number;
+  epoch: number;
+  authEpoch: number | null;
+  startedAt: number;
+};
+
+export type MailUnreadMutationToken = {
+  seq: number;
+  epoch: number;
+  authEpoch: number | null;
+  startedAt: number;
+};
 
 type MailUnreadSyncPayload = {
   count: number;
@@ -48,8 +66,33 @@ function notifyLocalMailUnreadListeners(count: number): void {
   countListeners.forEach((listener) => listener(normalized));
 }
 
+function broadcastMailUnreadPayload(count: number, observedAt: number): void {
+  ensureMailUnreadCrossTabSync();
+  const normalized = Math.max(0, Number(count) || 0);
+  const seq = ++localPublishSeq;
+  const at = Math.max(observedAt, lastAcceptedWatermark.at);
+  lastAcceptedWatermark = { at, seq, tabId: localTabId };
+  const payload: MailUnreadSyncPayload = {
+    count: normalized,
+    tabId: localTabId,
+    at,
+    seq,
+  };
+  try {
+    crossTabChannel?.postMessage(payload);
+  } catch {
+    /* ignore BroadcastChannel errors */
+  }
+  try {
+    window.localStorage?.setItem(MAIL_UNREAD_SYNC_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    /* ignore storage quota / unavailable errors */
+  }
+}
+
 function applyCrossTabMailUnreadPayload(payload: unknown): void {
   if (!payload || typeof payload !== 'object') return;
+  if (isHostSignedOut()) return;
   const typed = payload as Partial<MailUnreadSyncPayload>;
   if (typed.tabId === localTabId) return;
   const count = Number(typed.count);
@@ -72,6 +115,19 @@ function applyCrossTabMailUnreadPayload(payload: unknown): void {
     ) {
       return;
     }
+    if (
+      incomingAt === lastAcceptedWatermark.at &&
+      lastAcceptedWatermark.tabId !== '' &&
+      incomingTabId !== '' &&
+      incomingTabId !== lastAcceptedWatermark.tabId
+    ) {
+      // Two tabs committed in the exact same wall-clock millisecond: do not let an
+      // arbitrary peer order overwrite local truth; invalidate in-flight reads and
+      // reconcile passively against Host truth.
+      mailUnreadEpoch += 1;
+      conflictReconcileListeners.forEach((listener) => listener());
+      return;
+    }
   }
 
   if (incomingAt > lastAcceptedWatermark.at) {
@@ -91,7 +147,7 @@ function applyCrossTabMailUnreadPayload(payload: unknown): void {
     };
   }
 
-  mailUnreadRevision += 1;
+  mailUnreadEpoch += 1;
   notifyLocalMailUnreadListeners(count);
 }
 
@@ -123,13 +179,113 @@ function ensureMailUnreadCrossTabSync(): void {
   try {
     if (typeof OysterunHostClient.subscribeOysterunHostAuthEpochChange === 'function') {
       OysterunHostClient.subscribeOysterunHostAuthEpochChange(() => {
-        mailUnreadRevision += 1;
+        mailUnreadEpoch += 1;
         lastAcceptedWatermark = { at: 0, seq: 0, tabId: '' };
       });
     }
   } catch {
     /* ignore optional auth subscription failures */
   }
+  try {
+    if (typeof OysterunHostClient.subscribeOysterunHostSignInState === 'function') {
+      OysterunHostClient.subscribeOysterunHostSignInState((signedIn) => {
+        if (!signedIn) {
+          mailUnreadEpoch += 1;
+          lastAcceptedWatermark = { at: 0, seq: 0, tabId: '' };
+        }
+      });
+    }
+  } catch {
+    /* ignore optional auth subscription failures */
+  }
+}
+
+export function subscribeMailUnreadCount(listener: (count: number) => void): () => void {
+  ensureMailUnreadCrossTabSync();
+  countListeners.add(listener);
+  return () => {
+    countListeners.delete(listener);
+  };
+}
+
+export function subscribeMailUnreadConflictReconcile(listener: () => void): () => void {
+  ensureMailUnreadCrossTabSync();
+  conflictReconcileListeners.add(listener);
+  return () => {
+    conflictReconcileListeners.delete(listener);
+  };
+}
+
+export function invalidateMailUnreadReads(): void {
+  ensureMailUnreadCrossTabSync();
+  mailUnreadEpoch += 1;
+}
+
+export function beginMailUnreadRead(): MailUnreadReadToken {
+  ensureMailUnreadCrossTabSync();
+  return {
+    seq: ++mailUnreadReadSeq,
+    epoch: mailUnreadEpoch,
+    authEpoch: readHostAuthEpoch(),
+    startedAt: Date.now(),
+  };
+}
+
+export function beginMailUnreadMutation(): MailUnreadMutationToken {
+  ensureMailUnreadCrossTabSync();
+  mailUnreadEpoch += 1;
+  return {
+    seq: ++mailUnreadReadSeq,
+    epoch: mailUnreadEpoch,
+    authEpoch: readHostAuthEpoch(),
+    startedAt: Date.now(),
+  };
+}
+
+export function commitMailUnreadRead(
+  token: MailUnreadReadToken,
+  count: number,
+  { broadcast = false }: { broadcast?: boolean } = {}
+): boolean {
+  if (isHostSignedOut()) return false;
+  if (token.authEpoch !== null && readHostAuthEpoch() !== token.authEpoch) return false;
+  if (token.epoch !== mailUnreadEpoch) return false;
+  if (token.seq <= lastAcceptedReadSeq) return false;
+  if (lastAcceptedWatermark.at > 0 && token.startedAt < lastAcceptedWatermark.at) return false;
+
+  const normalized = Math.max(0, Number(count) || 0);
+  lastAcceptedReadSeq = token.seq;
+  if (broadcast) {
+    mailUnreadEpoch += 1;
+    notifyLocalMailUnreadListeners(normalized);
+    broadcastMailUnreadPayload(normalized, token.startedAt);
+  } else {
+    if (token.startedAt > lastAcceptedWatermark.at) {
+      lastAcceptedWatermark = { at: token.startedAt, seq: 0, tabId: '' };
+    }
+    notifyLocalMailUnreadListeners(normalized);
+  }
+  return true;
+}
+
+export function commitMailUnreadMutation(
+  token: MailUnreadMutationToken,
+  count: number,
+  { broadcast = true }: { broadcast?: boolean } = {}
+): boolean {
+  if (isHostSignedOut()) return false;
+  if (token.authEpoch !== null && readHostAuthEpoch() !== token.authEpoch) return false;
+  if (token.epoch !== mailUnreadEpoch) return false;
+  if (lastAcceptedWatermark.at > 0 && token.startedAt < lastAcceptedWatermark.at) return false;
+
+  const normalized = Math.max(0, Number(count) || 0);
+  lastAcceptedReadSeq = Math.max(lastAcceptedReadSeq, token.seq);
+  mailUnreadEpoch += 1;
+  notifyLocalMailUnreadListeners(normalized);
+  if (broadcast) {
+    broadcastMailUnreadPayload(normalized, token.startedAt);
+  }
+  return true;
 }
 
 export function publishMailUnreadCount(
@@ -138,30 +294,16 @@ export function publishMailUnreadCount(
 ): void {
   const normalized = Math.max(0, Number(count) || 0);
   const now = Date.now();
-  const seq = ++localPublishSeq;
-  mailUnreadRevision += 1;
-  if (now >= lastAcceptedWatermark.at) {
-    lastAcceptedWatermark = { at: now, seq, tabId: localTabId };
-  }
+  mailUnreadEpoch += 1;
+  lastAcceptedReadSeq = ++mailUnreadReadSeq;
   notifyLocalMailUnreadListeners(normalized);
-  if (!broadcast) return;
-  ensureMailUnreadCrossTabSync();
-  const payload: MailUnreadSyncPayload = {
-    count: normalized,
-    tabId: localTabId,
-    at: now,
-    seq,
-  };
-  try {
-    crossTabChannel?.postMessage(payload);
-  } catch {
-    /* ignore BroadcastChannel errors */
+  if (!broadcast) {
+    if (now >= lastAcceptedWatermark.at) {
+      lastAcceptedWatermark = { at: now, seq: ++localPublishSeq, tabId: localTabId };
+    }
+    return;
   }
-  try {
-    window.localStorage?.setItem(MAIL_UNREAD_SYNC_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    /* ignore storage quota / unavailable errors */
-  }
+  broadcastMailUnreadPayload(normalized, now);
 }
 
 // `refreshKey`: a change reads the count again (the sidebar tile passes
@@ -171,12 +313,7 @@ export function useMailUnreadCount(enabled = true, refreshKey = ''): number {
 
   useEffect(() => {
     if (!enabled) return undefined;
-    ensureMailUnreadCrossTabSync();
-    const listener = (count: number) => setUnread(Math.max(0, count));
-    countListeners.add(listener);
-    return () => {
-      countListeners.delete(listener);
-    };
+    return subscribeMailUnreadCount((count) => setUnread(Math.max(0, count)));
   }, [enabled]);
 
   useEffect(() => {
@@ -184,29 +321,26 @@ export function useMailUnreadCount(enabled = true, refreshKey = ''): number {
     let live = true;
     const refresh = () => {
       if (isHostSignedOut()) return;
-      const requestRevision = ++mailUnreadRevision;
-      const requestStartedAt = Date.now();
-      const epochAtStart = readHostAuthEpoch();
+      const token = beginMailUnreadRead();
       void OysterunHostClient.requestOysterunSessionSurface<{ unread_count: number }>(
         '/mail/unread-count'
       )
         .then((result) => {
-          if (
-            live &&
-            !isHostSignedOut() &&
-            requestRevision === mailUnreadRevision &&
-            (epochAtStart === null || readHostAuthEpoch() === epochAtStart)
-          ) {
-            if (requestStartedAt > lastAcceptedWatermark.at) {
-              lastAcceptedWatermark = { at: requestStartedAt, seq: 0, tabId: '' };
-            }
-            setUnread(Math.max(0, Number(result.unread_count) || 0));
-          }
+          if (!live) return;
+          commitMailUnreadRead(token, Math.max(0, Number(result.unread_count) || 0), {
+            broadcast: false,
+          });
         })
         .catch(() => {});
     };
     refresh();
-    const stop = subscribeMailChanges(refresh);
+    const stop = subscribeMailChanges(() => {
+      invalidateMailUnreadReads();
+      refresh();
+    });
+    const stopConflict = subscribeMailUnreadConflictReconcile(() => {
+      refresh();
+    });
     const onVisibility = () => {
       if (document.visibilityState === 'visible') refresh();
     };
@@ -214,6 +348,7 @@ export function useMailUnreadCount(enabled = true, refreshKey = ''): number {
     return () => {
       live = false;
       stop();
+      stopConflict();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, refreshKey]);

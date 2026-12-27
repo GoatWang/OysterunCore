@@ -1,6 +1,7 @@
 import { App } from '@capacitor/app';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { isOysterunIOSApp } from './device/OysterunDevice';
+import * as OysterunHostClient from './OysterunHostClient';
 import {
   readOysterunPushRegistrationStatus,
   recordOysterunRouteCNavigationDiagnostic,
@@ -33,10 +34,21 @@ export type OysterunNotificationSoundPreferences = {
   loaded: boolean;
 };
 
+export type OysterunHostPreferencesSyncToken = {
+  seq: number;
+  mutationEpoch: number;
+  authEpoch: number | null;
+  kind: 'read' | 'write';
+  startedAt: number;
+};
+
 type OysterunNotificationSoundPrefsStorageRecord = {
   web_sound_enabled: boolean;
   app_sound_enabled: boolean;
   updated_at?: number;
+  seq?: number;
+  tab_id?: string;
+  source?: 'read' | 'write';
 };
 
 let notificationSoundPreferences: OysterunNotificationSoundPreferences | null = null;
@@ -45,6 +57,69 @@ const notificationSoundPreferenceListeners = new Set<
 >();
 let notificationSoundPrefsSyncBound = false;
 let notificationSoundPrefsChannel: BroadcastChannel | null = null;
+const localSoundPrefsTabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+let localSoundPrefsPublishSeq = 0;
+let prefsSyncSeq = 0;
+let prefsMutationEpoch = 0;
+let lastAppliedPrefsSeq = 0;
+let soundPrefsWatermark = { at: 0, seq: 0, tabId: '' };
+
+function readHostAuthEpochForPrefs(): number | null {
+  return typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+    ? OysterunHostClient.getOysterunHostSignInEpoch()
+    : null;
+}
+
+function isHostSignedOutForPrefs(): boolean {
+  return typeof OysterunHostClient.isOysterunHostSignedOut === 'function'
+    ? OysterunHostClient.isOysterunHostSignedOut()
+    : false;
+}
+
+export function invalidateOysterunHostPreferencesSync({
+  resetWatermark = false,
+}: { resetWatermark?: boolean } = {}): void {
+  prefsMutationEpoch += 1;
+  if (resetWatermark) {
+    soundPrefsWatermark = { at: 0, seq: 0, tabId: '' };
+  }
+}
+
+export function beginOysterunHostPreferencesSync(
+  kind: 'read' | 'write' = 'read'
+): OysterunHostPreferencesSyncToken {
+  bindNotificationSoundPreferenceCrossTabSync();
+  if (kind === 'write') {
+    prefsMutationEpoch += 1;
+  }
+  return {
+    seq: ++prefsSyncSeq,
+    mutationEpoch: prefsMutationEpoch,
+    authEpoch: readHostAuthEpochForPrefs(),
+    kind,
+    startedAt: Date.now(),
+  };
+}
+
+export function isOysterunHostPreferencesSyncTokenFresh(
+  token: OysterunHostPreferencesSyncToken | null | undefined
+): boolean {
+  if (!token) return true;
+  if (isHostSignedOutForPrefs()) return false;
+  if (token.authEpoch !== null && readHostAuthEpochForPrefs() !== token.authEpoch) {
+    return false;
+  }
+  if (token.mutationEpoch !== prefsMutationEpoch) {
+    return false;
+  }
+  if (soundPrefsWatermark.at > 0 && token.startedAt < soundPrefsWatermark.at) {
+    return false;
+  }
+  if (token.kind === 'read' && token.seq < lastAppliedPrefsSeq) {
+    return false;
+  }
+  return true;
+}
 
 function readCachedOysterunNotificationSoundPreferences(): OysterunNotificationSoundPreferences {
   let webSoundEnabled = true;
@@ -74,6 +149,62 @@ function readCachedOysterunNotificationSoundPreferences(): OysterunNotificationS
   return { webSoundEnabled, appSoundEnabled, loaded };
 }
 
+function applyRemoteSoundPrefsRecord(
+  data: Partial<OysterunNotificationSoundPrefsStorageRecord> | null | undefined
+): void {
+  if (!data || typeof data !== 'object') return;
+  if (isHostSignedOutForPrefs()) return;
+  if (data.source === 'read') return;
+  if (data.tab_id && data.tab_id === localSoundPrefsTabId) return;
+  const incomingAt =
+    typeof data.updated_at === 'number' && Number.isFinite(data.updated_at) ? data.updated_at : 0;
+  const incomingSeq =
+    typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : null;
+  const incomingTabId = typeof data.tab_id === 'string' ? data.tab_id : '';
+
+  if (incomingAt > 0 && soundPrefsWatermark.at > 0) {
+    if (incomingAt < soundPrefsWatermark.at) {
+      return;
+    }
+    if (
+      incomingAt === soundPrefsWatermark.at &&
+      incomingSeq !== null &&
+      incomingTabId !== '' &&
+      incomingTabId === soundPrefsWatermark.tabId &&
+      incomingSeq <= soundPrefsWatermark.seq
+    ) {
+      return;
+    }
+  }
+
+  if (incomingAt > soundPrefsWatermark.at) {
+    soundPrefsWatermark = {
+      at: incomingAt,
+      seq: incomingSeq ?? 0,
+      tabId: incomingTabId,
+    };
+  } else if (incomingAt === soundPrefsWatermark.at && incomingAt > 0) {
+    soundPrefsWatermark = {
+      at: incomingAt,
+      seq:
+        incomingTabId === soundPrefsWatermark.tabId
+          ? Math.max(soundPrefsWatermark.seq, incomingSeq ?? 0)
+          : incomingSeq ?? 0,
+      tabId: incomingTabId || soundPrefsWatermark.tabId,
+    };
+  }
+
+  // Cross-tab authoritative update invalidates any older in-flight GET or delayed PUT in this tab.
+  prefsMutationEpoch += 1;
+  applyOysterunHostNotificationSoundPreferencesInternal(
+    {
+      notification_sound_web_enabled: data.web_sound_enabled,
+      notification_sound_app_enabled: data.app_sound_enabled,
+    },
+    { broadcast: false, writeStorage: false }
+  );
+}
+
 function bindNotificationSoundPreferenceCrossTabSync(): void {
   if (notificationSoundPrefsSyncBound) return;
   notificationSoundPrefsSyncBound = true;
@@ -83,14 +214,8 @@ function bindNotificationSoundPreferenceCrossTabSync(): void {
         OYSTERUN_NOTIFICATION_SOUND_PREFS_CHANNEL
       );
       notificationSoundPrefsChannel.onmessage = (event: MessageEvent) => {
-        const data = event?.data as Partial<OysterunNotificationSoundPrefsStorageRecord> | null;
-        if (!data || typeof data !== 'object') return;
-        applyOysterunHostNotificationSoundPreferences(
-          {
-            notification_sound_web_enabled: data.web_sound_enabled,
-            notification_sound_app_enabled: data.app_sound_enabled,
-          },
-          { broadcast: false }
+        applyRemoteSoundPrefsRecord(
+          event?.data as Partial<OysterunNotificationSoundPrefsStorageRecord> | null
         );
       };
     }
@@ -105,12 +230,52 @@ function bindNotificationSoundPreferenceCrossTabSync(): void {
       ) {
         return;
       }
+      if (event.key === OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY && event.newValue) {
+        try {
+          applyRemoteSoundPrefsRecord(
+            JSON.parse(event.newValue) as Partial<OysterunNotificationSoundPrefsStorageRecord>
+          );
+          return;
+        } catch {
+          /* fall through to legacy read */
+        }
+      }
+      if (event.key === OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY) {
+        try {
+          if (window.localStorage.getItem(OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY)) {
+            return;
+          }
+        } catch {
+          /* fall through to legacy read */
+        }
+      }
+      prefsMutationEpoch += 1;
       const next = readCachedOysterunNotificationSoundPreferences();
       notificationSoundPreferences = next;
       notificationSoundPreferenceListeners.forEach((listener) => listener({ ...next }));
     });
   } catch {
     /* ignore non-DOM environments */
+  }
+  try {
+    if (typeof OysterunHostClient.subscribeOysterunHostAuthEpochChange === 'function') {
+      OysterunHostClient.subscribeOysterunHostAuthEpochChange(() => {
+        invalidateOysterunHostPreferencesSync({ resetWatermark: true });
+      });
+    }
+  } catch {
+    /* ignore optional auth subscription failures */
+  }
+  try {
+    if (typeof OysterunHostClient.subscribeOysterunHostSignInState === 'function') {
+      OysterunHostClient.subscribeOysterunHostSignInState((signedIn) => {
+        if (!signedIn) {
+          invalidateOysterunHostPreferencesSync({ resetWatermark: true });
+        }
+      });
+    }
+  } catch {
+    /* ignore optional auth subscription failures */
   }
 }
 
@@ -122,12 +287,22 @@ export function getOysterunNotificationSoundPreferences(): OysterunNotificationS
   return { ...notificationSoundPreferences };
 }
 
-export function applyOysterunHostNotificationSoundPreferences(
+function applyOysterunHostNotificationSoundPreferencesInternal(
   prefs: {
     notification_sound_web_enabled?: unknown;
     notification_sound_app_enabled?: unknown;
   } | null | undefined,
-  { broadcast = true }: { broadcast?: boolean } = {}
+  {
+    broadcast = true,
+    writeStorage = true,
+    source = 'write',
+    observedAt = Date.now(),
+  }: {
+    broadcast?: boolean;
+    writeStorage?: boolean;
+    source?: 'read' | 'write';
+    observedAt?: number;
+  } = {}
 ): OysterunNotificationSoundPreferences {
   bindNotificationSoundPreferenceCrossTabSync();
   const current = getOysterunNotificationSoundPreferences();
@@ -150,34 +325,122 @@ export function applyOysterunHostNotificationSoundPreferences(
     next.appSoundEnabled !== current.appSoundEnabled ||
     next.loaded !== current.loaded;
   notificationSoundPreferences = next;
-  const record: OysterunNotificationSoundPrefsStorageRecord = {
-    web_sound_enabled: next.webSoundEnabled,
-    app_sound_enabled: next.appSoundEnabled,
-    updated_at: Date.now(),
-  };
-  try {
-    window.localStorage.setItem(
-      OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY,
-      JSON.stringify(record)
-    );
-    window.localStorage.setItem(
-      OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY,
-      next.appSoundEnabled ? '1' : '0'
-    );
-  } catch {
-    /* storage unavailable - in-memory snapshot remains authoritative */
-  }
-  if (broadcast && changed) {
-    try {
-      notificationSoundPrefsChannel?.postMessage(record);
-    } catch {
-      /* ignore BroadcastChannel failure */
+  if (writeStorage || broadcast) {
+    const seq = ++localSoundPrefsPublishSeq;
+    const timestamp =
+      source === 'write' ? Math.max(observedAt, soundPrefsWatermark.at) : observedAt;
+    if (broadcast && source === 'write') {
+      soundPrefsWatermark = { at: timestamp, seq, tabId: localSoundPrefsTabId };
+    }
+    const record: OysterunNotificationSoundPrefsStorageRecord = {
+      web_sound_enabled: next.webSoundEnabled,
+      app_sound_enabled: next.appSoundEnabled,
+      updated_at: timestamp,
+      seq,
+      tab_id: localSoundPrefsTabId,
+      source,
+    };
+    if (writeStorage) {
+      try {
+        let shouldPersist = true;
+        if (source === 'read') {
+          const existingRaw = window.localStorage.getItem(
+            OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY
+          );
+          if (existingRaw) {
+            try {
+              const existing = JSON.parse(
+                existingRaw
+              ) as Partial<OysterunNotificationSoundPrefsStorageRecord>;
+              if (
+                existing.source === 'write' &&
+                typeof existing.updated_at === 'number' &&
+                existing.updated_at > timestamp
+              ) {
+                shouldPersist = false;
+              }
+            } catch {
+              /* overwrite malformed record */
+            }
+          }
+        }
+        if (shouldPersist) {
+          window.localStorage.setItem(
+            OYSTERUN_HOST_NOTIFICATION_SOUND_PREFS_KEY,
+            JSON.stringify(record)
+          );
+          window.localStorage.setItem(
+            OYSTERUN_IOS_NOTIFICATION_SOUND_ENABLED_KEY,
+            next.appSoundEnabled ? '1' : '0'
+          );
+        }
+      } catch {
+        /* storage unavailable - in-memory snapshot remains authoritative */
+      }
+    }
+    if (broadcast && changed) {
+      try {
+        notificationSoundPrefsChannel?.postMessage(record);
+      } catch {
+        /* ignore BroadcastChannel failure */
+      }
     }
   }
   if (changed) {
     notificationSoundPreferenceListeners.forEach((listener) => listener({ ...next }));
   }
   return { ...next };
+}
+
+export function commitOysterunHostPreferencesSync(
+  token: OysterunHostPreferencesSyncToken,
+  prefs: {
+    notification_sound_web_enabled?: unknown;
+    notification_sound_app_enabled?: unknown;
+  } | null | undefined,
+  { broadcast }: { broadcast?: boolean } = {}
+): boolean {
+  bindNotificationSoundPreferenceCrossTabSync();
+  if (!isOysterunHostPreferencesSyncTokenFresh(token)) {
+    return false;
+  }
+  lastAppliedPrefsSeq = Math.max(lastAppliedPrefsSeq, token.seq);
+  const shouldBroadcast = token.kind === 'write' ? broadcast !== false : false;
+  if (token.kind === 'write') {
+    prefsMutationEpoch += 1;
+  }
+  applyOysterunHostNotificationSoundPreferencesInternal(prefs, {
+    broadcast: shouldBroadcast,
+    writeStorage: true,
+    source: token.kind,
+    observedAt: token.startedAt,
+  });
+  return true;
+}
+
+export function applyOysterunHostNotificationSoundPreferences(
+  prefs: {
+    notification_sound_web_enabled?: unknown;
+    notification_sound_app_enabled?: unknown;
+  } | null | undefined,
+  {
+    broadcast = true,
+    token,
+  }: { broadcast?: boolean; token?: OysterunHostPreferencesSyncToken } = {}
+): OysterunNotificationSoundPreferences {
+  bindNotificationSoundPreferenceCrossTabSync();
+  if (token) {
+    commitOysterunHostPreferencesSync(token, prefs, { broadcast });
+    return getOysterunNotificationSoundPreferences();
+  }
+  if (broadcast) {
+    prefsMutationEpoch += 1;
+  }
+  return applyOysterunHostNotificationSoundPreferencesInternal(prefs, {
+    broadcast,
+    writeStorage: true,
+    source: broadcast ? 'write' : 'read',
+  });
 }
 
 export function subscribeOysterunNotificationSoundPreferences(

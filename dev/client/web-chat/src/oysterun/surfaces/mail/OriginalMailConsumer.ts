@@ -7,7 +7,15 @@ import MarkdownIt from 'markdown-it';
 import { loadOysterunKnownHostOrigins } from '../../OysterunHostOrigins';
 import { MAIL_APP_PAGE_PATH, MAIL_SAME_PAGE_KINDS, normalizeTrustedMailHref as normalizeMailHref } from './mailLinkTarget.js';
 import { withUrlCjkBoundaryMarkdownIt } from '../../urlCjkBoundary.mjs';
-import { publishMailUnreadCount } from './useMailUnreadCount';
+import {
+  beginMailUnreadMutation,
+  beginMailUnreadRead,
+  commitMailUnreadMutation,
+  commitMailUnreadRead,
+  invalidateMailUnreadReads,
+  subscribeMailUnreadConflictReconcile,
+  subscribeMailUnreadCount,
+} from './useMailUnreadCount';
 import { hasOysterunNewTabIntent } from '../../useOysterunInlineLinkHandlers';
 import { oysterunTranslateUserError } from '../../oysterunUserError';
 import { OYSTERUN_TRAFFIC_LIMIT_MESSAGE } from '../../oysterunTrafficLimit';
@@ -239,11 +247,22 @@ export function createOriginalMailConsumer(root, runtime) {
         return !item.archived_at;
       }
 
-      // P421: the count read after every read, unread, archive and delete goes
-      // to the sidebar block's Mail tile (the bottom-tab badge is gone).
-      function refreshMailUnreadBadge() {
-        publishMailUnreadCount(Math.max(0, Number(mailState.unreadCount) || 0));
-      }
+      // P421 / P870: keep mailState.unreadCount synced from the shared monotonic
+      // unread coordinator without ever republishing cached counts on render.
+      const stopUnreadSync = subscribeMailUnreadCount((nextCount) => {
+        if (!live) return;
+        mailState = {
+          ...mailState,
+          unreadCount: Math.max(0, Number(nextCount) || 0),
+        };
+      });
+      const stopUnreadConflictReconcile =
+        typeof subscribeMailUnreadConflictReconcile === "function"
+          ? subscribeMailUnreadConflictReconcile(() => {
+              if (!live) return;
+              void refreshMailUnreadCount({ quiet: true, broadcast: false });
+            })
+          : () => {};
 
       function renderMailFilterBar() {
         const currentFilter = normalizeMailFilter(mailState.filter);
@@ -1052,7 +1071,6 @@ export function createOriginalMailConsumer(root, runtime) {
         if (!listRoot || !detailRoot) return;
         const route = normalizeClientRoute(getCurrentRoute());
         renderMailFilterBar();
-        refreshMailUnreadBadge();
         if (mailState.error !== lastPresentedError) {
           lastPresentedError = mailState.error || "";
           if (lastPresentedError) showToast(lastPresentedError, true);
@@ -1111,13 +1129,29 @@ export function createOriginalMailConsumer(root, runtime) {
       }
 
       async function refreshMailUnreadCount(opts = {}) {
+        const readToken = beginMailUnreadRead();
+        const shouldBroadcast = opts.broadcast === true;
         try {
           const data = await apiWithAuthRetry("GET", "/mail/unread-count");
-          mailState = {
-            ...mailState,
-            unreadCount: Number(data.unread_count) || 0,
-          };
-          refreshMailUnreadBadge();
+          if (!live) return;
+          const nextCount = Math.max(0, Number(data.unread_count) || 0);
+          const accepted = commitMailUnreadRead(readToken, nextCount, {
+            broadcast: shouldBroadcast,
+          });
+          if (accepted) {
+            mailState = {
+              ...mailState,
+              unreadCount: nextCount,
+            };
+          } else if (shouldBroadcast && opts._reconcileAttempt !== true) {
+            // A concurrent mutation or cross-tab update landed while this mutation-triggered
+            // count GET was in flight; discard the stale count and reconcile once against Host truth.
+            await refreshMailUnreadCount({
+              quiet: true,
+              broadcast: true,
+              _reconcileAttempt: true,
+            });
+          }
         } catch (err) {
           if (!live || err?.message === "Superseded Mail route") return;
           if (opts.quiet !== true) {
@@ -1182,7 +1216,10 @@ export function createOriginalMailConsumer(root, runtime) {
         }
       }
 
-      async function updateMailItemState(mail, { refreshCount = true } = {}) {
+      async function updateMailItemState(
+        mail,
+        { refreshCount = true, broadcastCount = false } = {}
+      ) {
         const normalized = rememberMailItem(mail);
         if (!normalized) return null;
         const existingIndex = mailState.items.findIndex(
@@ -1203,7 +1240,9 @@ export function createOriginalMailConsumer(root, runtime) {
               ? normalized
               : mailState.selectedItem,
         };
-        if (refreshCount) await refreshMailUnreadCount({ quiet: true });
+        if (refreshCount) {
+          await refreshMailUnreadCount({ quiet: true, broadcast: broadcastCount });
+        }
         return normalized;
       }
 
@@ -1226,11 +1265,12 @@ export function createOriginalMailConsumer(root, runtime) {
           );
           let item = rememberMailItem(data.mail);
           if (item && !item.read_at) {
+            beginMailUnreadMutation();
             const readData = await apiWithAuthRetry(
               "POST",
               `/mail/items/${encodeURIComponent(normalizedId)}/read`
             );
-            item = await updateMailItemState(readData.mail);
+            item = await updateMailItemState(readData.mail, { broadcastCount: true });
           }
           mailState = {
             ...mailState,
@@ -1290,6 +1330,7 @@ export function createOriginalMailConsumer(root, runtime) {
         renderMailView();
         try {
           if (action === "delete") {
+            beginMailUnreadMutation();
             await apiWithAuthRetry(
               "DELETE",
               `/mail/items/${encodeURIComponent(normalizedId)}`
@@ -1306,7 +1347,7 @@ export function createOriginalMailConsumer(root, runtime) {
               actionBusyId: "",
               status: "Mail item deleted.",
             };
-            await refreshMailUnreadCount({ quiet: true });
+            await refreshMailUnreadCount({ quiet: true, broadcast: true });
             if (normalizeClientRoute(getCurrentRoute()).mailId === normalizedId) {
               await navigateToRoute(buildMailRoute({ filter: mailState.filter }), {
                 replaceHistory: true,
@@ -1319,11 +1360,12 @@ export function createOriginalMailConsumer(root, runtime) {
           if (!["read", "unread", "archive", "unarchive"].includes(action)) {
             throw new Error("Unsupported Mail action.");
           }
+          beginMailUnreadMutation();
           const data = await apiWithAuthRetry(
             "POST",
             `/mail/items/${encodeURIComponent(normalizedId)}/${action}`
           );
-          await updateMailItemState(data.mail);
+          await updateMailItemState(data.mail, { broadcastCount: true });
           mailState = {
             ...mailState,
             actionBusyId: "",
@@ -1423,7 +1465,9 @@ export function createOriginalMailConsumer(root, runtime) {
         let firstError = "";
         // P606: one Host request for every selected item, then one list and count update.
         let data = null;
+        let bulkMutationToken = null;
         if (pending.length) {
+          bulkMutationToken = beginMailUnreadMutation();
           try {
             data = await apiWithAuthRetry("POST", "/mail/items/bulk", {
               action,
@@ -1461,10 +1505,17 @@ export function createOriginalMailConsumer(root, runtime) {
               await updateMailItemState(result.mail, { refreshCount: false });
             }
           }
-          mailState = { ...mailState, unreadCount: Number(data.unread_count) || 0 };
-          refreshMailUnreadBadge();
+          const bulkCount = Math.max(0, Number(data.unread_count) || 0);
+          const committed =
+            bulkMutationToken !== null &&
+            commitMailUnreadMutation(bulkMutationToken, bulkCount, { broadcast: true });
+          if (committed) {
+            mailState = { ...mailState, unreadCount: bulkCount };
+          } else {
+            await refreshMailUnreadCount({ quiet: true, broadcast: true });
+          }
         } else {
-          await refreshMailUnreadCount({ quiet: true });
+          await refreshMailUnreadCount({ quiet: true, broadcast: true });
         }
         if (!live || ticket !== generation) return;
         const done = pending.length - failed;
@@ -1991,6 +2042,7 @@ export function createOriginalMailConsumer(root, runtime) {
       } else await loadMailList({filter:route.filter,force:true});
     },
     refreshAfterNotification() {
+      invalidateMailUnreadReads();
       void refreshMailUnreadCount({quiet:true});
       if(!route.mailId) void loadMailList({filter:mailState.filter,force:true});
     },
@@ -2004,7 +2056,7 @@ export function createOriginalMailConsumer(root, runtime) {
     bulkAction: action => performBulkMailAction(action),
     refreshAvatars() { if(!route.mailId && mailState.listLoaded) renderMailView(); },
     dispose() {
-      live=false;generation+=1;closeMailRowActionMenu();clearMailLongPress();
+      live=false;generation+=1;stopUnreadSync();stopUnreadConflictReconcile();closeMailRowActionMenu();clearMailLongPress();
       root.removeEventListener('click',click);
       root.removeEventListener('pointerdown',handleMailPointerDown);
       root.removeEventListener('pointermove',handleMailPointerMove);

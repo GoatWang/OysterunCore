@@ -38,9 +38,11 @@ import { notificationPermission } from '../app/utils/dom';
 import { showOysterunBrowserNotification } from './OysterunCompleteMessageNotification';
 import {
   applyOysterunHostNotificationSoundPreferences,
+  beginOysterunHostPreferencesSync,
+  commitOysterunHostPreferencesSync,
   getOysterunNotificationSoundPreferences,
+  invalidateOysterunHostPreferencesSync,
   setOysterunWebTestNotificationPresenter,
-  subscribeOysterunNotificationSoundPreferences,
   type OysterunWebTestNotificationInput,
   type OysterunWebTestNotificationResult,
 } from './OysterunNotificationRuntime';
@@ -218,7 +220,7 @@ let prefsSyncRefs = 0;
 let prefsInFlight: Promise<void> | null = null;
 let prefsFetchRevision = 0;
 let prefsTrailingRefreshNeeded = false;
-let applyingPreferencesFromFetch = false;
+let lastAuthPrefsFetchEpoch: number | null = null;
 let teardownPrefsSync: (() => void) | undefined;
 
 function isCurrentEpochRevoked(): boolean {
@@ -234,6 +236,7 @@ async function fetchOysterunHostNotificationPreferences({
 } = {}): Promise<void> {
   if (invalidateInFlight || detachInFlight) {
     prefsFetchRevision += 1;
+    invalidateOysterunHostPreferencesSync?.();
   }
   if (detachInFlight) {
     prefsInFlight = null;
@@ -251,6 +254,10 @@ async function fetchOysterunHostNotificationPreferences({
   }
   const requestRevision = ++prefsFetchRevision;
   const epochAtStart = getOysterunHostSignInEpoch();
+  const sharedToken =
+    typeof beginOysterunHostPreferencesSync === 'function'
+      ? beginOysterunHostPreferencesSync('read')
+      : null;
   prefsTrailingRefreshNeeded = false;
 
   const run = requestOysterunSessionSurface<{
@@ -267,12 +274,12 @@ async function fetchOysterunHostNotificationPreferences({
       ) {
         return;
       }
-      applyingPreferencesFromFetch = true;
-      try {
-        // Passive GET updates this tab's snapshot without re-broadcasting over a newer save in another tab.
+      if (sharedToken && typeof commitOysterunHostPreferencesSync === 'function') {
+        // Passive GET updates this tab's snapshot only when still fresh against the shared
+        // monotonic preferences coordinator, and NEVER re-broadcasts over a newer save.
+        commitOysterunHostPreferencesSync(sharedToken, data, { broadcast: false });
+      } else {
         applyOysterunHostNotificationSoundPreferences(data, { broadcast: false });
-      } finally {
-        applyingPreferencesFromFetch = false;
       }
     })
     .catch(() => undefined)
@@ -303,50 +310,44 @@ async function fetchOysterunHostNotificationPreferences({
 export function startOysterunNotificationPreferencesSync(): () => void {
   prefsSyncRefs += 1;
   if (!teardownPrefsSync) {
+    lastAuthPrefsFetchEpoch = isOysterunHostSignedOut() ? null : getOysterunHostSignInEpoch();
     void fetchOysterunHostNotificationPreferences();
     const stopSettings = subscribeOysterunHostSettingsChange((change) => {
       if (oysterunHostSettingsChangeApplies(change, 'host_preferences')) {
         void fetchOysterunHostNotificationPreferences({ invalidateInFlight: true });
       }
     });
-    const stopLocalPrefs =
-      typeof subscribeOysterunNotificationSoundPreferences === 'function'
-        ? subscribeOysterunNotificationSoundPreferences(() => {
-            if (!applyingPreferencesFromFetch) {
-              prefsFetchRevision += 1;
-            }
-          })
-        : () => {};
-    const stopSignIn = subscribeOysterunHostSignInState((signedIn) => {
-      if (signedIn) {
+    const syncPrefsForAuth = (signedIn: boolean) => {
+      if (signedIn && !isOysterunHostSignedOut() && !isCurrentEpochRevoked()) {
+        const nextEpoch = getOysterunHostSignInEpoch();
+        if (lastAuthPrefsFetchEpoch === nextEpoch) {
+          return;
+        }
+        lastAuthPrefsFetchEpoch = nextEpoch;
         void fetchOysterunHostNotificationPreferences({
           invalidateInFlight: true,
           detachInFlight: true,
         });
       } else {
+        lastAuthPrefsFetchEpoch = null;
         prefsFetchRevision += 1;
         prefsTrailingRefreshNeeded = false;
         prefsInFlight = null;
+        invalidateOysterunHostPreferencesSync?.({ resetWatermark: true });
       }
+    };
+    const stopSignIn = subscribeOysterunHostSignInState((signedIn) => {
+      syncPrefsForAuth(signedIn);
     });
     const stopEpoch = subscribeOysterunHostAuthEpochChange(() => {
-      if (!isOysterunHostSignedOut()) {
-        void fetchOysterunHostNotificationPreferences({
-          invalidateInFlight: true,
-          detachInFlight: true,
-        });
-      } else {
-        prefsFetchRevision += 1;
-        prefsTrailingRefreshNeeded = false;
-        prefsInFlight = null;
-      }
+      syncPrefsForAuth(!isOysterunHostSignedOut());
     });
     teardownPrefsSync = () => {
       prefsFetchRevision += 1;
       prefsTrailingRefreshNeeded = false;
       prefsInFlight = null;
+      lastAuthPrefsFetchEpoch = null;
       stopSettings();
-      stopLocalPrefs();
       stopSignIn();
       stopEpoch();
       teardownPrefsSync = undefined;
@@ -405,6 +406,7 @@ const feedListeners: Record<
 };
 const activeFeeds = new Map<OysterunNotificationFeedKind, FeedController>();
 let activeFeedAuthEpoch = -1;
+let activeFeedsConnectedEpoch: number | null = null;
 // Persisted at module scope across subscriber unmount/remount so a revoked epoch cannot
 // reopen feeds until a genuinely new authenticated epoch is established.
 let revokedAuthEpoch: number | null = null;
@@ -414,9 +416,12 @@ let teardownSharedLifecycle: (() => void) | undefined;
 function handleFeedRevocation(): void {
   const currentEpoch = getOysterunHostSignInEpoch();
   activeFeedAuthEpoch = currentEpoch;
+  activeFeedsConnectedEpoch = null;
   revokedAuthEpoch = currentEpoch;
   prefsFetchRevision += 1;
   prefsTrailingRefreshNeeded = false;
+  lastAuthPrefsFetchEpoch = null;
+  invalidateOysterunHostPreferencesSync?.({ resetWatermark: true });
   disconnectAllActiveFeeds({ resetCursors: true });
 }
 
@@ -443,6 +448,7 @@ function canFeedConnectNow(): boolean {
 }
 
 function disconnectAllActiveFeeds({ resetCursors = false }: { resetCursors?: boolean } = {}): void {
+  activeFeedsConnectedEpoch = null;
   activeFeeds.forEach((feed) => {
     feed.disconnect();
     if (resetCursors) feed.resetCursor?.();
@@ -455,6 +461,26 @@ function connectAllActiveFeeds(): void {
   activeFeedAuthEpoch = currentEpoch;
   maybeClearRevokedEpochForNewAuth(currentEpoch);
   activeFeeds.forEach((feed) => feed.connect());
+  activeFeedsConnectedEpoch = activeFeeds.size > 0 ? currentEpoch : null;
+}
+
+function syncActiveFeedsForAuthTransition(signedIn: boolean, nextEpoch: number): void {
+  if (signedIn) {
+    maybeClearRevokedEpochForNewAuth(nextEpoch);
+  }
+  if (!signedIn || !canFeedConnectNow()) {
+    activeFeedAuthEpoch = nextEpoch;
+    disconnectAllActiveFeeds({ resetCursors: true });
+    return;
+  }
+  // Coalesce back-to-back auth-epoch + sign-in callbacks from setOysterunHostSignedIn(true)
+  // so fresh authentication opens each active feed once instead of tearing down and reopening.
+  if (activeFeedsConnectedEpoch === nextEpoch && activeFeedAuthEpoch === nextEpoch) {
+    return;
+  }
+  activeFeedAuthEpoch = nextEpoch;
+  disconnectAllActiveFeeds({ resetCursors: true });
+  connectAllActiveFeeds();
 }
 
 function resumeAllActiveFeeds(): void {
@@ -484,26 +510,10 @@ function ensureSharedFeedLifecycle(): void {
     }
   );
   const unsubscribeSignIn = subscribeOysterunHostSignInState((signedIn) => {
-    const nextEpoch = getOysterunHostSignInEpoch();
-    activeFeedAuthEpoch = nextEpoch;
-    if (signedIn) {
-      maybeClearRevokedEpochForNewAuth(nextEpoch);
-    }
-    if (signedIn && canFeedConnectNow()) {
-      disconnectAllActiveFeeds({ resetCursors: true });
-      connectAllActiveFeeds();
-    } else {
-      disconnectAllActiveFeeds({ resetCursors: true });
-    }
+    syncActiveFeedsForAuthTransition(signedIn, getOysterunHostSignInEpoch());
   });
   const unsubscribeAuthEpoch = subscribeOysterunHostAuthEpochChange((nextEpoch) => {
-    if (nextEpoch === activeFeedAuthEpoch) return;
-    activeFeedAuthEpoch = nextEpoch;
-    maybeClearRevokedEpochForNewAuth(nextEpoch);
-    disconnectAllActiveFeeds({ resetCursors: true });
-    if (canFeedConnectNow()) {
-      connectAllActiveFeeds();
-    }
+    syncActiveFeedsForAuthTransition(!isOysterunHostSignedOut(), nextEpoch);
   });
   const stopForTrafficLimit = () => {
     disconnectAllActiveFeeds({ resetCursors: false });
