@@ -180,9 +180,14 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         let enclaveAvailable = SecureEnclave.isAvailable
         let authCheck = Self.canEvaluateDeviceOwnerAuth()
         let supported = enclaveAvailable && authCheck.available
-        let reason: Any = !enclaveAvailable
-            ? "Secure Enclave is not available on this device."
-            : (!authCheck.available ? (authCheck.reason ?? "Device passcode or biometric authentication is required.") : NSNull())
+        let reason: Any
+        if !enclaveAvailable {
+            reason = "Secure Enclave is not available on this device."
+        } else if !authCheck.available {
+            reason = authCheck.reason ?? "Device passcode or biometric authentication is required."
+        } else {
+            reason = NSNull()
+        }
         call.resolve([
             "supported": supported,
             "platform": "ios",
@@ -373,7 +378,7 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         Self.deletePrivateKey(tag: Self.keyTagData(for: hostId))
-        Self.purgeLegacyUnauthenticatedKey(for: hostId)
+        _ = Self.purgeLegacyUnauthenticatedKey(for: hostId)
         call.resolve(["deleted": true, "hostId": hostId])
     }
 }
