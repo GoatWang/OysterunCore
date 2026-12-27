@@ -66,13 +66,14 @@ function projectManualUpdate(row, resolveCommandPath = null) {
   if (!row || row.status !== "report_only" || !row.latest) return null;
   const reason = row.manual?.reason || row.reason || "Oysterun cannot update this installation in place.";
   const instructions = row.manual?.instructions || undefined;
+  // P872 D3: always rebuild projected manual.prompt from structured fields using the
+  // locally resolved current command path so an older persisted manual.prompt can never
+  // bypass explicit user consent or leak a stale command path.
   const commandPath =
-    row.command_path ||
-    row.manual?.command_path ||
-    (typeof resolveCommandPath === "function" ? resolveCommandPath(row.id) : null) ||
-    null;
-  const storedPrompt = typeof row.manual?.prompt === "string" && row.manual.prompt.trim() ? row.manual.prompt : null;
-  const prompt = storedPrompt || buildManualUpdatePrompt({
+    typeof resolveCommandPath === "function"
+      ? (resolveCommandPath(row.id) || null)
+      : (row.command_path || row.manual?.command_path || null);
+  const prompt = buildManualUpdatePrompt({
     id: row.id,
     name: row.name,
     commandPath,

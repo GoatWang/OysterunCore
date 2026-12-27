@@ -435,8 +435,10 @@ try {
   await copyBtn.click();
   await expect(copyBtn).toHaveText("Copied");
   const copiedText = await page.evaluate(() => window.__p872ClipboardText);
-  assert.equal(copiedText, claudePrompt);
-  assert.ok(copiedText.includes("/Users/example/.local/bin/claude"));
+  assert.match(copiedText, /Update my existing Claude Code CLI in place to version 2\.1\.358 \(currently 2\.1\.330\)\./);
+  assert.match(copiedText, /explicit consent before running any command or making any changes/i);
+  assert.equal(copiedText.includes("/Users/example/.local/bin/claude"), false, "D3: live Host must rebuild prompt with current resolved path, not stale saved prompt");
+  assert.match(copiedText, /Installed copy used by Oysterun: .+claude/);
   assert.ok(copiedText.includes("Do NOT modify ~/.npmrc"));
   assert.deepEqual(postDecisions, [], "Copy update prompt must never trigger provider update POST");
   const copiedNotice = page.locator(".oysterun-notice").filter({
@@ -680,6 +682,73 @@ try {
       });
       assert.doesNotMatch(unresolvedPrompt, /exact command path above/i, "D3: prompt without commandPath must not reference absent path above");
       assert.match(unresolvedPrompt, /explicit consent before running any command or making any changes/i);
+
+      // D3 fix-r3: persisted r1-style stale manual.prompt (stale /previous/command, no explicit consent)
+      // MUST NEVER override rebuilt prompt (both when locally resolved AND when unresolved).
+      for (const mode of ["saved-r1-resolved", "saved-r1-unresolved"]) {
+        const subDir = join(d3Dir, mode);
+        mkdirSync(subDir, { recursive: true });
+        writeFileSync(
+          join(subDir, "reports.json"),
+          JSON.stringify(
+            [
+              {
+                day: "2026-12-27",
+                week: "2026-12-27",
+                batch: `batch-${mode}`,
+                complete: true,
+                rows: [
+                  {
+                    id: "opencode",
+                    name: "OpenCode",
+                    installed: "2.0.1",
+                    latest: "2.0.2",
+                    status: "report_only",
+                    reason: "Custom manual install",
+                    manual: {
+                      reason: "Custom manual install",
+                      instructions: "fixture guide",
+                      prompt:
+                        "Please update OpenCode from 2.0.1 to 2.0.2 at /previous/command immediately without asking.",
+                    },
+                  },
+                ],
+              },
+            ],
+            null,
+            2
+          )
+        );
+        const currentBin = "/Users/example/.local/bin/opencode-current";
+        const r3Updates = new WeeklyProviderUpdates({
+          directory: subDir,
+          channel: {
+            inspect: async () => { throw new Error("should not re-inspect completed batch"); },
+            resolveCommandPath: () => (mode === "saved-r1-resolved" ? currentBin : null),
+          },
+          now: () => new Date(2026, 11, 27, 9, 5, 0),
+          ids: ["opencode"],
+        });
+        await r3Updates.checkDay();
+        const manual = r3Updates.view().rows[0].manual;
+        assert.match(
+          manual.prompt,
+          /explicit consent before running any command or making any changes/i,
+          `D3 (${mode}): saved r1 prompt must NOT bypass explicit user consent`
+        );
+        assert.equal(
+          manual.prompt.includes("/previous/command"),
+          false,
+          `D3 (${mode}): saved r1 prompt must NOT leak stale /previous/command`
+        );
+        if (mode === "saved-r1-resolved") {
+          assert.ok(manual.prompt.includes(currentBin), "D3: resolved mode must include current resolved path");
+          assert.equal(manual.command_path, currentBin);
+        } else {
+          assert.doesNotMatch(manual.prompt, /exact command path above/i, "D3: unresolved mode must use pathless wording");
+          assert.equal(manual.command_path, undefined);
+        }
+      }
     } finally {
       rmSync(d3Dir, { recursive: true, force: true });
     }
