@@ -40,13 +40,20 @@ targets, `--json` output, `--help` and confirmation.
 
 ## Start A Session
 
-Review the task before each start. Prefer a short tag that describes the work.
-Reuse an existing tag for related work. For example, use `--tags 'admin-site'`
-for both the design and review of the admin site.
+Review the task before each start. Prefer a short tag that describes the work
+and reuse an existing tag for related work (for example, `--tags 'admin-site'`
+for both the design and review of an admin site, or `--tags 'bug-report'` for
+a standalone bug-report task; these are examples, never fixed defaults). Use
+`--clear-tags` only when the Session should deliberately have no tags. Routine
+starts do not require asking the user for a separate confirmation each time.
 
 ```bash
 "$OYSTERUN_CLI_BIN" sessions start --provider codex --model gpt-5.5 \
   --approval-policy never --session-name "Review admin navigation" --tags 'admin-site' --json
+
+# Deliberately untagged Session:
+"$OYSTERUN_CLI_BIN" sessions start --provider codex --model gpt-5.5 \
+  --approval-policy never --session-name "One-off scratch check" --clear-tags --json
 ```
 
 - `--provider`, `--model` and the provider's permission option are required,
@@ -70,23 +77,35 @@ for both the design and review of the admin site.
 - Optional: `--reasoning-effort <effort>`, `--notifications-enabled true|false`,
   `--telegram-enabled true|false`. Leave `--sandbox-mode` out. It is
   ignored. Set the Website with `oysterun-website`, not `--web-access`.
-- The new Session's ID is `result.session_id`. Read it back with
-  `sessions status --session-id <id>` before sending it work.
+- The new Session's ID is `result.session_id`. Before sending it work, read it
+  back with both `sessions status --session-id <id> --json` and
+  `sessions profile get --session-id <id> --json`, and check `session_name`
+  and the full ordered `tags` array (including `[]` when started with
+  `--clear-tags`). If they do not match, update that same Session in place
+  with `sessions profile update --session-id <id> ...` (preserving intentional
+  secondary tags) and re-read it. If a start result is unclear, check existing
+  Sessions first instead of starting a duplicate.
 
 ### Tags
 
 Tags are an ordered list; the first tag is the group shown on the Sessions
 page and in the Chat list.
 
-- Follow the user's tag instructions and any required project grouping.
-  Keep a required group tag first. Do not automatically copy the parent
-  Session's name.
-- Choose exactly one option on every start. Use `--tags 'first,second'` to
-  set the whole list or `--clear-tags` to deliberately start without tags.
+- **Agent guidance:** Review the task before each start, follow the user's tag
+  instructions and any required project or round grouping (keeping a required
+  group tag first), prefer a short task-relevant tag, reuse an existing tag
+  for related work, and never automatically copy the parent Session's name as
+  a default.
+- **CLI enforcement on `sessions start`:** Exactly one of `--tags 'first,second'`
+  or `--clear-tags` is required and may appear only once. Omitting both,
+  combining them, repeating either flag, or passing an empty/invalid list is
+  rejected before any request is sent. Literal values such as `--tags 'none'`,
+  `--tags 'false'`, or `--tags '[]'` create ordinary tags with those literal
+  names; always use `--clear-tags` to start without tags.
 - At most 10 tags, each up to 128 characters; no commas, line breaks or
   duplicates. Case matters (`Review` and `review` are two tags); full-width
   and half-width forms of the same text are one tag. The CLI rejects invalid
-  tags; it does not sort, shorten or change them.
+  tags; it does not sort, shorten, auto-fill, or change them.
 
 ## Status And Activity
 

@@ -102,7 +102,11 @@ async function start(argv) {
   return m.calls[0].body;
 }
 test("actual CLI argv omitted / ordered / clear / empty / missing / mutual-exclusion", async () => {
-  assert.deepEqual(await start([]), { agent_id: "child", install_oysterun_skills: true });
+  // P890: omitted tags on CLI sessions start is rejected with exit code 2 (no parent-name default).
+  await assert.rejects(
+    start([]),
+    (err) => err?.exitCode === 2 && /--tags|--clear-tags/.test(err?.message || "")
+  );
   assert.deepEqual((await start(["--tags", "B,A"])).tags, ["B", "A"]);
   assert.deepEqual((await start(["--clear-tags"])).tags, []);
   assert.deepEqual((await start(["--tags", "[]"])).tags, ["[]"]);

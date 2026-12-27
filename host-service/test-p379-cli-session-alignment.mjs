@@ -30,7 +30,7 @@ for (const config of settings) {
     const calls = [];
     const fetchFn = async (url, init) => { calls.push({ url, body: init.body ? JSON.parse(init.body) : null });
       return response(url.endsWith('/sessions/history') ? { sessions: [stored] } : { status: 'ok' }); };
-    await dispatchProductCommand({ transport: FETCH_ROUTE, module: 'sessions', action: 'start', rest: [], options: { agentId: config.provider, provider: config.provider }, env, fetchFn });
+    await dispatchProductCommand({ transport: FETCH_ROUTE, module: 'sessions', action: 'start', rest: [], options: { agentId: config.provider, provider: config.provider, clearTags: true }, env, fetchFn });
     assert.equal(calls.at(-1).body.install_oysterun_skills, true);
     await dispatchProductCommand({ transport: FETCH_ROUTE, module: 'sessions', action: 'resume', rest: [], options: { sessionId: record.session_id }, env, fetchFn });
     const body = calls.at(-1).body;

@@ -3511,6 +3511,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p890-cli-session-tags-http.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p890-cli-session-tags.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p900-bootstrap-auth.mjs",
       "tier": "landing"
     },

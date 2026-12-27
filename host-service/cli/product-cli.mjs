@@ -31,6 +31,7 @@ export const P86_CLI_OPERATION_INTERFACE_SPEC =
 const SESSION_TARGET = "[--session-id <id> | --session-ref <name>]";
 const CONFIRM = "--confirm | --dry-run";
 const TAGS = "[--tags 'first,second' | --clear-tags]";
+const START_TAGS = "(--tags 'first,second' | --clear-tags)";
 const BOOL = "true|false";
 const SCHEDULE_RULE =
   "[--frequency once|daily|weekly|monthly|cron] [--run-at <iso>] [--time HH:mm] [--weekdays monday,wednesday] [--day-of-month 1-31] [--cron \"0 9 * * 1,3,5\"] [--timezone <tz>]";
@@ -45,7 +46,7 @@ export const PRODUCT_CLI_USAGE = Object.freeze({
   sessions: [
     ["list", ""],
     ["history", "[--limit 1..100]"],
-    ["start", `--agent-id <id> [--agent-folder <path>] [--session-name <name>] [--provider <provider>] [--model <model>] [--reasoning-effort <effort>] [--permission-mode <mode>] [--approval-policy <policy>] [--sandbox-mode <mode>] [--web-access <mode>] [--notifications-enabled ${BOOL}] [--telegram-enabled ${BOOL}] ${TAGS}`],
+    ["start", `--agent-id <id> [--agent-folder <path>] [--session-name <name>] [--provider <provider>] [--model <model>] [--reasoning-effort <effort>] [--permission-mode <mode>] [--approval-policy <policy>] [--sandbox-mode <mode>] [--web-access <mode>] [--notifications-enabled ${BOOL}] [--telegram-enabled ${BOOL}] ${START_TAGS}`],
     ["status", SESSION_TARGET],
     ["url", SESSION_TARGET],
     ["profile get", SESSION_TARGET],
@@ -288,10 +289,72 @@ function parseBooleanOption(options, key, fallback = null) {
   fail(`--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)} must be boolean`);
 }
 
+// P890: track --tags / --clear-tags occurrences in a WeakMap so parseCliArgv's
+// returned options object keeps its exact own-property/Symbol shape and deepEqual.
+const START_TAG_META = new WeakMap();
+const START_TAGS_REQUIRED_MESSAGE =
+  "sessions start requires an explicit tag choice: pass --tags 'first,second' or --clear-tags for no tags";
+
+function assertSessionStartTagSelection(options) {
+  const meta = START_TAG_META.get(options);
+  const hasTags =
+    Object.prototype.hasOwnProperty.call(options, "tags") || (meta?.tagsCount ?? 0) > 0;
+  const hasClearTags =
+    Object.prototype.hasOwnProperty.call(options, "clearTags") ||
+    (meta?.clearTagsCount ?? 0) > 0;
+
+  if (hasTags && hasClearTags) {
+    fail(
+      "--tags and --clear-tags are mutually exclusive; choose either --tags 'first,second' or --clear-tags for no tags",
+      2
+    );
+  }
+  if (!hasTags && !hasClearTags) {
+    fail(START_TAGS_REQUIRED_MESSAGE, 2);
+  }
+  if ((meta?.tagsCount ?? 0) > 1) {
+    fail(
+      "--tags may only be specified once on sessions start; pass a single comma-separated list like --tags 'first,second'",
+      2
+    );
+  }
+  if ((meta?.clearTagsCount ?? 0) > 1) {
+    fail("--clear-tags may only be specified once on sessions start", 2);
+  }
+  if (hasClearTags) {
+    if (meta?.clearTagsEmptyFollowing) {
+      fail(
+        "--clear-tags does not accept an empty value; pass --clear-tags for no tags or --tags 'first,second'",
+        2
+      );
+    }
+    const clearTags = parseBooleanOption(options, "clearTags", false);
+    if (clearTags !== true) {
+      fail(START_TAGS_REQUIRED_MESSAGE, 2);
+    }
+    return;
+  }
+  // Single --tags, --tags '', --tags=, spaces, and invalid lists stay unified on
+  // parseSessionTagsCliValue's existing invalid-list error & exit code.
+  parseSessionTagsCliValue(options.tags);
+}
+
 export function parseCliArgv(argv = []) {
   const positionals = [];
   const options = {};
-  const setOption = (key, value) => {
+  const setOption = (key, value, { emptyFollowing = false } = {}) => {
+    if (key === "tags" || key === "clearTags") {
+      let meta = START_TAG_META.get(options);
+      if (!meta) {
+        meta = { tagsCount: 0, clearTagsCount: 0, clearTagsEmptyFollowing: false };
+        START_TAG_META.set(options, meta);
+      }
+      if (key === "tags") meta.tagsCount += 1;
+      if (key === "clearTags") {
+        meta.clearTagsCount += 1;
+        if (emptyFollowing) meta.clearTagsEmptyFollowing = true;
+      }
+    }
     if (["host", "origin", "target"].includes(key) && Object.hasOwn(options, key) && value !== options[key]) {
       options.invalidHostSelection = true;
     }
@@ -337,7 +400,7 @@ export function parseCliArgv(argv = []) {
     const key = toSnakeCase(raw);
     const next = argv[index + 1];
     if (!next || next.startsWith("--") || next === "-h") {
-      setOption(key, true);
+      setOption(key, true, { emptyFollowing: next === "" });
       continue;
     }
     setOption(key, next);
@@ -2716,6 +2779,9 @@ async function runSkills({ action, options, env, fetchFn }) {
 }
 
 export async function dispatchProductCommand({ module, action, rest, options = {}, env = process.env, fetchFn = fetch, transport }) {
+  if (module === "sessions" && action === "start") {
+    assertSessionStartTagSelection(options);
+  }
   const scope = loginScope(options, env);
   assertSessionTargetValues(options);
   // Local previews need no Host. For any command that does use one, finish
