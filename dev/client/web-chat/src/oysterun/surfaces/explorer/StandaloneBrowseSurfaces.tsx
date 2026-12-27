@@ -13,6 +13,11 @@ import { oysterunHostPageErrorText, requestOysterunSessionSurface } from '../../
 import { oysterunHostActionErrorText } from '../../oysterunUserError';
 import { SessionSurfaceStatus } from '../SessionSurfaceStatus';
 import { showOysterunShellNotice } from '../../OysterunShellNotice';
+import {
+  armHostPreferencesDraftReturn,
+  isHostPreferencesSelfPath,
+  useHostPreferencesSubRouteDraftGuard,
+} from '../settings/hostPreferencesDraftHandoff';
 import { OysterunPageSidebarToggle } from '../../OysterunSessionSwitcher';
 import { createExplorerHostAdapter } from './ExplorerHostAdapter';
 import { folderHasRetainedHistory } from './FolderSessionsEntry';
@@ -291,6 +296,13 @@ export function FolderPickerSurface() {
   const routePath = clean(params.get('path'));
   const routeQuery = params.get('q') ?? '';
   const returnPath = target ? normalizeGlobalReturn(clean(params.get('return_path')), target) : '';
+  const cancelTarget = target ? returnPath || fallbackForTarget(target) : '';
+  const hostPreferencesPicker =
+    target === 'host-default-browse-path' && isHostPreferencesSelfPath(cancelTarget);
+  const hostPreferencesGuard = useHostPreferencesSubRouteDraftGuard(
+    'folder-picker',
+    hostPreferencesPicker
+  );
   const roots = useBrowseRoots();
   const explorerRef = useRef<ExplorerViewHandle>(null);
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null);
@@ -309,7 +321,6 @@ export function FolderPickerSurface() {
   }, [navigate, target]);
 
   if (!target) return null;
-  const cancelTarget = returnPath || fallbackForTarget(target);
   const selectFolder = (path: string) => {
     const destination = new URL(fallbackForTarget(target), window.location.origin);
     const draftId = new URL(cancelTarget, window.location.origin).searchParams.get(
@@ -318,6 +329,7 @@ export function FolderPickerSurface() {
     if (draftId) destination.searchParams.set('folder_picker_draft', draftId);
     if (target === 'create-agent-folder') destination.searchParams.set('folder', path);
     else destination.searchParams.set('folder_picker_path', path);
+    if (hostPreferencesPicker) armHostPreferencesDraftReturn('folder-picker');
     navigate(`${destination.pathname}${destination.search}`);
   };
   const callbacks: ExplorerCallbacks = {
@@ -340,7 +352,10 @@ export function FolderPickerSurface() {
       <StandaloneTopbar
         picker
         pickerTarget={target}
-        onBack={() => navigate(cancelTarget)}
+        onBack={() => {
+          if (hostPreferencesPicker) armHostPreferencesDraftReturn('folder-picker');
+          navigate(cancelTarget);
+        }}
         onCreate={() => explorerRef.current?.openCreateFolder()}
       />
       <SessionSurfaceStatus />
@@ -365,6 +380,8 @@ export function FolderPickerSurface() {
           </div>
         )}
       </div>
+      {hostPreferencesGuard.blocker}
+      {hostPreferencesGuard.dialog}
     </main>
   );
 }

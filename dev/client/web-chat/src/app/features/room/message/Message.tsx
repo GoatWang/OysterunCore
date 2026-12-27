@@ -3,6 +3,7 @@ import { MessageReferenceMenu } from './MessageReferenceMenu';
 import { committedMessageId, formatMessageReference, classifyPromptRelation } from '../../../../oysterun/OysterunMessageReference';
 import { useReferenceComposer } from '../../../../oysterun/OysterunReferenceComposer';
 import { showOysterunShellNotice } from '../../../../oysterun/OysterunShellNotice';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from '../../../../oysterun/OysterunSafeArea';
 import {
   notifyOysterunMessageMenuClosed,
   subscribeOysterunMessageMenuCloseRequest,
@@ -1417,6 +1418,7 @@ export const Message = as<'div', MessageProps>(
                 <Box gap="100">
                   {!routeCChatShell && canSendReaction && (
                     <PopOut
+                      className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
                       position="Bottom"
                       align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
                       offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}
@@ -1487,6 +1489,7 @@ export const Message = as<'div', MessageProps>(
                       </IconButton>
                     )}
                   <PopOut
+                    className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
                     anchor={menuAnchor}
                     position="Bottom"
                     align={menuAnchor?.width === 0 ? 'Start' : 'End'}
@@ -1804,6 +1807,7 @@ export const Event = as<'div', EventProps>(
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 <PopOut
+                  className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
                   anchor={menuAnchor}
                   position="Bottom"
                   align={menuAnchor?.width === 0 ? 'Start' : 'End'}

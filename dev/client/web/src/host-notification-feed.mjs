@@ -273,6 +273,7 @@ export function createHostNotificationFeedController({
     ) {
       return false;
     }
+    const requestedReplay = Boolean(feedInstance);
     const candidate = new WebSocketCtor(feedUrl());
     socket = candidate;
     candidate.onopen = () => {
@@ -295,19 +296,26 @@ export function createHostNotificationFeedController({
       if (payload?.type === HOST_NOTIFICATION_FEED_HEARTBEAT_TYPE) {
         heartbeatSeen = true;
       }
-      if (
+      const hasCursor =
         typeof payload?.feed_instance === "string" &&
-        Number.isSafeInteger(payload?.feed_seq)
-      ) {
+        Number.isSafeInteger(payload?.feed_seq);
+      const isPayload = payload?.type === payloadType;
+      if (hasCursor) {
         if (payload.feed_instance !== feedInstance) {
+          // First connect or Host restart: adopt the new instance baseline.
           feedInstance = payload.feed_instance;
           feedSeq = payload.feed_seq;
-        } else {
+        } else if (isPayload) {
+          // Advance per delivered event so a mid-replay disconnect resumes after the last processed event.
+          feedSeq = Math.max(feedSeq, payload.feed_seq);
+        } else if (!requestedReplay || payload?.replay_complete === true) {
+          // On reconnect with `after`, only advance cursor from `status` once replay completes
+          // (never prematurely before replayed events arrive).
           feedSeq = Math.max(feedSeq, payload.feed_seq);
         }
       }
       armLiveness(candidate);
-      if (payload?.type !== payloadType) return;
+      if (!isPayload) return;
       onPayload(payload);
     };
     candidate.onclose = () => {
@@ -406,6 +414,11 @@ export function createHostNotificationFeedController({
     return openSocket();
   }
 
+  function resetCursor() {
+    feedInstance = "";
+    feedSeq = 0;
+  }
+
   function close() {
     lifecycleGeneration += 1;
     reconnectGuardPending = false;
@@ -439,6 +452,7 @@ export function createHostNotificationFeedController({
     disconnect,
     handleManagedHostStatus,
     resume,
+    resetCursor,
     close,
     status,
   };

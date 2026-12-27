@@ -2840,8 +2840,10 @@ function extractClientRevocationCode(
 }
 
 function announceRemoteRevoked(code?: string, source = 'host_client'): void {
+  oysterunHostSignInEpoch += 1;
   oysterunSessionCollectionFeed.disconnect();
   void closeManagedHostBrowserConnection();
+  notifyOysterunHostAuthEpochChange();
   window.dispatchEvent(
     new CustomEvent(OYSTERUN_REMOTE_REVOKED_EVENT, {
       detail: { code: code || 'connectivity_credential_revoked', source },
@@ -4017,6 +4019,21 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 let oysterunHostSignedOut = false;
 let oysterunHostSignInEpoch = 0;
 const oysterunHostSignInStateListeners = new Set<(signedIn: boolean) => void>();
+const oysterunHostAuthEpochListeners = new Set<(epoch: number) => void>();
+function notifyOysterunHostAuthEpochChange(): void {
+  for (const listener of [...oysterunHostAuthEpochListeners]) {
+    listener(oysterunHostSignInEpoch);
+  }
+}
+export function getOysterunHostSignInEpoch(): number {
+  return oysterunHostSignInEpoch;
+}
+export function subscribeOysterunHostAuthEpochChange(
+  listener: (epoch: number) => void
+): () => void {
+  oysterunHostAuthEpochListeners.add(listener);
+  return () => oysterunHostAuthEpochListeners.delete(listener);
+}
 export function isOysterunHostSignedOut(): boolean {
   return oysterunHostSignedOut;
 }
@@ -4030,6 +4047,7 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
   if (oysterunHostSignedOut === !signedIn) return;
   oysterunHostSignedOut = !signedIn;
   oysterunHostSignInEpoch += 1;
+  notifyOysterunHostAuthEpochChange();
   if (typeof invalidateManagedHostAvailabilityProbes === 'function') {
     invalidateManagedHostAvailabilityProbes();
   }
@@ -4077,6 +4095,7 @@ function ensureOysterunSessionDataScope(): void {
   if (nextScope === oysterunSessionDataScopeKey) return;
   oysterunSessionDataScopeKey = nextScope;
   oysterunHostSignInEpoch += 1;
+  notifyOysterunHostAuthEpochChange();
   if (typeof clearOysterunTrafficLimitActive === 'function') {
     clearOysterunTrafficLimitActive('scope_changed');
   }

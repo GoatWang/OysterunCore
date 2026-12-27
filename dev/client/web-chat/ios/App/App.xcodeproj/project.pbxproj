@@ -24,6 +24,7 @@
 		B45800012F5D030100000001 /* OysterunKeyboardPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45800012F5D030100000002 /* OysterunKeyboardPlugin.swift */; };
 		A0303A032F5D030300000001 /* OysterunVoiceDraftFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0303A032F5D030300000002 /* OysterunVoiceDraftFolder.swift */; };
 		A0403A032F5D040300000001 /* OysterunPushPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0403A032F5D040300000002 /* OysterunPushPresentation.swift */; };
+		A85100012F5D085100000001 /* OysterunDeviceKeyPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85100012F5D085100000002 /* OysterunDeviceKeyPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -37,6 +38,7 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		504EC3191FED79650016851F /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		504EC3A91FED79650016851F /* OysterunAppAttestPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OysterunAppAttestPlugin.swift; sourceTree = "<group>"; };
+		A85100012F5D085100000002 /* OysterunDeviceKeyPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OysterunDeviceKeyPlugin.swift; sourceTree = "<group>"; };
 		504EC3AB1FED79650016851F /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
@@ -91,6 +93,7 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC3AB1FED79650016851F /* MainViewController.swift */,
 				504EC3A91FED79650016851F /* OysterunAppAttestPlugin.swift */,
+				A85100012F5D085100000002 /* OysterunDeviceKeyPlugin.swift */,
 				A05D03012F5D030100000002 /* OysterunVoiceRecorderPlugin.swift */,
 				B45800012F5D030100000002 /* OysterunKeyboardPlugin.swift */,
 				A0303A032F5D030300000002 /* OysterunVoiceDraftFolder.swift */,
@@ -220,6 +223,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				504EC3AC1FED79650016851F /* MainViewController.swift in Sources */,
 				504EC3AA1FED79650016851F /* OysterunAppAttestPlugin.swift in Sources */,
+				A85100012F5D085100000001 /* OysterunDeviceKeyPlugin.swift in Sources */,
 				A05D03012F5D030100000001 /* OysterunVoiceRecorderPlugin.swift in Sources */,
 				B45800012F5D030100000001 /* OysterunKeyboardPlugin.swift in Sources */,
 				A0303A032F5D030300000001 /* OysterunVoiceDraftFolder.swift in Sources */,

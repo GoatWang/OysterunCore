@@ -165,6 +165,19 @@ function nowIso(clock = () => new Date()) {
   return new Date(value).toISOString();
 }
 
+function latestIsoTimestamp(first, second) {
+  const firstMs = Date.parse(first || "");
+  const secondMs = Date.parse(second || "");
+  if (Number.isFinite(firstMs) && Number.isFinite(secondMs)) {
+    return secondMs >= firstMs
+      ? new Date(secondMs).toISOString()
+      : new Date(firstMs).toISOString();
+  }
+  if (Number.isFinite(secondMs)) return new Date(secondMs).toISOString();
+  if (Number.isFinite(firstMs)) return new Date(firstMs).toISOString();
+  return normalizeRequiredString(first || second, "timestamp");
+}
+
 function addMilliseconds(isoTimestamp, milliseconds) {
   const time = Date.parse(isoTimestamp);
   if (!Number.isFinite(time)) {
@@ -742,14 +755,27 @@ export class SchedulerService {
     this.recheckMs = recheckMs;
     this.lastBrowserRootTimezoneReconciliation = null;
     this.lastBrowserRootTimezoneCorrection = null;
+    this.storesClosed = false;
   }
 
   initialize() {
+    if (this.storesClosed) {
+      throw new Error("Scheduler service is closed");
+    }
     this.store.initialize();
     return this;
   }
 
+  isClosed() {
+    return this.storesClosed === true;
+  }
+
+  markClosingStores() {
+    this.storesClosed = true;
+  }
+
   close() {
+    this.storesClosed = true;
     this.store.close();
     this.mailStore?.close?.();
   }
@@ -801,7 +827,31 @@ export class SchedulerService {
       const runs = this.store.listScheduleRuns(schedule.id);
       for (const run of runs) {
         if (run.status !== "claimed") continue;
-        const nextRunAt = schedule.next_run_at || null;
+        const advanceAfter = latestIsoTimestamp(
+          run.claimed_at || timestamp,
+          timestamp
+        );
+        let nextRunAt = schedule.next_run_at || null;
+        if (
+          schedule.status === "active" &&
+          schedule.next_run_at &&
+          schedule.next_run_at <= (run.scheduled_for || advanceAfter)
+        ) {
+          const computedNextRunAt = this.computeNextHostScheduleRun(
+            schedule,
+            advanceAfter
+          );
+          const statusAfter =
+            computedNextRunAt || schedule.end_at ? "active" : "stopped";
+          this.recordHostScheduleSkip(schedule, {
+            triggeredAt: run.claimed_at || timestamp,
+            nextRunAt: computedNextRunAt,
+            status: statusAfter,
+            expectedPortableHash:
+              schedule.metadata?.portable_definition_hash || null,
+          });
+          nextRunAt = computedNextRunAt;
+        }
         const updated = this.store.updateScheduleRun(run.id, {
           completedAt: timestamp,
           status: "failed",
@@ -1454,26 +1504,222 @@ export class SchedulerService {
     };
   }
 
+  async drainDueSessionLoops({
+    now = nowIso(this.clock),
+    dispatcher,
+    limit = 50,
+    shouldContinue = null,
+  } = {}) {
+    if (!dispatcher) {
+      throw new Error("Scheduler dispatch requires dispatcher");
+    }
+    if (this.storesClosed) {
+      return {
+        due_count: 0,
+        dispatched_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        runs: [],
+        availability: this.getAvailabilityContract(),
+        stores_closed: true,
+      };
+    }
+    this.initialize();
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        due_count: 0,
+        dispatched_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        runs: [],
+        availability: this.getAvailabilityContract(),
+      };
+    }
+    const dueLoopSchedules =
+      limit > 0
+        ? this.sessionLoopService.listDueLoops({
+            now,
+            limit,
+          })
+        : [];
+    if (
+      dueLoopSchedules.length > 0 &&
+      typeof dispatcher.dispatchLoopMatrixEvent !== "function"
+    ) {
+      throw new Error(
+        "Scheduler loop dispatch requires dispatchLoopMatrixEvent"
+      );
+    }
+    if (
+      dueLoopSchedules.length > 0 &&
+      typeof dispatcher.getSessionState !== "function"
+    ) {
+      throw new Error("Scheduler loop dispatch requires getSessionState");
+    }
+    return await this.drainCollectedSessionLoops(dueLoopSchedules, {
+      now,
+      dispatcher,
+      shouldContinue,
+    });
+  }
+
+  async drainCollectedSessionLoops(
+    dueLoopSchedules,
+    { now, dispatcher, shouldContinue = null }
+  ) {
+    const result = {
+      due_count: dueLoopSchedules.length,
+      dispatched_count: 0,
+      skipped_count: 0,
+      failed_count: 0,
+      runs: [],
+      availability: this.getAvailabilityContract(),
+    };
+    for (const loopSchedule of dueLoopSchedules) {
+      if (this.storesClosed) {
+        break;
+      }
+      if (typeof shouldContinue === "function" && !shouldContinue()) {
+        break;
+      }
+      const run = await this.drainSingleSessionLoopDue(loopSchedule, {
+        now,
+        dispatcher,
+        shouldContinue,
+      });
+      result.runs.push(run);
+      if (run.status === "dispatched") {
+        result.dispatched_count += 1;
+      }
+      if (run.status === "skipped") result.skipped_count += 1;
+      if (run.status === "failed") {
+        result.failed_count += 1;
+      }
+    }
+    return result;
+  }
+
+  async drainDueHostSchedules({
+    now = nowIso(this.clock),
+    dispatcher,
+    limit = 50,
+    dispatchOrigin = "direct_scheduler_service_call",
+    dispatchAuthority = "unspecified_scheduler_service_caller",
+    shouldContinue = null,
+  } = {}) {
+    if (!dispatcher) {
+      throw new Error("Scheduler dispatch requires dispatcher");
+    }
+    if (this.storesClosed) {
+      return {
+        due_count: 0,
+        dispatched_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        runs: [],
+        availability: this.getAvailabilityContract(),
+        stores_closed: true,
+      };
+    }
+    this.initialize();
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        due_count: 0,
+        dispatched_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        runs: [],
+        availability: this.getAvailabilityContract(),
+      };
+    }
+    const dueHostSchedules =
+      limit > 0
+        ? this.portableDefinitionStore
+            .listDueSchedules(now, { limit })
+            .filter((schedule) => schedule.schedule_kind === HOST_SCHEDULE_KIND)
+            .slice(0, limit)
+        : [];
+    if (
+      dueHostSchedules.length > 0 &&
+      typeof dispatcher.dispatchHostScheduleDirect !== "function" &&
+      typeof dispatcher.dispatchHostScheduleAcpTransient !== "function"
+    ) {
+      throw new Error(
+        "Host scheduler dispatch requires a direct provider runner or transient ACP runner"
+      );
+    }
+    const result = {
+      due_count: dueHostSchedules.length,
+      dispatched_count: 0,
+      skipped_count: 0,
+      failed_count: 0,
+      runs: [],
+      availability: this.getAvailabilityContract(),
+    };
+    for (const schedule of dueHostSchedules) {
+      if (this.storesClosed) {
+        break;
+      }
+      if (typeof shouldContinue === "function" && !shouldContinue()) {
+        break;
+      }
+      const run = await this.drainSingleDueSchedule(schedule, {
+        now,
+        dispatcher,
+        dispatchOrigin,
+        dispatchAuthority,
+        shouldContinue,
+      });
+      result.runs.push(run);
+      if (run.status === "dispatched") {
+        result.dispatched_count += 1;
+      }
+      if (run.status === "skipped") result.skipped_count += 1;
+      if (run.status === "failed" || run.status === "timed_out") {
+        result.failed_count += 1;
+      }
+    }
+    return result;
+  }
+
   async drainDueSchedules({
     now = nowIso(this.clock),
     dispatcher,
     limit = 50,
     dispatchOrigin = "direct_scheduler_service_call",
     dispatchAuthority = "unspecified_scheduler_service_caller",
+    shouldContinue = null,
   } = {}) {
     if (!dispatcher) {
       throw new Error("Scheduler dispatch requires dispatcher");
     }
+    if (this.storesClosed) {
+      return {
+        due_count: 0,
+        dispatched_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        runs: [],
+        availability: this.getAvailabilityContract(),
+        stores_closed: true,
+      };
+    }
     this.initialize();
-    const dueLoopSchedules = this.sessionLoopService.listDueLoops({
-      now,
-      limit,
-    });
-    const dueHostSchedules = this.portableDefinitionStore
-      .listDueSchedules(now, { limit })
-      .filter((schedule) => schedule.schedule_kind === HOST_SCHEDULE_KIND)
-      .slice(0, Math.max(0, limit - dueLoopSchedules.length));
-    const hasHostSchedules = dueHostSchedules.length > 0;
+    const dueLoopSchedules =
+      limit > 0
+        ? this.sessionLoopService.listDueLoops({
+            now,
+            limit,
+          })
+        : [];
+    const remainingHostLimit = Math.max(0, limit - dueLoopSchedules.length);
+    const previewDueHostSchedules =
+      remainingHostLimit > 0
+        ? this.portableDefinitionStore
+            .listDueSchedules(now, { limit: remainingHostLimit })
+            .filter((schedule) => schedule.schedule_kind === HOST_SCHEDULE_KIND)
+            .slice(0, remainingHostLimit)
+        : [];
     if (
       dueLoopSchedules.length > 0 &&
       typeof dispatcher.dispatchLoopMatrixEvent !== "function"
@@ -1489,7 +1735,7 @@ export class SchedulerService {
       throw new Error("Scheduler loop dispatch requires getSessionState");
     }
     if (
-      hasHostSchedules &&
+      previewDueHostSchedules.length > 0 &&
       typeof dispatcher.dispatchHostScheduleDirect !== "function" &&
       typeof dispatcher.dispatchHostScheduleAcpTransient !== "function"
     ) {
@@ -1497,50 +1743,33 @@ export class SchedulerService {
         "Host scheduler dispatch requires a direct provider runner or transient ACP runner"
       );
     }
-    const result = {
-      due_count: dueLoopSchedules.length + dueHostSchedules.length,
-      dispatched_count: 0,
-      skipped_count: 0,
-      failed_count: 0,
-      runs: [],
+    const loopResult = await this.drainCollectedSessionLoops(dueLoopSchedules, {
+      now,
+      dispatcher,
+      shouldContinue,
+    });
+    const hostResult = await this.drainDueHostSchedules({
+      now,
+      dispatcher,
+      limit: remainingHostLimit,
+      dispatchOrigin,
+      dispatchAuthority,
+      shouldContinue,
+    });
+    return {
+      due_count: loopResult.due_count + hostResult.due_count,
+      dispatched_count:
+        loopResult.dispatched_count + hostResult.dispatched_count,
+      skipped_count: loopResult.skipped_count + hostResult.skipped_count,
+      failed_count: loopResult.failed_count + hostResult.failed_count,
+      runs: [...loopResult.runs, ...hostResult.runs],
       availability: this.getAvailabilityContract(),
     };
-    for (const loopSchedule of dueLoopSchedules) {
-      const run = await this.drainSingleSessionLoopDue(loopSchedule, {
-        now,
-        dispatcher,
-      });
-      result.runs.push(run);
-      if (run.status === "dispatched") {
-        result.dispatched_count += 1;
-      }
-      if (run.status === "skipped") result.skipped_count += 1;
-      if (run.status === "failed") {
-        result.failed_count += 1;
-      }
-    }
-    for (const schedule of dueHostSchedules) {
-      const run = await this.drainSingleDueSchedule(schedule, {
-        now,
-        dispatcher,
-        dispatchOrigin,
-        dispatchAuthority,
-      });
-      result.runs.push(run);
-      if (run.status === "dispatched") {
-        result.dispatched_count += 1;
-      }
-      if (run.status === "skipped") result.skipped_count += 1;
-      if (run.status === "failed" || run.status === "timed_out") {
-        result.failed_count += 1;
-      }
-    }
-    return result;
   }
 
   async drainSingleDueSchedule(
     schedule,
-    { now, dispatcher, dispatchOrigin, dispatchAuthority }
+    { now, dispatcher, dispatchOrigin, dispatchAuthority, shouldContinue = null }
   ) {
     if (schedule.schedule_kind === HOST_SCHEDULE_KIND) {
       return await this.drainSingleHostSchedule(schedule, {
@@ -1548,6 +1777,7 @@ export class SchedulerService {
         dispatcher,
         dispatchOrigin,
         dispatchAuthority,
+        shouldContinue,
       });
     }
     return {
@@ -1560,14 +1790,39 @@ export class SchedulerService {
     };
   }
 
-  async drainSingleSessionLoopDue(loopSchedule, { now, dispatcher }) {
-    const current = this.sessionLoopService.refreshDueLoopForDispatch(loopSchedule);
-    if (!current) return {
-      status: "skipped", schedule_id: loopSchedule.definition.id,
-      reason: "loop_occurrence_superseded",
-    };
+  async drainSingleSessionLoopDue(
+    loopSchedule,
+    { now, dispatcher, shouldContinue = null }
+  ) {
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: loopSchedule.definition.id,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
+    }
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        status: "skipped",
+        schedule_id: loopSchedule.definition.id,
+        reason: "scheduler_runner_stopped",
+      };
+    }
+    const scanNow = normalizeRequiredString(now, "now");
+    const checkedAt = latestIsoTimestamp(scanNow, nowIso(this.clock));
+    const current = this.sessionLoopService.refreshDueLoopForDispatch(
+      loopSchedule,
+      { now: checkedAt }
+    );
+    if (!current) {
+      return {
+        status: "skipped",
+        schedule_id: loopSchedule.definition.id,
+        reason: "loop_occurrence_superseded",
+      };
+    }
     const { runtime, definition, state } = current;
-    const triggeredAt = normalizeRequiredString(now, "now");
     const serializedSchedule = this.sessionLoopService.serializeForFeedback({
       definition,
       runtime,
@@ -1579,11 +1834,20 @@ export class SchedulerService {
       })
     );
     if (!sessionState.available || sessionState.busy) {
+      const busyObservedAt = latestIsoTimestamp(checkedAt, nowIso(this.clock));
+      if (this.storesClosed) {
+        return {
+          status: "skipped",
+          schedule_id: definition.id,
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
       const skipped = this.sessionLoopService.recordSkipped({
         runtime,
         definition,
         state,
-        triggeredAt,
+        triggeredAt: busyObservedAt,
         reason: sessionState.reason || "session_busy",
       });
       return {
@@ -1592,6 +1856,7 @@ export class SchedulerService {
         next_run_at: skipped.next_run_at,
         retry_at: skipped.pending_occurrence?.retry_at || null,
         occurrence_id: skipped.pending_occurrence?.occurrence_id || null,
+        observed_at: busyObservedAt,
         recheck_ms: this.recheckMs,
         reason: skipped.last_error,
         storage_owner: SESSION_LOOP_DEFINITION_STORAGE_OWNER,
@@ -1601,14 +1866,30 @@ export class SchedulerService {
     if (!state.pending_occurrence) {
       throw new Error("Due Loop is missing its durable occurrence authority");
     }
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: definition.id,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
+    }
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        status: "skipped",
+        schedule_id: definition.id,
+        reason: "scheduler_runner_stopped",
+      };
+    }
     const occurrenceId = state.pending_occurrence.occurrence_id;
     const messageId = state.pending_occurrence.message_id;
+    const dispatchStartedAt = latestIsoTimestamp(checkedAt, nowIso(this.clock));
     try {
       this.sessionLoopService.recordExecutionStarted({
         runtime,
         definition,
         state,
-        triggeredAt,
+        triggeredAt: dispatchStartedAt,
       });
       const queuedMessage = await dispatcher.dispatchLoopMatrixEvent({
         sessionId: runtime.host_session_id,
@@ -1617,31 +1898,49 @@ export class SchedulerService {
         text: definition.command_text,
         messageId,
         schedule: serializedSchedule,
-        triggeredAt,
+        triggeredAt: dispatchStartedAt,
       });
+      const matrixEventId =
+        typeof queuedMessage?.event_id === "string" &&
+        queuedMessage.event_id.trim()
+          ? queuedMessage.event_id.trim()
+          : null;
       if (
-        queuedMessage?.delivered === false ||
-        (Object.prototype.hasOwnProperty.call(queuedMessage || {}, "event_id") &&
-          !queuedMessage.event_id)
+        !queuedMessage ||
+        queuedMessage.delivered === false ||
+        !matrixEventId
       ) {
         throw new Error("Loop Matrix append did not commit an event");
       }
+      // Guard 2: once Matrix committed an event_id, allow finalization even
+      // after runner.stop() as long as stores have not been closed yet.
+      if (this.storesClosed) {
+        return {
+          status: "skipped",
+          schedule_id: definition.id,
+          occurrence_id: occurrenceId,
+          matrix_event_id: matrixEventId,
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
+      const committedAt = latestIsoTimestamp(
+        dispatchStartedAt,
+        nowIso(this.clock)
+      );
       const dispatchedMessageId =
         typeof queuedMessage?.id === "string" && queuedMessage.id.trim()
           ? queuedMessage.id.trim()
           : typeof queuedMessage?.message_id === "string" &&
             queuedMessage.message_id.trim()
           ? queuedMessage.message_id.trim()
-          : typeof queuedMessage?.event_id === "string" &&
-            queuedMessage.event_id.trim()
-          ? queuedMessage.event_id.trim()
-          : messageId;
+          : matrixEventId;
       const nextRunAt =
         state.enabled === true && state.cadence_anchor_at
           ? this.sessionLoopService.computeNextRunAtAfter({
               definition,
               state,
-              after: triggeredAt,
+              after: committedAt,
             })
           : null;
       const committedState = this.sessionLoopService.recordDispatched({
@@ -1649,10 +1948,10 @@ export class SchedulerService {
         definition,
         state,
         occurrenceId,
-        triggeredAt,
+        triggeredAt: committedAt,
         nextRunAt,
         dispatchedMessageId,
-        matrixEventId: queuedMessage?.event_id || null,
+        matrixEventId,
       });
       this.onSessionLoopRunRecorded(runtime.host_session_id);
       recordLoopRunTelemetry(
@@ -1669,24 +1968,46 @@ export class SchedulerService {
         next_run_at: committedState.next_run_at,
         trigger_basis: "durable_cadence_anchor",
         host_dispatch_path: SESSION_LOOP_DUE_DISPATCH_PATH,
-        matrix_event_id: queuedMessage?.event_id || null,
+        matrix_event_id: matrixEventId,
         matrix_room_id: queuedMessage?.matrix_room_id || null,
+        matrix_committed_at: committedAt,
+        provider_delivery: queuedMessage?.provider_delivery || null,
+        provider_delivery_attempted:
+          queuedMessage?.provider_delivery_attempted ?? null,
         storage_owner: SESSION_LOOP_DEFINITION_STORAGE_OWNER,
         runtime_state_owner: SESSION_LOOP_RUNTIME_OWNER,
       };
     } catch (err) {
+      if (this.storesClosed) {
+        return {
+          status: "failed",
+          schedule_id: definition.id,
+          occurrence_id: occurrenceId,
+          error: err.message || String(err),
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
+      const failedAt = latestIsoTimestamp(
+        dispatchStartedAt,
+        nowIso(this.clock)
+      );
       const failed = this.sessionLoopService.recordFailed({
         runtime,
         definition,
         state,
         occurrenceId,
-        triggeredAt,
+        triggeredAt: failedAt,
         reason: err.message || String(err),
       });
       this.onSessionLoopRunRecorded(runtime.host_session_id);
       recordLoopRunTelemetry(
         failed.pending_occurrence?.occurrence_id || occurrenceId,
-        Number(failed.pending_occurrence?.attempt_count || state?.pending_occurrence?.attempt_count || 1),
+        Number(
+          failed.pending_occurrence?.attempt_count ||
+            state?.pending_occurrence?.attempt_count ||
+            1
+        ),
         "failed"
       );
       return {
@@ -1695,6 +2016,7 @@ export class SchedulerService {
         occurrence_id:
           failed.pending_occurrence?.occurrence_id || occurrenceId,
         error: failed.last_error,
+        failed_at: failedAt,
         next_run_at: failed.next_run_at,
         retry_at: failed.pending_occurrence?.retry_at || null,
         storage_owner: SESSION_LOOP_DEFINITION_STORAGE_OWNER,
@@ -1705,22 +2027,89 @@ export class SchedulerService {
 
   async drainSingleHostSchedule(
     schedule,
-    { now, dispatcher, dispatchOrigin, dispatchAuthority }
+    { now, dispatcher, dispatchOrigin, dispatchAuthority, shouldContinue = null }
   ) {
-    const triggeredAt = normalizeRequiredString(now, "now");
-    // A previous provider run may have yielded long enough for a window edit.
-    const current = this.portableDefinitionStore.getSchedule(schedule.id);
-    if (current) schedule = current;
-    if (!scheduleWindowAllowsRun(schedule, triggeredAt) || !scheduleWindowAllowsRun(schedule, nowIso(this.clock))) {
-      return { status: "skipped", schedule_id: schedule.id, reason: "outside_schedule_window" };
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: schedule.id,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
     }
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        status: "skipped",
+        schedule_id: schedule.id,
+        reason: "scheduler_runner_stopped",
+      };
+    }
+    const triggeredAt = normalizeRequiredString(now, "now");
+    const effectiveNow = latestIsoTimestamp(triggeredAt, nowIso(this.clock));
+    const portable = this.isPortableHostSchedule(schedule);
+    // R3 §3.3: always re-read current definition/revision/enabled/due before claim.
+    if (portable) {
+      this.portableDefinitionStore.invalidateScheduleCache?.();
+      const current = this.portableDefinitionStore.getSchedule(schedule.id);
+      if (!current) {
+        return {
+          status: "skipped",
+          schedule_id: schedule.id,
+          reason: "schedule_deleted_before_claim",
+        };
+      }
+      if (
+        !scheduleWindowAllowsRun(current, triggeredAt) ||
+        !scheduleWindowAllowsRun(current, effectiveNow)
+      ) {
+        return {
+          status: "skipped",
+          schedule_id: current.id,
+          reason: "outside_schedule_window",
+        };
+      }
+      if (
+        current.status !== "active" ||
+        current.metadata?.effective_enabled === false
+      ) {
+        return {
+          status: "skipped",
+          schedule_id: current.id,
+          reason: "schedule_not_active_before_claim",
+        };
+      }
+      if (!current.next_run_at || current.next_run_at > effectiveNow) {
+        return {
+          status: "skipped",
+          schedule_id: current.id,
+          reason: "schedule_not_due_before_claim",
+        };
+      }
+      schedule = current;
+    } else {
+      const current = this.portableDefinitionStore.getSchedule(schedule.id);
+      if (current) schedule = current;
+    }
+    if (
+      !scheduleWindowAllowsRun(schedule, triggeredAt) ||
+      !scheduleWindowAllowsRun(schedule, effectiveNow)
+    ) {
+      return {
+        status: "skipped",
+        schedule_id: schedule.id,
+        reason: "outside_schedule_window",
+      };
+    }
+    const claimedPortableHash = portable
+      ? schedule.metadata?.portable_definition_hash || null
+      : null;
     const targetBinding = getTargetBindingFromMetadata(schedule);
     assertOutsideSchedulerTargetBindingAllowed(targetBinding);
     const dispatchPlan = getHostScheduleDispatchPlan(targetBinding);
     const dispatchHostSchedule = dispatcher?.[dispatchPlan.methodName];
     if (typeof dispatchHostSchedule !== "function") {
       return this.recordHostScheduleFailedRun(schedule, {
-        triggeredAt,
+        triggeredAt: effectiveNow,
         reason: dispatchPlan.unavailableReason,
         logSummary: dispatchPlan.unavailableLogSummary,
         dispatchOrigin,
@@ -1728,11 +2117,29 @@ export class SchedulerService {
         hostDispatchPath: dispatchPlan.pendingPath,
       });
     }
-    const messageId = buildHostScheduleMessageId(schedule, triggeredAt);
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: schedule.id,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
+    }
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return {
+        status: "skipped",
+        schedule_id: schedule.id,
+        reason: "scheduler_runner_stopped",
+      };
+    }
+    // P876 V3-03/04: preserve scheduled_for as the original due deadline, but sample the
+    // actual per-row claim clock right when this serial job is claimed.
+    const claimedAt = latestIsoTimestamp(effectiveNow, nowIso(this.clock));
+    const messageId = buildHostScheduleMessageId(schedule, claimedAt);
     const run = this.store.createScheduleRun({
       scheduleId: schedule.id,
       scheduledFor: schedule.next_run_at || triggeredAt,
-      claimedAt: triggeredAt,
+      claimedAt,
       status: "claimed",
       metadata: {
         trigger_type: "scheduled",
@@ -1740,10 +2147,13 @@ export class SchedulerService {
         claimed_schedule_identity: {
           schedule_id: schedule.id,
           agent_id: schedule.agent_id,
+          ...(claimedPortableHash
+            ? { portable_definition_hash: claimedPortableHash }
+            : {}),
         },
         claimed_target_binding: structuredClone(targetBinding),
         trigger_basis: "schedule_rule_after_actual_trigger_time",
-        actual_triggered_at: triggeredAt,
+        actual_triggered_at: claimedAt,
         run_timeout_seconds: schedule.run_timeout_seconds,
         run_timeout_source: schedule.run_timeout_source,
         ...buildHostScheduleDispatchProvenance({
@@ -1779,9 +2189,41 @@ export class SchedulerService {
       const scheduleName = hostScheduleDisplayName(schedule);
       let providerUnavailableMessage;
       const providerRun = await this.withProviderRun(async () => {
+        // Guard 1 after providerUpdateFinished wait
+        if (
+          this.storesClosed ||
+          (typeof shouldContinue === "function" && !shouldContinue())
+        ) {
+          return {
+            ok: false,
+            provider,
+            cancelled_before_spawn: true,
+            signal: "cancelled",
+            error_summary: "scheduler_runner_stopped_before_spawn",
+            log_summary: "Host scheduler stopped before provider spawn",
+            completed_at: nowIso(this.clock),
+            provider_process_exited: true,
+          };
+        }
         const installation = provider && this.getProviderInstallation
           ? await this.getProviderInstallation(provider)
           : null;
+        // Guard 1 after getProviderInstallation await
+        if (
+          this.storesClosed ||
+          (typeof shouldContinue === "function" && !shouldContinue())
+        ) {
+          return {
+            ok: false,
+            provider,
+            cancelled_before_spawn: true,
+            signal: "cancelled",
+            error_summary: "scheduler_runner_stopped_before_spawn",
+            log_summary: "Host scheduler stopped before provider spawn",
+            completed_at: nowIso(this.clock),
+            provider_process_exited: true,
+          };
+        }
         if (installation?.state === "not_installed") {
           providerUnavailableMessage = `Scheduled run ${scheduleName} failed: ${providerDisplayName(provider)} is not installed on this Host. Reinstall it or edit the schedule to use another provider.`;
           return {
@@ -1790,7 +2232,7 @@ export class SchedulerService {
             error_summary: providerUnavailableMessage,
             log_summary: providerUnavailableMessage,
             provider_installation: installation,
-            completed_at: triggeredAt,
+            completed_at: latestIsoTimestamp(claimedAt, nowIso(this.clock)),
           };
         }
         return dispatchHostSchedule.call(dispatcher, {
@@ -1800,12 +2242,44 @@ export class SchedulerService {
           messageId,
           runId: run.id,
           mailCapability,
+          shouldContinue,
         });
       });
+      // Guard 2: block all post-close writes once storesClosed is true;
+      // before close, finalize already-returned runs even if runner.stop() ran.
+      if (this.storesClosed) {
+        return {
+          status: "skipped",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
       const safeProviderRun = this.redactProviderRunWithMailCapability(
         providerRun,
         mailCapability
       );
+      if (safeProviderRun?.cancelled_before_spawn === true) {
+        const canceledRun = this.store.updateScheduleRun(run.id, {
+          completedAt: safeProviderRun?.completed_at || nowIso(this.clock),
+          status: "canceled",
+          error: safeProviderRun.error_summary || "scheduler_runner_stopped_before_spawn",
+          metadata: {
+            ...claimedMetadata,
+            outcome: "canceled",
+            failure_reason:
+              safeProviderRun.error_summary || "scheduler_runner_stopped_before_spawn",
+          },
+        });
+        this.recordHostScheduleProviderRunLog(canceledRun, safeProviderRun);
+        return {
+          status: "skipped",
+          schedule_id: schedule.id,
+          run_id: canceledRun.id,
+          reason: "scheduler_runner_stopped_before_spawn",
+        };
+      }
       if (safeProviderRun?.ok !== true) {
         const timedOut =
           safeProviderRun?.signal === "timeout" ||
@@ -1816,10 +2290,12 @@ export class SchedulerService {
           (dispatchPlan.transientAcp
             ? "scheduler_acp_transient_run_failed"
             : "scheduler_direct_provider_run_failed");
-        const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+        const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
         const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
         const failedRun = this.store.updateScheduleRun(run.id, {
-          completedAt: safeProviderRun?.completed_at || triggeredAt,
+          completedAt:
+            safeProviderRun?.completed_at ||
+            latestIsoTimestamp(claimedAt, nowIso(this.clock)),
           status: timedOut ? "timed_out" : "failed",
           error: reason,
           metadata: {
@@ -1859,11 +2335,12 @@ export class SchedulerService {
           providerError: safeProviderRun?.error_summary,
           missingProvider: providerUnavailableMessage ? providerDisplayName(provider) : undefined,
         });
-        if (this.portableDefinitionStore.getSchedule(schedule.id)) {
+        if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
           this.recordHostScheduleSkip(schedule, {
-            triggeredAt,
+            triggeredAt: claimedAt,
             nextRunAt,
             status: statusAfter,
+            expectedPortableHash: claimedPortableHash,
           });
         }
         return {
@@ -1881,16 +2358,18 @@ export class SchedulerService {
         safeProviderRun.message_id.trim()
           ? safeProviderRun.message_id.trim()
           : messageId;
-      const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+      const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
       const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
       const completedRun = this.store.updateScheduleRun(run.id, {
-        completedAt: safeProviderRun?.completed_at || triggeredAt,
+        completedAt:
+          safeProviderRun?.completed_at ||
+          latestIsoTimestamp(claimedAt, nowIso(this.clock)),
         status: "dispatched",
         dispatchedMessageId,
         metadata: {
           ...claimedMetadata,
           trigger_basis: "schedule_rule_after_actual_trigger_time",
-          actual_triggered_at: triggeredAt,
+          actual_triggered_at: claimedAt,
           next_run_at: nextRunAt,
           ...(mailCapability
             ? { mail_capability: mailCapability.metadata }
@@ -1917,12 +2396,13 @@ export class SchedulerService {
       });
       this.recordHostScheduleProviderRunLog(completedRun, safeProviderRun);
       recordHostScheduleRunTelemetry(completedRun.id, "dispatched");
-      if (this.portableDefinitionStore.getSchedule(schedule.id)) {
+      if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
         this.recordHostScheduleDispatch(schedule, {
-          triggeredAt,
+          triggeredAt: claimedAt,
           nextRunAt,
           dispatchedMessageId,
           status: statusAfter,
+          expectedPortableHash: claimedPortableHash,
         });
       }
       return {
@@ -1936,11 +2416,20 @@ export class SchedulerService {
         catch_up_burst: false,
       };
     } catch (err) {
+      if (this.storesClosed) {
+        return {
+          status: "failed",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: err.message || String(err),
+          post_close_write_blocked: true,
+        };
+      }
       const reason = err.message || String(err);
-      const nextRunAt = this.computeNextHostScheduleRun(schedule, triggeredAt);
+      const nextRunAt = this.computeNextHostScheduleRun(schedule, claimedAt);
       const statusAfter = nextRunAt || schedule.end_at ? "active" : "stopped";
       const failedRun = this.store.updateScheduleRun(run.id, {
-        completedAt: triggeredAt,
+        completedAt: latestIsoTimestamp(claimedAt, nowIso(this.clock)),
         status: "failed",
         error: reason,
         metadata: {
@@ -1976,11 +2465,12 @@ export class SchedulerService {
         targetBinding,
         nextRunAt,
       });
-      if (this.portableDefinitionStore.getSchedule(schedule.id)) {
+      if (this.shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash)) {
         this.recordHostScheduleSkip(schedule, {
-          triggeredAt,
+          triggeredAt: claimedAt,
           nextRunAt,
           status: statusAfter,
+          expectedPortableHash: claimedPortableHash,
         });
       }
       return {
@@ -2036,6 +2526,14 @@ export class SchedulerService {
   }) {
     if (!dispatcher) {
       throw new Error("Scheduler test run requires dispatcher");
+    }
+    if (this.storesClosed) {
+      return {
+        status: "skipped",
+        schedule_id: scheduleId,
+        reason: "scheduler_stores_closed",
+        post_close_write_blocked: true,
+      };
     }
     const schedule = this.requireHostSchedule(scheduleId);
     assertOutsideSchedulerTargetBindingAllowed(
@@ -2110,6 +2608,17 @@ export class SchedulerService {
         runId: run.id,
         mailCapability,
       }));
+      // Guard 2 (P876 audit fix): block all post-close DB/state writes on late-settling
+      // manual Test Run promises after markClosingStores()/close().
+      if (this.storesClosed) {
+        return {
+          status: "skipped",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: "scheduler_stores_closed",
+          post_close_write_blocked: true,
+        };
+      }
       const safeProviderRun = this.redactProviderRunWithMailCapability(
         providerRun,
         mailCapability
@@ -2266,6 +2775,15 @@ export class SchedulerService {
         bounded_test_run: true,
       };
     } catch (err) {
+      if (this.storesClosed) {
+        return {
+          status: "test_run_failed",
+          schedule_id: schedule.id,
+          run_id: run.id,
+          reason: err.message || String(err),
+          post_close_write_blocked: true,
+        };
+      }
       const reason = err.message || String(err);
       const failedRun = this.store.updateScheduleRun(run.id, {
         completedAt: triggeredAt,
@@ -2508,9 +3026,37 @@ export class SchedulerService {
     );
   }
 
+  shouldUpdateHostScheduleRuntimeAfterRun(schedule, claimedPortableHash = null) {
+    if (!this.isPortableHostSchedule(schedule)) {
+      return Boolean(this.portableDefinitionStore.getSchedule(schedule.id));
+    }
+    this.portableDefinitionStore.invalidateScheduleCache?.();
+    const current = this.portableDefinitionStore.getSchedule(schedule.id);
+    if (!current) return false;
+    if (
+      claimedPortableHash &&
+      current.metadata?.portable_definition_hash !== claimedPortableHash
+    ) {
+      return false;
+    }
+    if (
+      current.metadata?.effective_enabled === false ||
+      current.status !== "active"
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   recordHostScheduleDispatch(
     schedule,
-    { triggeredAt, nextRunAt, dispatchedMessageId, status = null }
+    {
+      triggeredAt,
+      nextRunAt,
+      dispatchedMessageId,
+      status = null,
+      expectedPortableHash = null,
+    }
   ) {
     if (this.isPortableHostSchedule(schedule)) {
       return this.portableDefinitionStore.recordScheduleDispatch(schedule.id, {
@@ -2518,6 +3064,7 @@ export class SchedulerService {
         nextRunAt,
         dispatchedMessageId,
         status,
+        expectedPortableHash,
       });
     }
     return this.store.recordScheduleDispatch(schedule.id, {
@@ -2528,12 +3075,16 @@ export class SchedulerService {
     });
   }
 
-  recordHostScheduleSkip(schedule, { triggeredAt, nextRunAt, status = null }) {
+  recordHostScheduleSkip(
+    schedule,
+    { triggeredAt, nextRunAt, status = null, expectedPortableHash = null }
+  ) {
     if (this.isPortableHostSchedule(schedule)) {
       return this.portableDefinitionStore.recordScheduleSkip(schedule.id, {
         triggeredAt,
         nextRunAt,
         status,
+        expectedPortableHash,
       });
     }
     return this.store.recordScheduleSkip(schedule.id, {

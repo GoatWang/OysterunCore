@@ -5,9 +5,10 @@ import type { ProviderUpdateReport, ProviderUpdateRow } from '../../OysterunProv
 import { oysterunRestoreFailureReason } from '../../OysterunRestoreFailureText';
 import { oysterunHostActionErrorText, oysterunTranslateUserError } from '../../oysterunUserError';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { OysterunDraftBlockerGuard } from '../../OysterunNavigationBlocker';
 
 import { isOysterunAndroidApp } from '../../device/OysterunDevice';
 import { saveOysterunFile } from '../../OysterunSaveFile';
@@ -22,13 +23,29 @@ import { TrafficLimitIncreaseLine } from '../../TrafficLimitIncreaseLine';
 import { formatOysterunBytes } from '../../formatOysterunBytes';
 import { getManagedHostConnectionStatus, subscribeManagedHostConnectionStatus } from '../../../../../connectivity/managed-host-browser.mjs';
 import { resolveBrowserNotificationCapability } from '../../../../../notifications/browser-notification-capability.mjs';
+import * as OysterunHostClient from '../../OysterunHostClient';
 import {
   oysterunHostPageErrorText,
   requestOysterunSessionSurface as requestHostSurface,
   requestOysterunSessionSurfaceDownload as requestHostSurfaceDownload,
 } from '../../OysterunHostClient';
 import { ManagedCustomAddressField } from './ManagedCustomAddress';
+import {
+  clearHostPreferencesDraftHandoff,
+  clearHostPreferencesDraftHandoffIfReturning,
+  consumeHostPreferencesDraftHandoff,
+  hasActiveHostPreferencesSubRouteHandoff,
+  isHostPreferencesSelfPath,
+  storeHostPreferencesDraftHandoff,
+  type HostPreferencesSubRouteSource,
+} from './hostPreferencesDraftHandoff';
 import { HostAccountSection, type HostAccountSummary } from './HostAccountSection';
+import {
+  AuthorizedDevicesSection,
+  HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
+} from './AuthorizedDevicesSection';
+import { OysterunOverlay } from '../../OysterunOverlay';
+import { isNonLoopbackHttpUrl, resolvePhoneReachablePairingUrl } from '../../OysterunZeroTrustAuthHelpers';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
 import {
   expireOysterunHostSession,
@@ -52,6 +69,7 @@ import { changedOysterunSettingsFields, mergeOysterunSettingsRead } from '../../
 import { describeOysterunLifecycleOverlay, OysterunLifecycleOverlay } from '../../OysterunLifecycleOverlay';
 import { markOysterunLifecycleResultSeen, OYSTERUN_RECOVERY_PROMPT_COPIED, readOysterunLifecycleResult } from '../../OysterunLifecycleResult';
 import { showOysterunLifecycleResultNotice } from '../../OysterunLifecycleResultNotice';
+import * as OysterunNotificationRuntime from '../../OysterunNotificationRuntime';
 import {
   getOysterunPushReconciliationSnapshot,
   isOysterunCapacitorIOSRuntime,
@@ -118,6 +136,7 @@ type DesiredRestoreSession = {
 };
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
+  host_address?: string; custom_host_url?: string; self_hosted_dashboard_url?: string | null;
   managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
@@ -166,7 +185,14 @@ type Draft = {
   codexApprovalPolicy: string;
   xaiApprovalPolicy: string;
 };
-type LoginQr = { qr_svg_data_uri?: string; qr_payload_compact_text?: string; qr_payload_compact?: unknown; expires_at?: string };
+type LoginQr = {
+  qr_svg_data_uri?: string;
+  qr_payload?: unknown;
+  qr_payload_compact_text?: string;
+  qr_payload_compact?: unknown;
+  host_url?: string;
+  expires_at?: string;
+};
 const isProviderRowUpdatable = (row?: ProviderUpdateRow | null): boolean =>
   Boolean(row && row.latest && ['available', 'busy', 'skipped'].includes(row.status));
 const isProviderRowManual = (row?: ProviderUpdateRow | null): boolean =>
@@ -197,9 +223,9 @@ type ManagedDiagnostics = {
   browser: Record<string, unknown>; host: Record<string, unknown> | null;
 };
 
-const DRAFT_STORAGE_KEY = 'oysterun_host_preferences_react_draft_v1';
 const UNSAVED_MESSAGE = 'Unsaved changes\n\nYou have unsaved changes. If you leave this page, your changes will be lost.\n\nStay on Page / Leave without Saving';
-const SETTINGS_FLOW = /^\/app\/(?:settings|host-preferences\/voice-input-usage|folder-picker)\/?$/;
+const FOLDER_PICKER_ROUTE = /^\/app\/folder-picker\/?$/;
+const VOICE_INPUT_USAGE_ROUTE = /^\/app\/host-preferences\/voice-input-usage\/?$/;
 const PROVIDER_ORDER: ProviderId[] = ['claude', 'codex', 'xai', 'agy', 'opencode'];
 const VOICE_INPUT_MINIMUM_NATIVE_APP_VERSION = '1.6.0';
 const NOTIFICATION_ICON_PATH = '/static/favicons/oysterun_logo_v5.PNG';
@@ -495,6 +521,130 @@ const serializeChangedDraft = (draft: Draft, baseline: Draft | null) =>
     ? changedOysterunSettingsFields(serializeDraft(draft), serializeDraft(baseline), NESTED_PREFERENCES)
     : serializeDraft(draft);
 
+const draftEditedDelta = (draft: Draft, baseline: Draft | null): Partial<Draft> => {
+  if (!baseline) return {};
+  const delta: Partial<Draft> = {};
+  const normalizedDraft = serializeDraft(draft);
+  const normalizedBase = serializeDraft(baseline);
+  const compareText = (a: string, b: string) => a.trim() !== b.trim();
+  if (compareText(draft.displayName, baseline.displayName)) delta.displayName = draft.displayName;
+  if (compareText(draft.defaultBrowsePath, baseline.defaultBrowsePath)) delta.defaultBrowsePath = draft.defaultBrowsePath;
+  if (draft.notificationSoundWebEnabled !== baseline.notificationSoundWebEnabled) delta.notificationSoundWebEnabled = draft.notificationSoundWebEnabled;
+  if (draft.notificationSoundAppEnabled !== baseline.notificationSoundAppEnabled) delta.notificationSoundAppEnabled = draft.notificationSoundAppEnabled;
+  if (draft.restorePreviousSessionsAfterRestart !== baseline.restorePreviousSessionsAfterRestart) delta.restorePreviousSessionsAfterRestart = draft.restorePreviousSessionsAfterRestart;
+  if (draft.dailyTelemetryEnabled !== baseline.dailyTelemetryEnabled) delta.dailyTelemetryEnabled = draft.dailyTelemetryEnabled;
+  if (draft.voiceInputEnabled !== baseline.voiceInputEnabled) delta.voiceInputEnabled = draft.voiceInputEnabled;
+  if (draft.defaultNotificationsEnabled !== baseline.defaultNotificationsEnabled) delta.defaultNotificationsEnabled = draft.defaultNotificationsEnabled;
+  if (compareText(draft.claudeCommand, baseline.claudeCommand)) delta.claudeCommand = draft.claudeCommand;
+  if (compareText(draft.codexCommand, baseline.codexCommand)) delta.codexCommand = draft.codexCommand;
+  if (compareText(draft.xaiCommand, baseline.xaiCommand)) delta.xaiCommand = draft.xaiCommand;
+  if (compareText(draft.agyCommand, baseline.agyCommand)) delta.agyCommand = draft.agyCommand;
+  if (compareText(draft.opencodeCommand, baseline.opencodeCommand)) delta.opencodeCommand = draft.opencodeCommand;
+  if (draft.defaultProvider !== baseline.defaultProvider) delta.defaultProvider = draft.defaultProvider;
+  if (draft.policiesEditable && normalizedDraft.session_defaults.claude?.permission_mode !== normalizedBase.session_defaults.claude?.permission_mode) {
+    delta.claudePermissionMode = draft.claudePermissionMode;
+  }
+  if (draft.policiesEditable && normalizedDraft.session_defaults.codex?.approval_policy !== normalizedBase.session_defaults.codex?.approval_policy) {
+    delta.codexApprovalPolicy = draft.codexApprovalPolicy;
+  }
+  if (draft.policiesEditable && normalizedDraft.session_defaults.xai?.approval_policy !== normalizedBase.session_defaults.xai?.approval_policy) {
+    delta.xaiApprovalPolicy = draft.xaiApprovalPolicy;
+  }
+  return delta;
+};
+
+const pruneEqualDebugDraft = (
+  staged: Record<string, unknown>,
+  entries?: DebugEntry[]
+): Record<string, unknown> => {
+  if (!Object.keys(staged).length) return {};
+  if (!entries || !entries.length) return { ...staged };
+  const entryByKey = new Map(entries.map((entry) => [entry.key, entry]));
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(staged)) {
+    const entry = entryByKey.get(key);
+    if (!entry) {
+      next[key] = value;
+      continue;
+    }
+    if (entry.type === 'object' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const savedObj = (entry.value as Record<string, unknown> | undefined) || {};
+      const keptFields: Record<string, unknown> = {};
+      for (const [subKey, subVal] of Object.entries(value as Record<string, unknown>)) {
+        if (subVal !== savedObj[subKey]) keptFields[subKey] = subVal;
+      }
+      if (Object.keys(keptFields).length) next[key] = keptFields;
+    } else if (value !== entry.value) {
+      next[key] = value;
+    }
+  }
+  return next;
+};
+
+const applyConfirmedDebugDraftToPreferences = (
+  prev: Preferences | null,
+  submitted: Record<string, unknown>
+): Preferences | null => {
+  if (!prev || !prev.debug_options?.entries || !Object.keys(submitted).length) return prev;
+  const nextEntries = prev.debug_options.entries.map((entry) => {
+    if (!Object.prototype.hasOwnProperty.call(submitted, entry.key)) return entry;
+    const patchVal = submitted[entry.key];
+    if (entry.type === 'object' && patchVal && typeof patchVal === 'object' && !Array.isArray(patchVal)) {
+      return {
+        ...entry,
+        value: {
+          ...((entry.value as Record<string, unknown> | undefined) || {}),
+          ...(patchVal as Record<string, unknown>),
+        },
+      };
+    }
+    return { ...entry, value: patchVal };
+  });
+  return {
+    ...prev,
+    debug_options: {
+      ...prev.debug_options,
+      entries: nextEntries,
+    },
+  };
+};
+
+const reconcileDebugDraftAfterSave = (
+  current: Record<string, unknown>,
+  submitted: Record<string, unknown>
+): Record<string, unknown> => {
+  const next: Record<string, unknown> = {};
+  for (const [key, curVal] of Object.entries(current)) {
+    if (!Object.prototype.hasOwnProperty.call(submitted, key)) {
+      next[key] = curVal;
+      continue;
+    }
+    const subVal = submitted[key];
+    if (
+      curVal &&
+      typeof curVal === 'object' &&
+      !Array.isArray(curVal) &&
+      subVal &&
+      typeof subVal === 'object' &&
+      !Array.isArray(subVal)
+    ) {
+      const remaining: Record<string, unknown> = {};
+      for (const [subKey, fieldCur] of Object.entries(curVal as Record<string, unknown>)) {
+        if (
+          !Object.prototype.hasOwnProperty.call(subVal, subKey) ||
+          fieldCur !== (subVal as Record<string, unknown>)[subKey]
+        ) {
+          remaining[subKey] = fieldCur;
+        }
+      }
+      if (Object.keys(remaining).length) next[key] = remaining;
+    } else if (curVal !== subVal) {
+      next[key] = curVal;
+    }
+  }
+  return next;
+};
+
 function Field({ label, children, full = false, labelId, valueId, hidden = false, valueClass = '' }: {
   label: string; children: React.ReactNode; full?: boolean; labelId?: string; valueId?: string; hidden?: boolean; valueClass?: string;
 }) {
@@ -536,6 +686,7 @@ export function buildHostPreferencesTocItems(options: {
   }
   items.push(
     { id: 'host-preferences-connection-section', label: 'Connection & QR', group: 'host-management' },
+    { id: HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID, label: 'Authorized Devices', group: 'host-management' },
     { id: 'host-preferences-identity-section', label: 'Host Identity & Folder', group: 'host-management' },
     { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update', group: 'host-management' },
     { id: 'host-preferences-voice-input-section', label: 'Voice Input', group: 'advanced-ai' },
@@ -630,7 +781,7 @@ function providerCommandAutoChange(
   savedCommand: string,
   provider: ProviderEntry | undefined
 ): { previous?: string; current?: string; source?: string } | null {
-  const commandDirty = command !== savedCommand;
+  const commandDirty = command.trim() !== savedCommand.trim();
   return !command.trim() &&
     !commandDirty &&
     clean(provider?.command_auto_change?.previous) &&
@@ -654,7 +805,7 @@ function ProviderSection({ id, sectionId, title, copy, info, draft, savedCommand
   const policyKey = (id === 'claude' ? 'claudePermissionMode' : `${id}ApprovalPolicy`) as keyof Draft;
   const policy = id === 'agy' || id === 'opencode' ? { options: [], selectedValue: '' } : policySelection(provider, id, String(draft[policyKey] || ''), policiesEditable);
   const command = String(draft[commandKey] || '');
-  const commandDirty = command !== savedCommand;
+  const commandDirty = command.trim() !== savedCommand.trim();
   const installation = provider?.installation;
   // P532 (Owner 2026-11-14): a command Oysterun found by itself is shown as the
   // field's grey hint, not saved: saving keeps the setting automatic, and only a
@@ -774,6 +925,7 @@ export function HostPreferencesSurface() {
   // P781: the Relay refused the Preferences read because the Oysterun traffic is used up.
   const [trafficLimited, setTrafficLimited] = useState(false);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
+  const [pendingHttpQrTargetUrl, setPendingHttpQrTargetUrl] = useState<string | null>(null);
   const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ManagedDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false); const [diagnosticsError, setDiagnosticsError] = useState('');
@@ -800,6 +952,14 @@ export function HostPreferencesSurface() {
   const [recoveryDiagnosticLoading, setRecoveryDiagnosticLoading] = useState(false);
   const [recoveryDiagnosticStatus, setRecoveryDiagnosticStatus] = useState('');
   const [voiceToken, setVoiceToken] = useState('');
+  const [customAddressDirty, setCustomAddressDirty] = useState(false);
+  const customAddressDraftRef = useRef('');
+  const customAddressRestoreSeqRef = useRef(0);
+  const [restoredCustomAddress, setRestoredCustomAddress] = useState<{ value: string; seq: number } | null>(null);
+  const handleCustomAddressDraftChange = useCallback((next: { value: string; dirty: boolean }) => {
+    customAddressDraftRef.current = next.dirty ? next.value : '';
+    setCustomAddressDirty(next.dirty);
+  }, []);
   const [voiceTestRunning, setVoiceTestRunning] = useState(false); const [voiceTokenClearing, setVoiceTokenClearing] = useState(false);
   const [voiceTestStatus, setVoiceTestStatus] = useState(''); const [voiceTestError, setVoiceTestError] = useState('');
   const [voiceTranscript, setVoiceTranscript] = useState(''); const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
@@ -839,10 +999,101 @@ export function HostPreferencesSurface() {
   // P450: the update result notice opens this page at its Update block (?section=update).
   const openUpdateSectionRef = useRef(params.get('section') === 'update');
   const loaded = Boolean(baselineRef.current);
-  const dirty = Boolean(baselineRef.current && !loading && !saving && (JSON.stringify(draft) !== JSON.stringify(baselineRef.current) || Object.keys(debugDraft).length));
+  const effectiveDebugDraft = pruneEqualDebugDraft(debugDraft, preferences?.debug_options?.entries);
+  const generalChangesForDirty = baselineRef.current
+    ? serializeChangedDraft(draft, baselineRef.current)
+    : {};
+  const hasGeneralDraft = Object.keys(generalChangesForDirty).length > 0;
+  const hasDebugDraft = Object.keys(effectiveDebugDraft).length > 0;
+  const voiceTokenDirty = Boolean(voiceToken.trim()) || voiceTestRunning || voiceTokenClearing;
+  const dirty = Boolean(baselineRef.current && !loading && !saving && (hasGeneralDraft || hasDebugDraft));
+  const hasUnsavedChanges = Boolean(
+    baselineRef.current &&
+      !loading &&
+      (saving || hasGeneralDraft || hasDebugDraft || voiceTokenDirty || customAddressDirty)
+  );
   const patch = (next: Partial<Draft>) => setDraft((current) => ({ ...current, ...next }));
-  const rememberDraft = () => sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
-  const discardRememberedDraft = () => sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+  const hostHandoffScopeKey = (data?: Preferences | null) =>
+    clean(data?.config_path) || window.location.origin;
+  const discardRememberedDraft = useCallback(() => {
+    clearHostPreferencesDraftHandoff();
+  }, []);
+  const rememberDraft = (source: HostPreferencesSubRouteSource) => {
+    const generalDelta = draftEditedDelta(draft, baselineRef.current);
+    const debugDelta = effectiveDebugDraft;
+    const customAddressDraft =
+      customAddressDirty && customAddressDraftRef.current ? customAddressDraftRef.current : null;
+    storeHostPreferencesDraftHandoff({
+      hostKey: hostHandoffScopeKey(preferences),
+      authEpoch:
+        typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+          ? OysterunHostClient.getOysterunHostSignInEpoch()
+          : 0,
+      source,
+      generalDelta,
+      debugDelta,
+      voiceToken: voiceToken.trim() ? voiceToken : '',
+      customAddressDraft,
+      hasUnsavedChanges,
+    });
+  };
+  const consumeRememberedDraft = useCallback(
+    (
+      saved: Draft,
+      data: Preferences
+    ): {
+      draft: Draft;
+      debugDraft: Record<string, unknown>;
+      voiceToken: string;
+      customAddressDraft: string | null;
+    } => {
+      let restoredDraft = saved;
+      let restoredDebug: Record<string, unknown> = {};
+      let restoredVoiceToken = '';
+      let restoredCustomAddressDraft: string | null = null;
+      const handoff = consumeHostPreferencesDraftHandoff({
+        hostKey: hostHandoffScopeKey(data),
+        authEpoch:
+          typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+            ? OysterunHostClient.getOysterunHostSignInEpoch()
+            : 0,
+      });
+      if (handoff) {
+        if (handoff.generalDelta && typeof handoff.generalDelta === 'object' && !Array.isArray(handoff.generalDelta)) {
+          restoredDraft = { ...saved, ...(handoff.generalDelta as Partial<Draft>) };
+        }
+        if (handoff.debugDelta && typeof handoff.debugDelta === 'object' && !Array.isArray(handoff.debugDelta)) {
+          restoredDebug = pruneEqualDebugDraft(
+            handoff.debugDelta as Record<string, unknown>,
+            data.debug_options?.entries
+          );
+        }
+        if (typeof handoff.voiceToken === 'string' && handoff.voiceToken) {
+          restoredVoiceToken = handoff.voiceToken;
+        }
+        if (typeof handoff.customAddressDraft === 'string' && handoff.customAddressDraft) {
+          restoredCustomAddressDraft = handoff.customAddressDraft;
+        }
+      }
+      if (folderPickerPathRef.current) {
+        restoredDraft = { ...restoredDraft, defaultBrowsePath: folderPickerPathRef.current };
+        folderPickerPathRef.current = '';
+      }
+      return {
+        draft: restoredDraft,
+        debugDraft: restoredDebug,
+        voiceToken: restoredVoiceToken,
+        customAddressDraft: restoredCustomAddressDraft,
+      };
+    },
+    []
+  );
+  useEffect(
+    () => () => {
+      clearHostPreferencesDraftHandoffIfReturning();
+    },
+    []
+  );
 
   const loadProviders = useCallback(async () => {
     setCatalog((current) => ({ ...current, loading: true, error: '' }));
@@ -994,27 +1245,200 @@ export function HostPreferencesSurface() {
       setDiagnosticsError(errorText(reason) || 'Could not load connection diagnostics.');
     } finally { setDiagnosticsLoading(false); }
   }, []);
-  const load = useCallback(async () => {
-    setLoading(true); setError(''); setTrafficLimited(false);
+  const mountedRef = useRef(true);
+  const prefsSaveGenRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isSameAuthEpoch = (authEpoch: number | null) => {
+    if (typeof OysterunHostClient.isOysterunHostSignedOut === 'function' && OysterunHostClient.isOysterunHostSignedOut()) {
+      return false;
+    }
+    if (authEpoch !== null && typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function') {
+      return OysterunHostClient.getOysterunHostSignInEpoch() === authEpoch;
+    }
+    return true;
+  };
+  const reconcilePreferencesFromHost = useCallback(
+    async ({
+      submittedBaseline,
+      forInitialLoad = false,
+      attempt = 0,
+    }: {
+      submittedBaseline?: Draft | null;
+      forInitialLoad?: boolean;
+      attempt?: number;
+    } = {}) => {
+      if (!mountedRef.current) return;
+      const genAtStart = prefsSaveGenRef.current;
+      const token = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
+      try {
+        const fresh = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+        if (!mountedRef.current || prefsSaveGenRef.current !== genAtStart) return;
+        const accepted =
+          token && typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+            ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(token, fresh, {
+                broadcast: false,
+              })
+            : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(fresh, {
+                broadcast: false,
+              }),
+              true);
+        if (!accepted) {
+          if (token && !isSameAuthEpoch(token.authEpoch)) return;
+          if (attempt < 1) {
+            await reconcilePreferencesFromHost({
+              submittedBaseline,
+              forInitialLoad,
+              attempt: attempt + 1,
+            });
+          } else if (forInitialLoad && mountedRef.current) {
+            setLoading(false);
+          }
+          return;
+        }
+        const saved = draftFromPreferences(fresh);
+        const previousBaseline = submittedBaseline ?? baselineRef.current;
+        if (forInitialLoad && !previousBaseline) {
+          baselineRef.current = saved;
+          const {
+            draft: restored,
+            debugDraft: restoredDebug,
+            voiceToken: restoredVoiceToken,
+            customAddressDraft: restoredCustomAddressDraft,
+          } = consumeRememberedDraft(saved, fresh);
+          setPreferences(fresh);
+          setDraft(restored);
+          setUpdate(fresh.update || null);
+          setDebugDraft(restoredDebug);
+          setVoiceToken(restoredVoiceToken);
+          if (restoredCustomAddressDraft !== null) {
+            customAddressDraftRef.current = restoredCustomAddressDraft;
+            setRestoredCustomAddress({
+              value: restoredCustomAddressDraft,
+              seq: ++customAddressRestoreSeqRef.current,
+            });
+            setCustomAddressDirty(true);
+          } else {
+            customAddressDraftRef.current = '';
+            setRestoredCustomAddress(null);
+            setCustomAddressDirty(false);
+          }
+          setLoading(false);
+          void loadDiagnostics(fresh.managed_endpoint || null);
+          void loadProviders();
+          return;
+        }
+        if (previousBaseline) {
+          baselineRef.current = saved;
+          setDraft((current) => mergeOysterunSettingsRead(current, previousBaseline, saved));
+          setDebugDraft((current) => pruneEqualDebugDraft(current, fresh.debug_options?.entries));
+          setPreferences(fresh);
+          if (fresh.update) setUpdate(fresh.update);
+          if (forInitialLoad) setLoading(false);
+        }
+      } catch {
+        if (forInitialLoad && mountedRef.current) setLoading(false);
+      }
+    },
+    [consumeRememberedDraft, loadDiagnostics, loadProviders]
+  );
+  const refreshPreferencesPreservingDrafts = useCallback(async () => {
+    if (!mountedRef.current) return;
+    if (!baselineRef.current) {
+      return;
+    }
+    const genAtStart = prefsSaveGenRef.current;
+    const readToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
     try {
       const data = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
-      const saved = draftFromPreferences(data); baselineRef.current = saved; let restored = saved;
-      const stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
-      if (stored) { try { restored = { ...saved, ...(JSON.parse(stored) as Draft) }; } catch { discardRememberedDraft(); } }
-      if (folderPickerPathRef.current) {
-        restored = { ...restored, defaultBrowsePath: folderPickerPathRef.current };
-        folderPickerPathRef.current = '';
+      if (!mountedRef.current || prefsSaveGenRef.current !== genAtStart || !baselineRef.current) return;
+      const accepted =
+        readToken &&
+        typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+          ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(readToken, data, {
+              broadcast: false,
+            })
+          : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+              broadcast: false,
+            }),
+            true);
+      if (!accepted) {
+        if (readToken && !isSameAuthEpoch(readToken.authEpoch)) return;
+        await reconcilePreferencesFromHost();
+        return;
       }
-      setPreferences(data); setDraft(restored); setUpdate(data.update || null); setDebugDraft({});
+      const saved = draftFromPreferences(data);
+      const baseline = baselineRef.current;
+      baselineRef.current = saved;
+      setDraft((current) => mergeOysterunSettingsRead(current, baseline, saved));
+      setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
+      setPreferences(data);
+      if (data.update) setUpdate(data.update);
+    } catch {
+      /* preserve user drafts on failed partial refresh */
+    }
+  }, [reconcilePreferencesFromHost]);
+  const load = useCallback(async () => {
+    setLoading(true); setError(''); setTrafficLimited(false);
+    const genAtStart = prefsSaveGenRef.current;
+    const readToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
+    try {
+      const data = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+      if (!mountedRef.current || prefsSaveGenRef.current !== genAtStart) return;
+      const accepted =
+        readToken &&
+        typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+          ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(readToken, data, {
+              broadcast: false,
+            })
+          : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+              broadcast: false,
+            }),
+            true);
+      if (!accepted) {
+        if (readToken && !isSameAuthEpoch(readToken.authEpoch)) {
+          setLoading(false);
+          return;
+        }
+        await reconcilePreferencesFromHost({ forInitialLoad: !baselineRef.current });
+        return;
+      }
+      const saved = draftFromPreferences(data); baselineRef.current = saved;
+      const {
+        draft: restored,
+        debugDraft: restoredDebug,
+        voiceToken: restoredVoiceToken,
+        customAddressDraft: restoredCustomAddressDraft,
+      } = consumeRememberedDraft(saved, data);
+      setPreferences(data); setDraft(restored); setUpdate(data.update || null); setDebugDraft(restoredDebug);
       setUpdateStatus(''); setUpdateError(''); lifecycleController.cancelUpdateConfirmation(); setRestoreStatus(''); setRestartStatus('');
       setRecoveryDiagnosticLoading(false); setRecoveryDiagnosticStatus('');
-      setQrError(''); setVoiceToken(''); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
+      setQrError(''); setVoiceToken(restoredVoiceToken); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
+      if (restoredCustomAddressDraft !== null) {
+        customAddressDraftRef.current = restoredCustomAddressDraft;
+        setRestoredCustomAddress({
+          value: restoredCustomAddressDraft,
+          seq: ++customAddressRestoreSeqRef.current,
+        });
+        setCustomAddressDirty(true);
+      } else {
+        customAddressDraftRef.current = '';
+        setRestoredCustomAddress(null);
+        setCustomAddressDirty(false);
+      }
       setLoading(false);
       void loadDiagnostics(data.managed_endpoint || null);
       void loadProviders();
       if (data.debug_host_preferences_beta_update_enabled === true) void checkBetaRef.current({ quiet: true, background: true });
-    } catch (reason) { setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false); }
-  }, [loadDiagnostics, loadProviders, lifecycleController]);
+    } catch (reason) {
+      if (!mountedRef.current) return;
+      setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false);
+    }
+  }, [consumeRememberedDraft, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadProviderUpdates(); }, [loadProviderUpdates]);
   const anyProviderUpdating = Boolean(providerUpdates?.rows?.some((row) => row.status === 'updating'));
@@ -1034,19 +1458,40 @@ export function HostPreferencesSurface() {
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
   useOysterunSettingsResync('host_preferences', () => {
+    OysterunNotificationRuntime.invalidateOysterunHostPreferencesSync?.();
     if (savingRef.current) return;
     void loadProviderUpdates();
     if (!baselineRef.current) {
       if (!loadingRef.current) void load();
       return;
     }
+    const genAtStart = prefsSaveGenRef.current;
+    const resyncToken = OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
     requestOysterunSessionSurface<Preferences>('/dev/preferences')
       .then((data) => {
-        if (savingRef.current || !baselineRef.current) return;
+        if (!mountedRef.current || savingRef.current || !baselineRef.current || prefsSaveGenRef.current !== genAtStart) return;
+        const accepted =
+          resyncToken &&
+          typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+            ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(resyncToken, data, {
+                broadcast: false,
+              })
+            : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+                broadcast: false,
+              }),
+              true);
+        if (!accepted) {
+          if (resyncToken && !isSameAuthEpoch(resyncToken.authEpoch)) {
+            return;
+          }
+          void reconcilePreferencesFromHost();
+          return;
+        }
         const saved = draftFromPreferences(data);
         const baseline = baselineRef.current;
         baselineRef.current = saved;
         setDraft((current) => mergeOysterunSettingsRead(current, baseline, saved));
+        setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
         setPreferences(data);
         if (data.update) setUpdate(data.update);
         if (!catalogRef.current.loaded && !catalogRef.current.loading) {
@@ -1146,6 +1591,12 @@ export function HostPreferencesSurface() {
     () => subscribeOysterunPushReconciliation(() => setNotificationVersion((value) => value + 1)),
     []
   );
+  useEffect(
+    () => OysterunNotificationRuntime.subscribeOysterunNotificationSoundPreferences?.(
+      () => setNotificationVersion((value) => value + 1)
+    ),
+    []
+  );
 
   const isIOS = isOysterunCapacitorIOSRuntime();
   useEffect(() => {
@@ -1183,19 +1634,31 @@ export function HostPreferencesSurface() {
     if (voiceInputEnabled && !voiceUsage.loaded && !voiceUsage.loading && !voiceUsage.error) void loadVoiceUsage();
   }, [voiceInputEnabled, voiceUsage.loaded, voiceUsage.loading, voiceUsage.error, loadVoiceUsage]);
 
-  const blocker = useBlocker(({ nextLocation }) => dirty && !SETTINGS_FLOW.test(nextLocation.pathname));
-  const handledBlockerRef = useRef('');
+  const shouldBlockHostPreferencesLeave = useCallback(
+    ({ nextLocation }: { nextLocation: { pathname: string } }) => {
+      if (!hasUnsavedChanges) return false;
+      if (isHostPreferencesSelfPath(nextLocation.pathname)) return false;
+      if (
+        FOLDER_PICKER_ROUTE.test(nextLocation.pathname) &&
+        hasActiveHostPreferencesSubRouteHandoff('folder-picker')
+      ) {
+        return false;
+      }
+      if (
+        VOICE_INPUT_USAGE_ROUTE.test(nextLocation.pathname) &&
+        hasActiveHostPreferencesSubRouteHandoff('voice-input-usage')
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [hasUnsavedChanges]
+  );
+  const confirmLeave = useCallback(() => ask(unsavedChangesQuestion), [ask]);
   useEffect(() => {
-    if (blocker.state !== 'blocked') { handledBlockerRef.current = ''; return; }
-    if (handledBlockerRef.current === blocker.location.key) return;
-    handledBlockerRef.current = blocker.location.key;
-
-    void ask(unsavedChangesQuestion).then(leave => { if (leave) { discardRememberedDraft(); blocker.proceed(); } else blocker.reset(); });
-  }, [blocker]);
-  useEffect(() => {
-    const guard = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = UNSAVED_MESSAGE; } };
+    const guard = (event: BeforeUnloadEvent) => { if (hasUnsavedChanges) { event.preventDefault(); event.returnValue = UNSAVED_MESSAGE; } };
     window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
-  }, [dirty]);
+  }, [hasUnsavedChanges]);
 
   const basicUnavailable = !loaded && Boolean(error);
   useEffect(() => { if (error) showOysterunShellNotice(error, { error: true }); }, [error]);
@@ -1228,15 +1691,81 @@ export function HostPreferencesSurface() {
       visible.defaultProvider = effectiveDefaultProvider;
     }
     setSaving(true); setError('');
+    prefsSaveGenRef.current += 1;
+    const submittedDebug = { ...effectiveDebugDraft };
+    const changes = serializeChangedDraft(visible, baselineRef.current);
+    const hasGeneralChangesToSend = Object.keys(changes).length > 0;
+    const saveToken = hasGeneralChangesToSend
+      ? OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('write')
+      : OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
     try {
-      if (Object.keys(debugDraft).length) await requestOysterunSessionSurface('/dev/debug-options', { method: 'PUT', body: JSON.stringify(debugDraft) });
-      const changes = serializeChangedDraft(visible, baselineRef.current);
-      const data = Object.keys(changes).length
-        ? (await requestOysterunSessionSurface<{ preferences?: Preferences }>('/dev/preferences', { method: 'PUT', body: JSON.stringify(changes) })).preferences || {}
-        : await requestOysterunSessionSurface<Preferences>('/dev/preferences');
-      const saved = draftFromPreferences(data);
-      baselineRef.current = saved; setDraft(saved); setPreferences(data); setUpdate(data.update || update);
-      setDebugDraft({}); discardRememberedDraft();
+      if (Object.keys(submittedDebug).length) {
+        await requestOysterunSessionSurface('/dev/debug-options', { method: 'PUT', body: JSON.stringify(submittedDebug) });
+        if (!mountedRef.current) return;
+        setPreferences((prev) => applyConfirmedDebugDraftToPreferences(prev, submittedDebug));
+        setDebugDraft((current) => reconcileDebugDraftAfterSave(current, submittedDebug));
+      }
+      if (hasGeneralChangesToSend) {
+        const putRes = await requestOysterunSessionSurface<{ preferences?: Preferences }>('/dev/preferences', {
+          method: 'PUT',
+          body: JSON.stringify(changes),
+        });
+        const data =
+          putRes?.preferences && Object.keys(putRes.preferences).length
+            ? putRes.preferences
+            : await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+        if (!mountedRef.current) return;
+        const accepted =
+          saveToken &&
+          typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+            ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(saveToken, data, {
+                broadcast: true,
+              })
+            : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data),
+              true);
+        if (!accepted) {
+          discardRememberedDraft();
+          if (!saveToken || isSameAuthEpoch(saveToken.authEpoch)) {
+            await reconcilePreferencesFromHost({ submittedBaseline: visible });
+          }
+        } else {
+          const saved = draftFromPreferences(data);
+          baselineRef.current = saved;
+          setDraft((current) => mergeOysterunSettingsRead(current, visible, saved));
+          setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
+          setPreferences(data);
+          setUpdate(data.update || update);
+          discardRememberedDraft();
+        }
+      } else {
+        // Debug-only save already confirmed above; best-effort refresh updates preferences
+        // (e.g. policiesEditable) without rolling back or failing confirmed Debug saves.
+        try {
+          const data = await requestOysterunSessionSurface<Preferences>('/dev/preferences');
+          if (!mountedRef.current) return;
+          const accepted =
+            saveToken &&
+            typeof OysterunNotificationRuntime.commitOysterunHostPreferencesSync === 'function'
+              ? OysterunNotificationRuntime.commitOysterunHostPreferencesSync(saveToken, data, {
+                  broadcast: false,
+                })
+              : (OysterunNotificationRuntime.applyOysterunHostNotificationSoundPreferences?.(data, {
+                  broadcast: false,
+                }),
+                true);
+          if (accepted) {
+            const saved = draftFromPreferences(data);
+            baselineRef.current = saved;
+            setDraft((current) => mergeOysterunSettingsRead(current, visible, saved));
+            setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
+            setPreferences(data);
+            setUpdate(data.update || update);
+          }
+        } catch {
+          /* Debug PUT already succeeded; keep settled debug state */
+        }
+        discardRememberedDraft();
+      }
       try {
         const providers = await requestOysterunSessionSurface<{ providers?: Provider[] }>('/providers');
         setCatalog({ loaded: true, loading: false, error: '', providers: providers.providers || [] });
@@ -1305,15 +1834,36 @@ export function HostPreferencesSurface() {
     ['Host DataChannel', 'host-datachannel', diagnostics ? `${count(hostAccounting.datachannel_request_count)} requests · ${formatBytes(Number(hostAccounting.datachannel_response_bytes || 0))}` : '--'],
     ['DataChannel bytes by endpoint', 'endpoint-bytes', diagnostics ? endpointBytes || 'No response bytes' : '--'],
   ];
-  const managedLoginQrReady = preferences?.managed_tunnel_enabled === true && managedStatus === 'ready' && Boolean(preferences?.managed_endpoint);
-  const directAccessStatus = qrError || (managedLoginQrReady
-    ? ''
-    : preferences?.managed_tunnel_status_detail || 'Managed Endpoint must be Ready before generating a login QR.');
-  const generateQr = async () => {
+  const persistedRemoteEnabled = preferences?.managed_tunnel_enabled === true;
+  const runtimeRemoteEnabled =
+    typeof preferences?.remote_runtime_enabled === 'boolean'
+      ? preferences.remote_runtime_enabled
+      : persistedRemoteEnabled;
+  const isLocalOnly = !runtimeRemoteEnabled;
+  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl([
+    clean(preferences?.self_hosted_dashboard_url),
+    !isLocalOnly ? clean(preferences?.custom_host_url) : '',
+    !isLocalOnly && managedStatus === 'ready'
+      ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)
+      : '',
+    typeof window !== 'undefined' ? window.location.origin : '',
+  ]);
+  const directAccessStatus = qrError || (pairingQrTargetUrl
+    ? `Pairs a phone to ${pairingQrTargetUrl} with a 10-minute single-use hardware-key enrollment QR.`
+    : 'Phone pairing requires a phone-reachable address. Turn on Remote Access above or open this Host via a LAN or self-hosted address.');
+  const performGenerateQr = async () => {
     if (qrLoading) return;
     setQrLoading(true); setQrError(''); setQr(null);
-    try { setQr(await requestOysterunSessionSurface<LoginQr>('/auth/bootstrap-token', { method: 'POST', body: '{}' })); setRestartStatus(''); }
+    try { setQr(await requestOysterunSessionSurface<LoginQr>('/auth/pairing-qr', { method: 'POST', body: '{}' })); setRestartStatus(''); }
     catch (reason) { setQrError(errorText(reason)); setQr(null); } finally { setQrLoading(false); }
+  };
+  const generateQr = () => {
+    if (qrLoading) return;
+    if (isNonLoopbackHttpUrl(pairingQrTargetUrl)) {
+      setPendingHttpQrTargetUrl(pairingQrTargetUrl);
+      return;
+    }
+    void performGenerateQr();
   };
   // beta.32 restartHostFromPreferences; the shared handoff owns the request,
   // the follow, the countdown and the sign-in gate signal.
@@ -1709,7 +2259,14 @@ export function HostPreferencesSurface() {
       };
     })()
     : {
-      ...resolveBrowserNotificationCapability({ windowObject: window, navigatorObject: navigator, serviceWorkerState: 'not_checked', optionalSoundEnabled: draft.notificationSoundWebEnabled }),
+      ...resolveBrowserNotificationCapability({
+        windowObject: window,
+        navigatorObject: navigator,
+        serviceWorkerState: 'not_checked',
+        optionalSoundEnabled: baselineRef.current
+          ? baselineRef.current.notificationSoundWebEnabled
+          : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? draft.notificationSoundWebEnabled,
+      }),
       nativeIOS: false, pushConfigured: false, remoteRegistered: false, cloudRegistrationStatus: 'n/a', reconciliationState: 'n/a', retryAttempt: 0, lastError: '',
     };
   const notificationCopy = ((): { label: string; summary: string } => {
@@ -1767,6 +2324,9 @@ export function HostPreferencesSurface() {
       }
       return;
     }
+    const savedWebSoundEnabled = baselineRef.current
+      ? baselineRef.current.notificationSoundWebEnabled
+      : OysterunNotificationRuntime.getOysterunNotificationSoundPreferences?.().webSoundEnabled ?? true;
     if (notification.state !== 'enabled') {
       showOysterunShellNotice(
         notification.state === 'insecure' ? insecureNotificationNotice : notificationCopy.summary,
@@ -1775,22 +2335,55 @@ export function HostPreferencesSurface() {
       setNotificationVersion((value) => value + 1);
       return;
     }
+    const liveCapability = resolveBrowserNotificationCapability({
+      windowObject: window,
+      navigatorObject: navigator,
+      serviceWorkerState: 'not_checked',
+      optionalSoundEnabled: savedWebSoundEnabled,
+    });
+    if (liveCapability.state !== 'enabled') {
+      const liveSummary =
+        liveCapability.state === 'unsupported'
+          ? 'This browser does not support Web Notifications.'
+          : liveCapability.state === 'insecure'
+            ? insecureNotificationNotice
+            : liveCapability.state === 'blocked'
+              ? 'Notifications are blocked for this site.'
+              : 'This browser can ask for notification permission.';
+      showOysterunShellNotice(liveSummary, { error: true });
+      setNotificationVersion((value) => value + 1);
+      return;
+    }
     const host = window.location.host || window.location.hostname || '';
     const title = host ? `Oysterun - ${host}` : 'Oysterun';
-    const options: NotificationOptions = {
-      body: 'This browser can display Oysterun notifications for this Host.', icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
-      tag: `oysterun-notification-test:${Date.now()}`, data: { url: `${window.location.pathname}${window.location.search}${window.location.hash}` },
-    } as NotificationOptions;
+    const body = 'This browser can display Oysterun notifications for this Host.';
+    const url = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    // P870 (N03): use the Host's SAVED web sound preference (never the unsaved draft
+    // and never legacy localStorage settings); perform zero preference writes.
     try {
-      const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
-      let channel = '';
-      if (registration && typeof registration.showNotification === 'function') {
-        try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
-      }
-      if (!channel) {
-        const shown = new window.Notification(title, options);
-        shown.onclick = () => { window.focus(); shown.close(); };
-        channel = 'notification_constructor';
+      if (typeof OysterunNotificationRuntime.presentOysterunWebTestNotification === 'function') {
+        await OysterunNotificationRuntime.presentOysterunWebTestNotification({
+          title,
+          body,
+          icon: NOTIFICATION_ICON_PATH,
+          url,
+          soundEnabled: savedWebSoundEnabled,
+        });
+      } else {
+        const options: NotificationOptions = {
+          body, icon: NOTIFICATION_ICON_PATH, badge: NOTIFICATION_ICON_PATH,
+          tag: `test:${Date.now()}`, data: { url },
+        } as NotificationOptions;
+        const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/app/') : undefined;
+        let channel = '';
+        if (registration && typeof registration.showNotification === 'function') {
+          try { await registration.showNotification(title, options); channel = 'service_worker'; } catch { channel = ''; }
+        }
+        if (!channel) {
+          const shown = new window.Notification(title, options);
+          shown.onclick = () => { window.focus(); shown.close(); };
+          channel = 'notification_constructor';
+        }
       }
       showOysterunShellNotice('Test notification sent.');
     } catch (reason) {
@@ -2037,12 +2630,6 @@ export function HostPreferencesSurface() {
   const activeTocItem = tocItems.find((item) => item.id === activeSectionId) || tocItems[0];
   const hostManagementTocItems = tocItems.filter((item) => item.group === 'host-management');
   const advancedAiTocItems = tocItems.filter((item) => item.group === 'advanced-ai');
-  const persistedRemoteEnabled = preferences?.managed_tunnel_enabled === true;
-  const runtimeRemoteEnabled =
-    typeof preferences?.remote_runtime_enabled === 'boolean'
-      ? preferences.remote_runtime_enabled
-      : persistedRemoteEnabled;
-  const isLocalOnly = !runtimeRemoteEnabled;
   const isAccountBound = preferences?.account?.bound === true;
   const hasRemoteOffPersistenceWarning =
     isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;
@@ -2078,7 +2665,7 @@ export function HostPreferencesSurface() {
       if (result?.preferences) {
         setPreferences(result.preferences);
       } else {
-        await load();
+        await refreshPreferencesPreservingDrafts();
       }
       showOysterunShellNotice(
         nextEnabled
@@ -2095,7 +2682,7 @@ export function HostPreferencesSurface() {
         }),
         { error: true }
       );
-      await load();
+      await refreshPreferencesPreservingDrafts();
     } finally {
       setRemoteAccessSaving(false);
     }
@@ -2220,7 +2807,11 @@ export function HostPreferencesSurface() {
     };
   }, [loaded, location.hash, scrollToTocTarget]);
   const providerUpdateRowOf = (id: ProviderId) => providerUpdates?.rows?.find((row) => row.id === id) || null;
-  const qrPayload = qr ? qr.qr_payload_compact_text || (qr.qr_payload_compact ? JSON.stringify(qr.qr_payload_compact) : '') : '';
+  const qrPayload = qr
+    ? qr.qr_payload_compact_text
+      || (qr.qr_payload ? JSON.stringify(qr.qr_payload) : '')
+      || (qr.qr_payload_compact ? JSON.stringify(qr.qr_payload_compact) : '')
+    : '';
 
   return <SharedHostFrame title="Host Preferences" backPath="/app/sessions" chatTitle>
     <section
@@ -2319,7 +2910,7 @@ export function HostPreferencesSurface() {
             onAccountChanged={(next) => {
               const boundChanged = Boolean(preferences?.account?.bound) !== Boolean(next.bound);
               setPreferences((prev) => (prev ? { ...prev, account: next } : prev));
-              if (boundChanged) void load();
+              if (boundChanged) void refreshPreferencesPreservingDrafts();
             }}
             titleInfo={renderInfo(
               HOST_PREFERENCES_ACCOUNT_SECTION_ID,
@@ -2394,7 +2985,7 @@ export function HostPreferencesSurface() {
             {!isLocalOnly ? (
               <>
                 <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
-                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} /></Field> : null}
+                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} restoredDraft={restoredCustomAddress} onDraftChange={handleCustomAddressDraftChange} /></Field> : null}
                 <Field label="Managed Tunnel Status"><div className="value-stack"><div id="host-managed-tunnel-status">{managedStatus === 'ready' ? 'Ready' : managedStatus === 'denied' ? 'Denied' : managedStatus === 'pending' ? 'Pending' : 'Disabled'}</div><div className="field-hint" id="host-managed-tunnel-status-hint">{managedStatusHint}</div></div></Field>
                 <Field label="Managed Relay Usage"><div className="value-stack"><div id="host-managed-relay-usage">{managedQuotaSplit.length ? managedQuotaSplit.map((line) => <div key={line}>{line}</div>) : managedQuotaUsage}</div><div className={`field-hint${['warning', 'relay_suspended'].includes(managedQuota?.state || '') || ['warning', 'site_suspended'].includes(managedQuota?.site?.state || '') ? ' field-warning' : ''}`} id="host-managed-relay-usage-status">{managedQuotaStatus}</div></div></Field>
                 <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Connection Diagnostics</span></summary><div className="detail-content value-stack">
@@ -2405,11 +2996,19 @@ export function HostPreferencesSurface() {
                     <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-managed-diagnostics-copy-btn" disabled={!diagnostics} onClick={() => { if (!diagnostics) { showOysterunShellNotice('Connection diagnostics are unavailable.', { error: true, durationMs: 3200 }); return; } void navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)).then(() => showOysterunShellNotice('Copied connection diagnostics'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not copy connection diagnostics.', { error: true, durationMs: 4200 })); }}>Copy Debug Info</button>
                   </div>
                 </div></details></Field>
-                <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
               </>
             ) : null}
+            <Field label="Pairing QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" data-testid="host-pairing-qr-btn" disabled={disabled || qrLoading || !pairingQrTargetUrl} onClick={() => generateQr()}>{qrLoading ? 'Generating...' : 'Generate Pairing QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun pairing QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.{qr?.host_url ? ` Target: ${qr.host_url}` : ''}</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
+          <AuthorizedDevicesSection
+            disabled={disabled}
+            info={renderInfo(
+              HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
+              'Authorized Devices',
+              <p>Phones paired via QR and browser Passkeys authenticate directly with this Host without relying on Cloud signing keys.</p>
+            )}
+          />
           <Section
             id="host-preferences-identity-section"
             title="Host Identity & Folder"
@@ -2423,7 +3022,7 @@ export function HostPreferencesSurface() {
             )}
           >
             <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
-            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft(); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
+            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft('folder-picker'); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
             <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
           </Section>
           <Section
@@ -2510,7 +3109,7 @@ export function HostPreferencesSurface() {
                 <div id="host-voice-input-usage-7d">{voiceInputEnabled ? usageLine('Last 7 days', '7d') : ''}</div>
                 <div id="host-voice-input-usage-30d">{voiceInputEnabled ? usageLine('Last 30 days', '30d') : ''}</div>
                 <div className={`field-hint voice-input-warning${voiceUsage.error ? '' : ' hidden'}`} id="host-voice-input-usage-error">{voiceUsage.error}</div>
-                <button className="btn-ghost voice-input-usage-detail-link" id="host-voice-input-usage-detail-btn" type="button" disabled={usageLoading} onClick={() => { rememberDraft(); navigate('/app/host-preferences/voice-input-usage'); }}>View Usage Stats Detail</button>
+                <button className="btn-ghost voice-input-usage-detail-link" id="host-voice-input-usage-detail-btn" type="button" disabled={usageLoading} onClick={() => { rememberDraft('voice-input-usage'); navigate('/app/host-preferences/voice-input-usage'); }}>View Usage Stats Detail</button>
               </div>
             </Field>
           </Section>
@@ -2707,7 +3306,48 @@ export function HostPreferencesSurface() {
         </div>
       </section></div>
     </section>
+    <OysterunDraftBlockerGuard
+      when={shouldBlockHostPreferencesLeave}
+      confirmLeave={confirmLeave}
+      onLeaveConfirmed={discardRememberedDraft}
+    />
     <OysterunLifecycleOverlay view={lifecycleOverlay} busy={disabled} onConfirm={runUpdate} onCancel={lifecycleController.cancelUpdateConfirmation} onClose={lifecycleController.closeResult} />
+    <OysterunOverlay
+      open={Boolean(pendingHttpQrTargetUrl)}
+      title="Generate Pairing QR over unencrypted HTTP?"
+      testId="oysterun-http-pairing-qr-confirm-overlay"
+      actions={[
+        {
+          label: 'Cancel',
+          kind: 'secondary',
+          buttonProps: {
+            autoFocus: true,
+            'data-testid': 'oysterun-http-pairing-qr-cancel',
+          },
+          onClick: () => setPendingHttpQrTargetUrl(null),
+        },
+        {
+          label: 'Generate Pairing QR over HTTP',
+          kind: 'danger',
+          buttonProps: {
+            'data-testid': 'oysterun-http-pairing-qr-continue',
+          },
+          onClick: () => {
+            setPendingHttpQrTargetUrl(null);
+            void performGenerateQr();
+          },
+        },
+      ]}
+    >
+      <p>
+        This Pairing QR points to <strong>{pendingHttpQrTargetUrl}</strong> over an unencrypted HTTP
+        connection.
+      </p>
+      <p>
+        Pairing over unencrypted HTTP exposes enrollment proofs on the network. Use HTTPS or enable
+        Managed Tunnel whenever possible.
+      </p>
+    </OysterunOverlay>
   {dialog}
   </SharedHostFrame>;
 }

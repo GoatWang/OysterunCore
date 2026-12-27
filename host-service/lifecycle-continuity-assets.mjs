@@ -8,12 +8,19 @@ import { createHash } from "node:crypto";
 // Namespace access: fs.lchmodSync exists only on macOS, so it cannot be a named import.
 import * as nodeFs from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import {
   assertContinuityFinalizable, advanceContinuity, continuityDigest,
   continuityFailure, readContinuity, writeContinuityAtomic, writeContinuityBytesAtomic,
 } from "./lifecycle-continuity.mjs";
-import { restoreServiceDefinitionSnapshot, inspectServiceDefinition } from "./service-definition-migration.mjs";
+import {
+  applyRollbackEnvironmentOverridesToPlistBytes,
+  inspectServiceDefinition,
+  restoreServiceDefinitionSnapshot,
+} from "./service-definition-migration.mjs";
 import { removeContinuityProbeGrant } from "./lifecycle-continuity-probe.mjs";
+import { preparePreP881RollbackTmuxCompat } from "./private-tmux-runtime.mjs";
+import { applyRollbackEnvironmentOverridesToBootUnit } from "./linux-boot-autostart.mjs";
 
 import { readCompatibility, installCompatibility, retireUnusedCompatibility } from "./lifecycle-compatibility.mjs";
 import { dropSqliteSchemaDowngradeBackups, planSqliteSchemaDowngrade } from "./sqlite-schema-compatibility.mjs";
@@ -167,9 +174,27 @@ export function verifyContinuityAssets({ path, operationId, configDir, activePac
         (snapshot.existed && continuityDigest(Buffer.from(snapshot.bytes_base64, "base64")) !== snapshot.sha256)) fail("definition_snapshot_digest", "Prior service definition snapshot changed.");
     const compatible = receipt.compatibility ? readCompatibility(receipt.compatibility.descriptor_path) : null;
     const liveDigest = existsSync(r.service_definition_path) ? continuityDigest(readFileSync(r.service_definition_path)) : null;
+    let verifiedPatchedSourceDigest = null;
+    if (
+      snapshot.existed &&
+      receipt.restored_service_definition_sha256 &&
+      receipt.rollback_private_tmux_compat_env
+    ) {
+      const recomputed = applyRollbackEnvironmentOverridesToPlistBytes(
+        Buffer.from(snapshot.bytes_base64, "base64"),
+        receipt.rollback_private_tmux_compat_env
+      );
+      if (recomputed.sha256 !== receipt.restored_service_definition_sha256) {
+        fail("definition_snapshot_digest", "Bound rollback compatibility service definition digest mismatch.");
+      }
+      verifiedPatchedSourceDigest = recomputed.sha256;
+    }
     rendered = { sha256: compatible && liveDigest === compatible.descriptor.definition_sha256
       ? compatible.descriptor.definition_sha256 : receipt.target.service_definition_sha256 || "" };
-    if (inspectServiceDefinition({ definitionPath: r.service_definition_path, snapshot, rendered }).state === "unexpected") fail("definition_changed", "Live definition is outside the retained source/target pair.");
+    const matchesVerifiedPatchedRestore = Boolean(verifiedPatchedSourceDigest && liveDigest === verifiedPatchedSourceDigest);
+    if (!matchesVerifiedPatchedRestore && inspectServiceDefinition({ definitionPath: r.service_definition_path, snapshot, rendered }).state === "unexpected") {
+      fail("definition_changed", "Live definition is outside the retained source/target pair.");
+    }
   }
   const bindings = [];
   for (const key of ["runtime_identity", "service_authority", "global_lock", "fresh_restart_state"]) {
@@ -260,8 +285,28 @@ export function copyRetainedPackage(source, prepared) {
   preserveCopiedPackageModes(source, prepared);
 }
 
-export function restoreContinuityAssets({ path, operationId, configDir, activePackageRoot }) {
+export function restoreContinuityAssets({ path, operationId, configDir, activePackageRoot, env = process.env }) {
   const { receipt, r, sourceHash, activeIsSource, snapshot, rendered, bindings, binDir, link } = verifyContinuityAssets({ path, operationId, configDir, activePackageRoot });
+  // P881 fix-r3/r4: before moving a P881 package aside for a pre-P881 continuity rollback,
+  // materialize the Host-internal rollback-compat wrapper so the restored service definition
+  // carries OYSTERUN_TMUX_COMMAND across launchd / systemd restarts. On idempotent repeat
+  // restore (activeIsSource === true), reuse the receipt-bound allowlisted envPatch.
+  const rollbackHome = env?.HOME || homedir();
+  const rollbackTmuxCompat = !activeIsSource
+    ? preparePreP881RollbackTmuxCompat({
+        currentPackageRoot: r.active,
+        restoredPackageRoot: r.previous_package_root,
+        sharedSocketRoot: join(rollbackHome, ".otx"),
+        configDir,
+      })
+    : receipt.rollback_private_tmux_compat && receipt.rollback_private_tmux_compat_env
+      ? {
+          needed: true,
+          wrapperPath: receipt.rollback_private_tmux_compat,
+          terminfoDir: null,
+          envPatch: receipt.rollback_private_tmux_compat_env,
+        }
+      : { needed: false };
   if (!activeIsSource) {
     const prepared = join(r.root, "restore-oysterun");
     // This copy is disposable; the receipt-bound original is never consumed.
@@ -278,13 +323,63 @@ export function restoreContinuityAssets({ path, operationId, configDir, activePa
   mkdirSync(binDir, { recursive: true });
   rmSync(link, { force: true });
   symlinkSync(relative(binDir, join(r.active, "bin", "oysterun.mjs")), link);
+  let restoredDef = null;
   if (!r.absent_service_definition_bindings) {
-    restoreServiceDefinitionSnapshot({ definitionPath: r.service_definition_path, snapshot, rendered });
+    restoredDef = restoreServiceDefinitionSnapshot({
+      definitionPath: r.service_definition_path,
+      snapshot,
+      rendered,
+      environmentOverrides: rollbackTmuxCompat?.needed ? rollbackTmuxCompat.envPatch : null,
+    });
   }
   for (const binding of bindings) restoreRetainedFile(binding);
+  if (
+    restoredDef?.compat_environment_applied &&
+    restoredDef.restored_sha256 &&
+    r.service_definition_authority_path &&
+    existsSync(r.service_definition_authority_path)
+  ) {
+    try {
+      const authority = JSON.parse(readFileSync(r.service_definition_authority_path, "utf8"));
+      writeContinuityAtomic(r.service_definition_authority_path, {
+        ...authority,
+        service_definition_sha256: restoredDef.restored_sha256,
+        rollback_private_tmux_compat_wrapper: rollbackTmuxCompat.wrapperPath,
+      });
+    } catch {
+      /* leave non-JSON authority untouched */
+    }
+  }
+  if (rollbackTmuxCompat?.needed) {
+    try {
+      applyRollbackEnvironmentOverridesToBootUnit({
+        homeDir: rollbackHome,
+        environmentOverrides: rollbackTmuxCompat.envPatch,
+      });
+    } catch {
+      /* Linux systemd boot unit update is best-effort when absent or non-systemd */
+    }
+  }
   if (receipt.compatibility) installCompatibility(readCompatibility(receipt.compatibility.descriptor_path));
-  writeContinuityAtomic(path, { ...receipt, paired_restore_completed_at: new Date().toISOString() });
-  return { passed: true, source_package_sha256: sourceHash, version: receipt.source.version };
+  writeContinuityAtomic(path, {
+    ...receipt,
+    paired_restore_completed_at: new Date().toISOString(),
+    ...(rollbackTmuxCompat?.needed
+      ? {
+          rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath,
+          rollback_private_tmux_compat_env: rollbackTmuxCompat.envPatch,
+          ...(restoredDef?.restored_sha256
+            ? { restored_service_definition_sha256: restoredDef.restored_sha256 }
+            : {}),
+        }
+      : {}),
+  });
+  return {
+    passed: true,
+    source_package_sha256: sourceHash,
+    version: receipt.source.version,
+    rollbackTmuxCompat,
+  };
 }
 
 export function finalizeContinuityAssets({ path, operationId, configDir, activePackageRoot, env = process.env }) {

@@ -58,13 +58,14 @@ function createClaimStore() {
     size: () => map.size
   };
 }
-// navigator.locks for one origin: exclusive, FIFO.
+// navigator.locks for one origin: exclusive per lock name, FIFO (P870: banner & sound use separate locks).
 function createLocks() {
-  let tail = Promise.resolve();
+  const tails = new Map();
   return {
-    request(_name, operation) {
-      const run = tail.then(() => operation());
-      tail = run.catch(() => undefined);
+    request(name, operation) {
+      const prev = tails.get(name) ?? Promise.resolve();
+      const run = prev.then(() => operation());
+      tails.set(name, run.catch(() => undefined));
       return run;
     }
   };
@@ -311,9 +312,11 @@ check("claim ids: reply event id, Mail id, Agent key", webNotificationClaimId("r
 {
   const statuses = [];
   const played = await playWebNotificationSound({ play: () => Promise.resolve() }, { onStatus: (s) => statuses.push(s) });
-  const blocked = await playWebNotificationSound({ play: () => Promise.reject(new Error("NotAllowedError")) }, { onStatus: (s) => statuses.push(s) });
-  const hung = await playWebNotificationSound({ play: () => new Promise(() => {}) }, { onStatus: (s) => statuses.push(s), timeoutMs: 20 });
-  check("page sound: true when it plays, false when blocked or never starts; status recorded", played === true && blocked === false && hung === false && same(statuses, ["played", "blocked_by_browser", "blocked_by_browser"]), { played, blocked, hung, statuses });
+  const blocked = await playWebNotificationSound({ play: () => Promise.reject(Object.assign(new Error("NotAllowedError"), { name: "NotAllowedError" })) }, { onStatus: (s) => statuses.push(s) });
+  let pausedOnTimeout = false;
+  const hung = await playWebNotificationSound({ play: () => new Promise(() => {}), pause: () => { pausedOnTimeout = true; } }, { onStatus: (s) => statuses.push(s), timeoutMs: 20 });
+  const mediaFailed = await playWebNotificationSound({ play: () => Promise.reject(Object.assign(new Error("Format not supported"), { name: "NotSupportedError" })) }, { onStatus: (s) => statuses.push(s) });
+  check("page sound: true when it plays, false when blocked, timed out (paused) or media_error; status recorded", played === true && blocked === false && hung === false && pausedOnTimeout === true && mediaFailed === false && same(statuses, ["played", "blocked_by_browser", "timeout", "media_error"]), { played, blocked, hung, pausedOnTimeout, mediaFailed, statuses });
 }
 
 // --- Host feed candidates read by the Chat page (B, Agent) -------------------

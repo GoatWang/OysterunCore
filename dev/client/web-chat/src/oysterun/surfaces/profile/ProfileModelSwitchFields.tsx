@@ -17,9 +17,11 @@ import { useOysterunSettingsResync } from '../../useOysterunSettingsResync';
 export function ProfileModelSwitchFields({
   sessionId,
   afterFields,
+  onDraftDirtyChange,
 }: {
   sessionId: string;
   afterFields?: ReactNode;
+  onDraftDirtyChange?: (dirty: boolean) => void;
 }) {
   const { view, setView, refresh } = useOysterunSessionModelSwitch(sessionId);
   // P825 H18: track mounted/seen async last_result IDs so we notify once when a newly applied switch persists config,
@@ -32,7 +34,17 @@ export function ProfileModelSwitchFields({
   useOysterunSettingsResync('session_profile', resync, sessionId);
   useEffect(() => {
     seenAppliedPersistKeysRef.current = null;
-  }, [sessionId]);
+    onDraftDirtyChange?.(false);
+  }, [sessionId, onDraftDirtyChange]);
+  useEffect(() => {
+    if (!view?.model_switch.supported) onDraftDirtyChange?.(false);
+  }, [view?.model_switch.supported, onDraftDirtyChange]);
+  useEffect(
+    () => () => {
+      onDraftDirtyChange?.(false);
+    },
+    [onDraftDirtyChange]
+  );
   useEffect(() => {
     if (!view) return;
     const lastResult = view.model_switch.last_result;
@@ -72,6 +84,7 @@ export function ProfileModelSwitchFields({
         showPersistConfig
         afterFields={afterFields}
         onChanged={setView}
+        onDraftDirtyChange={onDraftDirtyChange}
         onSaved={({ changed, persistResult, current }) => {
           if (!persistResult || changed) return;
           if (persistResult.status === 'saved') {

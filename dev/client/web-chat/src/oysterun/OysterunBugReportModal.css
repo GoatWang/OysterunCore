@@ -1,6 +1,9 @@
 .oysterun-overlay.oysterun-bug-report-dialog {
   width: min(590px, 100%);
-  max-height: calc(100dvh - 36px);
+  max-height: calc(
+    100dvh - 36px - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+      var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px))
+  );
   padding: 0;
   gap: 0;
   border: 1px solid rgba(62, 47, 31, 0.22);
@@ -581,7 +584,10 @@
 
 .oysterun-overlay.oysterun-bug-preview-dialog {
   width: min(760px, 100%);
-  max-height: calc(100dvh - 36px);
+  max-height: calc(
+    100dvh - 36px - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+      var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px))
+  );
   padding: 0;
   gap: 0;
   border: 1px solid rgba(62, 47, 31, 0.24);

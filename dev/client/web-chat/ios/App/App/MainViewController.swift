@@ -15,6 +15,7 @@ class MainViewController: CAPBridgeViewController {
         holdWebViewInRootView()
         bridge?.registerPluginInstance(AppPlugin())
         bridge?.registerPluginInstance(OysterunAppAttestPlugin())
+        bridge?.registerPluginInstance(OysterunDeviceKeyPlugin())
         bridge?.registerPluginInstance(OysterunAppBuildPlugin())
         bridge?.registerPluginInstance(OysterunDashboardAuthPlugin())
         bridge?.registerPluginInstance(OysterunVoiceRecorderPlugin())

@@ -1,4 +1,5 @@
 import { globalStyle } from '@vanilla-extract/css';
+import { SAFE_AREA_TOP } from './OysterunSafeArea';
 
 // P526: every page title bar in the Chat layout (first-level pages with the sidebar toggle and second-level pages
 // with ←) has the Chat title bar's height and padding: 54px below the iOS safe area, 16px left / 8px right, 8px left
@@ -6,7 +7,7 @@ import { globalStyle } from '@vanilla-extract/css';
 // own topbar rules (beta.32 Host pages, Mail/Web/Browser, utilities, Explorer, Profile, Loop) predate the Chat
 // layout and are 72px (64px on phones); the `html body` prefix outranks them without depending on load order.
 export const OYSTERUN_PAGE_HEADER_HEIGHT = 54;
-const safeAreaTop = 'env(safe-area-inset-top, 0px)';
+const safeAreaTop = SAFE_AREA_TOP;
 const phone = '(max-width: 599px), (max-height: 479px)';
 
 const scope = (selectors: string[]) => selectors.map((selector) => `html body ${selector}`).join(', ');

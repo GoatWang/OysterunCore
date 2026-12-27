@@ -238,6 +238,8 @@ vm.runInNewContext(compiled, {
       );
       return leaf.exports;
     }
+    if (id === '../../OysterunNavigationBlocker') return { OysterunDraftBlockerGuard: () => null };
+    if (id === './hostPreferencesDraftHandoff') return { clearHostPreferencesDraftHandoff: () => {}, clearHostPreferencesDraftHandoffIfReturning: () => {}, consumeHostPreferencesDraftHandoff: () => null, hasActiveHostPreferencesSubRouteHandoff: () => false, isHostPreferencesSelfPath: (p) => /^\/app\/(?:settings|host-preferences)\/?$/.test(p), storeHostPreferencesDraftHandoff: () => {} };
     if (id === 'react-dom') return { createPortal: (node) => node };
     throw new Error(`Unexpected dependency ${id}`);
   },

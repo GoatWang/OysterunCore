@@ -1,11 +1,22 @@
 import { execFile, execFileSync, spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { homedir } from "os";
-import { basename, join, resolve } from "path";
+import { basename, isAbsolute, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import {
+  PRIVATE_TMUX_ORIGIN,
+  buildPrivateTmuxEnv,
+  buildPrivateTmuxError,
+  classifyTmuxError,
+  ensureRetainedPrivateTmux,
+  isTmuxControlFailure,
+  isTmuxServerConfirmedGone,
+  privateTmuxTargetKey,
+  resolveBundledPrivateTmux,
+  resolveRetainedPrivateTmux,
+} from "./private-tmux-runtime.mjs";
 
-const TMUX_COMMAND = process.env.OYSTERUN_TMUX_COMMAND || "tmux";
 export const BASH_INIT_SCRIPT_PATH = fileURLToPath(new URL("./terminal-bash-init.sh", import.meta.url));
 const TERMINAL_STATE_RUNNING = "running";
 const TERMINAL_STATE_EXITED = "exited";
@@ -163,8 +174,18 @@ export function buildTerminalShellLaunch(
   return { env: [], command: [shellPath, "-l"] };
 }
 
+function ensurePrivateDir(dirPath) {
+  mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  try {
+    const mode = statSync(dirPath).mode & 0o777;
+    if ((mode & 0o077) !== 0) chmodSync(dirPath, 0o700);
+  } catch {
+    // Ignore chmod failure on restricted test roots.
+  }
+}
+
 function buildSocketPath(id, socketRoot) {
-  mkdirSync(socketRoot, { recursive: true });
+  ensurePrivateDir(socketRoot);
   return join(socketRoot, `${id.slice(0, 8)}.sock`);
 }
 
@@ -271,10 +292,11 @@ class TerminalStreamClient {
 
   start() {
     const { session } = this;
+    const clientRuntime = this.manager.resolveSessionTmuxClient(session);
     this.process = this.manager.spawnFn(
-      this.manager.tmuxCommand,
+      clientRuntime.command,
       ["-f", "/dev/null", "-S", session.socketPath, "-C", "attach-session", "-t", session.sessionName],
-      { stdio: ["pipe", "pipe", "pipe"] }
+      { stdio: ["pipe", "pipe", "pipe"], env: clientRuntime.env }
     );
     this.process.stdout.setEncoding("latin1");
     this.process.stdout.on("data", (chunk) => this.receive(chunk));
@@ -440,7 +462,38 @@ export class TerminalSessionManager {
     this.execFileFn = typeof options.execFileFn === "function" ? options.execFileFn : runExecFile;
     this.spawnFn = typeof options.spawnFn === "function" ? options.spawnFn : spawn;
     this.sleepFn = typeof options.sleepFn === "function" ? options.sleepFn : sleep;
-    this.tmuxCommand = options.tmuxCommand || TMUX_COMMAND;
+    this.packageRoot = options.packageRoot || null;
+    this.platform = options.platform || process.platform;
+    this.arch = options.arch || process.arch;
+    this.verifyBundledSha256 = options.verifyBundledSha256 !== false;
+    this.retainPrivateTmux = options.retainPrivateTmux !== false;
+    this.explicitTmuxCommand =
+      typeof options.tmuxCommand === "string" && options.tmuxCommand.trim()
+        ? options.tmuxCommand.trim()
+        : typeof process.env.OYSTERUN_TMUX_COMMAND === "string" && process.env.OYSTERUN_TMUX_COMMAND.trim()
+          ? process.env.OYSTERUN_TMUX_COMMAND.trim()
+          : null;
+    this.bundledTmux = null;
+    this.retainedTmux = null;
+    this.tmuxResolutionError = null;
+    this.terminfoDir = null;
+    if (this.explicitTmuxCommand) {
+      this.tmuxCommand = this.explicitTmuxCommand;
+    } else {
+      try {
+        this.bundledTmux = resolveBundledPrivateTmux({
+          packageRoot: this.packageRoot || undefined,
+          platform: this.platform,
+          arch: this.arch,
+          verifySha256: this.verifyBundledSha256,
+        });
+        this.tmuxCommand = this.bundledTmux.binaryPath;
+        this.terminfoDir = this.bundledTmux.terminfoDir;
+      } catch (error) {
+        this.tmuxResolutionError = error;
+        this.tmuxCommand = null;
+      }
+    }
     this.shellPath =
       options.shellPath ||
       process.env.SHELL ||
@@ -463,43 +516,204 @@ export class TerminalSessionManager {
     this.refreshTimers = new Map();
   }
 
+  ensureActiveTmuxClient() {
+    if (this.explicitTmuxCommand) {
+      return {
+        command: this.explicitTmuxCommand,
+        env: buildPrivateTmuxEnv({ baseEnv: process.env, terminfoDir: this.terminfoDir }),
+        origin: PRIVATE_TMUX_ORIGIN.EXPLICIT_OVERRIDE,
+        runtimeKey: null,
+        targetKey: privateTmuxTargetKey(this.platform, this.arch),
+        version: null,
+        protocolVersion: null,
+        terminfoDir: this.terminfoDir,
+      };
+    }
+    if (this.tmuxResolutionError) throw this.tmuxResolutionError;
+    if (!this.bundledTmux) {
+      throw buildPrivateTmuxError("missing_binary", "Bundled private tmux is unavailable.");
+    }
+    if (this.retainPrivateTmux) {
+      if (!this.retainedTmux || !existsSync(this.retainedTmux.binaryPath)) {
+        this.retainedTmux = ensureRetainedPrivateTmux({
+          bundled: this.bundledTmux,
+          sharedSocketRoot: this.sharedSocketRoot,
+        });
+        this.tmuxCommand = this.retainedTmux.binaryPath;
+        this.terminfoDir = this.retainedTmux.terminfoDir;
+      }
+      return {
+        command: this.retainedTmux.binaryPath,
+        env: buildPrivateTmuxEnv({ baseEnv: process.env, terminfoDir: this.retainedTmux.terminfoDir }),
+        origin: PRIVATE_TMUX_ORIGIN.PRIVATE_BUNDLED,
+        runtimeKey: this.retainedTmux.runtimeKey,
+        targetKey: this.retainedTmux.targetKey,
+        version: this.retainedTmux.version,
+        protocolVersion: this.retainedTmux.protocolVersion,
+        terminfoDir: this.retainedTmux.terminfoDir,
+      };
+    }
+    return {
+      command: this.bundledTmux.binaryPath,
+      env: buildPrivateTmuxEnv({ baseEnv: process.env, terminfoDir: this.bundledTmux.terminfoDir }),
+      origin: PRIVATE_TMUX_ORIGIN.PRIVATE_BUNDLED,
+      runtimeKey: this.bundledTmux.runtimeKey,
+      targetKey: this.bundledTmux.targetKey,
+      version: this.bundledTmux.version,
+      protocolVersion: this.bundledTmux.protocolVersion,
+      terminfoDir: this.bundledTmux.terminfoDir,
+    };
+  }
+
+  // Pick a compatible verified client for a specific terminal session:
+  // - Private-bundled sessions prefer their exact retained runtimeKey in ~/.otx/private-tmux/
+  //   so package replacement, updates, and failed rollbacks keep live shells controllable.
+  // - Legacy external sessions use the active private bundled tmux first (protocol-compatible
+  //   with tmux 3.5a+ protocol 8), and only use a recorded absolute legacyTmuxCommand if
+  //   protocol_mismatch occurs.
+  // - Never silently falls back to bare PATH "tmux".
+  resolveSessionTmuxClient(session) {
+    if (this.explicitTmuxCommand) {
+      return this.ensureActiveTmuxClient();
+    }
+    if (session?.resolvedLegacyCommand && isAbsolute(session.resolvedLegacyCommand) && existsSync(session.resolvedLegacyCommand)) {
+      return {
+        command: session.resolvedLegacyCommand,
+        env: buildPrivateTmuxEnv({ baseEnv: process.env, terminfoDir: session.tmuxTerminfoDir || this.terminfoDir }),
+        origin: PRIVATE_TMUX_ORIGIN.LEGACY_EXTERNAL,
+        runtimeKey: null,
+        targetKey: session.tmuxTargetKey || privateTmuxTargetKey(this.platform, this.arch),
+        version: session.tmuxVersion || null,
+        protocolVersion: session.tmuxProtocolVersion ?? null,
+        terminfoDir: session.tmuxTerminfoDir || this.terminfoDir,
+      };
+    }
+    if (session?.tmuxOrigin === PRIVATE_TMUX_ORIGIN.PRIVATE_BUNDLED && session.tmuxRuntimeKey) {
+      const targetKey = session.tmuxTargetKey || privateTmuxTargetKey(this.platform, this.arch);
+      const retained = resolveRetainedPrivateTmux({
+        sharedSocketRoot: this.sharedSocketRoot,
+        targetKey,
+        runtimeKey: session.tmuxRuntimeKey,
+        verifySha256: this.verifyBundledSha256,
+      });
+      if (retained) {
+        return {
+          command: retained.binaryPath,
+          env: buildPrivateTmuxEnv({ baseEnv: process.env, terminfoDir: retained.terminfoDir }),
+          origin: PRIVATE_TMUX_ORIGIN.PRIVATE_BUNDLED,
+          runtimeKey: retained.runtimeKey,
+          targetKey: retained.targetKey,
+          version: retained.version,
+          protocolVersion: retained.protocolVersion,
+          terminfoDir: retained.terminfoDir,
+        };
+      }
+      // Retained copy absent: only use active bundled runtime if protocol version matches.
+      const active = this.ensureActiveTmuxClient();
+      if (
+        Number.isInteger(session.tmuxProtocolVersion) &&
+        Number.isInteger(active.protocolVersion) &&
+        session.tmuxProtocolVersion !== active.protocolVersion
+      ) {
+        throw buildPrivateTmuxError(
+          "protocol_mismatch",
+          `Terminal ${session.id} requires private tmux protocol ${session.tmuxProtocolVersion} (${session.tmuxRuntimeKey}), which is incompatible with active protocol ${active.protocolVersion}.`
+        );
+      }
+      return active;
+    }
+    return this.ensureActiveTmuxClient();
+  }
+
   nowIso() { return this.nowFn().toISOString(); }
   registryPath(session) { return join(this.socketRoot, `${session.id}${REGISTRY_SUFFIX}`); }
 
   persistSession(session) {
-    mkdirSync(this.socketRoot, { recursive: true });
+    ensurePrivateDir(this.sharedSocketRoot);
+    ensurePrivateDir(join(this.sharedSocketRoot, "hosts"));
+    ensurePrivateDir(this.socketRoot);
     const target = this.registryPath(session);
     const temporary = `${target}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify({ version: 1, host_config_dir: this.configDir,
-      terminal_id: session.id, owner_id: session.ownerId, cwd: session.cwd, slot: session.slot || 1,
-      socket_path: session.socketPath, session_name: session.sessionName, started_at: session.startedAt }, null, 2)}\n`, { mode: 0o600 });
+    const record = {
+      version: 1,
+      host_config_dir: this.configDir,
+      terminal_id: session.id,
+      owner_id: session.ownerId,
+      cwd: session.cwd,
+      slot: session.slot || 1,
+      socket_path: session.socketPath,
+      session_name: session.sessionName,
+      started_at: session.startedAt,
+      ...(session.tmuxOrigin ? { tmux_origin: session.tmuxOrigin } : {}),
+      ...(session.tmuxRuntimeKey ? { tmux_runtime_key: session.tmuxRuntimeKey } : {}),
+      ...(session.tmuxTargetKey ? { tmux_target_key: session.tmuxTargetKey } : {}),
+      ...(session.tmuxVersion ? { tmux_version: session.tmuxVersion } : {}),
+      ...(Number.isInteger(session.tmuxProtocolVersion) ? { tmux_protocol_version: session.tmuxProtocolVersion } : {}),
+      ...(session.tmuxCommandPath ? { tmux_command_path: session.tmuxCommandPath } : {}),
+      ...(session.tmuxTerminfoDir ? { tmux_terminfo_dir: session.tmuxTerminfoDir } : {}),
+      ...(session.legacyTmuxCommand ? { legacy_tmux_command: session.legacyTmuxCommand } : {}),
+    };
+    writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
     renameSync(temporary, target);
   }
 
   recordFromMetadata(metadata, slot = null) {
     if (!metadata || metadata.host_config_dir !== this.configDir || !metadata.terminal_id || !metadata.owner_id) return null;
-    return { id: metadata.terminal_id, ownerId: metadata.owner_id, cwd: metadata.cwd || this.homePath,
+    const tmuxOrigin =
+      metadata.tmux_origin ||
+      (metadata.tmux_runtime_key ? PRIVATE_TMUX_ORIGIN.PRIVATE_BUNDLED : PRIVATE_TMUX_ORIGIN.LEGACY_EXTERNAL);
+    return {
+      id: metadata.terminal_id,
+      ownerId: metadata.owner_id,
+      cwd: metadata.cwd || this.homePath,
       slot: Number.isInteger(slot) ? slot : (Number.isInteger(metadata.slot) ? metadata.slot : null),
-      socketPath: metadata.socket_path, sessionName: metadata.session_name, target: `${metadata.session_name}:0.0`,
-      state: TERMINAL_STATE_RUNNING, startedAt: metadata.started_at || this.nowIso(), updatedAt: this.nowIso(),
-      finishedAt: null, exitCode: null, error: "", lastActivityAt: metadata.started_at || this.nowIso(),
-      processRunning: false, processName: "", clients: new Set(), sizeOwner: null,
-      size: { cols: DEFAULT_COLS, rows: DEFAULT_ROWS } };
+      socketPath: metadata.socket_path,
+      sessionName: metadata.session_name,
+      target: `${metadata.session_name}:0.0`,
+      state: TERMINAL_STATE_RUNNING,
+      startedAt: metadata.started_at || this.nowIso(),
+      updatedAt: this.nowIso(),
+      finishedAt: null,
+      exitCode: null,
+      error: "",
+      controlErrorKind: null,
+      lastActivityAt: metadata.started_at || this.nowIso(),
+      processRunning: false,
+      processName: "",
+      clients: new Set(),
+      sizeOwner: null,
+      size: { cols: DEFAULT_COLS, rows: DEFAULT_ROWS },
+      tmuxOrigin,
+      tmuxRuntimeKey: typeof metadata.tmux_runtime_key === "string" ? metadata.tmux_runtime_key : null,
+      tmuxTargetKey: typeof metadata.tmux_target_key === "string" ? metadata.tmux_target_key : null,
+      tmuxVersion: typeof metadata.tmux_version === "string" ? metadata.tmux_version : null,
+      tmuxProtocolVersion: Number.isInteger(metadata.tmux_protocol_version) ? metadata.tmux_protocol_version : null,
+      tmuxCommandPath: typeof metadata.tmux_command_path === "string" ? metadata.tmux_command_path : null,
+      tmuxTerminfoDir: typeof metadata.tmux_terminfo_dir === "string" ? metadata.tmux_terminfo_dir : null,
+      legacyTmuxCommand: typeof metadata.legacy_tmux_command === "string" ? metadata.legacy_tmux_command : null,
+      resolvedLegacyCommand: null,
+      tmuxCommand: typeof metadata.tmux_command_path === "string" ? metadata.tmux_command_path : null,
+    };
   }
 
   async initialize() {
     if (this.initialized) return;
     if (this.initializePromise) return this.initializePromise;
     this.initializePromise = (async () => {
-      mkdirSync(this.socketRoot, { recursive: true });
+      ensurePrivateDir(this.sharedSocketRoot);
+      ensurePrivateDir(join(this.sharedSocketRoot, "hosts"));
+      ensurePrivateDir(this.socketRoot);
       const usedSlots = new Map();
       for (const name of readdirSync(this.socketRoot).filter((entry) => entry.endsWith(REGISTRY_SUFFIX)).sort()) {
+        let session = null;
+        let metadata = null;
+        let slot = null;
         try {
-          const metadata = JSON.parse(readFileSync(join(this.socketRoot, name), "utf8"));
+          metadata = JSON.parse(readFileSync(join(this.socketRoot, name), "utf8"));
           const used = usedSlots.get(metadata.owner_id) || new Set();
-          let slot = Number.isInteger(metadata.slot) && metadata.slot > 0 && !used.has(metadata.slot) ? metadata.slot : 1;
+          slot = Number.isInteger(metadata.slot) && metadata.slot > 0 && !used.has(metadata.slot) ? metadata.slot : 1;
           while (used.has(slot)) slot += 1;
-          const session = this.recordFromMetadata(metadata, slot);
+          session = this.recordFromMetadata(metadata, slot);
           if (!session || !existsSync(session.socketPath)) continue;
           await this.runTmux(session, ["has-session", "-t", session.sessionName]);
           this.sessions.set(session.id, session);
@@ -509,7 +723,24 @@ export class TerminalSessionManager {
           this.activeSessionIdsByOwner.set(session.ownerId, session.id);
           await this.refreshSession(session.id, session.ownerId);
           this.scheduleRefresh(session, 1_000);
-        } catch { /* stale or foreign metadata never grants access */ }
+        } catch (error) {
+          // Never treat missing-binary / wrong-arch / missing-lib / protocol-mismatch /
+          // permission-denied / transient connection-loss as confirmed process exit:
+          // preserve the live session record intact on disk unless server_gone is proven.
+          if (session && !isTmuxServerConfirmedGone(error)) {
+            const classified = classifyTmuxError(error);
+            session.controlErrorKind = classified.kind;
+            session.error = String(error?.message || classified.detail || "tmux control unavailable").trim();
+            this.sessions.set(session.id, session);
+            const used = usedSlots.get(session.ownerId) || new Set();
+            used.add(slot);
+            usedSlots.set(session.ownerId, used);
+            this.logFn(
+              `[terminal] preserved terminal ${session.id} (${classified.kind}): ${session.error}`
+            );
+          }
+          /* confirmed stale or foreign metadata never grants access */
+        }
       }
       await this.adoptProvableLegacySessions();
       this.initialized = true;
@@ -521,35 +752,73 @@ export class TerminalSessionManager {
     if (this.configDir !== this.defaultConfigDir) return;
     const marker = join(this.socketRoot, LEGACY_MIGRATION_MARKER);
     if (existsSync(marker)) return;
+    let activeClient;
+    try {
+      activeClient = this.ensureActiveTmuxClient();
+    } catch (error) {
+      this.logFn(`[terminal] deferred legacy socket adoption: ${error.message}`);
+      return;
+    }
     let adopted = 0;
+    let deferredControlError = false;
     for (const entry of readdirSync(this.sharedSocketRoot, { withFileTypes: true })) {
       if (!/^[0-9a-f]{8}\.sock$/i.test(entry.name)) continue;
       const socketPath = join(this.sharedSocketRoot, entry.name);
       try {
-        const { stdout: sessions } = await this.execFileFn(this.tmuxCommand, ["-f", "/dev/null", "-S", socketPath, "list-sessions", "-F", "#{session_name}"]);
+        const { stdout: sessions } = await this.execFileFn(
+          activeClient.command,
+          ["-f", "/dev/null", "-S", socketPath, "list-sessions", "-F", "#{session_name}"],
+          { env: activeClient.env }
+        );
         const sessionName = String(sessions).trim().split(/\r?\n/).find((value) => /^oysterm-[0-9a-f]{8}$/i.test(value));
         if (!sessionName) throw new Error("not Oysterun");
-        const { stdout: envText } = await this.execFileFn(this.tmuxCommand, ["-f", "/dev/null", "-S", socketPath, "show-environment", "-g"]);
+        const { stdout: envText } = await this.execFileFn(
+          activeClient.command,
+          ["-f", "/dev/null", "-S", socketPath, "show-environment", "-g"],
+          { env: activeClient.env }
+        );
         const environment = parseTmuxEnvironment(envText);
         if (!environment.OYSTERUN_CONFIG_DIR || resolve(environment.OYSTERUN_CONFIG_DIR) !== this.configDir) throw new Error("Host unproven");
         const id = environment.OYSTERUN_TERMINAL_ID || `${sessionName.slice("oysterm-".length)}-0000-4000-8000-000000000000`;
         const ownerId = environment.OYSTERUN_TERMINAL_OWNER_ID || "dashboard-admin";
-        const { stdout: pane } = await this.execFileFn(this.tmuxCommand, ["-f", "/dev/null", "-S", socketPath, "display-message", "-p", "-t", `${sessionName}:0.0`, "#{pane_current_path}|#{session_created}"]);
+        const { stdout: pane } = await this.execFileFn(
+          activeClient.command,
+          ["-f", "/dev/null", "-S", socketPath, "display-message", "-p", "-t", `${sessionName}:0.0`, "#{pane_current_path}|#{session_created}"],
+          { env: activeClient.env }
+        );
         const [cwd, created] = String(pane).trim().split("|");
         const occupied = [...this.sessions.values()].filter((item) => item.ownerId === ownerId).map((item) => item.slot || 0);
         let slot = 1;
         while (occupied.includes(slot)) slot += 1;
-        const session = this.recordFromMetadata({ host_config_dir: this.configDir, terminal_id: id, owner_id: ownerId, slot,
-          cwd, socket_path: socketPath, session_name: sessionName, started_at: new Date(Number(created) * 1000).toISOString() });
+        const session = this.recordFromMetadata({
+          host_config_dir: this.configDir,
+          terminal_id: id,
+          owner_id: ownerId,
+          slot,
+          cwd,
+          socket_path: socketPath,
+          session_name: sessionName,
+          started_at: new Date(Number(created) * 1000).toISOString(),
+          tmux_origin: PRIVATE_TMUX_ORIGIN.LEGACY_EXTERNAL,
+        });
         this.sessions.set(session.id, session);
         this.activeSessionIdsByOwner.set(session.ownerId, session.id);
         this.persistSession(session);
         adopted += 1;
-      } catch {
-        this.logFn(`[terminal] legacy socket ${entry.name} was not adopted: exact Host identity could not be proven`);
+      } catch (error) {
+        if (isTmuxControlFailure(error)) {
+          deferredControlError = true;
+          this.logFn(
+            `[terminal] legacy socket ${entry.name} could not be probed (${classifyTmuxError(error).kind}); leaving untouched`
+          );
+        } else {
+          this.logFn(`[terminal] legacy socket ${entry.name} was not adopted: exact Host identity could not be proven`);
+        }
       }
     }
-    writeFileSync(marker, `${JSON.stringify({ attempted_at: this.nowIso(), adopted })}\n`, { mode: 0o600 });
+    if (!deferredControlError) {
+      writeFileSync(marker, `${JSON.stringify({ attempted_at: this.nowIso(), adopted })}\n`, { mode: 0o600 });
+    }
   }
 
   snapshotHostRestartState() {
@@ -581,7 +850,35 @@ export class TerminalSessionManager {
     // with hardcoded target assumptions further down (`${name}:0.0`).
     // Passing `-f /dev/null` on every call is harmless for attach-side
     // client commands; it only matters at server-spawn time.
-    return this.execFileFn(this.tmuxCommand, ["-f", "/dev/null", "-S", session.socketPath, ...args]);
+    const client = this.resolveSessionTmuxClient(session);
+    try {
+      return await this.execFileFn(
+        client.command,
+        ["-f", "/dev/null", "-S", session.socketPath, ...args],
+        { env: client.env }
+      );
+    } catch (error) {
+      const classified = classifyTmuxError(error);
+      // For pre-existing legacy external tmux sessions ONLY: if the bundled private
+      // tmux encounters protocol_mismatch and the session recorded a verified absolute
+      // legacy client path, retry with that exact recorded legacy client.
+      if (
+        classified.kind === "protocol_mismatch" &&
+        session?.tmuxOrigin === PRIVATE_TMUX_ORIGIN.LEGACY_EXTERNAL &&
+        !session.resolvedLegacyCommand &&
+        session.legacyTmuxCommand &&
+        isAbsolute(session.legacyTmuxCommand) &&
+        existsSync(session.legacyTmuxCommand)
+      ) {
+        session.resolvedLegacyCommand = session.legacyTmuxCommand;
+        return this.execFileFn(
+          session.legacyTmuxCommand,
+          ["-f", "/dev/null", "-S", session.socketPath, ...args],
+          { env: client.env }
+        );
+      }
+      throw error;
+    }
   }
 
   nextSlot(ownerId) {
@@ -610,6 +907,7 @@ export class TerminalSessionManager {
       reservedSlots.add(slot);
       this.reservedSlotsByOwner.set(ownerId, reservedSlots);
       reservedSlot = slot;
+      const runtime = this.ensureActiveTmuxClient();
       const id = randomUUID();
       const initialSize = clampTerminalSize(options.cols, options.rows);
       const session = {
@@ -626,10 +924,21 @@ export class TerminalSessionManager {
       finishedAt: null,
       exitCode: null,
       error: "",
+      controlErrorKind: null,
       lastActivityAt: this.nowIso(), processRunning: false, processName: "",
       clients: new Set(),
       sizeOwner: null,
       size: { cols: initialSize.cols, rows: initialSize.rows },
+      tmuxOrigin: runtime.origin,
+      tmuxRuntimeKey: runtime.runtimeKey,
+      tmuxTargetKey: runtime.targetKey,
+      tmuxVersion: runtime.version,
+      tmuxProtocolVersion: runtime.protocolVersion,
+      tmuxCommandPath: runtime.command,
+      tmuxTerminfoDir: runtime.terminfoDir,
+      legacyTmuxCommand: null,
+      resolvedLegacyCommand: null,
+      tmuxCommand: runtime.command,
       };
       session.target = `${session.sessionName}:0.0`;
       const shellLaunch = buildTerminalShellLaunch(this.shellPath);
@@ -727,6 +1036,8 @@ export class TerminalSessionManager {
       ]);
       const [paneDeadFlag, paneStatus, command, , activity] = String(paneState || "").trim().split("|");
       const previous = `${session.state}|${session.processName}|${session.processRunning}`;
+      session.controlErrorKind = null;
+      session.error = "";
       session.processName = command || "";
       session.processRunning = !shellIsIdle(command, this.shellPath) && paneDeadFlag !== "1";
       if (Number.isFinite(Number(activity)) && Number(activity) > 0) session.lastActivityAt = new Date(Number(activity) * 1000).toISOString();
@@ -738,6 +1049,16 @@ export class TerminalSessionManager {
       if (previous !== `${session.state}|${session.processName}|${session.processRunning}`) this.onCollectionChange();
       return serializeTerminalSession(session);
     } catch (error) {
+      if (!isTmuxServerConfirmedGone(error)) {
+        // Control/protocol/binary/permission/connection-loss failure does NOT prove the
+        // shell exited. Preserve the live session record and socket on disk intact.
+        const classified = classifyTmuxError(error);
+        session.controlErrorKind = classified.kind;
+        session.error = String(error?.stderr || error?.stdout || error?.message || "tmux control unavailable").trim();
+        session.updatedAt = new Date().toISOString();
+        this.notifyState(session);
+        return serializeTerminalSession(session);
+      }
       session.state = TERMINAL_STATE_FAILED;
       session.error = String(error?.stderr || error?.stdout || error?.message || "tmux command failed").trim();
       session.finishedAt = session.finishedAt || new Date().toISOString();
@@ -848,12 +1169,20 @@ export class TerminalSessionManager {
     const session = this.getSessionRecord(sessionId, ownerId);
     if (!session) return null;
     const wasClosed = session.state === TERMINAL_STATE_CLOSED;
+    const prevState = session.state;
+    const prevFinishedAt = session.finishedAt;
+    const prevUpdatedAt = session.updatedAt;
+    const prevActiveId = this.activeSessionIdsByOwner.get(session.ownerId);
+    // Validate that a compatible tmux client can be resolved before changing state or disconnecting devices.
+    if (!wasClosed) {
+      this.resolveSessionTmuxClient(session);
+    }
     clearTimeout(this.refreshTimers.get(session.id));
     this.refreshTimers.delete(session.id);
     session.state = TERMINAL_STATE_CLOSED;
     session.finishedAt = session.finishedAt || new Date().toISOString();
     session.updatedAt = new Date().toISOString();
-    if (this.activeSessionIdsByOwner.get(session.ownerId) === session.id) {
+    if (prevActiveId === session.id) {
       const replacement = [...this.sessions.values()]
         .filter((candidate) =>
           candidate.id !== session.id &&
@@ -870,8 +1199,22 @@ export class TerminalSessionManager {
     if (!wasClosed) {
       try {
         await this.runTmux(session, ["kill-session", "-t", session.sessionName]);
-      } catch {
-        // Ignore missing tmux session here; the local record still needs cleanup.
+      } catch (error) {
+        if (!isTmuxServerConfirmedGone(error)) {
+          // Do NOT unlink a live socket, delete recovery metadata, or report closed
+          // without positive server_gone proof (covers control failures, permission
+          // denied, connection loss, protocol mismatch, and unrecognized errors).
+          const classified = classifyTmuxError(error);
+          session.state = prevState;
+          session.finishedAt = prevFinishedAt;
+          session.updatedAt = prevUpdatedAt;
+          session.controlErrorKind = classified.kind;
+          session.error = String(error?.stderr || error?.stdout || error?.message || "tmux kill-session failed").trim();
+          if (prevActiveId === session.id) this.activeSessionIdsByOwner.set(session.ownerId, session.id);
+          this.notifyState(session);
+          this.onCollectionChange();
+          throw error;
+        }
       }
     }
     rmSync(session.socketPath, { force: true });

@@ -979,7 +979,23 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p851-ui-gates.tsx",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p857-android-gboard-cursor.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p869-voice-disabled-notice.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p870-web-notifications-ui.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "dev/client/web-chat/scripts/test-p886-setup-remote-ready.tsx",
       "tier": "landing"
     },
     {
@@ -3499,6 +3515,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p851-zero-trust-login.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p856-safe-area-close.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p86-cli-boundary.mjs",
       "tier": "landing"
     },
@@ -3523,6 +3547,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p870-unified-notifications.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p872-daily-provider-updates.mjs",
       "tier": "landing"
     },
@@ -3531,7 +3559,35 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p875-before-after-unsaved.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p875-real-browser-e2e.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p875-unsaved-changes-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p876-before-after-overlap.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p876-loop-progress-r3-contract.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p878-model-switch-missing-current.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p881-before-after-path.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p881-private-tmux-contract.mjs",
       "tier": "landing"
     },
     {

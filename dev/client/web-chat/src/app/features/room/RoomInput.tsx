@@ -31,6 +31,7 @@ import {
 } from '../../../oysterun/OysterunShellNotice';
 import { OYSTERUN_TRAFFIC_LIMIT_MESSAGE } from '../../../oysterun/oysterunTrafficLimit';
 import { oysterunHostActionErrorText } from '../../../oysterun/oysterunUserError';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from '../../../oysterun/OysterunSafeArea';
 import React, {
   CompositionEventHandler,
   FormEventHandler,
@@ -3407,6 +3408,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ReactEditor.focus(editor);
     }, [editor]);
 
+    // P857: Memoize editableRef so slate-react's callbackRef never invokes
+    // prevCallbackRef(null) on ordinary RoomInput re-renders (streaming ticks,
+    // 500ms draft debounce, or autocomplete updates).
+    const handleEditableRef = useCallback(
+      (editable: HTMLDivElement | null) => {
+        composerEditableRef.current = editable;
+        const lifecycle = composerLifecycleRef.current;
+        if (lifecycle.editor === editor && lifecycle.roomId === roomId) {
+          lifecycle.editable = editable;
+        }
+      },
+      [editor, roomId]
+    );
+
     const handleEmoticonSelect = (key: string, shortcode: string) => {
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
@@ -3570,13 +3585,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             />
           )}
           <CustomEditor
-            editableRef={(editable) => {
-              composerEditableRef.current = editable;
-              const lifecycle = composerLifecycleRef.current;
-              if (lifecycle.editor === editor && lifecycle.roomId === roomId) {
-                lifecycle.editable = editable;
-              }
-            }}
+            editableRef={handleEditableRef}
             editableName="RoomInput"
             enterKeyHint={phoneComposerMode ? 'enter' : undefined}
             editor={editor}
@@ -3910,6 +3919,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     <UseStateProvider initial={undefined}>
                       {(emojiBoardTab: EmojiBoardTab | undefined, setEmojiBoardTab) => (
                         <PopOut
+                          className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
                           offset={16}
                           alignOffset={-44}
                           position="Top"

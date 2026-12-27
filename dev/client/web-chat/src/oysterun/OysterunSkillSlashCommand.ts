@@ -10,6 +10,7 @@ export const OYSTERUN_SKILL_SLASH_COMMANDS = [
   ['oysterun_notifications_skill', 'oysterun-notifications'],
   ['oysterun_website_skill', 'oysterun-website'],
   ['oysterun_telegram_skill', 'oysterun-telegram'],
+  ['oysterun_bug_report_skill', 'oysterun-bug-report'],
 ] as const;
 
 const SKILL_NAME_BY_COMMAND = new Map<string, string>(OYSTERUN_SKILL_SLASH_COMMANDS);

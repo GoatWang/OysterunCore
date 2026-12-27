@@ -12,7 +12,10 @@ import {
 } from "./provider-command-detection.mjs";
 import { codexAcceptsToolsViewImage, parseCodexCliVersion } from "./codex-legacy-config-keys.mjs";
 import { DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS } from "./scheduler-run-timeout-policy.mjs";
-import { listDescendantPids, terminateProcesses } from "./provider-process-tree.mjs";
+import {
+  captureProcessStartIdentity,
+  terminateOwnedProcessTree,
+} from "./provider-process-tree.mjs";
 
 const DEFAULT_SCHEDULER_DIRECT_RUN_TIMEOUT_MS =
   DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS * 1000;
@@ -314,13 +317,51 @@ export async function runSchedulerDirectProviderCommand({
   gracefulExitMs = DEFAULT_GRACEFUL_EXIT_MS,
   forcedExitMs = DEFAULT_FORCED_EXIT_MS,
   signal: abortSignal = null,
+  processTableWithIdentityFn = null,
+  killFn = null,
+  initialRootStart = null,
 } = {}) {
   const provider = requireString(runtime?.provider, "provider");
   const resolvedCwd = requireString(cwd, "cwd");
   const inputText = requireString(prompt, "prompt");
+  const redactionTokens = normalizeRedactionValues(redactionValues);
+  const startedAt = new Date().toISOString();
+  const buildCancelledBeforeSpawnResult = (label) => ({
+    ok: false,
+    provider,
+    command_label: label,
+    host_dispatch_path: `schedulerDirectProviderRunner.${label}`,
+    message_id: normalizeString(messageId) || null,
+    started_at: startedAt,
+    completed_at: new Date().toISOString(),
+    exit_code: null,
+    signal: "cancelled",
+    stdout: "",
+    stderr: "",
+    stdout_truncated: false,
+    stderr_truncated: false,
+    redacted_sensitive_env: redactionTokens.length > 0,
+    lifecycle_state: "scheduler_provider_run_cancelled",
+    provider_process_exited: true,
+    provider_force_killed: false,
+    error_summary: "scheduler_provider_run_cancelled",
+    log_summary: buildSummary({
+      commandLabel: label,
+      exitCode: null,
+      signal: "cancelled",
+      stdout: "",
+      stderr: "",
+    }),
+  });
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(`${provider} direct`);
+  }
   const codexVersion = provider === "codex"
     ? parseCodexCliVersion((await detectCodexInstallation("codex", { config: readConfig() })).version)
     : null;
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(provider === "codex" ? "codex exec" : `${provider} direct`);
+  }
   const { command, args, commandLabel, env: providerEnv = {} } = buildProviderCommand({
     provider,
     runtime,
@@ -328,9 +369,10 @@ export async function runSchedulerDirectProviderCommand({
     cwd: resolvedCwd,
     codexVersion,
   });
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(commandLabel);
+  }
   const childEnv = { ...process.env, ...normalizeChildEnv(env), ...providerEnv };
-  const redactionTokens = normalizeRedactionValues(redactionValues);
-  const startedAt = new Date().toISOString();
   return await new Promise((resolve, reject) => {
     let usageLine = "";
     let usageReported = false;
@@ -374,6 +416,19 @@ export async function runSchedulerDirectProviderCommand({
     let childExited = false;
     let timeout = null;
     let child;
+    let spawnedRootStart =
+      typeof initialRootStart === "string" && initialRootStart.trim()
+        ? initialRootStart.trim()
+        : null;
+    const isDirectChildExited = () =>
+      childExited ||
+      (child != null &&
+        (typeof child.exitCode === "number" || typeof child.signalCode === "string"));
+    const isRealOsChild = () =>
+      process.platform !== "win32" &&
+      Number.isInteger(child?.pid) &&
+      child.pid > 1 &&
+      (spawnFn === spawn || child?.constructor?.name === "ChildProcess");
     const finish = (rawResult) => {
       if (settled) return;
       settled = true;
@@ -414,8 +469,20 @@ export async function runSchedulerDirectProviderCommand({
         lifecycle_state: result.ok
           ? "succeeded"
           : result.error_summary || result.signal || "failed",
-        provider_process_exited: childExited,
+        provider_process_exited:
+          typeof result.provider_process_exited === "boolean"
+            ? result.provider_process_exited
+            : childExited,
         provider_force_killed: result.provider_force_killed === true,
+        ...(Array.isArray(result.remaining_owned_pids) && result.remaining_owned_pids.length > 0
+          ? { remaining_owned_pids: result.remaining_owned_pids }
+          : {}),
+        ...(Array.isArray(result.unverified_owned_pids) && result.unverified_owned_pids.length > 0
+          ? { unverified_owned_pids: result.unverified_owned_pids }
+          : {}),
+        ...(result.cleanup_verification_error
+          ? { cleanup_verification_error: result.cleanup_verification_error }
+          : {}),
         log_summary: result.log_summary || buildSummary({
           commandLabel,
           exitCode: result.exit_code,
@@ -447,21 +514,42 @@ export async function runSchedulerDirectProviderCommand({
         child?.on?.("exit", onExit);
       });
     };
+    const spawnOptions = {
+      cwd: resolvedCwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: childEnv,
+      ...(process.platform !== "win32" ? { detached: true } : {}),
+    };
     const terminate = async (reason) => {
       if (settled || terminalReason) return;
       terminalReason = reason;
-      // agy puts each tool command in its own session (setsid); read its tree
-      // before it exits and end those commands too (P423 item 7).
-      const agyDescendants =
-        provider === "agy" && Number.isInteger(child?.pid) ? listDescendantPids(child.pid) : [];
-      child?.kill?.("SIGTERM");
-      terminateProcesses(agyDescendants);
-      let forceKilled = false;
-      let exited = await waitForExit(gracefulExitMs);
+      if (timeout) clearTimeout(timeout);
+      const isRealChild = isRealOsChild();
+      const {
+        exited,
+        forceKilled,
+        remainingPids,
+        unverifiedPids = [],
+        verificationError = null,
+      } = await terminateOwnedProcessTree({
+        rootPid: child?.pid ?? null,
+        processGroupId: isRealChild && spawnOptions.detached ? child.pid : null,
+        initialRootStart: spawnedRootStart,
+        child,
+        isChildExited: isDirectChildExited,
+        waitForChildExit: waitForExit,
+        useOsProcessTree: isRealChild,
+        gracefulMs: gracefulExitMs,
+        forcedMs: forcedExitMs,
+        ...(typeof processTableWithIdentityFn === "function"
+          ? { processTableWithIdentityFn }
+          : {}),
+        ...(typeof killFn === "function" ? { killFn } : {}),
+      });
       if (!exited) {
-        forceKilled = true;
-        child?.kill?.("SIGKILL");
-        exited = await waitForExit(forcedExitMs);
+        console.warn(
+          `[scheduler-direct] owned process tree cleanup failed for ${provider} (${reason}): child_exited=${childExited} remaining_pids=${JSON.stringify(remainingPids)}${unverifiedPids.length > 0 ? ` unverified_pids=${JSON.stringify(unverifiedPids)}` : ""}${verificationError ? ` verification_error=${verificationError}` : ""}`
+        );
       }
       finish({
         ok: false,
@@ -472,18 +560,18 @@ export async function runSchedulerDirectProviderCommand({
             ? "scheduler_provider_run_timed_out"
             : "scheduler_provider_run_cancelled"
           : "scheduler_provider_cleanup_failed",
+        provider_process_exited: exited,
         provider_force_killed: forceKilled,
+        ...(remainingPids.length > 0 ? { remaining_owned_pids: remainingPids } : {}),
+        ...(unverifiedPids.length > 0 ? { unverified_owned_pids: unverifiedPids } : {}),
+        ...(verificationError ? { cleanup_verification_error: verificationError } : {}),
       });
     };
     const onAbort = () => {
       void terminate("cancelled");
     };
     try {
-      child = spawnFn(command, args, {
-        cwd: resolvedCwd,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: childEnv,
-      });
+      child = spawnFn(command, args, spawnOptions);
     } catch (err) {
       reject(err);
       return;
@@ -493,6 +581,14 @@ export async function runSchedulerDirectProviderCommand({
         new Error("Scheduler direct provider spawn did not return a process")
       );
       return;
+    }
+    if (
+      spawnedRootStart === null &&
+      isRealOsChild() &&
+      typeof processTableWithIdentityFn !== "function" &&
+      !isDirectChildExited()
+    ) {
+      spawnedRootStart = captureProcessStartIdentity(child.pid);
     }
     child.stdout?.on?.("data", (chunk) => {
       usageLine += chunk.toString();
@@ -559,4 +655,62 @@ export async function runSchedulerDirectProviderCommand({
       timeout.unref?.();
     }
   });
+}
+
+export class SchedulerDirectProviderRunner {
+  constructor({ runCommand = runSchedulerDirectProviderCommand } = {}) {
+    this.runCommand = runCommand;
+    this.activeRuns = new Set();
+    this.stopping = false;
+  }
+
+  async run(options = {}) {
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    const abortFromExternal = () => controller.abort();
+    if (this.stopping || externalSignal?.aborted) controller.abort();
+    externalSignal?.addEventListener?.("abort", abortFromExternal, {
+      once: true,
+    });
+    const entry = { controller, promise: null };
+    this.activeRuns.add(entry);
+    const promise = Promise.resolve().then(() =>
+      this.runCommand({ ...options, signal: controller.signal })
+    );
+    entry.promise = promise;
+    try {
+      return await promise;
+    } finally {
+      externalSignal?.removeEventListener?.("abort", abortFromExternal);
+      this.activeRuns.delete(entry);
+    }
+  }
+
+  async stopAll({ timeoutMs = null } = {}) {
+    this.stopping = true;
+    const drain = async () => {
+      while (this.activeRuns.size > 0) {
+        const active = [...this.activeRuns];
+        for (const entry of active) entry.controller.abort();
+        await Promise.allSettled(active.map((entry) => entry.promise));
+      }
+    };
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      await drain();
+      return { settled: true, timed_out: false };
+    }
+    let timer = null;
+    const timedOut = await Promise.race([
+      drain().then(() => false),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    return { settled: !timedOut, timed_out: timedOut };
+  }
+
+  getActiveRunCount() {
+    return this.activeRuns.size;
+  }
 }

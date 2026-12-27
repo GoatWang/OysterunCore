@@ -1,10 +1,14 @@
 .oysterun-overlay-backdrop {
+  box-sizing: border-box;
   position: fixed;
   z-index: 300;
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 18px;
+  padding: calc(18px + var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)))
+    calc(18px + var(--oysterun-safe-area-right, env(safe-area-inset-right, 0px)))
+    calc(18px + var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px)))
+    calc(18px + var(--oysterun-safe-area-left, env(safe-area-inset-left, 0px)));
   background: rgba(39, 28, 18, 0.38);
 }
 
@@ -13,7 +17,10 @@
   display: grid;
   gap: 20px;
   width: min(100%, 460px);
-  max-height: calc(100dvh - 36px);
+  max-height: calc(
+    100dvh - 36px - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+      var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px))
+  );
   overflow: auto;
   padding: 28px;
   border-radius: 28px;
@@ -119,7 +126,13 @@
 /* P816: Sidebar Notification History modal (OysterunOverlay + P449 notice cards) */
 .oysterun-overlay.oysterun-notification-history-dialog {
   width: min(560px, 100%);
-  max-height: min(520px, calc(100dvh - 36px));
+  max-height: min(
+    520px,
+    calc(
+      100dvh - 36px - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+        var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px))
+    )
+  );
   padding: 0;
   gap: 0;
   border: 1px solid rgba(62, 47, 31, 0.22);

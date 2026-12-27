@@ -71,6 +71,45 @@ export function parseUtcExpiryMs(
   return nowMs + fallbackSec * 1000;
 }
 
+const SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u180E\s\\]/u;
+const SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE = /^(https?):\/\/([^/?#\\]+)(.*)$/i;
+
+export function normalizeSetupRemoteUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // Trim only outer ASCII spaces; reject any control, invisible formatting,
+  // surrogate, separator, default-ignorable, whitespace, or backslash code point
+  // before URL parsing so browser/Node URL normalization never repairs or hides it.
+  const candidate = value.replace(/^ +| +$/g, '');
+  if (!candidate) return null;
+  if (SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE.test(candidate)) return null;
+  const match = SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE.exec(candidate);
+  if (!match) return null;
+  const authority = match[2];
+  const rest = match[3];
+  if (!authority || authority.includes('@') || authority.startsWith(':')) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!parsed.hostname || parsed.username || parsed.password) {
+      return null;
+    }
+    // Verify anchor resolution against any local Setup origin yields the exact same URL.
+    const againstBase = new URL(candidate, 'http://localhost:8802/app/setup');
+    if (againstBase.href !== parsed.href) {
+      return null;
+    }
+    if (!rest && parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+      return parsed.origin;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export function isStep2bBindExpiredLocally(
   expiresAtMs: number | null,
   alreadyBound: boolean,
@@ -439,6 +478,9 @@ export function OysterunSetupSurface({
         throw new Error(data?.error || `Could not create pairing QR code (${response.status})`);
       }
       if (data?.remote_ready === true) {
+        if (data?.bound_email_display) {
+          setStep2bBoundEmail(String(data.bound_email_display));
+        }
         setStep2bState('remote_ready');
         setStep2bRemoteUrl(data.remote_url || null);
         setStatus((prev) =>
@@ -578,6 +620,28 @@ export function OysterunSetupSurface({
   const openSessionsLocal = () => {
     stopStep2bPolling();
     navigate('/app/sessions', { replace: true });
+  };
+
+  const validStep2bRemoteUrl = useMemo(
+    () => normalizeSetupRemoteUrl(step2bRemoteUrl),
+    [step2bRemoteUrl]
+  );
+
+  const handleCopyRemoteUrl = async () => {
+    if (!validStep2bRemoteUrl) return;
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Could not copy Remote URL.');
+      }
+      await navigator.clipboard.writeText(validStep2bRemoteUrl);
+      showOysterunShellNotice('Copied Remote URL');
+    } catch (reason) {
+      const msg =
+        reason instanceof Error && reason.message.trim()
+          ? reason.message.trim()
+          : 'Could not copy Remote URL.';
+      showOysterunShellNotice(msg, { error: true });
+    }
   };
 
   const stepBadgeLabel =
@@ -905,134 +969,211 @@ export function OysterunSetupSurface({
             data-oysterun-setup-step="phone-pair"
             data-oysterun-setup-pair-state={step2bState}
           >
-            <h1>
-              {step2bState === 'remote_ready'
-                ? 'Remote Access is ready'
-                : step2bState === 'connecting_remote'
-                  ? 'Account bound, connecting remote…'
-                  : 'Open Oysterun App & tap Scan QR Code'}
-            </h1>
-            {step2bState === 'loading' ? (
-              <p className="oysterun-setup-lead">Preparing pairing code…</p>
-            ) : step2bState === 'connecting_remote' ? (
-              <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-connecting="true">
-                <strong>Account bound, connecting remote…</strong>
-                <div className="oysterun-setup-hint">
-                  {step2bBoundEmail ? `Signed in as ${step2bBoundEmail}. ` : ''}
-                  Starting Managed Tunnel without restarting your Host. Your phone will connect
-                  automatically as soon as Remote Ready completes.
+            {step2bState === 'remote_ready' ? (
+              <div className="oysterun-setup-ready" data-oysterun-setup-pair-ready="true">
+                <div className="oysterun-setup-ready-heading-row">
+                  <span className="oysterun-setup-ready-check" aria-hidden="true">
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none">
+                      <path
+                        d="M3.2 8.4L6.4 11.6L12.8 4.8"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <h1>Remote Ready</h1>
                 </div>
-              </div>
-            ) : step2bState === 'remote_ready' ? (
-              <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-ready="true">
-                <strong>Remote Ready</strong>
-                <div className="oysterun-setup-hint">
-                  {step2bBoundEmail ? `Bound to ${step2bBoundEmail}. ` : ''}
-                  This Host is now reachable remotely with zero restart.
-                  {step2bRemoteUrl ? (
-                    <div style={{ marginTop: 6 }}>
-                      <code>{step2bRemoteUrl}</code>
+                <p className="oysterun-setup-ready-lead">
+                  Your Host is ready for remote access.
+                </p>
+                <p className="oysterun-setup-ready-meta">
+                  {step2bBoundEmail
+                    ? `Bound to ${step2bBoundEmail} · No Host restart required`
+                    : 'No Host restart required'}
+                </p>
+
+                {validStep2bRemoteUrl ? (
+                  <div className="oysterun-setup-remote-url-box">
+                    <div className="oysterun-setup-remote-url-label">REMOTE URL</div>
+                    <div className="oysterun-setup-remote-url-row">
+                      <code
+                        id="setup-pair-remote-url"
+                        className="oysterun-setup-remote-url-value"
+                      >
+                        {validStep2bRemoteUrl}
+                      </code>
+                      <button
+                        id="setup-pair-copy-remote-url-btn"
+                        type="button"
+                        className="oysterun-setup-remote-url-copy"
+                        onClick={() => void handleCopyRemoteUrl()}
+                      >
+                        Copy
+                      </button>
                     </div>
-                  ) : null}
-                </div>
+                  </div>
+                ) : (
+                  <div
+                    id="setup-pair-remote-url-missing"
+                    className="oysterun-setup-remote-url-missing"
+                  >
+                    Remote URL is not available yet. You can view or copy it later in Host
+                    Preferences.
+                  </div>
+                )}
+
                 <button
                   id="setup-pair-ready-open-btn"
                   type="button"
-                  className="oysterun-setup-btn-primary"
+                  className="oysterun-setup-btn-primary oysterun-setup-ready-primary-btn"
                   onClick={openSessionsLocal}
                 >
-                  Open Oysterun
+                  Open Oysterun on This Computer
                 </button>
-              </div>
-            ) : step2bState === 'cancelled' || step2bState === 'expired' ? (
-              <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-expired={step2bState}>
-                {step2bState === 'cancelled' ? (
-                  <>
-                    <strong>Pairing was cancelled on your phone</strong>
-                    <div className="oysterun-setup-hint">
-                      Generate a fresh 10-minute single-use QR code to pair your phone, or sign in
-                      on this computer instead.
-                    </div>
-                  </>
-                ) : null}
-                <button
-                  id="setup-pair-regenerate-btn"
-                  type="button"
-                  className="oysterun-setup-btn-primary"
-                  onClick={() => void startStep2bQr()}
-                >
-                  Generate New QR Code
-                </button>
-              </div>
-            ) : step2bQr?.qr_svg_data_uri ? (
-              <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-qr="true">
-                <img
-                  id="setup-pair-qr-image"
-                  src={step2bQr.qr_svg_data_uri}
-                  alt="Oysterun Host pairing QR code"
-                />
-                <div className="oysterun-setup-hint">
-                  {step2bQr.mode === 'bind'
-                    ? 'Scan inside the Oysterun mobile app to bind your account and enable Remote Access (single-use, 10 min).'
-                    : 'Scan inside the Oysterun mobile app.'}{' '}
-                  Expires at {step2bQr.expires_at || '--'}.
-                </div>
-                {step2bQr.mode === 'bind' ? (
-                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button
-                      id="setup-pair-refresh-btn"
-                      type="button"
-                      className="oysterun-setup-btn-secondary"
-                      onClick={() => void startStep2bQr()}
+
+                {validStep2bRemoteUrl ? (
+                  <div className="oysterun-setup-remote-open-block">
+                    <a
+                      id="setup-pair-open-remote-link"
+                      className="oysterun-setup-remote-open-link"
+                      href={validStep2bRemoteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      Generate New QR Code
-                    </button>
-                    <button
-                      id="setup-open-account-remote-btn"
-                      type="button"
-                      className="oysterun-setup-btn-secondary"
-                      onClick={() => {
-                        stopStep2bPolling();
-                        navigate('/app/settings#host-preferences-account-section');
-                      }}
-                    >
-                      Sign in on this computer instead
-                    </button>
+                      <span>Open Remote URL</span>
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="14"
+                        height="14"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M6.5 3.5H3.5C2.95 3.5 2.5 3.95 2.5 4.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11.5C12.05 13.5 12.5 13.05 12.5 12.5V9.5M9.5 2.5H13.5V6.5M13.25 2.75L7.5 8.5"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </a>
+                    <p className="oysterun-setup-remote-open-note">
+                      Opens in a new tab. You may need to sign in if not already signed in remotely.
+                    </p>
                   </div>
                 ) : null}
               </div>
             ) : (
-              <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-shell="true">
-                <strong>Could not prepare pairing QR code</strong>
-                <div className="oysterun-setup-hint">
-                  {step2bError ||
-                    'Check your internet connection to Oysterun Cloud, retry, or sign in in Host Preferences.'}
-                </div>
-                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <button
-                    id="setup-pair-retry-btn"
-                    type="button"
-                    className="oysterun-setup-btn-primary"
-                    onClick={() => void startStep2bQr()}
-                  >
-                    Try Again
-                  </button>
-                  <button
-                    id="setup-open-account-remote-btn"
-                    type="button"
-                    className="oysterun-setup-btn-secondary"
-                    onClick={() => {
-                      stopStep2bPolling();
-                      showOysterunShellNotice(
-                        'Sign in under Account & Remote to enable Remote Access.'
-                      );
-                      navigate('/app/settings#host-preferences-account-section');
-                    }}
-                  >
-                    Sign in in Host Preferences
-                  </button>
-                </div>
-              </div>
+              <>
+                <h1>
+                  {step2bState === 'connecting_remote'
+                    ? 'Account bound, connecting remote…'
+                    : 'Open Oysterun App & tap Scan QR Code'}
+                </h1>
+                {step2bState === 'loading' ? (
+                  <p className="oysterun-setup-lead">Preparing pairing code…</p>
+                ) : step2bState === 'connecting_remote' ? (
+                  <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-connecting="true">
+                    <strong>Account bound, connecting remote…</strong>
+                    <div className="oysterun-setup-hint">
+                      {step2bBoundEmail ? `Signed in as ${step2bBoundEmail}. ` : ''}
+                      Starting Managed Tunnel without restarting your Host. Your phone will connect
+                      automatically as soon as Remote Ready completes.
+                    </div>
+                  </div>
+                ) : step2bState === 'cancelled' || step2bState === 'expired' ? (
+                  <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-expired={step2bState}>
+                    {step2bState === 'cancelled' ? (
+                      <>
+                        <strong>Pairing was cancelled on your phone</strong>
+                        <div className="oysterun-setup-hint">
+                          Generate a fresh 10-minute single-use QR code to pair your phone, or sign in
+                          on this computer instead.
+                        </div>
+                      </>
+                    ) : null}
+                    <button
+                      id="setup-pair-regenerate-btn"
+                      type="button"
+                      className="oysterun-setup-btn-primary"
+                      onClick={() => void startStep2bQr()}
+                    >
+                      Generate New QR Code
+                    </button>
+                  </div>
+                ) : step2bQr?.qr_svg_data_uri ? (
+                  <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-qr="true">
+                    <img
+                      id="setup-pair-qr-image"
+                      src={step2bQr.qr_svg_data_uri}
+                      alt="Oysterun Host pairing QR code"
+                    />
+                    <div className="oysterun-setup-hint">
+                      {step2bQr.mode === 'bind'
+                        ? 'Scan inside the Oysterun mobile app to bind your account and enable Remote Access (single-use, 10 min).'
+                        : 'Scan inside the Oysterun mobile app.'}{' '}
+                      Expires at {step2bQr.expires_at || '--'}.
+                    </div>
+                    {step2bQr.mode === 'bind' ? (
+                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                        <button
+                          id="setup-pair-refresh-btn"
+                          type="button"
+                          className="oysterun-setup-btn-secondary"
+                          onClick={() => void startStep2bQr()}
+                        >
+                          Generate New QR Code
+                        </button>
+                        <button
+                          id="setup-open-account-remote-btn"
+                          type="button"
+                          className="oysterun-setup-btn-secondary"
+                          onClick={() => {
+                            stopStep2bPolling();
+                            navigate('/app/settings#host-preferences-account-section');
+                          }}
+                        >
+                          Sign in on this computer instead
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-shell="true">
+                    <strong>Could not prepare pairing QR code</strong>
+                    <div className="oysterun-setup-hint">
+                      {step2bError ||
+                        'Check your internet connection to Oysterun Cloud, retry, or sign in in Host Preferences.'}
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      <button
+                        id="setup-pair-retry-btn"
+                        type="button"
+                        className="oysterun-setup-btn-primary"
+                        onClick={() => void startStep2bQr()}
+                      >
+                        Try Again
+                      </button>
+                      <button
+                        id="setup-open-account-remote-btn"
+                        type="button"
+                        className="oysterun-setup-btn-secondary"
+                        onClick={() => {
+                          stopStep2bPolling();
+                          showOysterunShellNotice(
+                            'Sign in under Account & Remote to enable Remote Access.'
+                          );
+                          navigate('/app/settings#host-preferences-account-section');
+                        }}
+                      >
+                        Sign in in Host Preferences
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
             <div className="oysterun-setup-actions" style={{ justifyContent: 'space-between' }}>
               <button
@@ -1046,14 +1187,16 @@ export function OysterunSetupSurface({
               >
                 ← Back
               </button>
-              <button
-                id="setup-pair-open-local-btn"
-                type="button"
-                className="oysterun-setup-btn-secondary"
-                onClick={openSessionsLocal}
-              >
-                Open Oysterun
-              </button>
+              {step2bState !== 'remote_ready' ? (
+                <button
+                  id="setup-pair-open-local-btn"
+                  type="button"
+                  className="oysterun-setup-btn-secondary"
+                  onClick={openSessionsLocal}
+                >
+                  Open Oysterun
+                </button>
+              ) : null}
             </div>
           </div>
         )}

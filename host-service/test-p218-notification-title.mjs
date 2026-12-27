@@ -385,6 +385,13 @@ test("A09-A16 consumer paths retain title, body, focus, enablement, test-title, 
     ),
     "utf8"
   );
+  const unifiedPipeline = readFileSync(
+    new URL(
+      "../dev/client/web-chat/src/oysterun/OysterunWebNotifications.ts",
+      import.meta.url
+    ),
+    "utf8"
+  );
   const serviceWorker = readFileSync(
     new URL("../dev/client/web/notification-sw.js", import.meta.url),
     "utf8"
@@ -407,7 +414,10 @@ test("A09-A16 consumer paths retain title, body, focus, enablement, test-title, 
   );
   assert.match(hostPage, /title: notification\.title/);
   assert.match(hostPage, /body: notification\.body/);
-  assert.match(hostPage, /settings\.showNotifications !== false/);
+  assert.match(hostPage, /dispatchOysterunWebNotification\(/);
+  assert.match(unifiedPipeline, /getOysterunNotificationSoundPreferences\(\)\.webSoundEnabled/);
+  assert.doesNotMatch(hostPage, /settings\.showNotifications/);
+  assert.doesNotMatch(hostPage, /isNotificationSounds/);
   assert.match(serviceWorker, /event\.notification\.data/);
   assert.match(mail, /title: mailNotificationTitle\(mail\)/);
   assert.doesNotMatch(mail, /normalizeCompleteMessageNotificationTitle/);

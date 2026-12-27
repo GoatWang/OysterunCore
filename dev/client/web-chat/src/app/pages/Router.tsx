@@ -10,6 +10,7 @@ import {
   redirect,
   useLocation,
   useNavigate,
+  useParams,
 } from 'react-router-dom';
 
 import { buildLegacySessionAliasTarget } from '../../../../session-data/legacy-session-aliases.mjs';
@@ -53,7 +54,7 @@ import { Lobby } from '../features/lobby';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
-import { ScreenSize } from '../hooks/useScreenSize';
+import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
@@ -133,6 +134,7 @@ import { OysterunSessionShellProvider } from '../../oysterun/OysterunSessionSwit
 import { readOysterunLastChat } from '../../oysterun/OysterunEntryDestination';
 import { lazyWithChunkReload } from '../../oysterun/lazyWithChunkReload';
 import { OysterunRouteErrorScreen } from '../../oysterun/OysterunRouteErrorScreen';
+import { OysterunNavigationBlockerHost } from '../../oysterun/OysterunNavigationBlocker';
 
 // xterm.js is loaded only by the Terminal page. P619: a page left open across a Host
 // update reloads once when that file is gone.
@@ -310,11 +312,11 @@ function OysterunUnifiedAppRoot() {
     };
   }, [navigate]);
   return (
-    <>
+    <OysterunNavigationBlockerHost>
       <OysterunHostPageNotifications />
       <OysterunAutomaticUpdateCheck />
       <OysterunEntryNoticeProvider><Outlet /></OysterunEntryNoticeProvider>
-    </>
+    </OysterunNavigationBlockerHost>
   );
 }
 
@@ -413,9 +415,21 @@ function OysterunClientRoute({ nav }: { nav?: React.ReactNode }) {
   );
 }
 
-export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize) => {
+function DesktopOnlyWelcome() {
+  const screenSize = useScreenSizeContext();
+  return screenSize === ScreenSize.Mobile ? null : <WelcomePage />;
+}
+
+function DesktopOnlyIndexRedirect({ to }: { to: string | ((params: Record<string, string | undefined>) => string | null) }) {
+  const screenSize = useScreenSizeContext();
+  const params = useParams();
+  if (screenSize === ScreenSize.Mobile) return null;
+  const target = typeof to === 'function' ? to(params) : to;
+  return target ? <Navigate to={target} replace /> : <WelcomePage />;
+}
+
+export const createRouter = (clientConfig: ClientConfig, _screenSize?: ScreenSize) => {
   const { hashRouter } = clientConfig;
-  const mobile = screenSize === ScreenSize.Mobile;
   // P398: Message Search is a Chat-client page that also opens directly.
   const oysterunMigratedAppPath =
     window.location.pathname === '/app' ||
@@ -553,7 +567,7 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
               </PageRoot>
             }
           >
-            {mobile ? null : <Route index element={<WelcomePage />} />}
+            <Route index element={<DesktopOnlyWelcome />} />
             <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
             <Route path={_JOIN_PATH} element={<p>join</p>} />
             <Route
@@ -583,7 +597,7 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
               </PageRoot>
             }
           >
-            {mobile ? null : <Route index element={<WelcomePage />} />}
+            <Route index element={<DesktopOnlyWelcome />} />
             <Route path={_CREATE_PATH} element={<DirectCreate />} />
             <Route
               path={_ROOM_PATH}
@@ -610,19 +624,16 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
               </RouteSpaceProvider>
             }
           >
-            {mobile ? null : (
-              <Route
-                index
-                loader={({ params }) => {
-                  const { spaceIdOrAlias } = params;
-                  if (spaceIdOrAlias) {
-                    return redirect(getSpaceLobbyPath(spaceIdOrAlias));
+            <Route
+              index
+              element={
+                <DesktopOnlyIndexRedirect
+                  to={({ spaceIdOrAlias }) =>
+                    spaceIdOrAlias ? getSpaceLobbyPath(spaceIdOrAlias) : null
                   }
-                  return null;
-                }}
-                element={<WelcomePage />}
-              />
-            )}
+                />
+              }
+            />
             <Route path={_LOBBY_PATH} element={<Lobby />} />
             <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
             <Route
@@ -648,13 +659,10 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
               </PageRoot>
             }
           >
-            {mobile ? null : (
-              <Route
-                index
-                loader={() => redirect(getExploreFeaturedPath())}
-                element={<WelcomePage />}
-              />
-            )}
+            <Route
+              index
+              element={<DesktopOnlyIndexRedirect to={getExploreFeaturedPath()} />}
+            />
             <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
             <Route path={_SERVER_PATH} element={<PublicRooms />} />
           </Route>
@@ -673,13 +681,10 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
               </PageRoot>
             }
           >
-            {mobile ? null : (
-              <Route
-                index
-                loader={() => redirect(getInboxNotificationsPath())}
-                element={<WelcomePage />}
-              />
-            )}
+            <Route
+              index
+              element={<DesktopOnlyIndexRedirect to={getInboxNotificationsPath()} />}
+            />
             <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
             <Route path={_INVITES_PATH} element={<Invites />} />
           </Route>

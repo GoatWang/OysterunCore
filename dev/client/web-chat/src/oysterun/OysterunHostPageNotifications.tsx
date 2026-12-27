@@ -1,17 +1,11 @@
-import { useCallback, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
-import NotificationSound from '../../public/sound/notification.ogg';
-import { getSettings } from '../app/state/settings';
-import { notificationPermission } from '../app/utils/dom';
-import { recordBrowserNotificationSoundStatus } from '../../../notifications/browser-notification-capability.mjs';
+import { useCallback, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  playWebNotificationSound,
-  webNotificationClaimId,
+  isDocumentWatched,
+  WEB_NOTIFICATION_WATCHING_REFRESH_MS,
 } from '../../../notifications/web-notification-coordination.mjs';
-import { OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH } from '../../../session-data/completed-unread-favicon.mjs';
 import {
   bindOysterunIOSLocalNotificationActions,
-  showOysterunBrowserNotification,
 } from './OysterunCompleteMessageNotification';
 import {
   bindOysterunIOSRemotePushNotificationActions,
@@ -24,25 +18,40 @@ import {
   resolveInPageNotificationPath,
 } from '../../../notifications/notification-open-target.mjs';
 import {
-  presentOysterunWebNotification,
+  dispatchOysterunWebNotification,
+  getOysterunWebNotificationAudioPlayer,
+  getOysterunWebNotificationCoordinator,
+  startOysterunNotificationPreferencesSync,
   subscribeOysterunHostNotificationFeeds,
 } from './OysterunWebNotifications';
+import { getOysterunBootstrappedHostSessionId } from './OysterunHostClient';
 import { openOysterunAppPath } from './OysterunInAppNavigation';
 
-function isOpenMailItem(mailId: string): boolean {
-  return window.location.pathname.replace(/\/$/, '') === `/app/mail/${encodeURIComponent(mailId)}`;
+function watchedMailIdFromPathname(pathname: string): string {
+  const match = /^\/app\/mail\/([^/]+)\/?$/.exec(pathname);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]).trim();
+  } catch {
+    return match[1].trim();
+  }
 }
 
 /**
- * P403 F on the React-only Host pages (Mail, Web, Explorer and the other
- * standalone surfaces): replies of every Session, Mail and Agent
- * notifications show a banner and play the page sound like the shared Host
- * pages, once across all Oysterun tabs. The open Mail item is not announced.
- * In the App, APNs presents them (P403 D2).
+ * P403 F / P870 root notification coordinator mounted once at OysterunUnifiedAppRoot:
+ * - Syncs Host notification sound preferences (`notification_sound_web_enabled` &
+ *   `notification_sound_app_enabled`) once at root and live via Host settings push.
+ * - Owns the single root cross-browser audio player lifecycle (first-gesture unlock
+ *   + wake health check) and cross-tab watched Mail tracking.
+ * - Subscribes once to the three Host notification feeds on Web and routes every
+ *   alert through the single unified notification pipeline (`dispatchOysterunWebNotification`),
+ *   eliminating Retained Chat duplicate delivery and tag mismatches.
+ * - In the iOS App, APNs presents remote notifications (P403 D2); only Host sound
+ *   preferences and tap-action handlers run here (zero unnecessary reply/agent WS).
  */
 export function OysterunHostPageNotifications(): null {
-  const audioRef = useRef<HTMLAudioElement>();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   // The root owns notification navigation on every warm /app route. If a Chat
   // client is retained, navigate() is intercepted by ClientRoot and completed
@@ -64,6 +73,9 @@ export function OysterunHostPageNotifications(): null {
     },
     [navigate]
   );
+
+  // Sync Host notification sound preferences (Web + iOS local fallback) once at root.
+  useEffect(() => startOysterunNotificationPreferencesSync(), []);
 
   useEffect(() => {
     setOysterunInPageNotificationOpener(({ sessionId, focusEventId }) =>
@@ -87,47 +99,72 @@ export function OysterunHostPageNotifications(): null {
     };
   }, [openSessionNotificationInPage]);
 
+  // Single root audio player lifecycle (first gesture unlock + wake health check).
+  useEffect(() => {
+    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    return getOysterunWebNotificationAudioPlayer().bindLifecycle();
+  }, []);
+
+  // Cross-tab watched Mail tracking so viewing a Mail item suppresses its alert across all tabs.
+  useEffect(() => {
+    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    const coordinator = getOysterunWebNotificationCoordinator();
+    const refreshWatchedMail = () => {
+      coordinator.setWatchedMail(
+        isDocumentWatched(document) ? watchedMailIdFromPathname(window.location.pathname) : ''
+      );
+    };
+    const clear = () => coordinator.setWatchedMail('');
+    refreshWatchedMail();
+    const timer = window.setInterval(refreshWatchedMail, WEB_NOTIFICATION_WATCHING_REFRESH_MS);
+    window.addEventListener('focus', refreshWatchedMail);
+    window.addEventListener('blur', clear);
+    window.addEventListener('pagehide', clear);
+    document.addEventListener('visibilitychange', refreshWatchedMail);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshWatchedMail);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('pagehide', clear);
+      document.removeEventListener('visibilitychange', refreshWatchedMail);
+      clear();
+    };
+  }, [pathname]);
+
+  // Single root Host notification feed subscription for Web presentation.
   useEffect(() => {
     if (isOysterunCapacitorIOSRuntime()) return undefined;
     return subscribeOysterunHostNotificationFeeds((notification) => {
-      if (/^\/app\/sessions\/[^/]+\/chat\/?$/.test(window.location.pathname)) return;
-      if (notification.kind === 'mail' && isOpenMailItem(notification.id)) return;
-      const settings = getSettings();
-      const claimId = webNotificationClaimId(notification.kind, notification.id);
-      void presentOysterunWebNotification({
-        claimId,
+      // When actively on the matching Session's Chat route, its Matrix timeline
+      // releases the reply with per-Session policy checks; avoid redundant work here.
+      if (
+        notification.kind === 'reply' &&
+        /^\/app\/sessions\/[^/]+\/chat\/?$/.test(window.location.pathname) &&
+        notification.sessionId === getOysterunBootstrappedHostSessionId()
+      ) {
+        return;
+      }
+      void dispatchOysterunWebNotification({
+        kind: notification.kind,
+        id: notification.id,
         sessionId: notification.sessionId,
-        bannerEnabled: settings.showNotifications !== false && notificationPermission('granted'),
-        soundEnabled: settings.isNotificationSounds !== false,
-        playSound: () => {
-          audioRef.current ??= new Audio(NotificationSound);
-          return playWebNotificationSound(audioRef.current, {
-            onStatus: recordBrowserNotificationSoundStatus,
-          });
+        mailId: notification.kind === 'mail' ? notification.id : '',
+        matrixEventId: notification.matrixEventId ?? '',
+        title: notification.title,
+        body: notification.body,
+        url: notification.url,
+        onClick: () => {
+          if (window.closed) return;
+          window.focus();
+          if (notification.kind === 'reply') {
+            openSessionNotificationInPage(
+              notification.sessionId,
+              notification.matrixEventId ?? ''
+            );
+          } else {
+            openOysterunAppPath(notification.url);
+          }
         },
-        showBanner: () =>
-          showOysterunBrowserNotification({
-            title: notification.title,
-            body: notification.body,
-            tag: claimId,
-            icon: OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH,
-            data: {
-              url: notification.url,
-              session_id: notification.sessionId,
-              focus_event_id: notification.matrixEventId ?? '',
-            },
-            onClick: () => {
-              window.focus();
-              if (notification.kind === 'reply') {
-                openSessionNotificationInPage(
-                  notification.sessionId,
-                  notification.matrixEventId ?? ''
-                );
-              } else {
-                openOysterunAppPath(notification.url);
-              }
-            },
-          }),
       });
     });
   }, [openSessionNotificationInPage]);

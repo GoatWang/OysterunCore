@@ -17,8 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { preparePreP881RollbackTmuxCompat } from "../host-service/private-tmux-runtime.mjs";
 import {
   buildBoundedNodeNpmProvenance,
   buildNodeNpmChildEnvironment,
@@ -553,6 +555,16 @@ export async function installOysterunUpdate(args, { beforeActivation = null } = 
   if (args.registry) npmArgs.push("--registry", args.registry);
 
   const rollbackActivePackage = () => {
+    // P881 Fix 4: Preserve verified retained private tmux runtimes and a Host-internal
+    // rollback wrapper under ~/.otx/private-tmux/ BEFORE moving the active P881 package
+    // aside to restore an older pre-P881 package (never touching user terminal PATH).
+    const rollbackHome = childEnv.HOME || process.env.HOME || homedir();
+    const rollbackTmuxCompat = preparePreP881RollbackTmuxCompat({
+      currentPackageRoot: activePackageRoot,
+      restoredPackageRoot: previousPackageRoot,
+      sharedSocketRoot: join(rollbackHome, ".otx"),
+      configDir: args.config_dir || null,
+    });
     if (existsSync(failedPackageRoot)) {
       rmSync(failedPackageRoot, { recursive: true, force: true });
     }
@@ -569,6 +581,10 @@ export async function installOysterunUpdate(args, { beforeActivation = null } = 
     } else if (!hadGlobalLock) {
       rmSync(globalLockPath, { force: true });
     }
+    writeMutationJournal("activation_package_rollback_complete", {
+      package_state: "source",
+      ...(rollbackTmuxCompat?.needed ? { rollback_private_tmux_compat: rollbackTmuxCompat.wrapperPath } : {}),
+    });
     rollbackCompleted = true;
   };
 

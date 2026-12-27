@@ -10,6 +10,7 @@
 // shows a red "!" until the card is opened once.
 import React, { MouseEventHandler, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { OysterunChevron, OysterunSaveButton, OysterunSwitch } from './OysterunControls';
+import { OYSTERUN_SAFE_AREA_POPOUT_CLASS } from './OysterunSafeArea';
 import { oysterunTranslateUserError } from './oysterunUserError';
 import FocusTrap from 'focus-trap-react';
 import { Chip, Icon, Icons, PopOut, RectCords, Text } from 'folds';
@@ -38,6 +39,7 @@ type ModelSwitchPickerProps = {
   // Permission Mode and Native Sandbox).
   afterFields?: ReactNode;
   onChanged: (view: OysterunSessionModelSwitchView) => void;
+  onDraftDirtyChange?: (dirty: boolean) => void;
   onSaved?: (saved: {
     changed: boolean;
     persistResult: OysterunModelSwitchPersistResult | null;
@@ -66,6 +68,7 @@ export function OysterunModelSwitchPicker({
   showPersistConfig = false,
   afterFields,
   onChanged,
+  onDraftDirtyChange,
   onSaved,
 }: ModelSwitchPickerProps) {
   const { model_switch: modelSwitch, models, hidden_model_labels: hiddenModelLabels } = view;
@@ -109,6 +112,16 @@ export function OysterunModelSwitchPicker({
   const changed =
     selectedModelAvailable &&
     (model !== baselineModel || (effortOptions.length > 0 && effort !== baselineEffort));
+  const draftDirty = Boolean(busy || changed || persistConfig);
+  useEffect(() => {
+    onDraftDirtyChange?.(draftDirty);
+  }, [draftDirty, onDraftDirtyChange]);
+  useEffect(
+    () => () => {
+      onDraftDirtyChange?.(false);
+    },
+    [onDraftDirtyChange]
+  );
   const statusParts = modelSwitchStatusParts(view);
   const save = async () => {
     if (busy || applying || !selectedModelAvailable) return;
@@ -349,6 +362,7 @@ export function OysterunModelSwitchChip({ sessionId }: { sessionId: string }) {
         )}
       </Chip>
       <PopOut
+        className={OYSTERUN_SAFE_AREA_POPOUT_CLASS}
         anchor={anchor}
         position="Bottom"
         align="Start"

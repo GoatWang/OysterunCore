@@ -42,11 +42,82 @@ test('P641 the docs example: the command becomes the skill path and the request 
   assert.equal(text, `${SCHEDULER}\n每天早上 9 點提醒我看信`);
 });
 
-test('P641 all seven skill commands map to their own skill path', () => {
-  assert.equal(OYSTERUN_SKILL_SLASH_COMMANDS.length, 7);
+test('P641/P889 all eight skill commands map to their own skill path (Usage stays excluded)', () => {
+  assert.equal(OYSTERUN_SKILL_SLASH_COMMANDS.length, 8);
+  assert.deepEqual(
+    OYSTERUN_SKILL_SLASH_COMMANDS.map(([command]) => command),
+    [
+      'oysterun_sessions_skill',
+      'oysterun_session_chat_skill',
+      'oysterun_scheduler_skill',
+      'oysterun_mail_skill',
+      'oysterun_notifications_skill',
+      'oysterun_website_skill',
+      'oysterun_telegram_skill',
+      'oysterun_bug_report_skill',
+    ]
+  );
+  assert.ok(!OYSTERUN_SKILL_SLASH_COMMANDS.some(([, skill]) => skill === 'oysterun-usage'));
   for (const [command, skillName] of OYSTERUN_SKILL_SLASH_COMMANDS) {
     assert.equal(replaced(`/${command} do it`).text, `${path(skillName)}\ndo it`);
     assert.equal(replaced(`/${command}`).text, path(skillName));
+  }
+});
+
+test('P889 /oysterun_bug_report_skill converts across provider roots, context, punctuation, mixed commands, and UTF-16 offsets', () => {
+  for (const root of [
+    '.claude/skills/Oysterun',
+    '.codex/skills/Oysterun',
+    '.grok/skills/Oysterun',
+    '.agents/skills/Oysterun',
+    '/agent/.claude/skills/Oysterun',
+  ]) {
+    const editor = editorWith('Please check /oysterun_bug_report_skill login button freezes');
+    assert.equal(hasOysterunSkillSlashCommand(editor), true, root);
+    assert.equal(replaceOysterunSkillSlashCommands(editor, root), 1, root);
+    assert.equal(
+      composerText(editor),
+      `Please check @${root}/modules/oysterun-bug-report/SKILL.md\nlogin button freezes`,
+      root
+    );
+  }
+  const bugPath = path('oysterun-bug-report');
+  assert.equal(replaced('/OYSTERUN_BUG_REPORT_SKILL crash on open').text, `${bugPath}\ncrash on open`);
+  assert.equal(
+    replaced('/oysterun_bug_report_skill, then /oysterun_mail_skill: attach logs').text,
+    `${bugPath}\n, then ${path('oysterun-mail')}\n: attach logs`
+  );
+  assert.equal(
+    replaced('Line 1', '😀 /oysterun_bug_report_skill 幫我起草回報', 'Line 3').text,
+    `Line 1\n😀 ${bugPath}\n幫我起草回報\nLine 3`
+  );
+  assert.deepEqual(findOysterunSkillSlashCommands('😀 /oysterun_bug_report_skill'), [
+    { start: 3, end: 3 + '/oysterun_bug_report_skill'.length, skillName: 'oysterun-bug-report' },
+  ]);
+});
+
+test('P889 hyphen spelling and invalid bug-report/usage queries never convert on direct send', () => {
+  for (const line of [
+    '/oysterun-b',
+    '/oysterun_b',
+    '/oysterun-bug-report',
+    '/oysterun-bug-report please draft a bug report',
+    'Please /oysterun-bug-report',
+    '/oysterun_bug_report',
+    '/oysterun_bug_report_skills hi',
+    '/oysterun_bug_report_skill/x',
+    'a/oysterun_bug_report_skill',
+    '`/oysterun_bug_report_skill`',
+    '(/oysterun_bug_report_skill)',
+    '/tmp/oysterun_bug_report_skill',
+    'https://oysterun.com/oysterun_bug_report_skill',
+    '/oysterun_usage_skill',
+    '/oysterun-usage',
+  ]) {
+    const editor = editorWith(line);
+    assert.equal(hasOysterunSkillSlashCommand(editor), false, line);
+    assert.equal(replaceOysterunSkillSlashCommands(editor, ROOT), 0, line);
+    assert.equal(composerText(editor), line);
   }
 });
 

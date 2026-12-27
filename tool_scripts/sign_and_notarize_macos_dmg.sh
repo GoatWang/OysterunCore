@@ -58,7 +58,7 @@ while IFS= read -r -d '' candidate; do
     fi
     VERIFIED_MACHO_COUNT=$((VERIFIED_MACHO_COUNT + 1))
   fi
-done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
+done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name 'tmux' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
 if [[ "${VERIFIED_MACHO_COUNT}" -lt 1 ]]; then
   echo "ERROR: No nested Mach-O binaries verified inside ${RUNTIME_DIR}." >&2
   exit 1

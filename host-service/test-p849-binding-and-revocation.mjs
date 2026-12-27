@@ -1280,7 +1280,9 @@ test("P849 A6 T11: `oysterun bind` stopped-daemon fallback & interactive app-dow
     assert.equal(registerCalls.length, 0, "unattended/Local-only setup must perform ZERO Cloud registration");
     assert.equal(bindCalls.length, 0, "unattended/Local-only setup must NOT start account binding");
 
-    // Part B: Direct `runCliAccountBind` with user answering `n` to "already have app" prints download QR + Binding QR.
+    // Part B (P851 A010 2A): Direct `runCliAccountBind` with user answering `n` to "already have app"
+    // prints download QR and MUST fail closed (never falling back to CLI-direct-to-Cloud) when the
+    // stopped Host cannot be started.
     const qrPayloadsSeen = [];
     const lines = [];
     const prevCfgDir = process.env.OYSTERUN_CONFIG_DIR;
@@ -1297,6 +1299,9 @@ test("P849 A6 T11: `oysterun bind` stopped-daemon fallback & interactive app-dow
         print: (line) => lines.push(line),
         printError: (line) => lines.push(`ERR:${line}`),
         printQr: (payload) => qrPayloadsSeen.push(payload),
+        startHostFn: () => {
+          throw new Error("Host service unavailable in unit test");
+        },
       });
     } finally {
       if (prevCfgDir === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
@@ -1304,29 +1309,13 @@ test("P849 A6 T11: `oysterun bind` stopped-daemon fallback & interactive app-dow
       if (prevBackendUrl === undefined) delete process.env.OYSTERUN_BACKEND_URL;
       else process.env.OYSTERUN_BACKEND_URL = prevBackendUrl;
     }
-    assert.equal(result.ok, true, `stopped fallback failed: ${lines.join("\n")}`);
-    assert.equal(result.mode, "stopped_fallback");
-    assert.equal(result.status, "bound");
-    assert.equal(registerCalls.length, 1);
-    assert.equal(registerCalls[0].connection_mode, "local");
-    assert.equal(bindCalls.length, 1);
-    assert.equal(bindCalls[0].return_url, null);
-    assert.equal(qrPayloadsSeen.length, 2, "answering n to phone App prompt must emit download QR + binding QR");
+    assert.equal(result.ok, false, "P851 A010 2A: stopped Host start failure must fail closed");
+    assert.equal(result.status, "host_start_failed");
+    assert.notEqual(result.mode, "stopped_fallback");
+    assert.equal(registerCalls.length, 0, "must perform ZERO direct CLI-to-Cloud registration when Host cannot start");
+    assert.equal(bindCalls.length, 0, "must perform ZERO direct CLI-to-Cloud binding when Host cannot start");
+    assert.equal(qrPayloadsSeen.length, 1, "answering n to phone App prompt must emit download QR");
     assert.equal(qrPayloadsSeen[0], "https://oysterun.com/download");
-    const parsedBindQr = JSON.parse(qrPayloadsSeen[1]);
-    assert.equal(parsedBindQr.type, "oysterun_account_bind");
-    assert.equal(parsedBindQr.version, 1);
-    assert.equal(parsedBindQr.bind_code, "bind-a6-stopped-001");
-    assert.doesNotMatch(qrPayloadsSeen[1], /tunnel\.oysterun\.com|synthetic-a6-stopped-tok|password/i);
-
-    const outputText = lines.join("\n");
-    assert.match(outputText, /oysterun service:start/);
-    assert.match(outputText, /oysterun start/);
-    const updatedCfg = withIsolatedConfigDir(configDir, () => readConfig());
-    assert.equal(updatedCfg.managed_tunnel_enabled, true, "stopped fallback must persist managed_tunnel_enabled=true after bind");
-    const boundSummary = withIsolatedConfigDir(configDir, () => readAccountBindingSummary());
-    assert.equal(boundSummary.bound, true);
-    assert.equal(boundSummary.bound_user_id, "usr-stopped-owner");
   } finally {
     await new Promise((done) => fakeCloud.close(done));
     rmSync(tempHome, { recursive: true, force: true });
@@ -2232,7 +2221,7 @@ test("P849/P850 c-16 T15: authoritative host-binding sync on stale remote_ready 
     assert.equal(pairStartRes.status, 200);
     const pairStart = await pairStartRes.json();
     assert.equal(pairStart.qr_payload?.type, "oysterun_account_bind");
-    assert.equal(pairStart.qr_payload?.version, 1);
+    assert.equal(pairStart.qr_payload?.version, 2);
     assert.equal(pairStart.expires_in_seconds, 600);
     assert.ok(pairStart.qr_svg_data_uri?.startsWith("data:image/svg+xml"), "must include Binding QR SVG");
     const qrSerialized = JSON.stringify(pairStart.qr_payload);

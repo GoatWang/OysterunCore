@@ -38,11 +38,15 @@ export function lingerCommand(userName = userInfo().username) {
   return `sudo loginctl enable-linger ${userName}`;
 }
 
-function unitValue(value, label) {
+function assertSingleLineUnitValue(value, label) {
   if (typeof value !== "string" || !value || /[\n\r\0]/.test(value)) {
     throw new Error(`Boot item ${label} is missing or not a single line.`);
   }
-  return value.replace(/%/g, "%%");
+  return value;
+}
+
+function unitValue(value, label) {
+  return assertSingleLineUnitValue(value, label).replace(/%/g, "%%");
 }
 
 function quotedAssignment(name, value) {
@@ -50,7 +54,33 @@ function quotedAssignment(name, value) {
   return `Environment="${name}=${escaped}"`;
 }
 
-export function renderBootUnit({ nodeBin, packageRoot, configDir, homeDir = homedir(), bashPath = "/bin/bash" }) {
+const ROLLBACK_COMPAT_UNIT_ENV_KEYS = Object.freeze(["OYSTERUN_TMUX_COMMAND", "TERMINFO_DIRS"]);
+
+function validateBootUnitCompatOverrides(environmentOverrides) {
+  if (!environmentOverrides || typeof environmentOverrides !== "object") return [];
+  const entries = [];
+  for (const [key, value] of Object.entries(environmentOverrides)) {
+    if (value === null || value === undefined || value === "") continue;
+    if (!ROLLBACK_COMPAT_UNIT_ENV_KEYS.includes(key)) {
+      throw new Error(`Boot item rollback environment key is not permitted: ${key}`);
+    }
+    if (key === "OYSTERUN_TMUX_COMMAND" && !isAbsolute(String(value))) {
+      throw new Error("Boot item OYSTERUN_TMUX_COMMAND must be an absolute path.");
+    }
+    // Validate raw value once; escape `%` -> `%%` strictly once at serialization inside quotedAssignment().
+    entries.push([key, assertSingleLineUnitValue(String(value), key)]);
+  }
+  return entries.sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function renderBootUnit({
+  nodeBin,
+  packageRoot,
+  configDir,
+  homeDir = homedir(),
+  bashPath = "/bin/bash",
+  environmentOverrides = null,
+}) {
   for (const [label, value] of Object.entries({ nodeBin, packageRoot, configDir, homeDir, bashPath })) {
     if (typeof value !== "string" || !isAbsolute(value)) throw new Error(`Boot item ${label} must be an absolute path.`);
   }
@@ -59,6 +89,9 @@ export function renderBootUnit({ nodeBin, packageRoot, configDir, homeDir = home
   // resolved at every Host launch, so moving a provider never leaves a stale PATH here.
   const launchPath = serviceDefinitionLaunchPathEntries(nodeBin).join(":");
   const startScript = join(packageRoot, "tool_scripts", "start_oysterun.sh");
+  const compatLines = validateBootUnitCompatOverrides(environmentOverrides).map(([k, v]) =>
+    quotedAssignment(k, v)
+  );
   return [
     MANAGED_MARKER,
     "# The Host keeps its own pid-file supervisor; oysterun service:* commands manage it as before.",
@@ -81,6 +114,7 @@ export function renderBootUnit({ nodeBin, packageRoot, configDir, homeDir = home
     quotedAssignment("OYSTERUN_NODE_BIN", nodeBin),
     quotedAssignment("OYSTERUN_BOOTSTRAP_NODE_BIN", nodeBin),
     quotedAssignment("PATH", launchPath),
+    ...compatLines,
     // start_oysterun.sh, not `oysterun service:start`: the same start lifecycle
     // without printing a login QR into the journal.
     `ExecStart=${unitValue(bashPath, "bash")} ${unitValue(startScript, "start script")} --stack production`,
@@ -89,6 +123,53 @@ export function renderBootUnit({ nodeBin, packageRoot, configDir, homeDir = home
     "WantedBy=default.target",
     "",
   ].join("\n");
+}
+
+// P881 fix-r3: propagate Host-internal rollback tmux compatibility into an
+// existing Oysterun-managed systemd user unit without touching PATH or foreign units.
+export function applyRollbackEnvironmentOverridesToBootUnit({
+  homeDir = homedir(),
+  environmentOverrides = null,
+  run = defaultRun,
+} = {}) {
+  const entries = validateBootUnitCompatOverrides(environmentOverrides);
+  if (entries.length === 0) return { applied: false, reason: "no_overrides" };
+  const paths = bootAutostartPaths({ homeDir });
+  if (!existsSync(paths.unitPath)) return { applied: false, reason: "not_installed" };
+  const current = readFileSync(paths.unitPath, "utf8");
+  if (!current.startsWith(MANAGED_MARKER)) return { applied: false, reason: "foreign" };
+
+  const lines = current.split("\n");
+  const overrideMap = new Map(entries);
+  const filtered = lines.filter((line) => {
+    for (const key of overrideMap.keys()) {
+      if (line.startsWith(`Environment="${key}=`) || line.startsWith(`Environment=${key}=`)) {
+        return false;
+      }
+    }
+    return true;
+  });
+  const insertAt = filtered.findIndex((line) => line.startsWith("ExecStart="));
+  if (insertAt < 0) {
+    throw new Error(`Managed boot unit ${paths.unitPath} is missing ExecStart=`);
+  }
+  const insertedLines = entries.map(([k, v]) => quotedAssignment(k, v));
+  filtered.splice(insertAt, 0, ...insertedLines);
+  const updated = filtered.join("\n");
+  const changed = writeUnitFiles(updated, paths, { enable: false });
+  if (changed && typeof run === "function") {
+    try {
+      reloadUserManager(run);
+    } catch {
+      /* daemon-reload best-effort when user bus is unavailable */
+    }
+  }
+  return {
+    applied: true,
+    changed,
+    unitPath: paths.unitPath,
+    appliedKeys: entries.map(([k]) => k),
+  };
 }
 
 export function bootAutostartStatus({
