@@ -2200,19 +2200,28 @@ setInterval(() => {}, 1000);
     assert.equal(isPidAlive(shutdownPids.gcNormal), false, "Normal grandchild must be gone on stopAll()");
     assert.equal(isPidAlive(shutdownPids.gcStubborn), false, "Detached SIGTERM-ignoring reparented grandchild must be gone on stopAll()");
 
-    // 16c. Cleanup failure reporting when an owned PID persists after SIGKILL + forcedMs
+    // 16c. Cleanup failure reporting when a verified owned descendant persists after SIGKILL + forcedMs
+    let stuckCalls = 0;
     const stuck = await terminateOwnedProcessTree({
       rootPid: 99990,
       processGroupId: 99990,
-      isChildExited: () => true,
+      isChildExited: () => stuckCalls > 1,
       useOsProcessTree: true,
       gracefulMs: 40,
       forcedMs: 40,
       pollMs: 15,
       killFn: () => {},
-      processTableWithIdentityFn: () => [
-        { pid: 99991, ppid: 99990, pgid: 99990, stat: "S", start: "Sun Dec 27 04:20:00 2026" },
-      ],
+      processTableWithIdentityFn: () => {
+        if (!stuckCalls++) {
+          return [
+            { pid: 99990, ppid: 100, pgid: 99990, stat: "S", start: "Sun Dec 27 04:19:59 2026" },
+            { pid: 99991, ppid: 99990, pgid: 99990, stat: "S", start: "Sun Dec 27 04:20:00 2026" },
+          ];
+        }
+        return [
+          { pid: 99991, ppid: 1, pgid: 99991, stat: "S", start: "Sun Dec 27 04:20:00 2026" },
+        ];
+      },
     });
     assert.equal(stuck.exited, false);
     assert.equal(stuck.forceKilled, true);
@@ -2695,6 +2704,433 @@ test("20. P876 fix-r3 Counterexample 2: failed ps reads fail closed (transient r
         try { process.kill(-spawnedPid, "SIGKILL"); } catch {}
         try { process.kill(spawnedPid, "SIGKILL"); } catch {}
       }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+// =============================================================================
+// 21. P876 Verifier r3 Safety Hardening: Initial scan outage / absent root ->
+//     child exit -> PID reuse & leaderless recycled PGID.
+//     Must NEVER learn a first root identity after child exit or prior root
+//     absence, must NEVER acquire an orphan group by PGID number alone, and
+//     must return unverified cleanup diagnostics with ZERO signals to unknown
+//     PIDs or recycled groups on BOTH timeout and abort paths.
+// =============================================================================
+test("21. P876 fix-r4: initial scan outage, absent root, and leaderless recycled PGID send ZERO signals and return unverified on both timeout and abort paths", async () => {
+  const row = (pid, ppid, pgid, start, stat = "S") => ({ pid, ppid, pgid, start, stat });
+
+  // 21a-1. Failed initial scans + child exit + replacement occupant + unrelated child + recycled PGID
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 860001,
+      processGroupId: 860001,
+      isChildExited: () => n >= 2,
+      useOsProcessTree: true,
+      gracefulMs: 60,
+      forcedMs: 60,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        const call = n++;
+        if (call < 2) throw new Error("initial ps outage");
+        return [
+          row(860001, 1, 860001, "NEW"),
+          row(860003, 860001, 860003, "UNRELATED-CHILD"),
+          row(860010, 1, 860001, "RECYCLED-GROUP-MEMBER"),
+        ];
+      },
+    });
+    assert.deepEqual(signals, [], "ZERO signals allowed to replacement PID, unrelated child, or recycled PGID");
+    assert.equal(result.exited, false);
+    assert.equal(result.forceKilled, false);
+    assert.equal(result.verificationStatus, "unverified");
+    assert.deepEqual(result.unverifiedPids, [860001]);
+    assert.match(result.verificationError || "", /initial ps outage/);
+  }
+
+  // 21a-2. Leaderless recycled PGID after failed initial scans + exit (no root entry, only 860010 in PGID 860001)
+  {
+    let n = 0;
+    const signals = [];
+    const result = await terminateOwnedProcessTree({
+      rootPid: 860001,
+      processGroupId: 860001,
+      isChildExited: () => n >= 1,
+      useOsProcessTree: true,
+      gracefulMs: 40,
+      forcedMs: 40,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        const call = n++;
+        if (call === 0) throw new Error("scan 0 unavailable");
+        return [row(860010, 1, 860001, "LEADERLESS-RECYCLED-PGID")];
+      },
+    });
+    assert.deepEqual(signals, [], "ZERO signals allowed to leaderless recycled PGID");
+    assert.equal(result.exited, false);
+    assert.equal(result.forceKilled, false);
+    assert.equal(result.verificationStatus, "unverified");
+    assert.deepEqual(result.unverifiedPids, [860001]);
+  }
+
+  // 21a-3. Previously absent root on scan 0 followed by replacement occupant on scan 1 (stateful + terminate)
+  {
+    const tracked = new Map();
+    const sharedState = {
+      initialScanCompleted: false,
+      rootStart: null,
+      rootObserved: false,
+      rootObservedAbsent: false,
+      rootIdentityLost: false,
+      rootReplaced: false,
+      groupInvalidated: false,
+    };
+    const scan0 = listOwnedProcessTree(860001, {
+      processGroupId: 860001,
+      tracked,
+      state: sharedState,
+      childExited: false,
+      processTableWithIdentityFn: () => [],
+    });
+    assert.equal(scan0.ok, true);
+    assert.deepEqual(scan0.livePids, []);
+    assert.equal(scan0.groupSignalSafe, false);
+    assert.equal(scan0.rootIdentityLost, true);
+
+    const scan1 = listOwnedProcessTree(860001, {
+      processGroupId: 860001,
+      tracked,
+      state: sharedState,
+      childExited: false,
+      processTableWithIdentityFn: () => [
+        row(860001, 1, 860001, "REPLACEMENT-AFTER-ABSENCE"),
+        row(860003, 860001, 860003, "UNRELATED-CHILD"),
+      ],
+    });
+    assert.equal(scan1.ok, true);
+    assert.deepEqual(scan1.livePids, []);
+    assert.equal(scan1.groupSignalSafe, false);
+    assert.equal(scan1.rootReplaced, true);
+
+    let n = 0;
+    const signals = [];
+    const termRes = await terminateOwnedProcessTree({
+      rootPid: 860001,
+      processGroupId: 860001,
+      isChildExited: () => n > 0,
+      useOsProcessTree: true,
+      gracefulMs: 40,
+      forcedMs: 40,
+      pollMs: 5,
+      killFn: (target, sig) => signals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        if (!n++) return [];
+        return [
+          row(860001, 1, 860001, "REPLACEMENT-AFTER-ABSENCE"),
+          row(860003, 860001, 860003, "UNRELATED-CHILD"),
+        ];
+      },
+    });
+    assert.deepEqual(signals, [], "ZERO signals allowed after previously absent root");
+    assert.equal(termRes.exited, false);
+    assert.equal(termRes.verificationStatus, "unverified");
+    assert.equal(termRes.verificationError, "ownership_unestablished_before_root_exit");
+  }
+
+  // 21a-4. Spawn-time initialRootStart rejects mismatched replacement on scan 0 while accepting exact match
+  {
+    const mismatchSignals = [];
+    const mismatch = await terminateOwnedProcessTree({
+      rootPid: 860001,
+      processGroupId: 860001,
+      initialRootStart: "SPAWN-TIME-A",
+      isChildExited: () => false,
+      useOsProcessTree: true,
+      gracefulMs: 30,
+      forcedMs: 30,
+      pollMs: 5,
+      killFn: (target, sig) => mismatchSignals.push([target, sig]),
+      processTableWithIdentityFn: () => [
+        row(860001, 1, 860001, "DIFFERENT-START-NEW"),
+        row(860003, 860001, 860003, "UNRELATED"),
+      ],
+    });
+    assert.deepEqual(mismatchSignals, [], "initialRootStart mismatch must emit ZERO signals");
+    assert.equal(mismatch.exited, false);
+    assert.equal(mismatch.verificationStatus, "unverified");
+
+    let n = 0;
+    const matchSignals = [];
+    const matched = await terminateOwnedProcessTree({
+      rootPid: 860001,
+      processGroupId: 860001,
+      initialRootStart: "SPAWN-TIME-A",
+      isChildExited: () => n > 0,
+      useOsProcessTree: true,
+      gracefulMs: 30,
+      forcedMs: 30,
+      pollMs: 5,
+      killFn: (target, sig) => matchSignals.push([target, sig]),
+      processTableWithIdentityFn: () => {
+        if (!n++) return [row(860001, 100, 860001, "SPAWN-TIME-A")];
+        return [];
+      },
+    });
+    assert.equal(matched.exited, true);
+    assert.equal(matched.verificationStatus, "verified");
+    assert.deepEqual(matchSignals, [
+      [-860001, "SIGTERM"],
+      [860001, "SIGTERM"],
+    ]);
+  }
+
+  // 21b. Direct provider runner (timeout AND abort paths) with real detached Node child:
+  //      intercept BOTH killFn and child.kill to prove ZERO signals to replacement PID,
+  //      unrelated children, or recycled PGID, while preserving verified-reparenting abort control.
+  if (process.platform !== "win32") {
+    const dir = mkdtempSync(join(tmpdir(), "oysterun-p876-fix-r4-"));
+    const runDirectScenario = async ({
+      mode, // "timeout" | "abort"
+      childExitDelayMs,
+      makeTable,
+      abortAfterMs = 80,
+    }) => {
+      const signals = [];
+      let childPid = null;
+      let childExitedNormally = false;
+      const controller = new AbortController();
+      const fakeScript = join(dir, `child-${mode}-${Math.random().toString(16).slice(2)}.mjs`);
+      writeFileSync(
+        fakeScript,
+        `setTimeout(() => process.exit(0), ${childExitDelayMs});\n`
+      );
+      const timer =
+        mode === "abort"
+          ? setTimeout(() => controller.abort(), abortAfterMs)
+          : null;
+      try {
+        const res = await runSchedulerDirectProviderCommand({
+          runtime: { provider: "codex", model: "gpt-5.5" },
+          cwd: dir,
+          prompt: `fix-r4 ${mode}`,
+          messageId: `msg-fix-r4-${mode}`,
+          detectCodexInstallation: async () => ({ version: "0.140.0" }),
+          timeoutMs: mode === "timeout" ? 80 : 10_000,
+          gracefulExitMs: 250,
+          forcedExitMs: 120,
+          signal: mode === "abort" ? controller.signal : null,
+          spawnFn: (_cmd, _args, opts) => {
+            const c = spawn(process.execPath, [fakeScript], opts);
+            childPid = c.pid;
+            c.on("exit", () => {
+              childExitedNormally = true;
+            });
+            const origKill = c.kill.bind(c);
+            c.kill = (sig) => {
+              signals.push(["child.kill", c.pid, sig]);
+              return origKill(sig);
+            };
+            return c;
+          },
+          killFn: (target, sig) => {
+            signals.push(["killFn", target, sig]);
+          },
+          processTableWithIdentityFn: () =>
+            makeTable({ childPid, childExitedNormally }),
+        });
+        return { res, signals, childPid };
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (Number.isInteger(childPid) && childPid > 1) {
+          try { process.kill(-childPid, "SIGKILL"); } catch {}
+          try { process.kill(childPid, "SIGKILL"); } catch {}
+        }
+      }
+    };
+
+    try {
+      // 21b-1. Timeout path: real child exits during initial ps failures, then replacement + unrelated child + recycled PGID appear
+      {
+        let calls = 0;
+        const { res, signals, childPid } = await runDirectScenario({
+          mode: "timeout",
+          childExitDelayMs: 160,
+          makeTable: ({ childPid: pid, childExitedNormally }) => {
+            calls += 1;
+            if (!childExitedNormally || calls <= 2) {
+              throw new Error("initial ps outage before real child exit");
+            }
+            return [
+              row(pid, 1, pid, "NEW-REPLACEMENT"),
+              row(860003, pid, 860003, "UNRELATED-CHILD"),
+              row(860010, 1, pid, "RECYCLED-PGID-MEMBER"),
+            ];
+          },
+        });
+        assert.deepEqual(signals, [], "timeout + initial outage + real exit + reuse must emit ZERO signals");
+        assert.equal(res.ok, false);
+        assert.equal(res.error_summary, "scheduler_provider_cleanup_failed");
+        assert.equal(res.provider_process_exited, false);
+        assert.equal(res.provider_force_killed, false);
+        assert.deepEqual(res.unverified_owned_pids, [childPid]);
+        assert.match(res.cleanup_verification_error || "", /initial ps outage before real child exit/);
+      }
+
+      // 21b-2. Abort path: initial outage + real child exit + replacement PID & unrelated children
+      {
+        let calls = 0;
+        const { res, signals, childPid } = await runDirectScenario({
+          mode: "abort",
+          childExitDelayMs: 160,
+          makeTable: ({ childPid: pid, childExitedNormally }) => {
+            calls += 1;
+            if (!childExitedNormally || calls <= 2) {
+              throw new Error("abort initial ps outage");
+            }
+            return [
+              row(pid, 1, pid, "NEW-REPLACEMENT"),
+              row(860003, pid, 860003, "UNRELATED-CHILD"),
+              row(860010, 1, pid, "RECYCLED-PGID-MEMBER"),
+            ];
+          },
+        });
+        assert.deepEqual(signals, [], "abort + initial outage + real exit + reuse must emit ZERO signals");
+        assert.equal(res.ok, false);
+        assert.equal(res.error_summary, "scheduler_provider_cleanup_failed");
+        assert.equal(res.provider_process_exited, false);
+        assert.deepEqual(res.unverified_owned_pids, [childPid]);
+      }
+
+      // 21b-3. Abort path: leaderless recycled PGID after failed initial scans & exit
+      {
+        const { res, signals, childPid } = await runDirectScenario({
+          mode: "abort",
+          childExitDelayMs: 160,
+          makeTable: ({ childPid: pid, childExitedNormally }) => {
+            if (!childExitedNormally) {
+              throw new Error("leaderless outage");
+            }
+            return [row(860010, 1, pid, "LEADERLESS-RECYCLED-GROUP")];
+          },
+        });
+        assert.deepEqual(signals, [], "abort + leaderless recycled PGID must emit ZERO signals");
+        assert.equal(res.ok, false);
+        assert.equal(res.error_summary, "scheduler_provider_cleanup_failed");
+        assert.equal(res.provider_process_exited, false);
+        assert.deepEqual(res.unverified_owned_pids, [childPid]);
+      }
+
+      // 21b-4. Abort path: previously absent root on scan 0 followed by replacement occupant
+      {
+        let calls = 0;
+        const { res, signals, childPid } = await runDirectScenario({
+          mode: "abort",
+          childExitDelayMs: 500,
+          makeTable: ({ childPid: pid }) => {
+            calls += 1;
+            if (calls === 1) return [];
+            return [
+              row(pid, 1, pid, "NEW-AFTER-ABSENT"),
+              row(860003, pid, 860003, "UNRELATED-CHILD"),
+            ];
+          },
+        });
+        assert.deepEqual(signals, [], "abort + previously absent root + replacement must emit ZERO signals");
+        assert.equal(res.ok, false);
+        assert.equal(res.error_summary, "scheduler_provider_cleanup_failed");
+        assert.equal(res.provider_process_exited, false);
+        assert.deepEqual(res.unverified_owned_pids, [childPid]);
+      }
+
+      // 21b-5. Abort control WITH prior tracking: original root + detached child 860002/B observed on scan 0,
+      //        then child exits and replacement NEW + 860003 + 860010 appear while 860002/B stays alive:
+      //        860002/B is escalated individually while NEW, 860003, 860010, and recycled -pgid get ZERO post-exit signals.
+      {
+        let calls = 0;
+        let killed860002 = false;
+        const signals = [];
+        let childPid = null;
+        let childExitedNormally = false;
+        const controller = new AbortController();
+        const fakeScript = join(dir, "child-abort-prior-tracked.mjs");
+        writeFileSync(fakeScript, "setTimeout(() => process.exit(0), 140);\n");
+        const timer = setTimeout(() => controller.abort(), 70);
+        try {
+          const res = await runSchedulerDirectProviderCommand({
+            runtime: { provider: "codex", model: "gpt-5.5" },
+            cwd: dir,
+            prompt: "fix-r4 abort prior tracked",
+            messageId: "msg-fix-r4-abort-tracked",
+            detectCodexInstallation: async () => ({ version: "0.140.0" }),
+            timeoutMs: 10_000,
+            gracefulExitMs: 120,
+            forcedExitMs: 150,
+            signal: controller.signal,
+            spawnFn: (_cmd, _args, opts) => {
+              const c = spawn(process.execPath, [fakeScript], opts);
+              childPid = c.pid;
+              c.on("exit", () => {
+                childExitedNormally = true;
+              });
+              const origKill = c.kill.bind(c);
+              c.kill = (sig) => {
+                signals.push(["child.kill", c.pid, sig]);
+                // Let the real child exit on its own timer so we test post-exit replacement
+                return true;
+              };
+              return c;
+            },
+            killFn: (target, sig) => {
+              signals.push(["killFn", target, sig]);
+              if (target === 860002 && sig === "SIGKILL") killed860002 = true;
+            },
+            processTableWithIdentityFn: () => {
+              calls += 1;
+              if (calls === 1) {
+                return [
+                  row(childPid, process.pid, childPid, "ORIG-A"),
+                  row(860002, childPid, 860002, "OWNED-DETACHED-B"),
+                ];
+              }
+              if (!childExitedNormally) {
+                return [
+                  row(childPid, process.pid, childPid, "ORIG-A"),
+                  row(860002, childPid, 860002, "OWNED-DETACHED-B"),
+                ];
+              }
+              const rows = [
+                row(childPid, 1, childPid, "NEW-REPLACEMENT"),
+                row(860003, childPid, 860003, "UNRELATED-CHILD"),
+                row(860010, 1, childPid, "RECYCLED-PGID-MEMBER"),
+              ];
+              if (!killed860002) {
+                rows.push(row(860002, 1, 860002, "OWNED-DETACHED-B"));
+              }
+              return rows;
+            },
+          });
+          assert.equal(res.ok, false);
+          assert.equal(res.error_summary, "scheduler_provider_run_cancelled");
+          assert.equal(res.provider_process_exited, true);
+          assert.equal(res.provider_force_killed, true);
+          assert.equal(signals.filter(([, t]) => t === 860003).length, 0, "zero signals to unrelated 860003");
+          assert.equal(signals.filter(([, t]) => t === 860010).length, 0, "zero signals to recycled PGID member 860010");
+          assert.equal(signals.filter(([, t, s]) => t === -childPid && s === "SIGKILL").length, 0, "zero SIGKILL to recycled -pgid");
+          assert.equal(signals.filter(([, t, s]) => t === childPid && s === "SIGKILL").length, 0, "zero SIGKILL to replacement PID");
+          assert.ok(signals.some(([, t, s]) => t === 860002 && s === "SIGKILL"), "verified reparented 860002/B escalated individually");
+        } finally {
+          clearTimeout(timer);
+          if (Number.isInteger(childPid) && childPid > 1) {
+            try { process.kill(-childPid, "SIGKILL"); } catch {}
+            try { process.kill(childPid, "SIGKILL"); } catch {}
+          }
+        }
+      }
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }

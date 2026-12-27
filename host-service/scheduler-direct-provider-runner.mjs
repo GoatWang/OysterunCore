@@ -12,7 +12,10 @@ import {
 } from "./provider-command-detection.mjs";
 import { codexAcceptsToolsViewImage, parseCodexCliVersion } from "./codex-legacy-config-keys.mjs";
 import { DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS } from "./scheduler-run-timeout-policy.mjs";
-import { terminateOwnedProcessTree } from "./provider-process-tree.mjs";
+import {
+  captureProcessStartIdentity,
+  terminateOwnedProcessTree,
+} from "./provider-process-tree.mjs";
 
 const DEFAULT_SCHEDULER_DIRECT_RUN_TIMEOUT_MS =
   DEFAULT_SCHEDULER_RUN_TIMEOUT_SECONDS * 1000;
@@ -316,6 +319,7 @@ export async function runSchedulerDirectProviderCommand({
   signal: abortSignal = null,
   processTableWithIdentityFn = null,
   killFn = null,
+  initialRootStart = null,
 } = {}) {
   const provider = requireString(runtime?.provider, "provider");
   const resolvedCwd = requireString(cwd, "cwd");
@@ -412,6 +416,19 @@ export async function runSchedulerDirectProviderCommand({
     let childExited = false;
     let timeout = null;
     let child;
+    let spawnedRootStart =
+      typeof initialRootStart === "string" && initialRootStart.trim()
+        ? initialRootStart.trim()
+        : null;
+    const isDirectChildExited = () =>
+      childExited ||
+      (child != null &&
+        (typeof child.exitCode === "number" || typeof child.signalCode === "string"));
+    const isRealOsChild = () =>
+      process.platform !== "win32" &&
+      Number.isInteger(child?.pid) &&
+      child.pid > 1 &&
+      (spawnFn === spawn || child?.constructor?.name === "ChildProcess");
     const finish = (rawResult) => {
       if (settled) return;
       settled = true;
@@ -507,11 +524,7 @@ export async function runSchedulerDirectProviderCommand({
       if (settled || terminalReason) return;
       terminalReason = reason;
       if (timeout) clearTimeout(timeout);
-      const isRealChild =
-        process.platform !== "win32" &&
-        Number.isInteger(child?.pid) &&
-        child.pid > 1 &&
-        (spawnFn === spawn || child?.constructor?.name === "ChildProcess");
+      const isRealChild = isRealOsChild();
       const {
         exited,
         forceKilled,
@@ -521,8 +534,9 @@ export async function runSchedulerDirectProviderCommand({
       } = await terminateOwnedProcessTree({
         rootPid: child?.pid ?? null,
         processGroupId: isRealChild && spawnOptions.detached ? child.pid : null,
+        initialRootStart: spawnedRootStart,
         child,
-        isChildExited: () => childExited,
+        isChildExited: isDirectChildExited,
         waitForChildExit: waitForExit,
         useOsProcessTree: isRealChild,
         gracefulMs: gracefulExitMs,
@@ -567,6 +581,14 @@ export async function runSchedulerDirectProviderCommand({
         new Error("Scheduler direct provider spawn did not return a process")
       );
       return;
+    }
+    if (
+      spawnedRootStart === null &&
+      isRealOsChild() &&
+      typeof processTableWithIdentityFn !== "function" &&
+      !isDirectChildExited()
+    ) {
+      spawnedRootStart = captureProcessStartIdentity(child.pid);
     }
     child.stdout?.on?.("data", (chunk) => {
       usageLine += chunk.toString();
