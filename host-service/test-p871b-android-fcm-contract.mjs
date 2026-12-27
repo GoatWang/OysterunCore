@@ -188,13 +188,14 @@ function readRepoFile(relPath) {
   );
 
   // NEVER call PushNotifications.unregister() (would globally delete FCM token across Hosts)
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
   assert.doesNotMatch(
-    runtimeTs,
+    stripComments(runtimeTs),
     /PushNotifications\.unregister\s*\(/,
     "Single-Host revocation/denial must NEVER call PushNotifications.unregister()"
   );
   assert.doesNotMatch(
-    hostClientTs,
+    stripComments(hostClientTs),
     /PushNotifications\.unregister\s*\(/,
     "OysterunHostClient must NEVER call PushNotifications.unregister()"
   );

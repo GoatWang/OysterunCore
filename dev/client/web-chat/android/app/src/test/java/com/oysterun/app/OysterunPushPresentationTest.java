@@ -206,14 +206,13 @@ public class OysterunPushPresentationTest {
             "ch-123",
             "nonce-xyz",
             "prod",
-            "com.oysterun.phone.beta",
+            "com.example.oysteruncore.dev",
             OysterunPushPresentation.PLAY_INTEGRITY_PURPOSE_REGISTER
         );
-        // Verified against Python:
-        // hashlib.sha256(b'{"challenge":"nonce-xyz","challenge_id":"ch-123","cloud_stage":"prod","package_name":"com.oysterun.phone.beta","purpose":"app_installation_register","v":"oysterun-play-integrity-v1"}').hexdigest()
+        // Verified against Python canonical JSON SHA-256 for placeholder package com.example.oysteruncore.dev
         assertEquals(64, hash.length());
         assertEquals(
-            "fe7d9469a1d26653f7ba775e8799ec3967952d91ce8885c108ec19c033d131f0",
+            "3e47ce4e0af1029fde7c9c5935549bce30015d303b2326e5daefc7508abeb0f1",
             hash
         );
     }
