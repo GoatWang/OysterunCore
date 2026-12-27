@@ -769,10 +769,10 @@ export function buildHostPreferencesTocItems(options: {
     { id: HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID, label: 'Authorized Devices', group: 'host-management' },
     { id: 'host-preferences-identity-section', label: 'Host Identity & Folder', group: 'host-management' },
     { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update', group: 'host-management' },
+    { id: 'host-notification-card', label: 'Notification', group: 'host-management' },
     { id: 'host-preferences-voice-input-section', label: 'Voice Input', group: 'advanced-ai' },
     { id: HOST_PREFERENCES_SKILLS_SECTION_ID, label: 'Oysterun Skills', group: 'advanced-ai' },
     { id: 'host-preferences-workspace-restore-section', label: 'Session Workspace Restore', group: 'advanced-ai' },
-    { id: 'host-notification-card', label: 'Browser Notifications', group: 'advanced-ai' },
     { id: 'host-preferences-telemetry-section', label: 'Help improve Oysterun?', group: 'advanced-ai' },
     { id: 'host-preferences-session-defaults-section', label: 'Session Defaults', group: 'advanced-ai' },
     { id: 'host-preferences-provider-claude-section', label: 'Claude', group: 'advanced-ai', sub: true },
@@ -3873,6 +3873,47 @@ export function HostPreferencesSurface() {
               ) : null}
             </div></Field>
           </Section>
+          <section className="table-panel browser-notification-card" id="host-notification-card">
+            <div className="table-title">
+              <div className="table-title-main">
+                <span className="hp-title-with-info">
+                  <strong>Notification</strong>
+                  {renderInfo(
+                    'host-notification-card',
+                    'Notification',
+                    <p>{notificationCopy.summary} Sound switches mute alert sounds only without disabling notifications.</p>
+                  )}
+                </span>
+              </div>
+              {showNotificationStatePill ? (
+                <span className={`pill browser-notification-pill browser-notification-pill-${notification.state}`} id="host-notification-state-pill">{notificationCopy.label}</span>
+              ) : null}
+            </div>
+            <div className="kv-table">
+              {([
+                ['Origin', <div className="mono-path" id="host-notification-origin">{notification.origin || '--'}</div>],
+                ['Secure Context', <div className="value-stack"><div className="field-hint" id="host-notification-secure">{notification.nativeIOS ? 'Native app' : notification.secure ? 'Secure' : 'Not secure'}</div><div className={`field-hint notification-inline-notice${secureNotice ? '' : ' hidden'}`} id="host-notification-secure-notice">{secureNotice}</div></div>],
+                ['Browser Permission', <div className="value-stack"><div className="field-hint" id="host-notification-permission">{notification.nativeIOS ? notification.remoteRegistered ? 'Registered' : 'Not registered' : notification.supported ? notification.permission : 'n/a'}</div><div className={`field-hint notification-inline-notice${permissionNotice ? '' : ' hidden'}`} id="host-notification-permission-notice">{permissionNotice}</div></div>],
+                ['Service Worker', <div className="field-hint" id="host-notification-service-worker">{notification.serviceWorkerState || '--'}</div>],
+                ['Delivery Mode', <div className="field-hint" id="host-notification-delivery-mode">{notification.deliveryMode || '--'}</div>],
+                ['Website Sound', <div className="field-hint" id="host-notification-website-sound">{notification.optionalSoundState || '--'}</div>],
+                [isAndroidFCM ? 'FCM Registration' : 'APNs Registration', <div className="field-hint" id="host-notification-apns-state">{notification.nativeIOS ? notification.cloudRegistrationStatus || 'unknown' : 'n/a'}</div>],
+                ['Retry State', <div className="field-hint" id="host-notification-retry-state">{notification.nativeIOS ? `${notification.reconciliationState || 'idle'}${notification.retryAttempt ? ` (attempt ${notification.retryAttempt})` : ''}${notification.lastError ? `: ${notification.lastError}` : ''}` : notification.lastError || 'No error recorded'}</div>],
+              ] as Array<[string, React.ReactNode]>).map(([label, value]) => <React.Fragment key={label}>
+                <div className={`kv-label host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`}>{label}</div>
+                <div className={`kv-value host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`}>{value}</div>
+              </React.Fragment>)}
+              <div className="kv-value settings-checkbox-row-value"><label className="toggle-row browser-notification-sound-row"><span><strong>Sound notification on web</strong></span><OysterunSwitch id="host-notification-web-sound-toggle" checked={draft.notificationSoundWebEnabled} disabled={disabled} onChange={(event) => patch({ notificationSoundWebEnabled: event.target.checked })} /></label></div>
+              <div className="kv-value settings-checkbox-row-value"><label className="toggle-row browser-notification-sound-row"><span><strong>Sound notification on app</strong></span><OysterunSwitch id="host-notification-app-sound-toggle" checked={draft.notificationSoundAppEnabled} disabled={disabled} onChange={(event) => patch({ notificationSoundAppEnabled: event.target.checked })} /></label></div>
+              <div className="kv-label">Actions</div>
+              <div className="kv-value"><div className="toolbar browser-notification-actions">
+                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-recheck-btn" disabled={disabled} onClick={recheckNotifications}>Re-check</button>
+                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-test-btn" onClick={() => void sendTestNotification()}>Send test notification</button>
+                <button className={`btn-primary${canOpenManagedEndpoint ? '' : ' hidden'}`} type="button" id="host-notification-open-managed-endpoint-btn" onClick={() => { if (!/^https:\/\//i.test(managedEndpoint)) { showOysterunShellNotice('A healthy HTTPS Managed Endpoint is unavailable.', { error: true }); return; } window.open(new URL(`${window.location.pathname}${window.location.search}${window.location.hash}`, `${managedEndpoint.replace(/\/+$/, '')}/`).toString(), '_blank', 'noopener'); }}>Open Managed Endpoint</button>
+                <button className={`btn-ghost btn-compact p442-diagnostic-row-action host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`} type="button" id="host-notification-copy-debug-btn" onClick={() => void copyNotificationDebugInfo()}>Copy Debug Info</button>
+              </div></div>
+            </div>
+          </section>
           <hr className="hp-section-group-divider" />
           <p className="hp-section-group-heading" id="host-preferences-group-advanced-ai" data-oysterun-section-group="advanced-ai">Advanced &amp; AI</p>
           <Section
@@ -4018,47 +4059,6 @@ export function HostPreferencesSurface() {
               {restoreStatusCopy ? <div className="field-hint" id="host-restore-previous-sessions-status" role="status" aria-live="polite">{restoreStatusCopy}</div> : null}
             </div></Field>
           </Section>
-          <section className="table-panel browser-notification-card" id="host-notification-card">
-            <div className="table-title">
-              <div className="table-title-main">
-                <span className="hp-title-with-info">
-                  <strong>Browser Notifications</strong>
-                  {renderInfo(
-                    'host-notification-card',
-                    'Browser Notifications',
-                    <p>{notificationCopy.summary} Sound switches mute alert sounds only without disabling notifications.</p>
-                  )}
-                </span>
-              </div>
-              {showNotificationStatePill ? (
-                <span className={`pill browser-notification-pill browser-notification-pill-${notification.state}`} id="host-notification-state-pill">{notificationCopy.label}</span>
-              ) : null}
-            </div>
-            <div className="kv-table">
-              {([
-                ['Origin', <div className="mono-path" id="host-notification-origin">{notification.origin || '--'}</div>],
-                ['Secure Context', <div className="value-stack"><div className="field-hint" id="host-notification-secure">{notification.nativeIOS ? 'Native app' : notification.secure ? 'Secure' : 'Not secure'}</div><div className={`field-hint notification-inline-notice${secureNotice ? '' : ' hidden'}`} id="host-notification-secure-notice">{secureNotice}</div></div>],
-                ['Browser Permission', <div className="value-stack"><div className="field-hint" id="host-notification-permission">{notification.nativeIOS ? notification.remoteRegistered ? 'Registered' : 'Not registered' : notification.supported ? notification.permission : 'n/a'}</div><div className={`field-hint notification-inline-notice${permissionNotice ? '' : ' hidden'}`} id="host-notification-permission-notice">{permissionNotice}</div></div>],
-                ['Service Worker', <div className="field-hint" id="host-notification-service-worker">{notification.serviceWorkerState || '--'}</div>],
-                ['Delivery Mode', <div className="field-hint" id="host-notification-delivery-mode">{notification.deliveryMode || '--'}</div>],
-                ['Website Sound', <div className="field-hint" id="host-notification-website-sound">{notification.optionalSoundState || '--'}</div>],
-                [isAndroidFCM ? 'FCM Registration' : 'APNs Registration', <div className="field-hint" id="host-notification-apns-state">{notification.nativeIOS ? notification.cloudRegistrationStatus || 'unknown' : 'n/a'}</div>],
-                ['Retry State', <div className="field-hint" id="host-notification-retry-state">{notification.nativeIOS ? `${notification.reconciliationState || 'idle'}${notification.retryAttempt ? ` (attempt ${notification.retryAttempt})` : ''}${notification.lastError ? `: ${notification.lastError}` : ''}` : notification.lastError || 'No error recorded'}</div>],
-              ] as Array<[string, React.ReactNode]>).map(([label, value]) => <React.Fragment key={label}>
-                <div className={`kv-label host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`}>{label}</div>
-                <div className={`kv-value host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`}>{value}</div>
-              </React.Fragment>)}
-              <div className="kv-value settings-checkbox-row-value"><label className="toggle-row browser-notification-sound-row"><span><strong>Sound notification on web</strong></span><OysterunSwitch id="host-notification-web-sound-toggle" checked={draft.notificationSoundWebEnabled} disabled={disabled} onChange={(event) => patch({ notificationSoundWebEnabled: event.target.checked })} /></label></div>
-              <div className="kv-value settings-checkbox-row-value"><label className="toggle-row browser-notification-sound-row"><span><strong>Sound notification on app</strong></span><OysterunSwitch id="host-notification-app-sound-toggle" checked={draft.notificationSoundAppEnabled} disabled={disabled} onChange={(event) => patch({ notificationSoundAppEnabled: event.target.checked })} /></label></div>
-              <div className="kv-label">Actions</div>
-              <div className="kv-value"><div className="toolbar browser-notification-actions">
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-recheck-btn" disabled={disabled} onClick={recheckNotifications}>Re-check</button>
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-test-btn" onClick={() => void sendTestNotification()}>Send test notification</button>
-                <button className={`btn-primary${canOpenManagedEndpoint ? '' : ' hidden'}`} type="button" id="host-notification-open-managed-endpoint-btn" onClick={() => { if (!/^https:\/\//i.test(managedEndpoint)) { showOysterunShellNotice('A healthy HTTPS Managed Endpoint is unavailable.', { error: true }); return; } window.open(new URL(`${window.location.pathname}${window.location.search}${window.location.hash}`, `${managedEndpoint.replace(/\/+$/, '')}/`).toString(), '_blank', 'noopener'); }}>Open Managed Endpoint</button>
-                <button className={`btn-ghost btn-compact p442-diagnostic-row-action host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`} type="button" id="host-notification-copy-debug-btn" onClick={() => void copyNotificationDebugInfo()}>Copy Debug Info</button>
-              </div></div>
-            </div>
-          </section>
           <Section
             id="host-preferences-telemetry-section"
             title="Help improve Oysterun?"

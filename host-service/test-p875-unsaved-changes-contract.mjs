@@ -234,8 +234,13 @@ const profileBundle = await esbuild.build({
                   };
                   exports.getOysterunNotificationSoundPreferences = () => ({ ...sound });
                   exports.subscribeOysterunNotificationSoundPreferences = () => () => {};
+                  exports.getOysterunNativePushAdapter = () => null;
                   exports.getOysterunPushReconciliationSnapshot = () => ({});
                   exports.isOysterunCapacitorIOSRuntime = () => false;
+                  exports.isOysterunNativePushRuntime = () => false;
+                  exports.isOysterunNativePushRegistered = () => false;
+                  exports.reconcileOysterunNativePushRegistration = async () => {};
+                  exports.sendOysterunNativePushTestNotification = async () => {};
                   exports.isOysterunIOSRemoteAPNsRegistered = () => false;
                   exports.reconcileOysterunIOSPushRegistration = async () => {};
                   exports.sendOysterunIOSPushTestNotification = async () => {};

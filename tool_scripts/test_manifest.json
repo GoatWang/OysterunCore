@@ -1011,6 +1011,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p885-host-preferences-notification-order.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p886-setup-remote-ready.tsx",
       "tier": "landing"
     },

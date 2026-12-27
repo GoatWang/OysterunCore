@@ -364,19 +364,27 @@ async function mountSurface(prefsOverrides = {}, onPut = null, { onPostRemoteAcc
   };
 }
 
-test('P800 TOC lists 15 permanent sections with Account first and dynamically includes conditional sections', async (t) => {
+test('P800/P885 TOC lists 16 permanent sections with Account first, Notification at end of Host Management after Update, and dynamically includes conditional sections', async (t) => {
   const permanent = buildHostPreferencesTocItems({ folderAccessVisible: false, debugOptionsVisible: false });
-  assert.equal(permanent.length, 15);
+  assert.equal(permanent.length, 16);
   assert.equal(permanent[0].id, 'host-preferences-account-section');
   assert.equal(permanent[0].label, 'Account & Remote');
   assert.equal(permanent[1].id, 'host-preferences-connection-section');
+  assert.equal(permanent[2].id, 'host-preferences-authorized-devices-section');
+  assert.equal(permanent[3].id, 'host-preferences-identity-section');
+  assert.equal(permanent[4].id, 'host-preferences-update-section');
+  assert.equal(permanent[5].id, 'host-notification-card');
+  assert.equal(permanent[5].label, 'Notification');
+  assert.equal(permanent[5].group, 'host-management');
+  assert.equal(permanent[6].id, 'host-preferences-voice-input-section');
+  assert.equal(permanent[6].group, 'advanced-ai');
   assert.deepEqual(
     Array.from(permanent.filter((item) => item.sub), (item) => item.label),
     ['Claude', 'Codex', 'Grok', 'Antigravity', 'OpenCode']
   );
 
   const both = buildHostPreferencesTocItems({ folderAccessVisible: true, debugOptionsVisible: true });
-  assert.equal(both.length, 17);
+  assert.equal(both.length, 18);
   assert.equal(both[0].id, 'host-preferences-account-section');
   assert.equal(both[1].id, 'host-folder-access-card');
   assert.equal(both[2].id, 'host-preferences-connection-section');
@@ -385,17 +393,23 @@ test('P800 TOC lists 15 permanent sections with Account first and dynamically in
   const hDefault = await mountSurface();
   t.after(hDefault.unmount);
   const defaultLinks = hDefault.renderer.root.findAll((node) => node.type === 'a' && node.props.className === 'hp-toc-link');
-  assert.equal(defaultLinks.length, 15);
+  assert.equal(defaultLinks.length, 16);
   assert.equal(defaultLinks[0].props['data-toc-target'], 'host-preferences-account-section');
   assert.equal(defaultLinks[0].props['aria-current'], 'location');
+  assert.equal(defaultLinks[4].props['data-toc-target'], 'host-preferences-update-section');
+  assert.equal(defaultLinks[5].props['data-toc-target'], 'host-notification-card');
 
-  // Verify Account is rendered before macOS Folder Access and Connection in the DOM stack.
+  // Verify DOM stack order: Account -> Folder Access -> Connection -> ... -> Update -> Notification -> Voice Input.
   const stack = hDefault.renderer.root.find((node) => node.props?.['data-oysterun-p75-shared-settings-list'] === 'host-preferences');
   const sectionIds = stack.findAll((node) => (node.type === 'section' || node.type === 'div') && typeof node.props?.id === 'string' && node.props.className?.includes('table-panel'))
     .map((node) => node.props.id);
   assert.equal(sectionIds[0], 'host-preferences-account-section');
   assert.equal(sectionIds[1], 'host-folder-access-card');
   assert.equal(sectionIds[2], 'host-preferences-connection-section');
+  const updateIdx = sectionIds.indexOf('host-preferences-update-section');
+  const notificationIdx = sectionIds.indexOf('host-notification-card');
+  const voiceIdx = sectionIds.indexOf('host-preferences-voice-input-section');
+  assert.ok(updateIdx >= 0 && notificationIdx === updateIdx + 1 && voiceIdx === notificationIdx + 1, `Expected Update -> Notification -> Voice Input order, got ${JSON.stringify(sectionIds)}`);
 
   const hConditional = await mountSurface({
     platform: 'darwin',
@@ -405,9 +419,9 @@ test('P800 TOC lists 15 permanent sections with Account first and dynamically in
   });
   t.after(hConditional.unmount);
   const conditionalLinks = hConditional.renderer.root.findAll((node) => node.type === 'a' && node.props.className === 'hp-toc-link');
-  assert.equal(conditionalLinks.length, 17);
+  assert.equal(conditionalLinks.length, 18);
   assert.equal(conditionalLinks[1].props['data-toc-target'], 'host-folder-access-card');
-  assert.equal(conditionalLinks[16].props['data-toc-target'], 'host-debug-options');
+  assert.equal(conditionalLinks[17].props['data-toc-target'], 'host-debug-options');
 });
 
 test('P800 TOC click updates active highlight, scrolls target smoothly, and collapses narrow drawer', async (t) => {
@@ -1038,7 +1052,8 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
   assert.equal(hImmediate.byId('host-managed-endpoint').length, 0, 'Managed Endpoint must be hidden when runtime is Off');
   assert.equal(hImmediate.byId('host-managed-tunnel-status').length, 0, 'Managed Tunnel Status must be hidden when runtime is Off');
   assert.equal(hImmediate.byId('host-managed-relay-usage').length, 0, 'Managed Relay Usage must be hidden when runtime is Off');
-  assert.equal(hImmediate.byId('host-login-qr-btn').length, 0, 'Login QR action must be hidden when runtime is Off');
+  // P851: Local-only Pairing QR stays visible so phones can pair over LAN/local without Remote Access.
+  assert.equal(hImmediate.byId('host-login-qr-btn').length, 1, 'P851 local-only Pairing QR action stays visible when runtime is Off');
   assert.ok(
     hImmediate.shellNotices.some(
       ([msg, opts]) => opts?.error === true && /could not be saved|after restart/i.test(String(msg || ''))
@@ -1064,7 +1079,9 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
     /could not be saved|after restart/i
   );
   assert.equal(hReopen.byId('host-managed-endpoint').length, 0);
-  assert.equal(hReopen.byId('host-login-qr-btn').length, 0);
+  assert.equal(hReopen.byId('host-managed-tunnel-status').length, 0);
+  assert.equal(hReopen.byId('host-managed-relay-usage').length, 0);
+  assert.equal(hReopen.byId('host-login-qr-btn').length, 1, 'P851 local-only Pairing QR stays visible on reopen');
   assert.ok(
     hReopen.shellNotices.some(
       ([msg, opts]) => opts?.error === true && /could not be saved|after restart/i.test(String(msg || ''))

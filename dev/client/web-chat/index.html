@@ -384,15 +384,19 @@
             `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
           );
         }
-        const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-        if (params.has("oysterun_token")) {
+        const rawHash = window.location.hash || "";
+        const params = new URLSearchParams(rawHash.replace(/^#/, ""));
+        const hadOysterunToken = params.has("oysterun_token");
+        if (hadOysterunToken) {
           params.delete("oysterun_token");
           params.delete("oysterun_bootstrap");
           params.delete("oysterun_auth_restore");
         }
         const handoffCode = params.get("oysterun_app_handoff");
         if (!handoffCode) {
-          const cleanHash = params.toString() ? `#${params.toString()}` : "";
+          const cleanHash = hadOysterunToken
+            ? (params.toString() ? `#${params.toString()}` : "")
+            : rawHash;
           if (cleanHash !== window.location.hash) {
             window.history.replaceState(
               window.history.state,
