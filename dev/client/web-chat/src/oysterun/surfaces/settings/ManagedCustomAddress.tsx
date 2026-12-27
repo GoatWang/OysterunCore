@@ -177,15 +177,22 @@ export function ManagedCustomAddressField({
   refreshKey,
   disabled,
   onCopy,
+  onDirtyChange,
+  restoredDraft,
+  onDraftChange,
 }: {
   managedEndpoint: string;
   refreshKey: unknown;
   disabled: boolean;
   onCopy: (value: string, label: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  restoredDraft?: { value: string; seq: number } | null;
+  onDraftChange?: (draft: { value: string; dirty: boolean }) => void;
 }) {
   const [state, setState] = useState<CustomNameState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => restoredDraft?.value ?? '');
+  const appliedRestoredSeqRef = useRef<number>(restoredDraft?.seq ?? 0);
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -204,6 +211,13 @@ export function ManagedCustomAddressField({
     },
     []
   );
+
+  useEffect(() => {
+    if (!restoredDraft) return;
+    if (restoredDraft.seq === appliedRestoredSeqRef.current) return;
+    appliedRestoredSeqRef.current = restoredDraft.seq;
+    setName(restoredDraft.value);
+  }, [restoredDraft]);
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -273,6 +287,18 @@ export function ManagedCustomAddressField({
               : 'Available.';
   const canSave =
     !fieldDisabled && !changeLimited && Boolean(name) && !formatCode && !availabilityError && availability?.available === true && !availability.current;
+  const hasUnsavedDraft = Boolean((name && name !== (state?.custom_name || '')) || busy !== null);
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedDraft);
+    onDraftChange?.({ value: name, dirty: hasUnsavedDraft });
+  }, [hasUnsavedDraft, name, onDirtyChange, onDraftChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+      onDraftChange?.({ value: '', dirty: false });
+    },
+    [onDirtyChange, onDraftChange]
+  );
   // P584 (Owner 2026-11-15): the full-address line follows the typed name; Copy only for the saved name Cloud
   // reports as this Host's active custom address, never while typing another name, saving or switching.
   const shownName = name || state?.custom_name || '';

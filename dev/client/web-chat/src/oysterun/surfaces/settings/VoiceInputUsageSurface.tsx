@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { oysterunHostPageErrorText, requestOysterunSessionSurface } from '../../OysterunHostClient';
 import { showOysterunShellNotice } from '../../OysterunShellNotice';
 import { SharedHostFrame } from '../shared/SharedHostFrame';
+import { useHostPreferencesSubRouteDraftGuard } from './hostPreferencesDraftHandoff';
 
 type WindowUsage = Record<string, number | null | undefined>;
 type VoiceUsage = { generated_at?: string; windows?: Record<string, WindowUsage> };
@@ -42,6 +43,7 @@ function format(value: number | null | undefined, kind: string): string {
 }
 
 export function VoiceInputUsageSurface() {
+  const hostPreferencesGuard = useHostPreferencesSubRouteDraftGuard('voice-input-usage', true);
   const [usage, setUsage] = useState<VoiceUsage | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -112,6 +114,8 @@ export function VoiceInputUsageSurface() {
           </section>
         </div>
       </section>
+      {hostPreferencesGuard.blocker}
+      {hostPreferencesGuard.dialog}
     </SharedHostFrame>
   );
 }

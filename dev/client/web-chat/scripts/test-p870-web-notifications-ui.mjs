@@ -381,6 +381,24 @@ test('U2 (CP-07 & N03): HostPreferencesSurface Send test notification obeys SAVE
       if (id === '../../OysterunLifecycleResultNotice') return { showOysterunLifecycleResultNotice: () => {} };
       if (id === '../../OysterunNotificationRuntime') return runtimeMod.exports;
       if (id === '../../OysterunShellNotice') return { showOysterunShellNotice: (text, opts) => notices.push({ text, error: Boolean(opts?.error) }) };
+      if (id === '../../OysterunNavigationBlocker') {
+        return {
+          OysterunDraftBlockerGuard: ({ when }) => {
+            blockerPredicate = typeof when === 'function' ? when : () => when;
+            return null;
+          },
+        };
+      }
+      if (id === './hostPreferencesDraftHandoff') {
+        return {
+          clearHostPreferencesDraftHandoff: () => {},
+          clearHostPreferencesDraftHandoffIfReturning: () => {},
+          consumeHostPreferencesDraftHandoff: () => null,
+          hasActiveHostPreferencesSubRouteHandoff: () => false,
+          isHostPreferencesSelfPath: (p) => /^\/app\/(?:settings|host-preferences)\/?$/.test(p),
+          storeHostPreferencesDraftHandoff: () => {},
+        };
+      }
       if (id === '../shared/SharedHostFrame') return { SharedHostFrame: ({ children }) => React.createElement('main', null, children) };
       throw new Error(`Unexpected HostPreferencesSurface dep: ${id}`);
     },
@@ -1486,6 +1504,17 @@ test('U10 (fix-r3 #1 / CP-07): HostPreferencesSurface + Runtime + WebNotificatio
         if (id === '../../OysterunLifecycleResult') return { markOysterunLifecycleResultSeen: () => {}, OYSTERUN_RECOVERY_PROMPT_COPIED: '', readOysterunLifecycleResult: () => null };
         if (id === '../../OysterunLifecycleResultNotice') return { showOysterunLifecycleResultNotice: () => {} };
         if (id === '../../OysterunShellNotice') return { showOysterunShellNotice: () => {} };
+        if (id === '../../OysterunNavigationBlocker') return { OysterunDraftBlockerGuard: () => null };
+        if (id === './hostPreferencesDraftHandoff') {
+          return {
+            clearHostPreferencesDraftHandoff: () => {},
+            clearHostPreferencesDraftHandoffIfReturning: () => {},
+            consumeHostPreferencesDraftHandoff: () => null,
+            hasActiveHostPreferencesSubRouteHandoff: () => false,
+            isHostPreferencesSelfPath: (p) => /^\/app\/(?:settings|host-preferences)\/?$/.test(p),
+            storeHostPreferencesDraftHandoff: () => {},
+          };
+        }
         if (id === '../shared/SharedHostFrame') return { SharedHostFrame: ({ children }) => React.createElement('div', null, children) };
         throw new Error(`Unexpected HostPreferencesSurface dep: ${id}`);
       },

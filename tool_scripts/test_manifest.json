@@ -3559,6 +3559,18 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p875-before-after-unsaved.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p875-real-browser-e2e.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p875-unsaved-changes-contract.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-p876-before-after-overlap.mjs",
       "tier": "landing"
     },
