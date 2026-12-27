@@ -466,6 +466,163 @@ else
   profile_file="$canonical_home/.profile"
 fi
 
+# P879 Q9-6..Q9-9: macOS shared per-account standalone Core root & Oysterun Host.app
+# placement/adoption/CLI-only compatibility classification (Linux completely untouched).
+macos_core_root="$canonical_home/Library/Application Support/Oysterun/Core"
+macos_native_arch="$architecture"
+macos_os_version=""
+macos_app_supported=false
+macos_app_compat_cli_only=false
+macos_app_adopted=false
+macos_app_installed=false
+macos_app_path=""
+macos_system_apps_dir="/Applications"
+macos_user_apps_dir="$canonical_home/Applications"
+
+macos_version_ge_13() {
+  local ver="$1"
+  local major="${ver%%.*}"
+  [[ "$major" =~ ^[0-9]+$ && "$major" -ge 13 ]]
+}
+
+macos_verify_app_bundle() {
+  local bundle="$1"
+  [[ -d "$bundle" && ! -L "$bundle" ]] || return 1
+  local plist="$bundle/Contents/Info.plist"
+  [[ -f "$plist" ]] || return 1
+  local bid=""
+  if [[ -x /usr/bin/plutil ]]; then
+    bid="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)"
+  else
+    bid="$(grep -A1 '<key>CFBundleIdentifier</key>' "$plist" 2>/dev/null | tail -n 1 | sed -E 's/.*<string>([^<]+)<\/string>.*/\1/' || true)"
+  fi
+  [[ "$bid" == "com.oysterun.host" ]] || return 1
+  if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && "${OYSTERUN_INSTALL_TEST_MACOS_SKIP_CODESIGN:-0}" == "1" ]]; then
+    return 0
+  fi
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --verify --deep --strict "$bundle" >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+if [[ "$platform" == "Darwin" ]]; then
+  stage="macOS app and shared Core preflight"
+  if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && -n "${OYSTERUN_INSTALL_TEST_MACOS_SYSTEM_APPS_DIR:-}" ]]; then
+    macos_system_apps_dir="$OYSTERUN_INSTALL_TEST_MACOS_SYSTEM_APPS_DIR"
+  fi
+  if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && -n "${OYSTERUN_INSTALL_TEST_MACOS_USER_APPS_DIR:-}" ]]; then
+    macos_user_apps_dir="$OYSTERUN_INSTALL_TEST_MACOS_USER_APPS_DIR"
+  fi
+  if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && -n "${OYSTERUN_INSTALL_TEST_MACOS_ARCH:-}" ]]; then
+    macos_native_arch="$OYSTERUN_INSTALL_TEST_MACOS_ARCH"
+  else
+    rosetta_translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || printf '0')"
+    hw_arm64="$(sysctl -n hw.optional.arm64 2>/dev/null || printf '0')"
+    if [[ "$architecture" == "arm64" || "$rosetta_translated" == "1" || "$hw_arm64" == "1" ]]; then
+      macos_native_arch="arm64"
+    else
+      macos_native_arch="x86_64"
+    fi
+  fi
+  if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && -n "${OYSTERUN_INSTALL_TEST_MACOS_VERSION:-}" ]]; then
+    macos_os_version="$OYSTERUN_INSTALL_TEST_MACOS_VERSION"
+  else
+    macos_os_version="$(sw_vers -productVersion 2>/dev/null || printf '0.0')"
+  fi
+
+  if [[ "$macos_native_arch" == "arm64" ]] && macos_version_ge_13 "$macos_os_version"; then
+    macos_app_supported=true
+    sys_app_candidate="$macos_system_apps_dir/Oysterun Host.app"
+    user_app_candidate="$macos_user_apps_dir/Oysterun Host.app"
+    # Q9-8: Adopt existing valid Oysterun Host.app in place; refuse unknown/foreign copies;
+    # on fresh install prefer writable /Applications else ~/Applications without sudo.
+    if [[ -e "$sys_app_candidate" || -L "$sys_app_candidate" ]]; then
+      if macos_verify_app_bundle "$sys_app_candidate"; then
+        macos_app_adopted=true
+        macos_app_path="$sys_app_candidate"
+        macos_app_installed=true
+      else
+        fail "Oysterun Host.app at $sys_app_candidate could not be verified. It was not replaced."
+      fi
+    elif [[ -e "$user_app_candidate" || -L "$user_app_candidate" ]]; then
+      if macos_verify_app_bundle "$user_app_candidate"; then
+        macos_app_adopted=true
+        macos_app_path="$user_app_candidate"
+        macos_app_installed=true
+      else
+        fail "Oysterun Host.app at $user_app_candidate could not be verified. It was not replaced."
+      fi
+    elif [[ -d "$macos_system_apps_dir" && -w "$macos_system_apps_dir" ]]; then
+      macos_app_path="$sys_app_candidate"
+    else
+      macos_app_path="$user_app_candidate"
+    fi
+
+    if $dry_run; then
+      if $macos_app_adopted; then
+        printf '+ adopt existing verified Oysterun Host.app at %q (shared Core root: %q)\n' "$macos_app_path" "$macos_core_root"
+      else
+        printf '+ install signed Oysterun Host.app at %q without admin prompt (shared Core root: %q)\n' "$macos_app_path" "$macos_core_root"
+      fi
+    elif ! $macos_app_adopted; then
+      # Isolated test hook for verified .app bundle staging inside TEST_ROOT, OR official DMG install.
+      if [[ -n "${OYSTERUN_INSTALL_TEST_MACOS_APP:-}" ]]; then
+        [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" ]] || fail "OYSTERUN_INSTALL_TEST_MACOS_APP requires OYSTERUN_INSTALL_TEST_ROOT"
+        [[ "$OYSTERUN_INSTALL_TEST_MACOS_APP" == /* && -d "$OYSTERUN_INSTALL_TEST_MACOS_APP" && ! -L "$OYSTERUN_INSTALL_TEST_MACOS_APP" ]] || fail "isolated test macOS app must be an absolute non-symlink directory"
+        macos_verify_app_bundle "$OYSTERUN_INSTALL_TEST_MACOS_APP" || fail "Oysterun Host.app at $OYSTERUN_INSTALL_TEST_MACOS_APP could not be verified. It was not replaced."
+        run_user mkdir -p "$(dirname "$macos_app_path")"
+        ditto "$OYSTERUN_INSTALL_TEST_MACOS_APP" "$macos_app_path.pending"
+        macos_verify_app_bundle "$macos_app_path.pending" || { rm -rf "$macos_app_path.pending"; fail "staged Oysterun Host.app failed verification"; }
+        mv "$macos_app_path.pending" "$macos_app_path"
+        macos_app_installed=true
+        printf '  ✓ Installed Oysterun Host.app at %s\n' "$macos_app_path"
+      elif [[ -n "${OYSTERUN_INSTALL_TEST_PACKAGE:-}" ]]; then
+        # Isolated CLI package verification without a test .app bundle keeps app install explicit.
+        :
+      else
+        stage="macOS Oysterun Host.app installation"
+        app_tmp="$(mktemp -d)"
+        chmod 700 "$app_tmp"
+        artifact_manifest_url="${OYSTERUN_DOWNLOAD_MANIFEST_URL:-https://oysterun.com/manifests/download_artifacts.json}"
+        dmg_meta_json="$app_tmp/download_artifacts.json"
+        curl --proto '=https' --tlsv1.2 -fsSLo "$dmg_meta_json" "$artifact_manifest_url" || { rm -rf "$app_tmp"; fail "No verified Mac release manifest could be downloaded. No changes were made."; }
+        dmg_public_path="$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])).get("macos_dmg",{}); print(d.get("public_path",""))' "$dmg_meta_json" 2>/dev/null || true)"
+        dmg_expected_sha="$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])).get("macos_dmg",{}); print(d.get("sha256",""))' "$dmg_meta_json" 2>/dev/null || true)"
+        dmg_arch="$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])).get("macos_dmg",{}); print(d.get("arch",""))' "$dmg_meta_json" 2>/dev/null || true)"
+        [[ -n "$dmg_public_path" && -n "$dmg_expected_sha" && "$dmg_arch" == "arm64" ]] || { rm -rf "$app_tmp"; fail "No verified Mac release is available for arm64. No changes were made."; }
+        dmg_url="https://oysterun.com${dmg_public_path}"
+        dmg_file="$app_tmp/oysterun-host.dmg"
+        curl --proto '=https' --tlsv1.2 -fsSLo "$dmg_file" "$dmg_url" || { rm -rf "$app_tmp"; fail "Could not download Oysterun Host disk image. No changes were made."; }
+        dmg_actual_sha="$(shasum -a 256 "$dmg_file" | awk '{print $1}')"
+        [[ "$dmg_actual_sha" == "$dmg_expected_sha" ]] || { rm -rf "$app_tmp"; fail "Downloaded Oysterun Host disk image checksum mismatch. No changes were made."; }
+        mount_point="$app_tmp/mnt"
+        mkdir -p "$mount_point"
+        hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg_file" >/dev/null || { rm -rf "$app_tmp"; fail "Could not mount Oysterun Host disk image."; }
+        if [[ ! -d "$mount_point/Oysterun Host.app" || -L "$mount_point/Oysterun Host.app" ]] || ! macos_verify_app_bundle "$mount_point/Oysterun Host.app"; then
+          hdiutil detach "$mount_point" >/dev/null 2>&1 || true
+          rm -rf "$app_tmp"
+          fail "Oysterun Host.app inside disk image failed signature verification. No changes were made."
+        fi
+        run_user mkdir -p "$(dirname "$macos_app_path")"
+        ditto "$mount_point/Oysterun Host.app" "$macos_app_path.pending"
+        hdiutil detach "$mount_point" >/dev/null 2>&1 || true
+        rm -rf "$app_tmp"
+        macos_verify_app_bundle "$macos_app_path.pending" || { rm -rf "$macos_app_path.pending"; fail "Installed Oysterun Host.app failed verification."; }
+        mv "$macos_app_path.pending" "$macos_app_path"
+        macos_app_installed=true
+        printf '  ✓ Verified and installed Oysterun Host.app at %s\n' "$macos_app_path"
+      fi
+    else
+      printf '  ✓ Adopted existing verified Oysterun Host.app at %s\n' "$macos_app_path"
+    fi
+  else
+    # Q9-7: Explicit CLI-only compatibility mode ONLY for Intel (non-Rosetta) or macOS < 13.
+    macos_app_compat_cli_only=true
+    printf '  ○ macOS menu bar app is unavailable on this architecture/OS (%s, macOS %s); continuing in CLI + Host compatibility mode without a menu bar icon.\n' "$macos_native_arch" "$macos_os_version"
+  fi
+fi
+
 stage="Oysterun-managed Node.js 22"
 runtime_root="$canonical_home/.local/share/oysterun/runtime"
 case "$platform:$architecture" in
@@ -924,6 +1081,27 @@ else
     run_user "${onboard_command[@]}" </dev/tty
   else
     run_user "${onboard_command[@]}"
+  fi
+fi
+
+if [[ "$platform" == "Darwin" && "$macos_app_installed" == true && -n "$macos_app_path" ]]; then
+  if $dry_run; then
+    if [[ "$config_dir" == "$canonical_home/.oysterun" && -z "${SSH_CONNECTION:-}" && -z "${SSH_CLIENT:-}" && -z "${SSH_TTY:-}" ]]; then
+      printf '+ attach menu bar app %q (--attach-only --no-auto-open) for default Host\n' "$macos_app_path"
+    fi
+  elif ! $install_only; then
+    # Q9-9: Open menu bar icon immediately ONLY after local interactive first-time setup
+    # for the default Host (~/.oysterun), using --attach-only --no-auto-open (no browser, no restart).
+    if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" ]]; then
+      printf 'Installed Oysterun Host.app. No menu bar was opened over SSH.\n'
+    elif [[ "$config_dir" == "$canonical_home/.oysterun" ]]; then
+      if [[ -n "${OYSTERUN_INSTALL_TEST_ROOT:-}" && -n "${OYSTERUN_INSTALL_TEST_OPEN_LOG:-}" ]]; then
+        printf '%s\t--attach-only\t--no-auto-open\n' "$macos_app_path" >> "$OYSTERUN_INSTALL_TEST_OPEN_LOG"
+      elif [[ -x /usr/bin/open ]]; then
+        run_user /usr/bin/open -g -a "$macos_app_path" --args --attach-only --no-auto-open >/dev/null 2>&1 || true
+      fi
+      printf '  ✓ Menu bar app attached: %s\n' "$macos_app_path"
+    fi
   fi
 fi
 

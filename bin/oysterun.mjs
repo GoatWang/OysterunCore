@@ -37,6 +37,8 @@ import { preflightCompleteUninstall, executeCompleteUninstall } from "../host-se
 import * as hostConfig from "../host-service/config.mjs";
 import { describeCloudRetirement, retireHostCloudRegistration } from "../host-service/cloud-self-retirement.mjs";
 import { agyHooksPath, removeOysterunAgyHooks } from "../host-service/agy-background-work.mjs";
+import { isMacCoreRuntimePath } from "../host-service/macos-core-target.mjs";
+import { markMacLoginServiceInstalled, reconcileMacLoginTrigger, recordManualHostStop } from "../host-service/macos-login-preference.mjs";
 import {
   BIND_USAGE,
   ONBOARD_USAGE,
@@ -129,6 +131,17 @@ function runService(command, args = []) {
     return;
   }
   process.exitCode = result.status ?? 0;
+  // P879 §03.4 / §09.2: After service:uninstall on macOS, mark service_installed=false
+  // and remove the login trigger so next login does not recreate or auto-start the service.
+  if (process.platform === "darwin" && command === "uninstall" && (result.status ?? 0) === 0) {
+    try {
+      const configDir = getConfigDir();
+      const updated = markMacLoginServiceInstalled({ configDir, installed: false });
+      reconcileMacLoginTrigger({ state: updated, configDir });
+    } catch {
+      // Best-effort post-uninstall trigger cleanup.
+    }
+  }
 }
 
 const START_USAGE = `Usage: oysterun start
@@ -291,7 +304,8 @@ async function runHostStart(args = []) {
     : process.execPath;
   if (
     process.env.OYSTERUN_PRIVATE_BUNDLED_RUNTIME === "1" ||
-    /\.app\/Contents\/Resources\/runtime(?:\/|$)/i.test(spawnNodeBin.replaceAll("\\", "/"))
+    /\.app\/Contents\/Resources\/runtime(?:\/|$)/i.test(spawnNodeBin.replaceAll("\\", "/")) ||
+    isMacCoreRuntimePath(spawnNodeBin)
   ) {
     spawnEnv.OYSTERUN_PRIVATE_BUNDLED_RUNTIME = "1";
   }
@@ -541,7 +555,22 @@ async function runHostStop(args = []) {
 
   if (hasInstalledManagedService(configDir)) {
     runService("stop", args);
+    if (process.platform === "darwin" && (process.exitCode ?? 0) === 0) {
+      try {
+        recordManualHostStop({ configDir });
+      } catch {
+        // Best-effort manual stop recording; never alters enabled preference.
+      }
+    }
     return;
+  }
+
+  if (stoppedDesktopPid && process.platform === "darwin") {
+    try {
+      recordManualHostStop({ configDir });
+    } catch {
+      // Best-effort manual stop recording; never alters enabled preference.
+    }
   }
 
   if (!stoppedDesktopPid) {

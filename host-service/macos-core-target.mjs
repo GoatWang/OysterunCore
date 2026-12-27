@@ -1,0 +1,758 @@
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { compareOysterunSemver } from "./npm-update-policy.mjs";
+
+// P879: Shared per-account standalone macOS Host Core layout, target resolution,
+// ordered lock hierarchy, transaction journal, and P855 coexistence guards.
+
+export const MACOS_CORE_CATALOG_SCHEMA = "oysterun.macos_core_catalog.v1";
+export const MACOS_CORE_HOST_BINDING_SCHEMA = "oysterun.macos_core_host_binding.v1";
+export const MACOS_CORE_TX_SCHEMA = "oysterun.macos_core_transaction.v1";
+export const MACOS_CORE_MANIFEST_SCHEMA = "oysterun.macos_core_version_manifest.v1";
+
+// macOS struct sockaddr_un.sun_path is 104 bytes including NUL terminator.
+export const MACOS_SUN_PATH_MAX_BYTES = 104;
+
+export const LOCK_ORDER = Object.freeze([
+  "app",
+  "catalog",
+  "host",
+  "storage",
+  "login",
+]);
+
+export const TX_STAGES = Object.freeze([
+  "prepared",
+  "staged",
+  "quiesced",
+  "selected",
+  "verified",
+  "committed",
+  "rolled_back",
+  "recovery_required",
+]);
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+export function canonicalPath(targetPath) {
+  if (!isNonEmptyString(targetPath) || !isAbsolute(targetPath) || /[\r\n\t\0]/u.test(targetPath)) {
+    throw new Error("macOS Core paths must be exact absolute paths without control characters.");
+  }
+  const normalized = resolve(targetPath);
+  if (existsSync(normalized)) return realpathSync(normalized);
+  const parent = dirname(normalized);
+  if (parent === normalized) return normalized;
+  return join(canonicalPath(parent), basename(normalized));
+}
+
+export function isPathInside(parentPath, childPath) {
+  const rel = relative(resolve(parentPath), resolve(childPath));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function resolveAccountHomeDir({ homeDir = null, env = process.env, allowRoot = false } = {}) {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (uid === 0 && !allowRoot && !isNonEmptyString(homeDir) && !isNonEmptyString(env?.OYSTERUN_MACOS_CORE_ROOT)) {
+    throw new Error("Pure root execution without a target non-root macOS user account is rejected.");
+  }
+  if (isNonEmptyString(homeDir)) {
+    return canonicalPath(resolve(homeDir.trim()));
+  }
+  try {
+    const info = userInfo();
+    if (isNonEmptyString(info?.homedir)) {
+      return canonicalPath(info.homedir);
+    }
+  } catch {
+    // Fallback to homedir() if userInfo() fails in sandboxed environments.
+  }
+  return canonicalPath(homedir());
+}
+
+export function resolveMacOsCoreRoot({ homeDir = null, coreRoot = null, env = process.env, allowRoot = false } = {}) {
+  if (isNonEmptyString(coreRoot)) {
+    return canonicalPath(resolve(coreRoot.trim()));
+  }
+  if (isNonEmptyString(env?.OYSTERUN_MACOS_CORE_ROOT)) {
+    return canonicalPath(resolve(env.OYSTERUN_MACOS_CORE_ROOT.trim()));
+  }
+  const accountHome = resolveAccountHomeDir({ homeDir, env, allowRoot });
+  return join(accountHome, "Library", "Application Support", "Oysterun", "Core");
+}
+
+export function resolveDefaultMacConfigDir({ homeDir = null, env = process.env, allowRoot = false } = {}) {
+  const accountHome = resolveAccountHomeDir({ homeDir, env, allowRoot });
+  return join(accountHome, ".oysterun");
+}
+
+export function isDefaultMacHostConfigDir(configDir, { homeDir = null, env = process.env, allowRoot = false } = {}) {
+  if (!isNonEmptyString(configDir)) return false;
+  return canonicalPath(resolve(configDir)) === canonicalPath(resolveDefaultMacConfigDir({ homeDir, env, allowRoot }));
+}
+
+export function computeOpaqueHostId({ uid = null, configDir, localHostId = null } = {}) {
+  const effectiveUid = Number.isInteger(uid)
+    ? uid
+    : (typeof process.getuid === "function" ? process.getuid() : 0);
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const payload = JSON.stringify({
+    v: 1,
+    uid: effectiveUid,
+    config_dir: canonicalConfig,
+    local_host_id: isNonEmptyString(localHostId) ? localHostId.trim() : null,
+  });
+  return createHash("sha256").update(`oysterun-macos-host-id:v1:${payload}`).digest("hex").slice(0, 32);
+}
+
+export function computeMacHostServiceLabel({ configDir, localHostId = null, stackName = "production", homeDir = null, env = process.env } = {}) {
+  const defaultDir = resolveDefaultMacConfigDir({ homeDir, env, allowRoot: true });
+  if (canonicalPath(resolve(configDir)) === canonicalPath(defaultDir) && stackName === "production") {
+    return "com.oysterun.host";
+  }
+  const opaque = computeOpaqueHostId({ configDir, localHostId }).slice(0, 12);
+  const safeStack = String(stackName || "custom").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 24) || "custom";
+  return `com.oysterun.host.${safeStack}.${opaque}`;
+}
+
+export function computeMacLoginTriggerLabel(serviceLabel) {
+  if (!isNonEmptyString(serviceLabel)) {
+    throw new Error("A valid service label is required to derive the login trigger label.");
+  }
+  return `${serviceLabel.trim()}.login-trigger`;
+}
+
+export function validateUnixSocketPath(socketPath) {
+  if (!isNonEmptyString(socketPath) || !isAbsolute(socketPath) || /[\r\n\t\0]/u.test(socketPath)) {
+    throw new Error("Unix socket path must be an absolute path without control characters.");
+  }
+  const byteLengthWithNul = Buffer.byteLength(socketPath, "utf8") + 1;
+  if (byteLengthWithNul > MACOS_SUN_PATH_MAX_BYTES) {
+    const error = new Error(
+      `Unix socket path exceeds macOS sun_path limit (${byteLengthWithNul} > ${MACOS_SUN_PATH_MAX_BYTES} bytes); refusing truncation.`
+    );
+    error.code = "MACOS_SUN_PATH_TOO_LONG";
+    throw error;
+  }
+  return { path: socketPath, bytesWithNul: byteLengthWithNul };
+}
+
+export function resolveHostControlSocketPath({ opaqueHostId, runtimeDir = null, homeDir = null, env = process.env } = {}) {
+  if (!isNonEmptyString(opaqueHostId) || !/^[a-f0-9]{16,64}$/i.test(opaqueHostId)) {
+    throw new Error("A valid opaqueHostId is required for the Host control socket.");
+  }
+  const shortId = opaqueHostId.slice(0, 16);
+  const baseDir = isNonEmptyString(runtimeDir)
+    ? resolve(runtimeDir.trim())
+    : join(resolveAccountHomeDir({ homeDir, env, allowRoot: true }), ".oysterun", "sock");
+  const candidate = join(baseDir, `h-${shortId}.sock`);
+  if (Buffer.byteLength(candidate, "utf8") + 1 <= MACOS_SUN_PATH_MAX_BYTES) {
+    return validateUnixSocketPath(candidate).path;
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const fallback = join("/tmp", `oy-${uid}`, `h-${shortId}.sock`);
+  return validateUnixSocketPath(fallback).path;
+}
+
+export function ensurePrivateDir(dirPath) {
+  mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dirPath, 0o700);
+  } catch {
+    // Best-effort on filesystems without POSIX chmod support.
+  }
+  return dirPath;
+}
+
+export function writePrivateJsonAtomic(filePath, data) {
+  const dir = dirname(filePath);
+  ensurePrivateDir(dir);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  const content = `${JSON.stringify(data, null, 2)}\n`;
+  writeFileSync(tmpPath, content, { mode: 0o600 });
+  try {
+    chmodSync(tmpPath, 0o600);
+  } catch {
+    // Ignore on filesystems without POSIX chmod.
+  }
+  renameSync(tmpPath, filePath);
+  return filePath;
+}
+
+export function getMacCoreLayoutPaths(coreRoot) {
+  const root = canonicalPath(resolve(coreRoot));
+  return {
+    root,
+    launcherDir: join(root, "launcher"),
+    launcherBin: join(root, "launcher", "oysterun-core-launcher"),
+    versionsDir: join(root, "versions"),
+    stagingDir: join(root, "staging"),
+    transactionsDir: join(root, "transactions"),
+    hostsDir: join(root, "hosts"),
+    locksDir: join(root, "locks"),
+    catalogPath: join(root, "catalog.json"),
+  };
+}
+
+export function getMacCoreVersionPaths(coreRoot, versionDigest) {
+  if (!isNonEmptyString(versionDigest) || !/^[a-f0-9]{12,64}$/i.test(versionDigest)) {
+    throw new Error(`Invalid Core version digest: ${String(versionDigest)}`);
+  }
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  const versionDir = join(layout.versionsDir, versionDigest);
+  if (!isPathInside(layout.versionsDir, versionDir)) {
+    throw new Error("Core version directory escaped versions root.");
+  }
+  const runtimeDir = join(versionDir, "runtime");
+  const appDir = join(versionDir, "app");
+  return {
+    versionDir,
+    runtimeDir,
+    nodeBin: join(runtimeDir, "bin", "node"),
+    npmCli: join(runtimeDir, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    appDir,
+    cliPath: join(appDir, "bin", "oysterun.mjs"),
+    serverPath: join(appDir, "host-service", "server.mjs"),
+    manifestPath: join(versionDir, "core-manifest.json"),
+  };
+}
+
+export function isMacCoreRuntimePath(candidatePath, { homeDir = null, coreRoot = null, env = process.env } = {}) {
+  if (!isNonEmptyString(candidatePath)) return false;
+  const normalized = candidatePath.replaceAll("\\", "/");
+  if (/\/Library\/Application Support\/Oysterun\/Core\/versions\/[a-f0-9]{12,64}(?:\/|$)/i.test(normalized)) {
+    return true;
+  }
+  if (isNonEmptyString(coreRoot) || isNonEmptyString(env?.OYSTERUN_MACOS_CORE_ROOT)) {
+    try {
+      const root = resolveMacOsCoreRoot({ homeDir, coreRoot, env, allowRoot: true });
+      const resolvedCandidate = existsSync(candidatePath) ? realpathSync(candidatePath) : resolve(candidatePath);
+      return isPathInside(join(root, "versions"), resolvedCandidate);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isMacCoreInstallRoot(packageRoot, { homeDir = null, coreRoot = null, env = process.env } = {}) {
+  if (!isNonEmptyString(packageRoot)) return false;
+  return isMacCoreRuntimePath(packageRoot, { homeDir, coreRoot, env });
+}
+
+export function readMacCoreCatalog(coreRoot) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  if (!existsSync(layout.catalogPath)) {
+    return {
+      schema: MACOS_CORE_CATALOG_SCHEMA,
+      generation: 0,
+      default_version_digest: null,
+      versions: {},
+      hosts: {},
+      highest_verified_sequence: {},
+      updated_at: null,
+    };
+  }
+  const raw = JSON.parse(readFileSync(layout.catalogPath, "utf8"));
+  if (!raw || typeof raw !== "object" || raw.schema !== MACOS_CORE_CATALOG_SCHEMA) {
+    throw new Error("macOS Core catalog has an unrecognized or corrupt schema.");
+  }
+  return {
+    schema: MACOS_CORE_CATALOG_SCHEMA,
+    generation: Number.isInteger(raw.generation) ? raw.generation : 0,
+    default_version_digest: isNonEmptyString(raw.default_version_digest) ? raw.default_version_digest : null,
+    versions: raw.versions && typeof raw.versions === "object" ? raw.versions : {},
+    hosts: raw.hosts && typeof raw.hosts === "object" ? raw.hosts : {},
+    highest_verified_sequence:
+      raw.highest_verified_sequence && typeof raw.highest_verified_sequence === "object"
+        ? raw.highest_verified_sequence
+        : {},
+    updated_at: raw.updated_at || null,
+  };
+}
+
+export function writeMacCoreCatalog(coreRoot, catalog) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  ensurePrivateDir(layout.root);
+  const next = {
+    ...catalog,
+    schema: MACOS_CORE_CATALOG_SCHEMA,
+    generation: (Number.isInteger(catalog.generation) ? catalog.generation : 0) + 1,
+    updated_at: new Date().toISOString(),
+  };
+  writePrivateJsonAtomic(layout.catalogPath, next);
+  return next;
+}
+
+// Verify a version directory's files exist, have safe ownership/permissions, and
+// contain no symlinks escaping the version directory.
+export function verifyMacCoreVersionTree(coreRoot, versionDigest, { uid = null } = {}) {
+  const expectedUid = Number.isInteger(uid)
+    ? uid
+    : (typeof process.getuid === "function" ? process.getuid() : null);
+  const paths = getMacCoreVersionPaths(coreRoot, versionDigest);
+  if (!existsSync(paths.versionDir)) {
+    return { ok: false, code: "version_missing", message: `Core version ${versionDigest} does not exist.` };
+  }
+  const required = [
+    paths.nodeBin,
+    paths.cliPath,
+    paths.serverPath,
+    paths.manifestPath,
+  ];
+  for (const file of required) {
+    if (!existsSync(file)) {
+      return { ok: false, code: "version_incomplete", message: `Core version ${versionDigest} is missing ${basename(file)}.` };
+    }
+    const lst = lstatSync(file);
+    if (lst.isSymbolicLink()) {
+      const target = realpathSync(file);
+      if (!isPathInside(paths.versionDir, target)) {
+        return { ok: false, code: "symlink_escape", message: `Symlink ${file} escapes version directory.` };
+      }
+    }
+    const st = statSync(file);
+    if (expectedUid !== null && st.uid !== expectedUid) {
+      return { ok: false, code: "owner_mismatch", message: `File ${file} is not owned by UID ${expectedUid}.` };
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return { ok: false, code: "unsafe_permissions", message: `File ${file} is group- or world-writable.` };
+    }
+  }
+  // Ensure private runtime NEVER exposes bin/npm, bin/npx, or bin/tmux on PATH.
+  for (const forbidden of ["npm", "npx", "tmux"]) {
+    const candidate = join(paths.runtimeDir, "bin", forbidden);
+    if (existsSync(candidate)) {
+      return { ok: false, code: "forbidden_runtime_bin", message: `Private Core runtime must not contain bin/${forbidden}.` };
+    }
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(paths.manifestPath, "utf8"));
+  } catch {
+    return { ok: false, code: "manifest_corrupt", message: "Core version manifest is corrupt." };
+  }
+  if (!manifest || manifest.schema !== MACOS_CORE_MANIFEST_SCHEMA || manifest.digest !== versionDigest) {
+    return { ok: false, code: "manifest_mismatch", message: "Core version manifest digest or schema mismatch." };
+  }
+  return { ok: true, paths, manifest };
+}
+
+// Adopt an existing compatible Core version or seed a new immutable version without
+// downgrading a newer compatible version already active for this Host.
+export function adoptOrRegisterHostCoreVersion({
+  coreRoot,
+  configDir,
+  localHostId = null,
+  channel = "beta",
+  serviceLabel = null,
+  appBundlePath = null,
+  candidateDigest,
+  candidateMetadata,
+  forceVersionSwitch = false,
+  uid = null,
+} = {}) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const verification = verifyMacCoreVersionTree(coreRoot, candidateDigest, { uid });
+  if (!verification.ok) {
+    const error = new Error(verification.message);
+    error.code = verification.code;
+    throw error;
+  }
+
+  const catalog = readMacCoreCatalog(coreRoot);
+  const versions = { ...catalog.versions };
+  versions[candidateDigest] = {
+    digest: candidateDigest,
+    version: candidateMetadata?.version || verification.manifest.version,
+    channel: candidateMetadata?.channel || verification.manifest.channel || channel,
+    arch: candidateMetadata?.arch || verification.manifest.arch || process.arch,
+    min_macos: candidateMetadata?.min_macos || verification.manifest.min_macos || "13.0",
+    sha256: candidateMetadata?.sha256 || verification.manifest.sha256 || candidateDigest,
+    verified_at: new Date().toISOString(),
+  };
+
+  const existingHost = catalog.hosts[opaqueHostId] || null;
+  let chosenDigest = candidateDigest;
+  let adoptedExisting = false;
+
+  if (!forceVersionSwitch && existingHost?.active_version_digest) {
+    const existingDigest = existingHost.active_version_digest;
+    const existingMeta = versions[existingDigest];
+    const existingCheck = verifyMacCoreVersionTree(coreRoot, existingDigest, { uid });
+    if (existingCheck.ok && existingMeta?.version) {
+      const cmp = compareOysterunSemver(existingMeta.version, versions[candidateDigest].version);
+      if (cmp !== null && cmp >= 0) {
+        chosenDigest = existingDigest;
+        adoptedExisting = true;
+      }
+    }
+  } else if (!forceVersionSwitch && !existingHost && catalog.default_version_digest) {
+    const defDigest = catalog.default_version_digest;
+    const defMeta = versions[defDigest];
+    const defCheck = verifyMacCoreVersionTree(coreRoot, defDigest, { uid });
+    if (defCheck.ok && defMeta?.version) {
+      const cmp = compareOysterunSemver(defMeta.version, versions[candidateDigest].version);
+      if (cmp !== null && cmp >= 0) {
+        chosenDigest = defDigest;
+        adoptedExisting = true;
+      }
+    }
+  }
+
+  const nextHost = {
+    schema: MACOS_CORE_HOST_BINDING_SCHEMA,
+    opaque_host_id: opaqueHostId,
+    config_dir: canonicalConfig,
+    local_host_id: isNonEmptyString(localHostId) ? localHostId.trim() : existingHost?.local_host_id || null,
+    channel: existingHost?.channel || channel,
+    active_version_digest: chosenDigest,
+    previous_version_digest:
+      chosenDigest !== existingHost?.active_version_digest
+        ? (existingHost?.active_version_digest || null)
+        : (existingHost?.previous_version_digest || null),
+    service_label:
+      isNonEmptyString(serviceLabel)
+        ? serviceLabel.trim()
+        : existingHost?.service_label || computeMacHostServiceLabel({ configDir: canonicalConfig, localHostId }),
+    app_bundle_path: isNonEmptyString(appBundlePath) ? appBundlePath.trim() : existingHost?.app_bundle_path || null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const nextDefaultDigest = (() => {
+    if (!catalog.default_version_digest || !versions[catalog.default_version_digest]) {
+      return chosenDigest;
+    }
+    const cmp = compareOysterunSemver(
+      versions[chosenDigest]?.version || "0.0.0",
+      versions[catalog.default_version_digest]?.version || "0.0.0"
+    );
+    return cmp !== null && cmp > 0 ? chosenDigest : catalog.default_version_digest;
+  })();
+
+  const savedCatalog = writeMacCoreCatalog(coreRoot, {
+    ...catalog,
+    default_version_digest: nextDefaultDigest,
+    versions,
+    hosts: {
+      ...catalog.hosts,
+      [opaqueHostId]: nextHost,
+    },
+  });
+
+  const hostDir = join(getMacCoreLayoutPaths(coreRoot).hostsDir, opaqueHostId);
+  writePrivateJsonAtomic(join(hostDir, "binding.json"), nextHost);
+
+  return {
+    opaqueHostId,
+    adoptedExisting,
+    chosenDigest,
+    versionPaths: getMacCoreVersionPaths(coreRoot, chosenDigest),
+    hostBinding: nextHost,
+    catalog: savedCatalog,
+  };
+}
+
+// Single-shot immutable target resolution: resolves ONE fixed version directory
+// for a Host so nodeBin, cliPath, serverPath, and tool_scripts never mix versions
+// across an in-flight update (fixes E02).
+export function resolveHostCoreTarget({
+  coreRoot,
+  configDir,
+  localHostId = null,
+  uid = null,
+} = {}) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const catalog = readMacCoreCatalog(coreRoot);
+
+  // Match exact opaqueHostId first; if localHostId was not yet known, match unique config_dir entry.
+  let binding = catalog.hosts[opaqueHostId] || null;
+  if (!binding && !localHostId) {
+    const matches = Object.values(catalog.hosts).filter(
+      (entry) => entry && entry.config_dir === canonicalConfig
+    );
+    if (matches.length === 1) {
+      binding = matches[0];
+    } else if (matches.length > 1) {
+      const error = new Error("Ambiguous macOS Core host bindings for the same config directory.");
+      error.code = "AMBIGUOUS_HOST_BINDING";
+      throw error;
+    }
+  }
+
+  const chosenDigest = binding?.active_version_digest || catalog.default_version_digest;
+  if (!chosenDigest) {
+    return {
+      resolved: false,
+      code: "core_not_installed",
+      opaqueHostId,
+      configDir: canonicalConfig,
+      binding,
+      catalogGeneration: catalog.generation,
+    };
+  }
+  const verification = verifyMacCoreVersionTree(coreRoot, chosenDigest, { uid });
+  if (!verification.ok) {
+    return {
+      resolved: false,
+      code: verification.code,
+      message: verification.message,
+      opaqueHostId,
+      configDir: canonicalConfig,
+      digest: chosenDigest,
+      binding,
+      catalogGeneration: catalog.generation,
+    };
+  }
+  return {
+    resolved: true,
+    opaqueHostId: binding?.opaque_host_id || opaqueHostId,
+    configDir: canonicalConfig,
+    digest: chosenDigest,
+    version: catalog.versions[chosenDigest]?.version || verification.manifest.version,
+    channel: binding?.channel || catalog.versions[chosenDigest]?.channel || "beta",
+    previousDigest: binding?.previous_version_digest || null,
+    paths: verification.paths,
+    manifest: verification.manifest,
+    binding,
+    catalogGeneration: catalog.generation,
+  };
+}
+
+// Non-blocking atomic lock file (O_CREAT | O_EXCL) with ordered acquisition (§02.1).
+// Never steals a lock based on elapsed time; verifies owner metadata cleanly.
+export function acquireOrderedOperationLocks(coreRoot, lockSpecs = []) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  ensurePrivateDir(layout.locksDir);
+
+  const normalized = lockSpecs.map((spec) => {
+    const rank = LOCK_ORDER.indexOf(spec.kind);
+    if (rank < 0) throw new Error(`Unknown lock kind: ${spec.kind}`);
+    const safeKey = String(spec.key || "global").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    return {
+      rank,
+      kind: spec.kind,
+      key: safeKey,
+      path: join(layout.locksDir, `${String(rank).padStart(2, "0")}-${spec.kind}-${safeKey}.lock`),
+    };
+  });
+
+  // Sort strictly by canonical hierarchy rank then key to prevent deadlocks.
+  normalized.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.key.localeCompare(b.key)));
+
+  const acquired = [];
+  try {
+    for (const item of normalized) {
+      if (acquired.some((held) => held.path === item.path)) continue;
+      let fd;
+      try {
+        fd = openSync(item.path, "wx", 0o600);
+      } catch (err) {
+        if (err?.code === "EEXIST") {
+          let holder = null;
+          try {
+            holder = JSON.parse(readFileSync(item.path, "utf8"));
+          } catch {
+            holder = null;
+          }
+          const busy = new Error(`Operation lock busy: ${item.kind}:${item.key}`);
+          busy.code = "OYSTERUN_LOCK_BUSY";
+          busy.lockKind = item.kind;
+          busy.lockKey = item.key;
+          busy.holder = holder;
+          throw busy;
+        }
+        throw err;
+      }
+      try {
+        writeFileSync(
+          fd,
+          JSON.stringify({
+            pid: process.pid,
+            kind: item.kind,
+            key: item.key,
+            acquired_at: new Date().toISOString(),
+          }) + "\n"
+        );
+      } finally {
+        closeSync(fd);
+      }
+      acquired.push(item);
+    }
+  } catch (err) {
+    for (let i = acquired.length - 1; i >= 0; i -= 1) {
+      try {
+        unlinkSync(acquired[i].path);
+      } catch {
+        // Best-effort rollback of already acquired locks.
+      }
+    }
+    throw err;
+  }
+
+  let released = false;
+  return {
+    locks: acquired.map((item) => ({ kind: item.kind, key: item.key, path: item.path })),
+    release() {
+      if (released) return;
+      released = true;
+      for (let i = acquired.length - 1; i >= 0; i -= 1) {
+        try {
+          unlinkSync(acquired[i].path);
+        } catch {
+          // Ignore if already removed.
+        }
+      }
+    },
+  };
+}
+
+// Transaction journal helpers (§02.3)
+export function writeMacCoreTransaction(coreRoot, opId, record) {
+  if (!isNonEmptyString(opId) || !/^[a-zA-Z0-9._-]+$/.test(opId)) {
+    throw new Error(`Invalid operation ID: ${String(opId)}`);
+  }
+  if (!TX_STAGES.includes(record?.stage)) {
+    throw new Error(`Invalid transaction stage: ${String(record?.stage)}`);
+  }
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  const txDir = join(layout.transactionsDir, opId);
+  const txPath = join(txDir, "transaction.json");
+  const next = {
+    ...record,
+    schema: MACOS_CORE_TX_SCHEMA,
+    operation_id: opId,
+    updated_at: new Date().toISOString(),
+  };
+  writePrivateJsonAtomic(txPath, next);
+  return next;
+}
+
+export function listActiveMacCoreTransactions(coreRoot) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  if (!existsSync(layout.transactionsDir)) return [];
+  const active = [];
+  for (const entry of readdirSync(layout.transactionsDir)) {
+    const txPath = join(layout.transactionsDir, entry, "transaction.json");
+    if (!existsSync(txPath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(txPath, "utf8"));
+      if (
+        parsed?.schema === MACOS_CORE_TX_SCHEMA &&
+        !["committed", "rolled_back"].includes(parsed.stage)
+      ) {
+        active.push(parsed);
+      }
+    } catch {
+      active.push({ operation_id: entry, stage: "recovery_required", corrupt: true });
+    }
+  }
+  return active;
+}
+
+// P855 mutual exclusion & shared version retention (§09.2):
+// Ensures removing one Host or entry NEVER deletes a Core version referenced by
+// another Host, an active transaction, or rollback protection.
+export function inspectMacCoreUninstallCoexistence({
+  coreRoot,
+  configDir,
+  localHostId = null,
+  uid = null,
+  expectedCatalogGeneration = null,
+} = {}) {
+  const canonicalConfig = canonicalPath(resolve(configDir));
+  const opaqueHostId = computeOpaqueHostId({ uid, configDir: canonicalConfig, localHostId });
+  const catalog = readMacCoreCatalog(coreRoot);
+  const activeTransactions = listActiveMacCoreTransactions(coreRoot);
+
+  if (expectedCatalogGeneration !== null && catalog.generation !== expectedCatalogGeneration) {
+    return {
+      allowed: false,
+      code: "catalog_changed_since_inventory",
+      reason: "Core catalog changed after uninstall inventory; re-run preflight.",
+      catalogGeneration: catalog.generation,
+      activeTransactions,
+    };
+  }
+  if (activeTransactions.length > 0) {
+    return {
+      allowed: false,
+      code: "active_core_transaction",
+      reason: `Cannot uninstall while Core transaction(s) are active or require recovery: ${activeTransactions.map((t) => `${t.operation_id}(${t.stage})`).join(", ")}.`,
+      catalogGeneration: catalog.generation,
+      activeTransactions,
+    };
+  }
+
+  const otherHosts = Object.values(catalog.hosts).filter(
+    (entry) => entry && entry.opaque_host_id !== opaqueHostId && entry.config_dir !== canonicalConfig
+  );
+  const retainedDigests = new Set();
+  for (const other of otherHosts) {
+    if (other.active_version_digest) retainedDigests.add(other.active_version_digest);
+    if (other.previous_version_digest) retainedDigests.add(other.previous_version_digest);
+  }
+
+  const allDigests = Object.keys(catalog.versions);
+  const removableDigests = allDigests.filter((d) => !retainedDigests.has(d));
+  return {
+    allowed: true,
+    opaqueHostId,
+    catalogGeneration: catalog.generation,
+    otherHostCount: otherHosts.length,
+    retainedDigests: [...retainedDigests],
+    removableDigests,
+    sharedCoreRetained: otherHosts.length > 0,
+  };
+}
+
+export function pruneUnreferencedCoreVersions(coreRoot, { keepDigests = [] } = {}) {
+  const activeTx = listActiveMacCoreTransactions(coreRoot);
+  if (activeTx.length > 0) {
+    return { removed: [], skippedReason: "active_core_transaction" };
+  }
+  const catalog = readMacCoreCatalog(coreRoot);
+  const referenced = new Set(keepDigests.filter(isNonEmptyString));
+  if (catalog.default_version_digest) referenced.add(catalog.default_version_digest);
+  for (const host of Object.values(catalog.hosts)) {
+    if (host?.active_version_digest) referenced.add(host.active_version_digest);
+    if (host?.previous_version_digest) referenced.add(host.previous_version_digest);
+  }
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  const removed = [];
+  if (existsSync(layout.versionsDir)) {
+    for (const digest of readdirSync(layout.versionsDir)) {
+      if (referenced.has(digest)) continue;
+      const versionDir = join(layout.versionsDir, digest);
+      if (isPathInside(layout.versionsDir, versionDir)) {
+        rmSync(versionDir, { recursive: true, force: true });
+        delete catalog.versions[digest];
+        removed.push(digest);
+      }
+    }
+  }
+  if (removed.length > 0) {
+    writeMacCoreCatalog(coreRoot, catalog);
+  }
+  return { removed, skippedReason: null };
+}

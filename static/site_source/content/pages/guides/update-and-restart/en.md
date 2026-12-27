@@ -21,8 +21,16 @@ updated: 2026-12-25
 
 Choose the update method for your installation.
 
-- **Mac app (.dmg)** — Click the **Oysterun Host.app** icon in the menu bar and choose **Update Available** when shown to open **Update**. If the app asks you to reinstall, [download the Mac app](/download/) for Apple Silicon with macOS 13 or later.
-- **Terminal installation (CLI/npm)** — Use **Host Preferences → Update** to update the installed Host package. The terminal equivalent is `oysterun service:update --channel latest` for stable releases or `oysterun service:update --channel beta` for beta releases.
+- **Mac app (.dmg) and macOS installer (Shared Standalone Core)** — Both the Mac app and official macOS installer share the per-account Host Core at `~/Library/Application Support/Oysterun/Core/`. Use **Host Preferences → Update** (or click **Update Available** in the **Oysterun Host.app** menu bar) to update the shared Core without touching the signed app bundle. When replacing `Oysterun Host.app` itself in Finder (after confirming Core runs independently and no update/recovery is active), choose **Quit Oysterun App (`⌘Q`)** so your running Core keeps working, drag the new app into Applications (confirming macOS administrator authorization if prompted), and reopen the app to verify the updated app version and signature while reattaching to the same Core.
+- **Terminal installation (Linux / CLI/npm)** — Use **Host Preferences → Update** to update the installed Host package. The terminal equivalent is `oysterun service:update --channel latest` for stable releases or `oysterun service:update --channel beta` for beta releases.
+
+## Migrating a Legacy macOS Installation (Agent Migration Guide) {#macos-legacy-migration}
+
+If an older macOS Host still runs from inside `Oysterun Host.app` or a legacy npm prefix, keep the existing Host data root (`~/.oysterun` or your custom config directory), Host identity, and login auto-start preference intact:
+
+1. **Inventory first (read-only):** From an independent terminal or Agent outside the Host being migrated, record the macOS user account, config root, `local_host_id`, running LaunchAgents (`launchctl print`), listening port, active Sessions, Scheduler schedules, and existing login auto-start setting (never infer login preference from whether the Host is currently running, and never replace a missing legacy field with the fresh-install default).
+2. **Stop safely and back up consistently:** Stop the legacy service cleanly, verify zero remaining database holders (`lsof`), and take a consistent SQLite backup covering Matrix, tool events, `oysterun.sqlite` (Scheduler), search index, attachments, external media, config, and service definitions (never copy live active WAL files blindly).
+3. **Switch once to Shared Standalone Core:** Install the verified macOS release for the same account and data root without resetting or re-registering the Host. Verify that App, CLI, and login service all resolve the same Core version and `local_host_id` with `status=ok` and `host_local_ready=true`, then verify existing Sessions, history, attachments, Scheduler runs, and remote access. If an unsafe downgrade is detected after newer writes, keep the current data and diagnostics instead of overwriting with an older snapshot.
 
 ## Before an update {#before-update}
 

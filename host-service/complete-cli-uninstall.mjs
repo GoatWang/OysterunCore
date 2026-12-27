@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { userInfo } from "node:os";
 import { resolveNodeNpmRuntimeIdentity, buildNodeNpmChildEnvironment, assertNodeNpmRuntimeIdentityMatches } from "./node-npm-runtime-identity.mjs";
 import { pruneUnusedPrivateTmuxRuntimes } from "./private-tmux-runtime.mjs";
+import { inspectMacCoreUninstallCoexistence, isMacCoreInstallRoot, resolveMacOsCoreRoot } from "./macos-core-target.mjs";
 
 function inside(parent, child) {
   const r = relative(parent, child);
@@ -40,6 +41,37 @@ export function buildUninstallProbeEnvironment(env) {
 export function resolveLaunchingCli({ cliPath, env = process.env, spawn = spawnSync } = {}) {
   const cli = realpathSync(cliPath);
   const root = dirname(dirname(cli));
+  const osUser = userInfo();
+  if (process.getuid() !== osUser.uid || process.geteuid() !== osUser.uid) {
+    throw new Error("Running OS user identity is ambiguous; run uninstall as the installation owner without escalation.");
+  }
+  // P879 §09.1: Standalone per-account macOS Core CLI installation support without relaxing global npm prefix guard.
+  if (isMacCoreInstallRoot(root, { env }) && cli === join(root, "bin", "oysterun.mjs")) {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.oysterun;
+    if (manifest.name !== "oysterun" || bin !== "bin/oysterun.mjs") {
+      throw new Error("Launching standalone macOS Core package identity disagrees; repair before uninstalling.");
+    }
+    const coreRoot = resolveMacOsCoreRoot({ env, allowRoot: true });
+    const identity = resolveNodeNpmRuntimeIdentity({ nodeBin: process.execPath, env: buildUninstallProbeEnvironment(env), spawnSyncFn: spawn });
+    const childEnv = buildNodeNpmChildEnvironment(identity, env);
+    const probeEnv = buildUninstallProbeEnvironment(childEnv);
+    writableRemoval(root, osUser.uid);
+    return {
+      installMode: "macos_standalone_core",
+      coreRoot,
+      cli,
+      root,
+      prefix: coreRoot,
+      manifestSha256: createHash("sha256").update(readFileSync(join(root, "package.json"))).digest("hex"),
+      bin: cli,
+      identity,
+      childEnv,
+      probeEnv,
+      user: { uid: osUser.uid, name: osUser.username },
+      npmArgs: [],
+    };
+  }
   const prefix = dirname(dirname(dirname(root)));
   if (root !== join(prefix, "lib", "node_modules", "oysterun") || cli !== join(root, "bin", "oysterun.mjs")) {
     throw new Error("Complete uninstall requires the installed global Oysterun CLI, not a checkout or npm link. Run the exact installed prefix/bin/oysterun.");
@@ -60,11 +92,9 @@ export function resolveLaunchingCli({ cliPath, env = process.env, spawn = spawnS
   if (canonical(modules) !== canonical(join(prefix, "lib", "node_modules")) || canonical(join(modules, "oysterun")) !== root) {
     throw new Error("Matching npm does not address the launching Oysterun prefix; no service or config was changed.");
   }
-  const osUser = userInfo();
-  if (process.getuid() !== osUser.uid || process.geteuid() !== osUser.uid) throw new Error("Running OS user identity is ambiguous; run uninstall as the installation owner without escalation.");
   writableRemoval(root, osUser.uid);
   accessSync(join(prefix, "bin"), constants.W_OK | constants.X_OK);
-  return { cli, root, prefix, manifestSha256: createHash("sha256").update(readFileSync(join(root, "package.json"))).digest("hex"), bin: join(prefix, "bin", "oysterun"), identity, childEnv, probeEnv, user: { uid: osUser.uid, name: osUser.username }, npmArgs };
+  return { installMode: "global_npm", cli, root, prefix, manifestSha256: createHash("sha256").update(readFileSync(join(root, "package.json"))).digest("hex"), bin: join(prefix, "bin", "oysterun"), identity, childEnv, probeEnv, user: { uid: osUser.uid, name: osUser.username }, npmArgs };
 }
 
 // P555 (B29): the website installer writes a small launcher that runs this CLI
@@ -134,6 +164,17 @@ export function preflightCompleteUninstall({ cliPath, configDir, stack, env = pr
   const installation = resolveLaunchingCli({ cliPath, env, spawn });
   const services = resolveServices({ repoRoot: installation.root, stack, env: { ...installation.probeEnv, OYSTERUN_NODE_BIN: installation.identity.node_path }, spawn });
   const config = canonical(resolve(configDir));
+  if (installation.installMode === "macos_standalone_core") {
+    const coexistence = inspectMacCoreUninstallCoexistence({
+      coreRoot: installation.coreRoot,
+      configDir: config,
+      uid: installation.user.uid,
+    });
+    if (!coexistence.allowed) {
+      throw new Error(coexistence.reason);
+    }
+    installation.coreCoexistence = coexistence;
+  }
   if (!services.some(t => t.config === config)) throw new Error("Selected config does not match the selected service stack(s); set OYSTERUN_CONFIG_DIR and --stack/OYSTERUN_RELEASE_STACK to the same installation. No changes made.");
   writableRemoval(config, installation.user.uid);
   const protectedPaths = [installation.prefix, installation.root, installation.identity.node_realpath, installation.identity.npm_cli_realpath, canonical(userInfo().homedir)];

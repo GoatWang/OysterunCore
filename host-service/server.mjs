@@ -57,6 +57,16 @@ import {
 import { createBackgroundMessageSearchJobs } from "./background-message-search-jobs.mjs";
 import { getServiceDefinitionIdentity, buildServiceRenderBundle } from "./lifecycle-service-render-bundle.mjs";
 import { parseHostPort, readUserHostPort } from "./host-port-resolution.mjs";
+import { computeOpaqueHostId, isMacCoreInstallRoot } from "./macos-core-target.mjs";
+import {
+  MAC_LOGIN_PUT_MAX_BYTES,
+  applyMacLoginPreferenceUpdate,
+  buildMacLoginApiPayload,
+  isMacLoginSupported,
+  observeMacLoginSystemState,
+  readMacLoginState,
+} from "./macos-login-preference.mjs";
+import { isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 import {
   assertConfirmedUpdateTarget, assertFreshContinuitySnapshot, continuityDigest, continuityFailure, recordContinuityRecovery,
   continuityReceiptPath, prepareContinuity, readContinuity, bindFreshContinuityBaseline, writeContinuityAtomic,
@@ -8130,6 +8140,46 @@ function readRawBody(req) {
   });
 }
 
+function readBoundedRawText(req, maxBytes = MAC_LOGIN_PUT_MAX_BYTES) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const failOversize = () => {
+      if (settled) return;
+      settled = true;
+      const err = new Error("Request body is too large.");
+      err.status = 413;
+      err.code = "payload_too_large";
+      rejectPromise(err);
+    };
+    const cl = Number(req.headers["content-length"]);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      failOversize();
+      return;
+    }
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        failOversize();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(err);
+    });
+  });
+}
+
 function readBody(req) {
   return readRawBody(req).then((buffer) => {
     try {
@@ -8190,7 +8240,7 @@ function readBoundedJsonBody(req, maxBytes) {
   });
 }
 
-function respond(res, status, body) {
+function respond(res, status, body, extraHeaders = {}) {
   const finalized = finalizeSchedulerMutationResponse({
     audit: res._schedulerMutationAudit,
     status,
@@ -8198,7 +8248,7 @@ function respond(res, status, body) {
     recordAudit: (receipt) => mailStore.recordCapabilityAudit(receipt),
     recordFailureDiagnostic: appendHostRuntimeDiagnostic,
   });
-  res.writeHead(finalized.status, { "Content-Type": "application/json" });
+  res.writeHead(finalized.status, { "Content-Type": "application/json", ...extraHeaders });
   res.end(JSON.stringify(finalized.body));
 }
 
@@ -10433,10 +10483,17 @@ function buildOysterunBetaUpdateStatusPayload(extra = {}) {
   };
 }
 
+function resolveCurrentHostInstallSource() {
+  if (isMacCoreInstallRoot(REPO_ROOT)) return "macos_standalone_core";
+  if (isPrivateBundledRuntime({ nodeBin: process.execPath })) return "macos_app_bundle";
+  return "global_npm";
+}
+
 function buildOysterunUpdateStatusPayload(extra = {}) {
   // Package exchange precedes restart. Keep the user-visible current version
   // bound to this running coordinator, including failed pre-handoff updates.
   const currentVersion = P233_RUNNING_PACKAGE_VERSION;
+  const installSource = resolveCurrentHostInstallSource();
   const channel = normalizeOysterunUpdateChannel(extra.channel, currentVersion);
   const source = normalizeOysterunUpdateSource(extra.source, "status");
   const reminder = readUpdateReminderState({ configDir: getConfigDir() });
@@ -10453,6 +10510,7 @@ function buildOysterunUpdateStatusPayload(extra = {}) {
   const payload = {
     status: extra.status || "update_status",
     package_name: OYSTERUN_NPM_PACKAGE_NAME,
+    install_source: installSource,
     current_version: currentVersion,
     channel,
     newest_version: newestVersion || null,
@@ -13900,6 +13958,8 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
   });
   const payload = {
     platform: process.platform,
+    install_source: resolveCurrentHostInstallSource(),
+    login_start_supported: isMacLoginSupported(),
     debug_options: buildDebugOptionsPayload(config),
     folder_access_settings_supported: supportsMacFolderAccessPermissions(),
     debug_host_preferences_full_disk_access_block_enabled:
@@ -18826,8 +18886,9 @@ const server = createServer(async (req, res) => {
   );
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, X-Oysterun-Paired-Host, X-Oysterun-RouteC, X-Oysterun-Service-Control-Token"
+    "Content-Type, Authorization, X-Oysterun-Paired-Host, X-Oysterun-RouteC, X-Oysterun-Service-Control-Token, If-Match, Idempotency-Key"
   );
+  res.setHeader("Access-Control-Expose-Headers", "ETag");
 
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -18889,6 +18950,8 @@ const server = createServer(async (req, res) => {
         remote_state: remoteState,
         remote_ready: remoteReady,
         local_host_id: localHostId,
+        config_dir_key: computeOpaqueHostId({ configDir: getConfigDir(), localHostId }),
+        install_source: resolveCurrentHostInstallSource(),
         local_url: `http://localhost:${PORT}`,
         remote_url: remoteReady ? addresses.host_address : null,
         sessions: sessionManager.sessions.size,
@@ -20633,7 +20696,19 @@ const server = createServer(async (req, res) => {
             });
           }
           const polled = await pollAndApplyPhonePairBindStatus(bindCode);
-          const currentConfig = readConfig();
+          if (
+          Object.prototype.hasOwnProperty.call(body, "mac_login_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "start_at_login") ||
+          Object.prototype.hasOwnProperty.call(body, "login_start_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "mac_login")
+        ) {
+          return respond(res, 400, {
+            error: "Mac login auto-start must be updated via PUT /dev/preferences/mac-login.",
+            code: "mac_login_dedicated_endpoint_required",
+            config_mutated: false,
+          });
+        }
+        const currentConfig = readConfig();
           const remoteState = readHostRemoteState(currentConfig);
           const remoteReady = remoteState === "remote_ready";
           const addresses = readHostAddresses();
@@ -22883,7 +22958,19 @@ const server = createServer(async (req, res) => {
           if (url.searchParams.get("sync") === "1") {
             const requireEligibility = url.searchParams.get("require_eligibility") === "1";
             const synced = await refreshHostAccountBindingAndApply({ requireEligibility });
-            const currentConfig = readConfig();
+            if (
+          Object.prototype.hasOwnProperty.call(body, "mac_login_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "start_at_login") ||
+          Object.prototype.hasOwnProperty.call(body, "login_start_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "mac_login")
+        ) {
+          return respond(res, 400, {
+            error: "Mac login auto-start must be updated via PUT /dev/preferences/mac-login.",
+            code: "mac_login_dedicated_endpoint_required",
+            config_mutated: false,
+          });
+        }
+        const currentConfig = readConfig();
             const remoteState = readHostRemoteState(currentConfig);
             const remoteReady = remoteState === "remote_ready";
             const remoteUrl = remoteReady
@@ -23138,6 +23225,63 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // ── P879 Q9-1 / Q9-4: Dedicated Mac login auto-start preference endpoint ──
+    if (req.method === "GET" && path === "/dev/preferences/mac-login") {
+      if (!requireDashboardMode(claims, res)) return;
+      if (!isMacLoginSupported()) {
+        return respond(
+          res,
+          400,
+          { error: "Mac login auto-start is only supported on macOS Hosts.", code: "mac_login_unsupported" },
+          { "Cache-Control": "no-store" }
+        );
+      }
+      try {
+        const localHostId = resolveLocalHostIdentity(readConfig());
+        const state = readMacLoginState({ configDir: getConfigDir(), localHostId });
+        const observation = observeMacLoginSystemState({ state });
+        return respond(
+          res,
+          200,
+          buildMacLoginApiPayload({ state, observation, running: true, saved: true }),
+          { "Cache-Control": "no-store", ETag: state.etag }
+        );
+      } catch (err) {
+        return respond(
+          res,
+          500,
+          { error: err?.message || "Could not read Mac login preference.", code: err?.code || "mac_login_read_failed" },
+          { "Cache-Control": "no-store" }
+        );
+      }
+    }
+
+    if (req.method === "PUT" && path === "/dev/preferences/mac-login") {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const rawText = await readBoundedRawText(req, MAC_LOGIN_PUT_MAX_BYTES);
+        const localHostId = resolveLocalHostIdentity(readConfig());
+        const result = applyMacLoginPreferenceUpdate({
+          configDir: getConfigDir(),
+          localHostId,
+          rawBody: rawText,
+          ifMatch: req.headers["if-match"],
+          idempotencyKey: req.headers["idempotency-key"],
+          running: true,
+        });
+        const headers = { "Cache-Control": "no-store", ...(result.etag ? { ETag: result.etag } : {}) };
+        return respond(res, result.status, result.body, headers);
+      } catch (err) {
+        const status = err?.status === 413 ? 413 : 400;
+        return respond(
+          res,
+          status,
+          { error: err?.message || "Could not update Mac login preference.", code: err?.code || "mac_login_update_failed" },
+          { "Cache-Control": "no-store" }
+        );
+      }
+    }
+
     if (req.method === "POST" && path === "/sessions/restore-previous") {
       if (!requireDashboardMode(claims, res)) return;
       try {
@@ -23252,6 +23396,18 @@ const server = createServer(async (req, res) => {
             error:
               "direct_host_url / public_base_url are no longer configurable; this Host's formal address is its registered Tunnel URL. Reload Host Preferences and save again.",
             code: "host_direct_url_retired",
+            config_mutated: false,
+          });
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(body, "mac_login_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "start_at_login") ||
+          Object.prototype.hasOwnProperty.call(body, "login_start_enabled") ||
+          Object.prototype.hasOwnProperty.call(body, "mac_login")
+        ) {
+          return respond(res, 400, {
+            error: "Mac login auto-start must be updated via PUT /dev/preferences/mac-login.",
+            code: "mac_login_dedicated_endpoint_required",
             config_mutated: false,
           });
         }

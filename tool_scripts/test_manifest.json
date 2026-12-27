@@ -991,6 +991,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p879-mac-login-ui.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
       "tier": "landing"
     },
@@ -3552,6 +3556,14 @@
     },
     {
       "path": "host-service/test-p876-loop-progress-r3-contract.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p879-mac-login-api-and-lifecycle.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p879-mac-shared-core-and-update.mjs",
       "tier": "landing"
     },
     {

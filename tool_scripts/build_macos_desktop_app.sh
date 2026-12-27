@@ -15,6 +15,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_SRC_DIR="${REPO_ROOT}/desktop/macos/OysterunHostApp"
+CORE_LAUNCHER_SRC="${REPO_ROOT}/desktop/macos/CoreLauncher/main.swift"
 NODE_RUNTIME_ENTITLEMENTS="${APP_SRC_DIR}/node-runtime.entitlements.plist"
 OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${REPO_ROOT}/host-service/package.json")"
@@ -31,6 +32,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 for required in \
   "${APP_SRC_DIR}/main.swift" \
+  "${CORE_LAUNCHER_SRC}" \
   "${APP_SRC_DIR}/Info.plist" \
   "${NODE_RUNTIME_ENTITLEMENTS}" \
   "${MENU_SVG}" \
@@ -74,13 +76,20 @@ trap 'rm -rf "${WORK_TMP}"' EXIT
 rm -rf "${APP_BUNDLE}" "${DMG_PATH}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
-echo "[1/7] Compiling OysterunHostApp Swift binary..."
+echo "[1/7] Compiling OysterunHostApp & CoreLauncher Swift binaries..."
 swiftc -O \
   -framework AppKit \
   -framework CryptoKit \
   -framework Security \
   -o "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" \
   "${APP_SRC_DIR}/main.swift"
+mkdir -p "${APP_BUNDLE}/Contents/Resources/launcher"
+swiftc -O \
+  -framework CryptoKit \
+  -framework Foundation \
+  -o "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher" \
+  "${CORE_LAUNCHER_SRC}"
+chmod 0755 "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher"
 APP_BIN_ARCH="$(lipo -archs "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp" 2>/dev/null || uname -m)"
 echo "OysterunHostApp arch: ${APP_BIN_ARCH}"
 
@@ -511,6 +520,7 @@ console.log("Verified signed bundled private tmux:", res.targetKey, res.reported
 '
 )
 
+sign_macho_file "${APP_BUNDLE}/Contents/Resources/launcher/oysterun-core-launcher"
 sign_macho_file "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
   codesign --force --sign - "${APP_BUNDLE}"

@@ -31,6 +31,7 @@ import {
 import { ManagedCustomAddressField } from './ManagedCustomAddress';
 import { HostAccountSection, type HostAccountSummary } from './HostAccountSection';
 import { OysterunSkillsSection, useOysterunSkills } from './OysterunSkillsSection';
+import { useMacLoginPreference } from './useMacLoginPreference';
 import {
   expireOysterunHostSession,
   classifyOysterunHostRequestAuthRejection,
@@ -119,7 +120,8 @@ type DesiredRestoreSession = {
   state?: string; reason?: string | null; oom_confirmed?: boolean; is_live?: boolean;
 };
 type Preferences = {
-  platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
+  platform?: string; install_source?: string; login_start_supported?: boolean;
+  display_name?: string; local_url?: string; managed_endpoint?: string;
   managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
@@ -2247,6 +2249,10 @@ export function HostPreferencesSurface() {
       : persistedRemoteEnabled;
   const isLocalOnly = !runtimeRemoteEnabled;
   const isAccountBound = preferences?.account?.bound === true;
+  const macLogin = useMacLoginPreference({
+    supported: preferences?.login_start_supported === true,
+    hostScopeKey: clean(preferences?.config_path) || clean(preferences?.local_url) || 'default',
+  });
   const hasRemoteOffPersistenceWarning =
     isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;
   const isRemoteSuspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
@@ -2611,6 +2617,41 @@ export function HostPreferencesSurface() {
                 <Field label="Login QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" disabled={disabled || qrLoading || !managedLoginQrReady || managedStatus !== 'ready'} onClick={() => void generateQr()}>{qrLoading ? 'Generating...' : 'Generate Login QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun login QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
               </>
             ) : null}
+            {macLogin.supported ? (
+              <Field label="Mac login" valueClass="settings-checkbox-row-value">
+                <div className="value-stack" data-oysterun-mac-login-row={macLogin.snapshot?.effective || 'loading'}>
+                  <div className="toggle-row">
+                    <span>
+                      <span className="hp-title-with-info">
+                        <strong id="host-mac-login-label">Start Oysterun Host when I log in to this Mac</strong>
+                        {renderInfo(
+                          'host-mac-login-status',
+                          'Mac login',
+                          <p>Saves immediately. Starts in the background without opening a browser.</p>
+                        )}
+                      </span>
+                      {macLogin.inlineStatusText ? (
+                        <div
+                          className={`field-hint${macLogin.inlineStatusWarning ? ' field-warning' : ''}`}
+                          id="host-mac-login-status-hint"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {macLogin.inlineStatusText}
+                        </div>
+                      ) : null}
+                    </span>
+                    <OysterunSwitch
+                      id="host-mac-login-toggle"
+                      aria-label="Start Oysterun Host when I log in to this Mac"
+                      checked={macLogin.enabled}
+                      disabled={disabled || !macLogin.loaded || macLogin.saving}
+                      onChange={(event) => void macLogin.toggle(event.target.checked)}
+                    />
+                  </div>
+                </div>
+              </Field>
+            ) : null}
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
           <Section
@@ -2639,7 +2680,7 @@ export function HostPreferencesSurface() {
             )}
             pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
           >
-            <Field label="Current Version"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div></Field>
+            <Field label="Current Version"><div className="value-stack"><div className="mono-path" id="host-update-current">{update?.current_version || '--'}</div>{update?.error && (update.error.includes("can’t replace the app in Applications") || update.error.includes("can't replace the app in Applications") || update.error.includes("startup setting points to a missing CLI")) ? <div className="field-hint field-warning" id="host-update-approved-conflict-error" role="alert">{update.error}</div> : null}</div></Field>
             {(update?.update_available === true || updateRunning || updateRecoveryVisible) ? (
               <Field label="Newest Version"><div className="value-stack"><div className="mono-path" id="host-update-newest">{update?.update_available === true && update?.current_version && updateNewest ? `${update.current_version} → ${updateNewest}` : updateNewest || '--'}</div><div className="mono-path hidden" id="host-update-latest" data-oysterun-p77-legacy-latest-alias="newest_version">{updateNewest || '--'}</div><div className="field-hint" id="host-update-status">{updateStatusCopy}</div></div></Field>
             ) : null}

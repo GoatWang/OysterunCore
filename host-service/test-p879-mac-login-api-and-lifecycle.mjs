@@ -1,0 +1,376 @@
+#!/usr/bin/env node
+import "./production-isolation-test-guard.mjs";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  applyMacLoginPreferenceUpdate,
+  claimMacLoginStartupEvent,
+  classifyLegacyMacLoginIntent,
+  initializeFreshMacLoginPreference,
+  markMacLoginServiceInstalled,
+  parseStrictMacLoginPutBody,
+  readMacLoginState,
+  recordManualHostStop,
+  renderMacExecutionServicePlist,
+  renderMacLoginTriggerPlist,
+} from "./macos-login-preference.mjs";
+import { hashDashboardPassword } from "./dashboard-password.mjs";
+import { getNodeNpmRuntimeIdentityPath, resolveNodeNpmRuntimeIdentity, writeNodeNpmRuntimeIdentity } from "./node-npm-runtime-identity.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..");
+
+async function pickFreePort() {
+  return new Promise((resolvePort, reject) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      s.close(() => resolvePort(addr.port));
+    });
+    s.on("error", reject);
+  });
+}
+
+test("1. Strict duplicate-key JSON validation & Q9-2/Q9-3/Q9-11 state transitions", () => {
+  // Valid boolean payloads
+  assert.deepEqual(parseStrictMacLoginPutBody('{"enabled":true}'), { ok: true, enabled: true });
+  assert.deepEqual(parseStrictMacLoginPutBody('{ "enabled" : false }'), { ok: true, enabled: false });
+
+  // Duplicate keys (including Unicode-escaped duplicates), extra fields, non-booleans, arrays, oversize
+  assert.equal(parseStrictMacLoginPutBody('{"enabled":true,"enabled":false}').code, "duplicate_json_key");
+  assert.equal(parseStrictMacLoginPutBody('{"enabled":true,"\\u0065nabled":false}').code, "duplicate_json_key");
+  assert.equal(parseStrictMacLoginPutBody('{"enabled":true,"display_name":"hack"}').code, "unexpected_fields");
+  assert.equal(parseStrictMacLoginPutBody('{"enabled":"true"}').code, "invalid_enabled_type");
+  assert.equal(parseStrictMacLoginPutBody('{"enabled":1}').code, "invalid_enabled_type");
+  assert.equal(parseStrictMacLoginPutBody('[true]').code, "invalid_body");
+  assert.equal(parseStrictMacLoginPutBody(`{"enabled":true,"x":"${"a".repeat(5000)}"}`).code, "payload_too_large");
+
+  // Q9-11: Legacy migration classification never infers from running state or fabricates fresh-install true
+  assert.deepEqual(
+    classifyLegacyMacLoginIntent({ servicePlistExists: true, serviceRunAtLoad: true, serviceDisabledOverride: false }),
+    { enabled: true, source: "migrated_preserved", indeterminate: false }
+  );
+  assert.deepEqual(
+    classifyLegacyMacLoginIntent({ servicePlistExists: true, serviceRunAtLoad: true, serviceDisabledOverride: true }),
+    { enabled: false, source: "migrated_preserved", indeterminate: false }
+  );
+  assert.deepEqual(
+    classifyLegacyMacLoginIntent({ servicePlistExists: true, serviceRunAtLoad: false }),
+    { enabled: false, source: "migrated_preserved", indeterminate: false }
+  );
+  assert.deepEqual(
+    classifyLegacyMacLoginIntent({ servicePlistExists: false }),
+    { enabled: null, source: "unknown_legacy", indeterminate: true }
+  );
+
+  // Q9-2, Q9-3, Q9-5, service:uninstall lifecycle
+  const scratch = mkdtempSync(join(tmpdir(), "p879-login-state-"));
+  try {
+    const cfg = join(scratch, "host-fresh");
+    mkdirSync(cfg, { recursive: true, mode: 0o700 });
+    const env = { ...process.env, OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE: "1", OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" };
+
+    // Fresh install defaults ON (Q9-2)
+    const fresh = initializeFreshMacLoginPreference({ configDir: cfg, localHostId: "h1", env });
+    assert.equal(fresh.enabled, true);
+    assert.equal(fresh.source, "fresh");
+
+    // User turns OFF -> adding a second entry / calling initializeFresh again MUST NOT reset to ON!
+    const offRes = applyMacLoginPreferenceUpdate({
+      configDir: cfg,
+      localHostId: "h1",
+      env,
+      rawBody: '{"enabled":false}',
+      ifMatch: fresh.etag,
+      idempotencyKey: "k-off-1",
+      systemAdapter: {
+        apply: () => ({ applied: true }),
+        observe: () => ({ registration: "not_registered", approval: "approved", effective: "inactive", reason: null, observed_generation: 1 }),
+      },
+    });
+    assert.equal(offRes.status, 200);
+    assert.equal(offRes.body.enabled, false);
+    const afterSecondEntry = initializeFreshMacLoginPreference({ configDir: cfg, localHostId: "h1", env });
+    assert.equal(afterSecondEntry.enabled, false, "Second entry must NEVER reset existing choice");
+
+    // Turn back ON with OS reconcile failure -> saved=true, warning surfaced, effective=unknown (never falsely active!)
+    const onFailOs = applyMacLoginPreferenceUpdate({
+      configDir: cfg,
+      localHostId: "h1",
+      env,
+      rawBody: '{"enabled":true}',
+      ifMatch: offRes.etag,
+      idempotencyKey: "k-on-osfail",
+      systemAdapter: {
+        apply: () => ({ applied: false, code: "launchctl_denied", error: "macOS denied background item registration." }),
+        observe: () => ({ registration: "not_registered", approval: "denied", effective: "denied", reason: "launchctl_denied", observed_generation: 2 }),
+      },
+    });
+    assert.equal(onFailOs.status, 200);
+    assert.equal(onFailOs.body.enabled, true);
+    assert.equal(onFailOs.body.saved, true);
+    assert.equal(onFailOs.body.effective, "unknown");
+    assert.match(onFailOs.body.warning, /macOS denied/);
+
+    // Q9-3: Manual Stop suppresses delayed login trigger in SAME session, does NOT disable enabled, and NEW login session starts ONCE!
+    recordManualHostStop({ configDir: cfg, localHostId: "h1", env, bootId: "boot-1", guiSessionId: "gui-1" });
+    assert.equal(readMacLoginState({ configDir: cfg, localHostId: "h1", env }).enabled, true, "Manual stop must preserve enabled=true");
+    const sameSessionClaim = claimMacLoginStartupEvent({ configDir: cfg, localHostId: "h1", env, bootId: "boot-1", guiSessionId: "gui-1" });
+    assert.equal(sameSessionClaim.shouldStart, false);
+    assert.equal(sameSessionClaim.reason, "manual_stop_same_session");
+
+    const nextLoginClaim = claimMacLoginStartupEvent({ configDir: cfg, localHostId: "h1", env, bootId: "boot-1", guiSessionId: "gui-2" });
+    assert.equal(nextLoginClaim.shouldStart, true);
+    const dupNextLogin = claimMacLoginStartupEvent({ configDir: cfg, localHostId: "h1", env, bootId: "boot-1", guiSessionId: "gui-2" });
+    assert.equal(dupNextLogin.shouldStart, false);
+    assert.equal(dupNextLogin.reason, "already_claimed_session");
+
+    // service:uninstall marks service_installed=false -> next login must NOT start!
+    markMacLoginServiceInstalled({ configDir: cfg, localHostId: "h1", env, installed: false });
+    const afterUninstallClaim = claimMacLoginStartupEvent({ configDir: cfg, localHostId: "h1", env, bootId: "boot-2", guiSessionId: "gui-3" });
+    assert.equal(afterUninstallClaim.shouldStart, false);
+    assert.equal(afterUninstallClaim.reason, "service_uninstalled");
+
+    // Two-role LaunchAgent plist contract (§03.2)
+    const execPlist = renderMacExecutionServicePlist({
+      serviceLabel: "com.oysterun.host",
+      launcherBin: "/Users/test/Library/Application Support/Oysterun/Core/launcher/oysterun-core-launcher",
+      configDir: cfg,
+      logPath: join(cfg, "logs", "host.log"),
+    });
+    assert.match(execPlist, /<key>RunAtLoad<\/key>\s*<false\/>/);
+    assert.match(execPlist, /<key>KeepAlive<\/key>\s*<false\/>/);
+
+    const trigPlist = renderMacLoginTriggerPlist({
+      triggerLabel: "com.oysterun.host.login-trigger",
+      launcherBin: "/Users/test/Library/Application Support/Oysterun/Core/launcher/oysterun-core-launcher",
+      configDir: cfg,
+      hostKey: fresh.host_key,
+      logPath: join(cfg, "logs", "trigger.log"),
+    });
+    assert.match(trigPlist, /<key>LimitLoadToSessionType<\/key>\s*<string>Aqua<\/string>/);
+    assert.match(trigPlist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+    assert.match(trigPlist, /<key>KeepAlive<\/key>\s*<false\/>/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("2. Live isolated Host HTTP API: GET/PUT /dev/preferences/mac-login, CORS preflight, If-Match 412, Idempotency-Key, auth, and general PUT guard", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-live-mac-login-"));
+  const configDir = join(scratch, "config");
+  const agentsDir = join(scratch, "LaunchAgents");
+  const workspaceDir = join(scratch, "workspace");
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+
+  const port = await pickFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const password = "p879-isolated-host-password";
+  mkdirSync(join(configDir, "config"), { recursive: true, mode: 0o700 });
+  const cfgPayload = JSON.stringify({
+    port,
+    display_name: "P879 Test Mac",
+    default_browse_path: workspaceDir,
+    dashboard_user: "owner",
+    dashboard_password_hash: hashDashboardPassword(password),
+    managed_tunnel_enabled: false,
+    daily_telemetry_enabled: false,
+  }, null, 2) + "\n";
+  writeFileSync(join(configDir, "config.json"), cfgPayload, { mode: 0o600 });
+  const runtimeIdentity = resolveNodeNpmRuntimeIdentity({ nodeBin: process.execPath });
+  writeNodeNpmRuntimeIdentity(configDir, runtimeIdentity);
+
+  let hostLog = "";
+  const hostProc = spawn(process.execPath, [join(repoRoot, "host-service", "server.mjs")], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      OYSTERUN_CONFIG_DIR: configDir,
+      OYSTERUN_NODE_BIN: runtimeIdentity.node_path,
+      OYSTERUN_NPM_CLI: runtimeIdentity.npm_cli_path,
+      OYSTERUN_NODE_NPM_IDENTITY_PATH: getNodeNpmRuntimeIdentityPath(configDir),
+      OYSTERUN_PORT: String(port),
+      OYSTERUN_BIND_HOST: "127.0.0.1",
+      OYSTERUN_DEFAULT_BROWSE_PATH: workspaceDir,
+      OYSTERUN_ROUTEC_MATRIX_STORAGE_PATH: join(scratch, "matrix", "homeserver.json"),
+      OYSTERUN_ROUTEC_MATRIX_MEDIA_ROOT: join(scratch, "matrix", "media"),
+      OYSTERUN_MANAGED_TUNNEL_ENABLED: "0",
+      OYSTERUN_LOCAL_ONLY: "1",
+      OYSTERUN_MAC_LOGIN_SUPPORTED_OVERRIDE: "1",
+      OYSTERUN_MAC_LAUNCH_AGENTS_DIR: agentsDir,
+      OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  hostProc.stdout.on("data", (d) => { hostLog += d.toString(); });
+  hostProc.stderr.on("data", (d) => { hostLog += d.toString(); });
+
+  try {
+    // Wait for /health ready
+    let health = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline && hostProc.exitCode === null) {
+      try {
+        const res = await fetch(`${baseUrl}/health`);
+        if (res.status === 200) {
+          health = await res.json();
+          if (health.status === "ok" && health.host_local_ready === true) break;
+        }
+      } catch {
+        // Booting
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(health?.host_local_ready, `Isolated Host failed to become ready (exit=${hostProc.exitCode}): ${hostLog.slice(-1500)}`);
+    assert.ok(health.config_dir_key, "/health must expose opaque config_dir_key");
+
+    // CORS preflight advertises If-Match, Idempotency-Key, and exposes ETag
+    const preflight = await fetch(`${baseUrl}/dev/preferences/mac-login`, { method: "OPTIONS" });
+    assert.equal(preflight.status, 204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers") || "";
+    assert.match(allowHeaders, /If-Match/i);
+    assert.match(allowHeaders, /Idempotency-Key/i);
+    assert.match(preflight.headers.get("access-control-expose-headers") || "", /ETag/i);
+
+    // Unauthenticated GET & PUT fail with 401
+    assert.equal((await fetch(`${baseUrl}/dev/preferences/mac-login`)).status, 401);
+    assert.equal(
+      (await fetch(`${baseUrl}/dev/preferences/mac-login`, { method: "PUT", body: '{"enabled":false}' })).status,
+      401
+    );
+
+    // Sign in via Dashboard password
+    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    // GET /dev/preferences reports login_start_supported=true
+    const prefsRes = await fetch(`${baseUrl}/dev/preferences`, { headers: authHeaders });
+    assert.equal(prefsRes.status, 200);
+    const prefsBody = await prefsRes.json();
+    assert.equal(prefsBody.login_start_supported, true);
+
+    // PUT /dev/preferences explicitly rejects mac_login fields!
+    const badGeneralPut = await fetch(`${baseUrl}/dev/preferences`, {
+      method: "PUT",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ mac_login_enabled: false }),
+    });
+    assert.equal(badGeneralPut.status, 400);
+    assert.equal((await badGeneralPut.json()).code, "mac_login_dedicated_endpoint_required");
+
+    // GET /dev/preferences/mac-login returns Cache-Control: no-store + ETag
+    const get1 = await fetch(`${baseUrl}/dev/preferences/mac-login`, { headers: authHeaders });
+    assert.equal(get1.status, 200);
+    assert.equal(get1.headers.get("cache-control"), "no-store");
+    const etag1 = get1.headers.get("etag");
+    assert.ok(etag1);
+    const body1 = await get1.json();
+    assert.ok(body1.host_key);
+
+    // Duplicate-key JSON rejected with 400
+    const dupKeyPut = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: { ...authHeaders, "Content-Type": "application/json", "If-Match": etag1 },
+      body: '{"enabled":true,"enabled":false}',
+    });
+    assert.equal(dupKeyPut.status, 400);
+    assert.equal((await dupKeyPut.json()).code, "duplicate_json_key");
+
+    // PUT enabled=true writes Aqua login trigger plist without restarting Core!
+    const putOn = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "If-Match": etag1,
+        "Idempotency-Key": "idem-on-1",
+      },
+      body: '{"enabled":true}',
+    });
+    assert.equal(putOn.status, 200);
+    const etagOn = putOn.headers.get("etag");
+    const onJson = await putOn.json();
+    assert.equal(onJson.enabled, true);
+    assert.equal(onJson.registration, "registered");
+    const plistFiles = (await import("node:fs")).readdirSync(agentsDir).filter((f) => f.endsWith(".login-trigger.plist"));
+    assert.equal(plistFiles.length, 1, "Login trigger plist must be written when enabled=true");
+    assert.match(readFileSync(join(agentsDir, plistFiles[0]), "utf8"), /LimitLoadToSessionType/);
+
+    // Same Idempotency-Key + same value replays cleanly
+    const replayOn = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "If-Match": etag1,
+        "Idempotency-Key": "idem-on-1",
+      },
+      body: '{"enabled":true}',
+    });
+    assert.equal(replayOn.status, 200);
+    assert.equal((await replayOn.json()).idempotent_replay, true);
+
+    // Same Idempotency-Key + DIFFERENT value -> 409 conflict
+    const conflictIdem = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "If-Match": etagOn,
+        "Idempotency-Key": "idem-on-1",
+      },
+      body: '{"enabled":false}',
+    });
+    assert.equal(conflictIdem.status, 409);
+
+    // Stale If-Match -> 412 with current readback
+    const stalePut = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "If-Match": '"maclogin:stale:0:0"',
+        "Idempotency-Key": "idem-stale",
+      },
+      body: '{"enabled":false}',
+    });
+    assert.equal(stalePut.status, 412);
+    assert.equal((await stalePut.json()).current.enabled, true);
+
+    // PUT enabled=false removes trigger plist, keeps Core alive (same PID)!
+    const putOff = await fetch(`${baseUrl}/dev/preferences/mac-login`, {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "If-Match": etagOn,
+        "Idempotency-Key": "idem-off-1",
+      },
+      body: '{"enabled":false}',
+    });
+    assert.equal(putOff.status, 200);
+    assert.equal((await putOff.json()).enabled, false);
+    assert.equal(existsSync(join(agentsDir, plistFiles[0])), false, "Login trigger plist must be removed when disabled");
+    assert.equal(hostProc.exitCode, null, "Core process must NOT exit or restart when toggling Mac login");
+  } finally {
+    if (hostProc.exitCode === null) {
+      hostProc.kill("SIGTERM");
+      await new Promise((r) => hostProc.once("exit", r));
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

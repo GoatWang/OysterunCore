@@ -104,6 +104,7 @@ vm.runInNewContext(compiled, {
       return leaf.exports;
     }
     if (id === './ManagedCustomAddress') return { ManagedCustomAddressField: () => null };
+    if (id === './useMacLoginPreference') return { useMacLoginPreference: () => ({ supported: false, loaded: false, loading: false, saving: false, unknown: false, enabled: false, indeterminate: false, snapshot: null, inlineStatusText: '', inlineStatusWarning: false, toggle: async () => {}, refresh: async () => {} }) };
     if (id === './HostAccountSection') return { HostAccountSection: () => null };
     // P610: the Oysterun Skills card has its own tests (OysterunSkillsSection.component.test.tsx).
     if (id === './OysterunSkillsSection') return { OysterunSkillsReminder: () => null, OysterunSkillsSection: () => null, useOysterunSkills: () => ({}) };

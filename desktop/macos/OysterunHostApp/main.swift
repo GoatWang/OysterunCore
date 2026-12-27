@@ -5,6 +5,9 @@ import Security
 
 struct HostMenuState: Equatable {
   var reachable: Bool = false
+  var hostStopped: Bool = false
+  var stopUnverified: Bool = false
+  var stopErrorMessage: String? = nil
   var setupRequired: Bool = false
   var remoteReady: Bool = false
   var remoteState: String = "local_only"
@@ -37,6 +40,12 @@ func statusTitle(for state: HostMenuState) -> String {
   if state.runtimeUnavailable {
     return "Host runtime unavailable"
   }
+  if state.stopUnverified {
+    return "Stop status unverified"
+  }
+  if state.hostStopped {
+    return "Host Stopped"
+  }
   if !state.reachable {
     return "Starting Oysterun Host…"
   }
@@ -53,8 +62,14 @@ func statusSubtitle(for state: HostMenuState) -> String {
   if state.runtimeUnavailable {
     return "Reinstall Oysterun Host from oysterun.com"
   }
+  if state.stopUnverified {
+    return state.stopErrorMessage ?? "Could not confirm Host stopped"
+  }
   let name = state.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
   let prefix = name.isEmpty ? "This Mac" : name
+  if state.hostStopped {
+    return "\(prefix) · Not running"
+  }
   if state.remoteReady, let raw = state.remoteUrl, let host = URL(string: raw)?.host, !host.isEmpty {
     return "\(prefix) · \(host)"
   }
@@ -63,6 +78,38 @@ func statusSubtitle(for state: HostMenuState) -> String {
 
 func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
   var items: [MenuItemDescriptor] = []
+
+  // Q7: Verified Host Stopped state keeps menu bar App open with Start Oysterun Host & Quit Oysterun App (⌘Q).
+  if state.hostStopped {
+    items.append(
+      MenuItemDescriptor(
+        id: "status",
+        title: statusTitle(for: state),
+        enabled: false,
+        keyEquivalent: "",
+        separatorBefore: false
+      )
+    )
+    items.append(
+      MenuItemDescriptor(
+        id: "start_host",
+        title: "Start Oysterun Host",
+        enabled: !state.runtimeUnavailable,
+        keyEquivalent: "",
+        separatorBefore: true
+      )
+    )
+    items.append(
+      MenuItemDescriptor(
+        id: "quit_app",
+        title: "Quit Oysterun App",
+        enabled: true,
+        keyEquivalent: "q",
+        separatorBefore: true
+      )
+    )
+    return items
+  }
 
   if state.updateAvailable {
     let versionSuffix = (state.newestVersion?.isEmpty == false) ? " (v\(state.newestVersion!))" : ""
@@ -91,7 +138,7 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
     MenuItemDescriptor(
       id: "open_oysterun",
       title: "Open Oysterun",
-      enabled: !state.runtimeUnavailable,
+      enabled: !state.runtimeUnavailable && state.reachable,
       keyEquivalent: "",
       separatorBefore: true
     )
@@ -101,7 +148,7 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
     MenuItemDescriptor(
       id: "host_preferences",
       title: "Host Preferences…",
-      enabled: !state.runtimeUnavailable,
+      enabled: !state.runtimeUnavailable && state.reachable,
       keyEquivalent: "",
       separatorBefore: false
     )
@@ -115,7 +162,7 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "generate_qr_code",
         title: "Generate QR Code",
-        enabled: !state.runtimeUnavailable,
+        enabled: !state.runtimeUnavailable && state.reachable,
         keyEquivalent: "",
         separatorBefore: true
       )
@@ -124,7 +171,7 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "copy_remote_url",
         title: "Copy Remote URL",
-        enabled: !state.runtimeUnavailable && (state.remoteUrl?.isEmpty == false),
+        enabled: !state.runtimeUnavailable && state.reachable && (state.remoteUrl?.isEmpty == false),
         keyEquivalent: "c",
         separatorBefore: false
       )
@@ -134,31 +181,63 @@ func buildMenuDescriptors(for state: HostMenuState) -> [MenuItemDescriptor] {
       MenuItemDescriptor(
         id: "enable_remote_access",
         title: "Enable Remote Access…",
-        enabled: !state.runtimeUnavailable,
+        enabled: !state.runtimeUnavailable && state.reachable,
         keyEquivalent: "",
         separatorBefore: true
       )
     )
   }
 
+  // Q6 & Q7: Separate Stop Oysterun Host (stops Core, keeps App open) from Quit Oysterun App (⌘Q, quits UI only).
   items.append(
     MenuItemDescriptor(
       id: "stop_host",
       title: "Stop Oysterun Host",
+      enabled: !state.runtimeUnavailable,
+      keyEquivalent: "",
+      separatorBefore: true
+    )
+  )
+  items.append(
+    MenuItemDescriptor(
+      id: "quit_app",
+      title: "Quit Oysterun App",
       enabled: true,
       keyEquivalent: "q",
-      separatorBefore: true
+      separatorBefore: false
     )
   )
 
   return items
 }
 
+// P879 Q9-10: Menu bar App manages ONLY the current macOS account's default Host (~/.oysterun),
+// ignoring inherited custom OYSTERUN_CONFIG_DIR so custom-root Hosts never hijack the menu bar.
 func resolveConfigDir() -> URL {
-  if let override = ProcessInfo.processInfo.environment["OYSTERUN_CONFIG_DIR"], !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-    return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+  if let idx = CommandLine.arguments.firstIndex(of: "--test-config-dir"),
+     idx + 1 < CommandLine.arguments.count {
+    return URL(fileURLWithPath: (CommandLine.arguments[idx + 1] as NSString).expandingTildeInPath, isDirectory: true)
   }
   return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".oysterun", isDirectory: true)
+}
+
+func resolveSharedCoreRoot() -> URL {
+  if let override = ProcessInfo.processInfo.environment["OYSTERUN_MACOS_CORE_ROOT"],
+     !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+  }
+  return FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/Oysterun/Core", isDirectory: true)
+}
+
+func readExpectedLocalHostId(configDir: URL) -> String? {
+  guard let obj = readConfigObject(configDir: configDir) else { return nil }
+  for key in ["local_host_id", "host_id", "device_id"] {
+    if let val = obj[key] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return val.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+  }
+  return nil
 }
 
 func readConfigObject(configDir: URL) -> [String: Any]? {
@@ -600,6 +679,32 @@ final class HostMenuPopoverViewController: NSViewController {
     rootStack.addArrangedSubview(makeHeaderView(state: state))
     rootStack.addArrangedSubview(makeDivider())
 
+    // Q7: Verified Host Stopped state shows Start Oysterun Host & Quit Oysterun App (⌘Q).
+    if state.hostStopped {
+      rootStack.addArrangedSubview(
+        PopoverActionRow(
+          title: "Start Oysterun Host",
+          hint: nil,
+          enabled: !state.runtimeUnavailable,
+          onClick: { [weak self] in self?.onAction("start_host") }
+        )
+      )
+      rootStack.addArrangedSubview(makeDivider())
+      rootStack.addArrangedSubview(
+        PopoverActionRow(
+          title: "Quit Oysterun App",
+          hint: "⌘Q",
+          enabled: true,
+          onClick: { [weak self] in self?.onAction("quit_app") }
+        )
+      )
+      view.layoutSubtreeIfNeeded()
+      refreshAppearance()
+      let fitting = view.fittingSize
+      preferredContentSize = NSSize(width: 284, height: max(136, ceil(fitting.height)))
+      return
+    }
+
     // 2. Optional Update Available row
     if state.updateAvailable {
       let versionSuffix = (state.newestVersion?.isEmpty == false) ? " (v\(state.newestVersion!))" : ""
@@ -618,7 +723,7 @@ final class HostMenuPopoverViewController: NSViewController {
       PopoverActionRow(
         title: "Open Oysterun",
         hint: "localhost",
-        enabled: !state.runtimeUnavailable,
+        enabled: !state.runtimeUnavailable && state.reachable,
         onClick: { [weak self] in self?.onAction("open_oysterun") }
       )
     )
@@ -626,7 +731,7 @@ final class HostMenuPopoverViewController: NSViewController {
       PopoverActionRow(
         title: "Host Preferences…",
         hint: nil,
-        enabled: !state.runtimeUnavailable,
+        enabled: !state.runtimeUnavailable && state.reachable,
         onClick: { [weak self] in self?.onAction("host_preferences") }
       )
     )
@@ -639,7 +744,7 @@ final class HostMenuPopoverViewController: NSViewController {
         PopoverActionRow(
           title: "Generate QR Code",
           hint: "Pair",
-          enabled: !state.runtimeUnavailable,
+          enabled: !state.runtimeUnavailable && state.reachable,
           onClick: { [weak self] in self?.onAction("generate_qr_code") }
         )
       )
@@ -647,7 +752,7 @@ final class HostMenuPopoverViewController: NSViewController {
         PopoverActionRow(
           title: "Copy Remote URL",
           hint: "⌘C",
-          enabled: !state.runtimeUnavailable && (state.remoteUrl?.isEmpty == false),
+          enabled: !state.runtimeUnavailable && state.reachable && (state.remoteUrl?.isEmpty == false),
           onClick: { [weak self] in self?.onAction("copy_remote_url") }
         )
       )
@@ -656,7 +761,7 @@ final class HostMenuPopoverViewController: NSViewController {
         PopoverActionRow(
           title: "Enable Remote Access…",
           hint: "2-step",
-          enabled: !state.runtimeUnavailable,
+          enabled: !state.runtimeUnavailable && state.reachable,
           accentHint: true,
           onClick: { [weak self] in self?.onAction("enable_remote_access") }
         )
@@ -665,13 +770,21 @@ final class HostMenuPopoverViewController: NSViewController {
 
     rootStack.addArrangedSubview(makeDivider())
 
-    // 5. Stop Host
+    // 5. Q6 & Q7: Separate Stop Oysterun Host (stops Core, keeps App open) & Quit Oysterun App (⌘Q, UI only)
     rootStack.addArrangedSubview(
       PopoverActionRow(
         title: "Stop Oysterun Host",
+        hint: nil,
+        enabled: !state.runtimeUnavailable,
+        onClick: { [weak self] in self?.onAction("stop_host") }
+      )
+    )
+    rootStack.addArrangedSubview(
+      PopoverActionRow(
+        title: "Quit Oysterun App",
         hint: "⌘Q",
         enabled: true,
-        onClick: { [weak self] in self?.onAction("stop_host") }
+        onClick: { [weak self] in self?.onAction("quit_app") }
       )
     )
 
@@ -689,8 +802,10 @@ final class HostMenuPopoverViewController: NSViewController {
     dot.cornerRadiusValue = 4.5
     dot.translatesAutoresizingMaskIntoConstraints = false
     let dotColor: NSColor
-    if state.runtimeUnavailable {
+    if state.runtimeUnavailable || state.stopUnverified {
       dotColor = PopoverPalette.statusRed
+    } else if state.hostStopped {
+      dotColor = PopoverPalette.secondaryText
     } else if state.reachable && !state.setupRequired {
       dotColor = PopoverPalette.statusGreen
     } else {
@@ -767,8 +882,10 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
   private var hostProcess: Process?
   private var didAutoOpenBrowser = false
   private var didShowRuntimeAlert = false
+  private var lifecycleGeneration: Int = 0
   private let configDir = resolveConfigDir()
   private let noAutoOpen = CommandLine.arguments.contains("--no-auto-open")
+  private let attachOnly = CommandLine.arguments.contains("--attach-only")
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
@@ -793,10 +910,18 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     updateStatusIcon()
     popoverViewController.update(state: state)
 
-    ensureHostRunningAndPoll()
+    // Q8 / Q9-5 / Q9-9:
+    // - --attach-only (from login trigger or install.sh first-time setup): read-only attach, NEVER auto-start or open browser.
+    // - Normal user cold launch (including reopen after Quit): reattach if running, else auto-start default Core once (Q8).
+    if attachOnly {
+      pollHealth(openOnFirstReachable: false)
+    } else {
+      ensureHostRunningAndPoll()
+    }
     pollTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
       guard let self else { return }
-      self.pollHealth(openOnFirstReachable: !self.noAutoOpen && !self.didAutoOpenBrowser)
+      // Q7: 5s health polling is strictly read-only; never auto-starts a stopped Host.
+      self.pollHealth(openOnFirstReachable: !self.noAutoOpen && !self.didAutoOpenBrowser && !self.attachOnly && !self.state.hostStopped)
     }
   }
 
@@ -808,7 +933,9 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     pollHealth(openOnFirstReachable: false)
-    if state.runtimeUnavailable {
+    // P879 §03.5-03.6 supplement: When App is still open in Host Stopped state, Finder/Spotlight
+    // reopen expands the menu without auto-starting Core (user clicks Start Oysterun Host or Quits & relaunches).
+    if state.hostStopped || state.runtimeUnavailable || state.stopUnverified {
       if !popover.isShown {
         togglePopover(nil)
       }
@@ -862,7 +989,8 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
       if event.modifierFlags.contains(.command),
          let chars = event.charactersIgnoringModifiers?.lowercased() {
         if chars == "q" {
-          self.handlePopoverAction("stop_host")
+          // Q6: ⌘Q quits ONLY the menu bar UI; never stops Core or shows stop confirmation.
+          self.handlePopoverAction("quit_app")
           return nil
         }
         if chars == "c" && self.state.remoteReady && (self.state.remoteUrl?.isEmpty == false) {
@@ -894,7 +1022,9 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     case "generate_qr_code": generateQrCode()
     case "copy_remote_url": copyRemoteUrl()
     case "host_preferences": openHostPreferences()
+    case "start_host": startHostFromStopped()
     case "stop_host": stopHost()
+    case "quit_app": quitApp()
     default: break
     }
   }
@@ -936,7 +1066,49 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
   }
 
   private func resolveHostLauncherCommand(subcommand: String = "start") -> HostLauncherSpec? {
-    // 1. Self-contained private runtime inside .app/Contents/Resources/runtime/
+    // 1. P879 §01.1: Shared per-account standalone Core at ~/Library/Application Support/Oysterun/Core/
+    //    Resolves one fixed immutable version directory via catalog.json (never mutating signed .app).
+    let sharedCoreRoot = resolveSharedCoreRoot()
+    let catalogUrl = sharedCoreRoot.appendingPathComponent("catalog.json")
+    if let data = try? Data(contentsOf: catalogUrl),
+       let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       (catalog["schema"] as? String) == "oysterun.macos_core_catalog.v1" {
+      let canonicalCfg = configDir.standardizedFileURL.resolvingSymlinksInPath().path
+      let hosts = (catalog["hosts"] as? [String: Any]) ?? [:]
+      let matchedBinding = hosts.values.compactMap { $0 as? [String: Any] }.first {
+        ($0["config_dir"] as? String) == canonicalCfg
+      }
+      if let digest = (matchedBinding?["active_version_digest"] as? String) ?? (catalog["default_version_digest"] as? String),
+         !digest.isEmpty {
+        let versionDir = sharedCoreRoot
+          .appendingPathComponent("versions", isDirectory: true)
+          .appendingPathComponent(digest, isDirectory: true)
+        let coreNode = versionDir.appendingPathComponent("runtime/bin/node")
+        let coreCli = versionDir.appendingPathComponent("app/bin/oysterun.mjs")
+        if FileManager.default.isExecutableFile(atPath: coreNode.path),
+           FileManager.default.fileExists(atPath: coreCli.path) {
+          let resolvedNode = coreNode.resolvingSymlinksInPath().path
+          let appDir = versionDir.appendingPathComponent("app", isDirectory: true).path
+          var extraEnv: [String: String] = [
+            "OYSTERUN_NODE_BIN": resolvedNode,
+            "OYSTERUN_REPO_ROOT": appDir,
+            "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
+            "OYSTERUN_MACOS_CORE_ROOT": sharedCoreRoot.path,
+          ]
+          let npmCli = versionDir.appendingPathComponent("runtime/lib/node_modules/npm/bin/npm-cli.js")
+          if FileManager.default.fileExists(atPath: npmCli.path) {
+            extraEnv["OYSTERUN_NPM_CLI"] = npmCli.resolvingSymlinksInPath().path
+          }
+          return HostLauncherSpec(
+            executablePath: resolvedNode,
+            arguments: [coreCli.path, subcommand],
+            extraEnv: extraEnv
+          )
+        }
+      }
+    }
+
+    // 2. Initial bundled private runtime inside .app/Contents/Resources/runtime/
     //    (NEVER modifies user ~/.npmrc, global npm prefix, user shell PATH, or user AI providers).
     if let resourceURL = Bundle.main.resourceURL {
       let runtimeDir = resourceURL.appendingPathComponent("runtime", isDirectory: true)
@@ -956,6 +1128,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
           "OYSTERUN_NODE_BIN": resolvedNode,
           "OYSTERUN_REPO_ROOT": appDir,
           "OYSTERUN_PRIVATE_BUNDLED_RUNTIME": "1",
+          "OYSTERUN_MACOS_CORE_ROOT": sharedCoreRoot.path,
         ]
         let npmCli = runtimeDir.appendingPathComponent("lib/node_modules/npm/bin/npm-cli.js")
         if FileManager.default.fileExists(atPath: npmCli.path) {
@@ -965,23 +1138,6 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
           executablePath: resolvedNode,
           arguments: [bundledCli.path, subcommand],
           extraEnv: extraEnv
-        )
-      }
-    }
-    // 2. Fallback: existing installed oysterun CLI (read-only lookup; never modifies PATH or npm config).
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
-    let candidates = [
-      ProcessInfo.processInfo.environment["OYSTERUN_CLI_BIN"] ?? "",
-      "\(home)/.local/bin/oysterun",
-      "/opt/homebrew/bin/oysterun",
-      "/usr/local/bin/oysterun",
-    ].filter { !$0.isEmpty }
-    for path in candidates {
-      if FileManager.default.isExecutableFile(atPath: path) {
-        return HostLauncherSpec(
-          executablePath: path,
-          arguments: [subcommand],
-          extraEnv: [:]
         )
       }
     }
@@ -1085,8 +1241,10 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
   }
 
   private func pollHealth(openOnFirstReachable: Bool, completion: ((Bool) -> Void)? = nil) {
+    let observedGen = lifecycleGeneration
     let port = readConfiguredPort(configDir: configDir)
     let fallbackHostName = readConfiguredHostName(configDir: configDir)
+    let expectedHostId = readExpectedLocalHostId(configDir: configDir)
     guard let url = URL(string: "http://127.0.0.1:\(port)/health") else {
       completion?(false)
       return
@@ -1095,41 +1253,63 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     req.timeoutInterval = 2.0
     URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
       guard let self else { return }
-      let ok = (response as? HTTPURLResponse)?.statusCode == 200
-      var next = self.state
-      next.port = port
-      next.localUrl = "http://localhost:\(port)"
-      next.hostName = fallbackHostName
-      next.reachable = ok
-      if ok {
-        next.runtimeUnavailable = false
-        next.runtimeErrorMessage = nil
+      let httpOk = (response as? HTTPURLResponse)?.statusCode == 200
+      let json = httpOk ? (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) : nil
+      // P879 §01.3 / Q9-10: HTTP 200 alone is insufficient; require status=ok, host_local_ready=true,
+      // and matching local_host_id whenever the default Host already has a recorded identity.
+      let statusOk = (json?["status"] as? String) == "ok"
+      let localReady = (json?["host_local_ready"] as? Bool) ?? true
+      let reportedHostId = json?["local_host_id"] as? String
+      let identityMatches: Bool
+      if let expected = expectedHostId, let reported = reportedHostId, !reported.isEmpty {
+        identityMatches = (expected == reported)
+      } else {
+        identityMatches = true
       }
-      if ok, let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        next.setupRequired = (json["setup_required"] as? Bool) ?? false
-        next.remoteReady = (json["remote_ready"] as? Bool) ?? false
-        next.remoteState = (json["remote_state"] as? String) ?? (next.remoteReady ? "remote_ready" : "local_only")
-        if let hostDisplay = (json["display_name"] as? String) ?? (json["host_name"] as? String),
-           !hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          next.hostName = hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let local = json["local_url"] as? String, !local.isEmpty {
-          next.localUrl = local
-        }
-        if let remote = json["remote_url"] as? String, !remote.isEmpty {
-          next.remoteUrl = remote
-        } else {
-          next.remoteUrl = nil
-        }
-        next.updateAvailable = (json["update_available"] as? Bool) ?? false
-        next.newestVersion = json["newest_version"] as? String
-        if let count = json["active_sessions_count"] as? Int {
-          next.activeSessionsCount = count
-        } else if let count = json["sessions"] as? Int {
-          next.activeSessionsCount = count
-        }
-      }
+      let ok = httpOk && statusOk && localReady && identityMatches
+
       DispatchQueue.main.async {
+        // Discard stale poll responses started before a newer Start/Stop transition (§03.5).
+        guard observedGen == self.lifecycleGeneration else {
+          completion?(false)
+          return
+        }
+        var next = self.state
+        next.port = port
+        next.localUrl = "http://localhost:\(port)"
+        next.hostName = fallbackHostName
+        next.reachable = ok
+        if ok {
+          next.hostStopped = false
+          next.stopUnverified = false
+          next.stopErrorMessage = nil
+          next.runtimeUnavailable = false
+          next.runtimeErrorMessage = nil
+        }
+        if ok, let json {
+          next.setupRequired = (json["setup_required"] as? Bool) ?? false
+          next.remoteReady = (json["remote_ready"] as? Bool) ?? false
+          next.remoteState = (json["remote_state"] as? String) ?? (next.remoteReady ? "remote_ready" : "local_only")
+          if let hostDisplay = (json["display_name"] as? String) ?? (json["host_name"] as? String),
+             !hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            next.hostName = hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+          }
+          if let local = json["local_url"] as? String, !local.isEmpty {
+            next.localUrl = local
+          }
+          if let remote = json["remote_url"] as? String, !remote.isEmpty {
+            next.remoteUrl = remote
+          } else {
+            next.remoteUrl = nil
+          }
+          next.updateAvailable = (json["update_available"] as? Bool) ?? false
+          next.newestVersion = json["newest_version"] as? String
+          if let count = json["active_sessions_count"] as? Int {
+            next.activeSessionsCount = count
+          } else if let count = json["sessions"] as? Int {
+            next.activeSessionsCount = count
+          }
+        }
         let changed = (next != self.state)
         self.state = next
         if changed {
@@ -1139,7 +1319,7 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
             self.popover.contentSize = self.popoverViewController.preferredContentSize
           }
         }
-        if ok && openOnFirstReachable && !self.didAutoOpenBrowser {
+        if ok && openOnFirstReachable && !self.didAutoOpenBrowser && !self.attachOnly {
           self.didAutoOpenBrowser = true
           self.openDefaultDestination()
         }
@@ -1197,6 +1377,28 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
     openURLString("\(base)/app/settings")
   }
 
+  // Q6: Quit Oysterun App (⌘Q) ONLY exits the menu bar UI; Core keeps running untouched.
+  @objc private func quitApp() {
+    pollTimer?.invalidate()
+    pollTimer = nil
+    removePopoverMonitors()
+    NSApp.terminate(nil)
+  }
+
+  // Q7: Start Oysterun Host from verified Host Stopped state without reopening the App.
+  // If CLI already started the same Host, reattaches without spawning a duplicate.
+  @objc private func startHostFromStopped() {
+    lifecycleGeneration += 1
+    state.hostStopped = false
+    state.stopUnverified = false
+    state.stopErrorMessage = nil
+    updateStatusIcon()
+    popoverViewController.update(state: state)
+    ensureHostRunningAndPoll()
+  }
+
+  // Q7: Stop Oysterun Host stops Core while keeping the menu bar App open.
+  // Shows Host Stopped ONLY after verifying the target Core actually stopped.
   @objc private func stopHost() {
     if state.activeSessionsCount > 0 {
       NSApp.activate(ignoringOtherApps: true)
@@ -1216,25 +1418,84 @@ final class OysterunHostAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
       }
     }
 
-    if let proc = hostProcess, proc.isRunning {
-      proc.terminate()
+    lifecycleGeneration += 1
+    let stopGen = lifecycleGeneration
+    guard let spec = resolveHostLauncherCommand(subcommand: "stop") else {
+      state.stopUnverified = true
+      state.stopErrorMessage = "Host runtime launcher unavailable"
+      updateStatusIcon()
+      popoverViewController.update(state: state)
+      return
     }
-    if let spec = resolveHostLauncherCommand(subcommand: "stop") {
+
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self else { return }
       let stopProc = Process()
       stopProc.executableURL = URL(fileURLWithPath: spec.executablePath)
       stopProc.arguments = spec.arguments
       var env = ProcessInfo.processInfo.environment
-      env["OYSTERUN_CONFIG_DIR"] = configDir.path
+      env["OYSTERUN_CONFIG_DIR"] = self.configDir.path
       for (key, value) in spec.extraEnv {
         env[key] = value
       }
       stopProc.environment = env
       stopProc.standardOutput = FileHandle.nullDevice
-      stopProc.standardError = FileHandle.nullDevice
-      try? stopProc.run()
-      stopProc.waitUntilExit()
+      let errPipe = Pipe()
+      stopProc.standardError = errPipe
+      var exitStatus: Int32 = -1
+      do {
+        try stopProc.run()
+        stopProc.waitUntilExit()
+        exitStatus = stopProc.terminationStatus
+      } catch {
+        DispatchQueue.main.async {
+          guard stopGen == self.lifecycleGeneration else { return }
+          self.state.stopUnverified = true
+          self.state.stopErrorMessage = "Failed to stop Host: \(error.localizedDescription)"
+          self.updateStatusIcon()
+          self.popoverViewController.update(state: self.state)
+        }
+        return
+      }
+
+      // Verify target Host is genuinely no longer reachable before displaying Host Stopped.
+      let port = readConfiguredPort(configDir: self.configDir)
+      var stillReachable = false
+      if let healthUrl = URL(string: "http://127.0.0.1:\(port)/health") {
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: healthUrl)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+          stillReachable = (resp as? HTTPURLResponse)?.statusCode == 200
+          sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 2.0)
+      }
+
+      DispatchQueue.main.async {
+        guard stopGen == self.lifecycleGeneration else { return }
+        self.hostProcess = nil
+        if exitStatus == 0 && !stillReachable {
+          self.state.reachable = false
+          self.state.hostStopped = true
+          self.state.stopUnverified = false
+          self.state.stopErrorMessage = nil
+        } else {
+          let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          self.state.hostStopped = false
+          self.state.stopUnverified = true
+          self.state.stopErrorMessage = stillReachable
+            ? "Host is still responding on localhost:\(port)"
+            : (errText.isEmpty ? "Stop exited with code \(exitStatus)" : String(errText.prefix(160)))
+        }
+        self.updateStatusIcon()
+        self.popoverViewController.update(state: self.state)
+        if self.popover.isShown {
+          self.popover.contentSize = self.popoverViewController.preferredContentSize
+        }
+      }
     }
-    NSApp.terminate(nil)
   }
 }
 
@@ -1338,6 +1599,13 @@ if let idx = CommandLine.arguments.firstIndex(of: "--dump-menu-state"), idx + 1 
     sample.reachable = false
     sample.runtimeUnavailable = true
     sample.runtimeErrorMessage = "Bundled runtime missing"
+  } else if mode == "host-stopped" {
+    sample.reachable = false
+    sample.hostStopped = true
+  } else if mode == "stop-unverified" {
+    sample.reachable = true
+    sample.stopUnverified = true
+    sample.stopErrorMessage = "Host is still responding on localhost:8802"
   }
   let descriptors = buildMenuDescriptors(for: sample)
   let encoder = JSONEncoder()
