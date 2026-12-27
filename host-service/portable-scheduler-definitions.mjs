@@ -1161,37 +1161,72 @@ export class PortableSchedulerDefinitionStore {
 
   recordScheduleDispatch(
     scheduleId,
-    { triggeredAt, nextRunAt, dispatchedMessageId, status = null }
+    {
+      triggeredAt,
+      nextRunAt,
+      dispatchedMessageId,
+      status = null,
+      expectedPortableHash = null,
+    }
   ) {
+    this.invalidateScheduleCache();
     const schedule = this.getSchedule(scheduleId);
-    if (!schedule) throw new Error("Host schedule not found");
+    if (!schedule) {
+      if (expectedPortableHash != null) return null;
+      throw new Error("Host schedule not found");
+    }
+    if (
+      expectedPortableHash != null &&
+      (schedule.metadata.portable_definition_hash !== expectedPortableHash ||
+        schedule.metadata.effective_enabled === false ||
+        schedule.status !== "active")
+    ) {
+      return null;
+    }
     const agentFolder = schedule.metadata.portable_agent_folder;
-    this.runtimeStore.recordPortableScheduleDispatch({
+    const updated = this.runtimeStore.recordPortableScheduleDispatch({
       scheduleId,
       agentFolder,
       portableHash: schedule.metadata.portable_definition_hash,
+      expectedPortableHash,
       triggeredAt,
       nextRunAt,
       dispatchedMessageId,
       status,
     });
     this.invalidateScheduleCache();
-    return this.getSchedule(scheduleId);
+    return updated ? this.getSchedule(scheduleId) : null;
   }
 
-  recordScheduleSkip(scheduleId, { triggeredAt, nextRunAt, status = null }) {
+  recordScheduleSkip(
+    scheduleId,
+    { triggeredAt, nextRunAt, status = null, expectedPortableHash = null }
+  ) {
+    this.invalidateScheduleCache();
     const schedule = this.getSchedule(scheduleId);
-    if (!schedule) throw new Error("Host schedule not found");
+    if (!schedule) {
+      if (expectedPortableHash != null) return null;
+      throw new Error("Host schedule not found");
+    }
+    if (
+      expectedPortableHash != null &&
+      (schedule.metadata.portable_definition_hash !== expectedPortableHash ||
+        schedule.metadata.effective_enabled === false ||
+        schedule.status !== "active")
+    ) {
+      return null;
+    }
     const agentFolder = schedule.metadata.portable_agent_folder;
-    this.runtimeStore.recordPortableScheduleSkip({
+    const updated = this.runtimeStore.recordPortableScheduleSkip({
       scheduleId,
       agentFolder,
       portableHash: schedule.metadata.portable_definition_hash,
+      expectedPortableHash,
       triggeredAt,
       nextRunAt,
       status,
     });
     this.invalidateScheduleCache();
-    return this.getSchedule(scheduleId);
+    return updated ? this.getSchedule(scheduleId) : null;
   }
 }

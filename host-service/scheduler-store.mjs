@@ -660,7 +660,9 @@ export class SchedulerStore {
             dispatch_count = dispatch_count + 1,
             last_error = NULL,
             updated_at = @updated_at
-        WHERE schedule_id = @schedule_id AND agent_folder = @agent_folder
+        WHERE schedule_id = @schedule_id
+          AND agent_folder = @agent_folder
+          AND (@expected_portable_hash IS NULL OR portable_hash = @expected_portable_hash)
       `),
       recordPortableScheduleSkip: this.db.prepare(`
         UPDATE portable_schedule_runtime_state
@@ -672,7 +674,9 @@ export class SchedulerStore {
             skip_count = skip_count + 1,
             last_error = @last_error,
             updated_at = @updated_at
-        WHERE schedule_id = @schedule_id AND agent_folder = @agent_folder
+        WHERE schedule_id = @schedule_id
+          AND agent_folder = @agent_folder
+          AND (@expected_portable_hash IS NULL OR portable_hash = @expected_portable_hash)
       `),
       deletePortableScheduleRuntimeState: this.db.prepare(`
         DELETE FROM portable_schedule_runtime_state
@@ -1109,21 +1113,44 @@ export class SchedulerStore {
     scheduleId,
     agentFolder,
     portableHash,
+    expectedPortableHash = null,
     triggeredAt,
     nextRunAt = null,
     dispatchedMessageId,
     status = null,
   }) {
     this.initialize();
-    this.ensurePortableScheduleRuntimeState({
-      scheduleId,
-      agentFolder,
-      portableHash,
-    });
-    this.statements.recordPortableScheduleDispatch.run({
+    const normalizedExpectedHash = normalizeOptionalString(expectedPortableHash);
+    if (normalizedExpectedHash) {
+      const existing = this.getPortableScheduleRuntimeState({
+        scheduleId,
+        agentFolder,
+      });
+      if (existing && existing.portable_hash !== normalizedExpectedHash) {
+        return null;
+      }
+      if (!existing) {
+        if (normalizeRequiredString(portableHash, "portableHash") !== normalizedExpectedHash) {
+          return null;
+        }
+        this.ensurePortableScheduleRuntimeState({
+          scheduleId,
+          agentFolder,
+          portableHash,
+        });
+      }
+    } else {
+      this.ensurePortableScheduleRuntimeState({
+        scheduleId,
+        agentFolder,
+        portableHash,
+      });
+    }
+    const info = this.statements.recordPortableScheduleDispatch.run({
       schedule_id: normalizeRequiredString(scheduleId, "scheduleId"),
       agent_folder: normalizeRequiredString(agentFolder, "agentFolder"),
       portable_hash: normalizeRequiredString(portableHash, "portableHash"),
+      expected_portable_hash: normalizedExpectedHash,
       triggered_at: normalizeRequiredString(triggeredAt, "triggeredAt"),
       next_run_at: normalizeOptionalString(nextRunAt),
       runtime_status: normalizeOptionalString(status),
@@ -1133,6 +1160,7 @@ export class SchedulerStore {
       ),
       updated_at: nowIso(this.clock),
     });
+    if (normalizedExpectedHash && info.changes === 0) return null;
     return this.getPortableScheduleRuntimeState({ scheduleId, agentFolder });
   }
 
@@ -1140,27 +1168,51 @@ export class SchedulerStore {
     scheduleId,
     agentFolder,
     portableHash,
+    expectedPortableHash = null,
     triggeredAt,
     nextRunAt = null,
     status = null,
     lastError = null,
   }) {
     this.initialize();
-    this.ensurePortableScheduleRuntimeState({
-      scheduleId,
-      agentFolder,
-      portableHash,
-    });
-    this.statements.recordPortableScheduleSkip.run({
+    const normalizedExpectedHash = normalizeOptionalString(expectedPortableHash);
+    if (normalizedExpectedHash) {
+      const existing = this.getPortableScheduleRuntimeState({
+        scheduleId,
+        agentFolder,
+      });
+      if (existing && existing.portable_hash !== normalizedExpectedHash) {
+        return null;
+      }
+      if (!existing) {
+        if (normalizeRequiredString(portableHash, "portableHash") !== normalizedExpectedHash) {
+          return null;
+        }
+        this.ensurePortableScheduleRuntimeState({
+          scheduleId,
+          agentFolder,
+          portableHash,
+        });
+      }
+    } else {
+      this.ensurePortableScheduleRuntimeState({
+        scheduleId,
+        agentFolder,
+        portableHash,
+      });
+    }
+    const info = this.statements.recordPortableScheduleSkip.run({
       schedule_id: normalizeRequiredString(scheduleId, "scheduleId"),
       agent_folder: normalizeRequiredString(agentFolder, "agentFolder"),
       portable_hash: normalizeRequiredString(portableHash, "portableHash"),
+      expected_portable_hash: normalizedExpectedHash,
       triggered_at: normalizeRequiredString(triggeredAt, "triggeredAt"),
       next_run_at: normalizeOptionalString(nextRunAt),
       runtime_status: normalizeOptionalString(status),
       last_error: normalizeOptionalString(lastError),
       updated_at: nowIso(this.clock),
     });
+    if (normalizedExpectedHash && info.changes === 0) return null;
     return this.getPortableScheduleRuntimeState({ scheduleId, agentFolder });
   }
 

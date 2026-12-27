@@ -318,9 +318,44 @@ export async function runSchedulerDirectProviderCommand({
   const provider = requireString(runtime?.provider, "provider");
   const resolvedCwd = requireString(cwd, "cwd");
   const inputText = requireString(prompt, "prompt");
+  const redactionTokens = normalizeRedactionValues(redactionValues);
+  const startedAt = new Date().toISOString();
+  const buildCancelledBeforeSpawnResult = (label) => ({
+    ok: false,
+    provider,
+    command_label: label,
+    host_dispatch_path: `schedulerDirectProviderRunner.${label}`,
+    message_id: normalizeString(messageId) || null,
+    started_at: startedAt,
+    completed_at: new Date().toISOString(),
+    exit_code: null,
+    signal: "cancelled",
+    stdout: "",
+    stderr: "",
+    stdout_truncated: false,
+    stderr_truncated: false,
+    redacted_sensitive_env: redactionTokens.length > 0,
+    lifecycle_state: "scheduler_provider_run_cancelled",
+    provider_process_exited: true,
+    provider_force_killed: false,
+    error_summary: "scheduler_provider_run_cancelled",
+    log_summary: buildSummary({
+      commandLabel: label,
+      exitCode: null,
+      signal: "cancelled",
+      stdout: "",
+      stderr: "",
+    }),
+  });
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(`${provider} direct`);
+  }
   const codexVersion = provider === "codex"
     ? parseCodexCliVersion((await detectCodexInstallation("codex", { config: readConfig() })).version)
     : null;
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(provider === "codex" ? "codex exec" : `${provider} direct`);
+  }
   const { command, args, commandLabel, env: providerEnv = {} } = buildProviderCommand({
     provider,
     runtime,
@@ -328,9 +363,10 @@ export async function runSchedulerDirectProviderCommand({
     cwd: resolvedCwd,
     codexVersion,
   });
+  if (abortSignal?.aborted) {
+    return buildCancelledBeforeSpawnResult(commandLabel);
+  }
   const childEnv = { ...process.env, ...normalizeChildEnv(env), ...providerEnv };
-  const redactionTokens = normalizeRedactionValues(redactionValues);
-  const startedAt = new Date().toISOString();
   return await new Promise((resolve, reject) => {
     let usageLine = "";
     let usageReported = false;
@@ -559,4 +595,62 @@ export async function runSchedulerDirectProviderCommand({
       timeout.unref?.();
     }
   });
+}
+
+export class SchedulerDirectProviderRunner {
+  constructor({ runCommand = runSchedulerDirectProviderCommand } = {}) {
+    this.runCommand = runCommand;
+    this.activeRuns = new Set();
+    this.stopping = false;
+  }
+
+  async run(options = {}) {
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    const abortFromExternal = () => controller.abort();
+    if (this.stopping || externalSignal?.aborted) controller.abort();
+    externalSignal?.addEventListener?.("abort", abortFromExternal, {
+      once: true,
+    });
+    const entry = { controller, promise: null };
+    this.activeRuns.add(entry);
+    const promise = Promise.resolve().then(() =>
+      this.runCommand({ ...options, signal: controller.signal })
+    );
+    entry.promise = promise;
+    try {
+      return await promise;
+    } finally {
+      externalSignal?.removeEventListener?.("abort", abortFromExternal);
+      this.activeRuns.delete(entry);
+    }
+  }
+
+  async stopAll({ timeoutMs = null } = {}) {
+    this.stopping = true;
+    const drain = async () => {
+      while (this.activeRuns.size > 0) {
+        const active = [...this.activeRuns];
+        for (const entry of active) entry.controller.abort();
+        await Promise.allSettled(active.map((entry) => entry.promise));
+      }
+    };
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      await drain();
+      return { settled: true, timed_out: false };
+    }
+    let timer = null;
+    const timedOut = await Promise.race([
+      drain().then(() => false),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    return { settled: !timedOut, timed_out: timedOut };
+  }
+
+  getActiveRunCount() {
+    return this.activeRuns.size;
+  }
 }
