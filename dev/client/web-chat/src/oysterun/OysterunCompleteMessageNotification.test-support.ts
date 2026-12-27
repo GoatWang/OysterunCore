@@ -2,7 +2,7 @@
 // stand-ins for the notification runtime, Capacitor LocalNotifications, the Host client, the semantic renderer and the
 // notification predicate. The module under test, the notification URL helpers and in-App navigation are real.
 export const supportState = {
-  runtime: { nativeIOS: false, remoteRegistered: false, soundEnabled: true, inPageOpen: false },
+  runtime: { nativeIOS: false, nativeAndroidFCM: false, remoteRegistered: false, soundEnabled: true, inPageOpen: false },
   localNotifications: {
     permission: 'granted',
     scheduled: [] as Record<string, unknown>[],
@@ -13,6 +13,7 @@ export const supportState = {
 };
 
 export const isOysterunCapacitorIOSRuntime = () => supportState.runtime.nativeIOS;
+export const isOysterunCapacitorAndroidFCMRuntime = () => supportState.runtime.nativeAndroidFCM;
 export const isOysterunIOSNotificationSoundEnabled = () => supportState.runtime.soundEnabled;
 export const isOysterunIOSRemoteAPNsRegistered = () => supportState.runtime.remoteRegistered;
 export const openOysterunSessionNotificationInPage = (target: Record<string, unknown>) => {

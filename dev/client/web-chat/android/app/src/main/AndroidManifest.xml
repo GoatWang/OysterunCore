@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application
         android:allowBackup="false"
@@ -41,11 +42,27 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- P871-B: Replace @capacitor/push-notifications default MessagingService via Manifest merger
+             so OysterunMessagingService is the sole MESSAGING_EVENT handler (prevents duplicate foreground banners). -->
+        <service
+            android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
+            tools:node="remove" />
+
+        <service
+            android:name=".OysterunMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- P871-B: Explicit Android 13+ runtime notification permission for FCM alerts. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- P598: the start screen's Scan QR code (getUserMedia video) and Voice Input (OysterunVoiceRecorder). Both are
          asked at first use, like the iOS NSCameraUsageDescription / NSMicrophoneUsageDescription prompts.
          MODIFY_AUDIO_SETTINGS is what Capacitor's WebView permission bridge asks for together with RECORD_AUDIO. -->

@@ -10,7 +10,7 @@ import type { OysterunTelegramListenerAlert } from './OysterunTelegramListenerRe
 import type { SessionSetupProviderCheckDiagnostics } from './OysterunSessionSetupDiagnostics';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { isOysterunIOSApp } from './device/OysterunDevice';
+import { isOysterunAndroidApp, isOysterunIOSApp } from './device/OysterunDevice';
 import { sha256Hex } from '../../../connectivity/sha256.mjs';
 import {
   classifyManagedHostBrowserOrigin,
@@ -3146,7 +3146,20 @@ async function hostJson<T>(
     payload = {};
   }
   if (!response.ok) {
-    const error = buildHostRequestError(response.status, path, method, payload, { nonJsonResponse });
+    const error = buildHostRequestError(response.status, path, method, payload, { nonJsonResponse }) as Error & {
+      retryAfterSeconds?: number;
+    };
+    const retryAfterHeader = response.headers?.get?.('retry-after');
+    const parsedHeader = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : NaN;
+    const payloadRetry =
+      payload && typeof payload === 'object' && 'retry_after_seconds' in payload
+        ? Number((payload as { retry_after_seconds?: unknown }).retry_after_seconds)
+        : NaN;
+    if (Number.isFinite(parsedHeader) && parsedHeader > 0) {
+      error.retryAfterSeconds = parsedHeader;
+    } else if (Number.isFinite(payloadRetry) && payloadRetry > 0) {
+      error.retryAfterSeconds = Math.ceil(payloadRetry);
+    }
     announceRejectedHostRequest(error);
     throw error;
   }
@@ -4048,6 +4061,9 @@ export function setOysterunHostSignedIn(signedIn: boolean): void {
   oysterunHostSignedOut = !signedIn;
   oysterunHostSignInEpoch += 1;
   notifyOysterunHostAuthEpochChange();
+  if (!signedIn) {
+    void clearOysterunAndroidActiveHostContext();
+  }
   if (typeof invalidateManagedHostAvailabilityProbes === 'function') {
     invalidateManagedHostAvailabilityProbes();
   }
@@ -4528,14 +4544,20 @@ async function hostMultipart<T>(path: string, form: FormData): Promise<T> {
   return payload as T;
 }
 
+export type OysterunPushTransport = 'apns' | 'fcm';
+
 export type OysterunPushRegisterBody = {
+  transport?: OysterunPushTransport;
   apns_token?: string;
+  fcm_token?: string;
   topic?: string;
   environment?: string;
   permission_state?: 'authorized' | 'denied' | 'provisional';
 };
 
 export type OysterunPushRegistrationStatus = {
+  platform?: 'ios' | 'android';
+  transport?: OysterunPushTransport;
   status: 'registered' | 'missing' | 'invalid' | 'permission_denied' | 'pairing_required';
   reason?: string | null;
   invalidated_at?: string | null;
@@ -4599,6 +4621,322 @@ type OysterunAppAttestPlugin = {
   saveIdentity: (options: { key: string; identity: string }) => Promise<unknown>;
   clearIdentity?: (options: { key: string }) => Promise<unknown>;
 };
+
+export type OysterunAndroidPushCapabilities = {
+  supported: boolean;
+  operational?: boolean;
+  platform: 'android';
+  transport: 'fcm';
+  firebaseConfigured: boolean;
+  playIntegritySupported: boolean;
+  applicationId: string;
+};
+
+type OysterunAndroidIntegrityProof = {
+  integrity_token: string;
+  request_hash: string;
+  package_name: string;
+};
+
+type OysterunAndroidPushPlugin = {
+  getCapabilities: () => Promise<OysterunAndroidPushCapabilities>;
+  setActiveHostContext: (options: {
+    hostId?: string;
+    clearHost?: boolean;
+    currentUrl?: string;
+  }) => Promise<unknown>;
+  loadIdentity: (options: { key: string }) => Promise<{ identity?: string | null }>;
+  saveIdentity: (options: { key: string; identity: string }) => Promise<unknown>;
+  clearIdentity?: (options: { key: string }) => Promise<unknown>;
+  requestIntegrityToken: (options: {
+    challengeId: string;
+    challenge: string;
+    cloudStage: string;
+    purpose?: string;
+  }) => Promise<OysterunAndroidIntegrityProof>;
+};
+
+let cachedAndroidPushCapabilities: OysterunAndroidPushCapabilities | null = null;
+let pendingAndroidPushCapabilitiesPromise: Promise<OysterunAndroidPushCapabilities | null> | null =
+  null;
+const androidPushCapabilityListeners = new Set<(capable: boolean) => void>();
+let activeAndroidHostId = '';
+let androidRouteSyncBindCount = 0;
+let unbindAndroidRouteSyncImpl: (() => void) | null = null;
+
+function isOperationalAndroidPushCapabilities(
+  caps: OysterunAndroidPushCapabilities | null | undefined
+): boolean {
+  if (!caps) return false;
+  return (
+    caps.supported === true &&
+    caps.transport === 'fcm' &&
+    caps.firebaseConfigured === true &&
+    caps.playIntegritySupported === true &&
+    caps.operational !== false
+  );
+}
+
+function notifyAndroidPushCapabilityListeners(capable: boolean): void {
+  for (const listener of Array.from(androidPushCapabilityListeners)) {
+    try {
+      listener(capable);
+    } catch {
+      /* ignore listener error */
+    }
+  }
+}
+
+function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
+  const capacitor = window.Capacitor;
+  if (!capacitor) return null;
+  const plugin = capacitor.Plugins?.OysterunAndroidPush as
+    | Partial<OysterunAndroidPushPlugin>
+    | undefined;
+  if (
+    plugin &&
+    typeof plugin.getCapabilities === 'function' &&
+    typeof plugin.requestIntegrityToken === 'function' &&
+    typeof plugin.loadIdentity === 'function' &&
+    typeof plugin.saveIdentity === 'function'
+  ) {
+    return plugin as OysterunAndroidPushPlugin;
+  }
+  if (
+    typeof capacitor.isPluginAvailable === 'function' &&
+    capacitor.isPluginAvailable('OysterunAndroidPush') &&
+    typeof capacitor.nativePromise === 'function'
+  ) {
+    return {
+      getCapabilities: () =>
+        capacitor.nativePromise?.(
+          'OysterunAndroidPush',
+          'getCapabilities',
+          {}
+        ) as Promise<OysterunAndroidPushCapabilities>,
+      setActiveHostContext: (options) =>
+        capacitor.nativePromise?.(
+          'OysterunAndroidPush',
+          'setActiveHostContext',
+          options
+        ) as Promise<unknown>,
+      loadIdentity: (options) =>
+        capacitor.nativePromise?.('OysterunAndroidPush', 'loadIdentity', options) as Promise<{
+          identity?: string | null;
+        }>,
+      saveIdentity: (options) =>
+        capacitor.nativePromise?.('OysterunAndroidPush', 'saveIdentity', options) as Promise<unknown>,
+      clearIdentity: (options) =>
+        capacitor.nativePromise?.('OysterunAndroidPush', 'clearIdentity', options) as Promise<unknown>,
+      requestIntegrityToken: (options) =>
+        capacitor.nativePromise?.(
+          'OysterunAndroidPush',
+          'requestIntegrityToken',
+          options
+        ) as Promise<OysterunAndroidIntegrityProof>,
+    };
+  }
+  return null;
+}
+
+/**
+ * P871-B / fix-r2: returns true ONLY when Android native FCM capability has been
+ * positively confirmed operational (supported + transport='fcm' + firebaseConfigured +
+ * playIntegritySupported). Never suppresses Web delivery merely from plugin presence
+ * or when Firebase/Play Integrity is unconfigured.
+ */
+export function isOysterunAndroidNativePushCapable(): boolean {
+  if (!isOysterunAndroidApp()) return false;
+  return isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+}
+
+export function subscribeOysterunAndroidNativePushCapability(
+  listener: (capable: boolean) => void
+): () => void {
+  androidPushCapabilityListeners.add(listener);
+  return () => {
+    androidPushCapabilityListeners.delete(listener);
+  };
+}
+
+export function resetOysterunAndroidPushCapabilitiesForTesting(): void {
+  cachedAndroidPushCapabilities = null;
+  pendingAndroidPushCapabilitiesPromise = null;
+  activeAndroidHostId = '';
+  if (unbindAndroidRouteSyncImpl) {
+    unbindAndroidRouteSyncImpl();
+    unbindAndroidRouteSyncImpl = null;
+  }
+  androidRouteSyncBindCount = 0;
+  notifyAndroidPushCapabilityListeners(false);
+}
+
+export async function refreshOysterunAndroidPushCapabilities(): Promise<OysterunAndroidPushCapabilities | null> {
+  if (!isOysterunAndroidApp()) return null;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin) {
+    const prevCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+    cachedAndroidPushCapabilities = null;
+    if (prevCapable) notifyAndroidPushCapabilityListeners(false);
+    return null;
+  }
+  if (pendingAndroidPushCapabilitiesPromise) {
+    return await pendingAndroidPushCapabilitiesPromise;
+  }
+  const prevCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+  pendingAndroidPushCapabilitiesPromise = (async () => {
+    try {
+      const caps = await plugin.getCapabilities();
+      if (caps && typeof caps === 'object') {
+        cachedAndroidPushCapabilities = caps;
+      } else {
+        cachedAndroidPushCapabilities = {
+          supported: false,
+          operational: false,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: false,
+          playIntegritySupported: false,
+          applicationId: '',
+        };
+      }
+    } catch {
+      cachedAndroidPushCapabilities = {
+        supported: false,
+        operational: false,
+        platform: 'android',
+        transport: 'fcm',
+        firebaseConfigured: false,
+        playIntegritySupported: false,
+        applicationId: '',
+      };
+    } finally {
+      pendingAndroidPushCapabilitiesPromise = null;
+    }
+    const nextCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+    if (nextCapable !== prevCapable) {
+      notifyAndroidPushCapabilityListeners(nextCapable);
+    }
+    return cachedAndroidPushCapabilities;
+  })();
+  return await pendingAndroidPushCapabilitiesPromise;
+}
+
+export async function syncOysterunAndroidActiveHostContext(
+  hostId: string,
+  currentUrl?: string,
+  expectedAuthEpoch?: number
+): Promise<void> {
+  if (!isOysterunAndroidApp()) return;
+  if (oysterunHostSignedOut) return;
+  if (
+    typeof expectedAuthEpoch === 'number' &&
+    oysterunHostSignInEpoch !== expectedAuthEpoch
+  ) {
+    return;
+  }
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
+  const cleanHostId = String(hostId || '').trim();
+  if (!cleanHostId) return;
+  activeAndroidHostId = cleanHostId;
+  await plugin
+    .setActiveHostContext({
+      hostId: cleanHostId,
+      currentUrl: currentUrl ?? window.location.href,
+    })
+    .catch(() => undefined);
+}
+
+export async function syncOysterunAndroidForegroundRoute(currentUrl?: string): Promise<void> {
+  if (!isOysterunAndroidApp()) return;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
+  const resolvedUrl = currentUrl ?? window.location.href;
+  const effectiveHostId = oysterunHostSignedOut ? '' : activeAndroidHostId;
+  await plugin
+    .setActiveHostContext(
+      effectiveHostId
+        ? { hostId: effectiveHostId, currentUrl: resolvedUrl }
+        : { currentUrl: resolvedUrl }
+    )
+    .catch(() => undefined);
+}
+
+export async function clearOysterunAndroidActiveHostContext(currentUrl?: string): Promise<void> {
+  activeAndroidHostId = '';
+  if (!isOysterunAndroidApp()) return;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return;
+  await plugin
+    .setActiveHostContext({
+      hostId: '',
+      clearHost: true,
+      currentUrl: currentUrl ?? (typeof window !== 'undefined' ? window.location.href : ''),
+    })
+    .catch(() => undefined);
+}
+
+export function bindOysterunAndroidForegroundRouteSync(): () => void {
+  if (!isOysterunAndroidApp() || typeof window === 'undefined') return () => undefined;
+  const plugin = getOysterunAndroidPushPlugin();
+  if (!plugin || typeof plugin.setActiveHostContext !== 'function') return () => undefined;
+
+  androidRouteSyncBindCount += 1;
+  if (!unbindAndroidRouteSyncImpl) {
+    const syncNow = () => {
+      void syncOysterunAndroidForegroundRoute(window.location.href);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    const onPageHide = () => {
+      void clearOysterunAndroidActiveHostContext('');
+    };
+    const origPushState = window.history.pushState.bind(window.history);
+    const origReplaceState = window.history.replaceState.bind(window.history);
+    window.history.pushState = function patchedPushState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      origPushState(data, unused, url);
+      syncNow();
+    };
+    window.history.replaceState = function patchedReplaceState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      origReplaceState(data, unused, url);
+      syncNow();
+    };
+    window.addEventListener('popstate', syncNow);
+    window.addEventListener('hashchange', syncNow);
+    window.addEventListener('focus', syncNow);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
+    syncNow();
+
+    unbindAndroidRouteSyncImpl = () => {
+      window.history.pushState = origPushState;
+      window.history.replaceState = origReplaceState;
+      window.removeEventListener('popstate', syncNow);
+      window.removeEventListener('hashchange', syncNow);
+      window.removeEventListener('focus', syncNow);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }
+
+  return () => {
+    androidRouteSyncBindCount = Math.max(0, androidRouteSyncBindCount - 1);
+    if (androidRouteSyncBindCount === 0 && unbindAndroidRouteSyncImpl) {
+      unbindAndroidRouteSyncImpl();
+      unbindAndroidRouteSyncImpl = null;
+    }
+  };
+}
 
 const OYSTERUN_CLOUD_INSTALLATION_IDENTITY_KEY_PREFIX = 'oysterun-cloud-installation-identity-v1';
 const OYSTERUN_CLOUD_FALLBACK_BUNDLE_ID = 'com.example.oysteruncore.dev';
@@ -4696,9 +5034,30 @@ export async function resolveOysterunIOSPushRegistrationIdentity(): Promise<{
   };
 }
 
+export async function resolveOysterunNativePushRegistrationIdentity(
+  transport: OysterunPushTransport
+): Promise<{
+  topic: string;
+  environment: 'sandbox' | 'production' | 'fcm';
+}> {
+  if (transport === 'fcm') {
+    const topic = await resolveOysterunCloudBundleId({ body: {} });
+    return {
+      topic,
+      environment: 'fcm',
+    };
+  }
+  return resolveOysterunIOSPushRegistrationIdentity();
+}
+
 async function getOysterunNativeBundleId(): Promise<string | null> {
-  if (!isOysterunIOSApp()) {
+  if (!isOysterunIOSApp() && !isOysterunAndroidApp()) {
     return null;
+  }
+  if (isOysterunAndroidApp()) {
+    const caps = await refreshOysterunAndroidPushCapabilities();
+    const pkg = normalizeOysterunCloudBundleId(caps?.applicationId);
+    if (pkg) return pkg;
   }
   try {
     const appInfo = await App.getInfo();
@@ -4720,6 +5079,11 @@ async function resolveOysterunCloudBundleId({
   if (isOysterunIOSApp()) {
     throw new Error(
       'Oysterun iOS bundle id is unavailable; App Attest registration requires App.getInfo().id from the native @capacitor/app plugin.'
+    );
+  }
+  if (isOysterunAndroidApp()) {
+    throw new Error(
+      'Oysterun Android package name is unavailable; Play Integrity registration requires native applicationId.'
     );
   }
   const explicitTopic = normalizeOysterunCloudBundleId(body.topic);
@@ -4855,9 +5219,15 @@ async function loadOysterunCloudInstallationIdentityFromNative(
   cloudApiUrl: string,
   cloudApiStage?: string | null
 ): Promise<OysterunCloudInstallationIdentity | null> {
+  const key = getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage);
+  if (isOysterunAndroidApp()) {
+    const androidPlugin = getOysterunAndroidPushPlugin();
+    if (!androidPlugin) return null;
+    const result = await androidPlugin.loadIdentity({ key });
+    return parseOysterunCloudInstallationIdentity(result.identity);
+  }
   const plugin = getOysterunAppAttestPlugin();
   if (!plugin) return null;
-  const key = getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage);
   const result = await plugin.loadIdentity({ key });
   return parseOysterunCloudInstallationIdentity(result.identity);
 }
@@ -4867,9 +5237,15 @@ async function saveOysterunCloudInstallationIdentityToNative(
   cloudApiStage: string | null | undefined,
   identity: OysterunCloudInstallationIdentity
 ): Promise<boolean> {
+  const key = getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage);
+  if (isOysterunAndroidApp()) {
+    const androidPlugin = getOysterunAndroidPushPlugin();
+    if (!androidPlugin) return false;
+    await androidPlugin.saveIdentity({ key, identity: JSON.stringify(identity) });
+    return true;
+  }
   const plugin = getOysterunAppAttestPlugin();
   if (!plugin) return false;
-  const key = getOysterunCloudInstallationIdentityKey(cloudApiUrl, cloudApiStage);
   await plugin.saveIdentity({ key, identity: JSON.stringify(identity) });
   return true;
 }
@@ -4897,10 +5273,29 @@ async function cloudJson<T>(
   if (!response.ok) {
     const error = new Error(
       `Oysterun Cloud request failed ${response.status}: ${payload.detail ?? payload.error ?? path}`
-    ) as Error & { status?: number; data?: unknown; path?: string };
+    ) as Error & {
+      status?: number;
+      data?: unknown;
+      path?: string;
+      errorCode?: string;
+      retryAfterSeconds?: number;
+    };
     error.status = response.status;
     error.data = payload;
     error.path = path;
+    const errCode =
+      response.headers?.get?.('x-oysterun-error-code') ||
+      (typeof payload?.detail === 'string' ? payload.detail : '');
+    if (errCode) {
+      error.errorCode = errCode;
+    }
+    const retryAfterHeader = response.headers?.get?.('retry-after');
+    if (retryAfterHeader) {
+      const parsed = Number.parseInt(retryAfterHeader, 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        error.retryAfterSeconds = parsed;
+      }
+    }
     throw error;
   }
   return payload as T;
@@ -4919,10 +5314,34 @@ type OysterunManagedWebRtcConfiguration = {
   cloud_api_stage?: string | null;
 };
 
-async function readOysterunHostPushConfiguration(): Promise<OysterunManagedWebRtcConfiguration> {
+function createStalePushAuthEpochError(): Error & {
+  code?: string;
+  staleAuthEpoch?: boolean;
+} {
+  const err = new Error(
+    'Authentication state changed while reading Host push configuration; discarding stale response.'
+  ) as Error & { code?: string; staleAuthEpoch?: boolean };
+  err.code = 'oysterun_push_auth_epoch_changed';
+  err.staleAuthEpoch = true;
+  return err;
+}
+
+function assertPushAuthEpochCurrent(capturedEpoch: number): void {
+  if (oysterunHostSignedOut || oysterunHostSignInEpoch !== capturedEpoch) {
+    throw createStalePushAuthEpochError();
+  }
+}
+
+async function readOysterunHostPushConfiguration(
+  expectedAuthEpoch?: number
+): Promise<OysterunManagedWebRtcConfiguration> {
+  const authEpoch =
+    typeof expectedAuthEpoch === 'number' ? expectedAuthEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
   const status = await hostJson<OysterunHostPushStatusResponse>('/devices/push/status', {
     method: 'GET',
   });
+  assertPushAuthEpochCurrent(authEpoch);
   const { config } = status;
   const hostId = String(config?.host_id || '').trim();
   const cloudApiUrl = String(config?.cloud_api_url || '').trim();
@@ -4940,20 +5359,30 @@ async function ensureOysterunCloudInstallationIdentity({
   cloudApiUrl,
   cloudApiStage,
   bundleId,
+  authEpoch,
 }: {
   cloudApiUrl: string;
   cloudApiStage?: string | null;
   bundleId: string;
+  authEpoch?: number;
 }): Promise<OysterunCloudInstallationIdentity> {
+  const effectiveEpoch =
+    typeof authEpoch === 'number' ? authEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const nativeIdentity = await loadOysterunCloudInstallationIdentityFromNative(
     cloudApiUrl,
     cloudApiStage
   );
+  assertPushAuthEpochCurrent(effectiveEpoch);
   if (nativeIdentity) return nativeIdentity;
-  if (!getOysterunAppAttestPlugin()) {
+  const hasNativeIdentityStore = isOysterunAndroidApp()
+    ? Boolean(getOysterunAndroidPushPlugin())
+    : Boolean(getOysterunAppAttestPlugin());
+  if (!hasNativeIdentityStore) {
     const existing = loadOysterunCloudInstallationIdentity(cloudApiUrl, cloudApiStage);
     if (existing) return existing;
   }
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const challenge = await cloudJson<OysterunCloudChallengeResponse>(
     cloudApiUrl,
     cloudApiStage,
@@ -4963,23 +5392,50 @@ async function ensureOysterunCloudInstallationIdentity({
       body: JSON.stringify({}),
     }
   );
-  const appAttestPlugin = getOysterunAppAttestPlugin();
-  if (!appAttestPlugin) {
-    throw new Error('Apple App Attest plugin is not available in this app build.');
+  assertPushAuthEpochCurrent(effectiveEpoch);
+
+  let registerBody: Record<string, unknown>;
+  if (isOysterunAndroidApp()) {
+    const androidPlugin = getOysterunAndroidPushPlugin();
+    if (!androidPlugin) {
+      throw new Error('Android Play Integrity plugin is not available in this app build.');
+    }
+    const proof = await androidPlugin.requestIntegrityToken({
+      challengeId: challenge.challenge_id,
+      challenge: challenge.challenge,
+      cloudStage: normalizeOysterunCloudStage(cloudApiStage),
+      purpose: 'app_installation_register',
+    });
+    assertPushAuthEpochCurrent(effectiveEpoch);
+    registerBody = {
+      challenge_id: challenge.challenge_id,
+      challenge: challenge.challenge,
+      platform: 'android',
+      bundle_id: proof.package_name || bundleId,
+      integrity_token: proof.integrity_token,
+    };
+  } else {
+    const appAttestPlugin = getOysterunAppAttestPlugin();
+    if (!appAttestPlugin) {
+      throw new Error('Apple App Attest plugin is not available in this app build.');
+    }
+    const appAttest = await appAttestPlugin.attest({ challenge: challenge.challenge });
+    assertPushAuthEpochCurrent(effectiveEpoch);
+    const nativeTeamId = await resolveOysterunIOSAppAttestTeamId();
+    assertPushAuthEpochCurrent(effectiveEpoch);
+    registerBody = {
+      challenge_id: challenge.challenge_id,
+      challenge: challenge.challenge,
+      platform: 'ios',
+      bundle_id: bundleId,
+      app_attest_key_id: appAttest.app_attest_key_id,
+      attestation_object: appAttest.attestation_object,
+    };
+    if (nativeTeamId) {
+      registerBody.team_id = nativeTeamId;
+    }
   }
-  const appAttest = await appAttestPlugin.attest({ challenge: challenge.challenge });
-  const nativeTeamId = await resolveOysterunIOSAppAttestTeamId();
-  const registerBody: Record<string, unknown> = {
-    challenge_id: challenge.challenge_id,
-    challenge: challenge.challenge,
-    platform: 'ios',
-    bundle_id: bundleId,
-    app_attest_key_id: appAttest.app_attest_key_id,
-    attestation_object: appAttest.attestation_object,
-  };
-  if (nativeTeamId) {
-    registerBody.team_id = nativeTeamId;
-  }
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const identity = await cloudJson<OysterunCloudInstallationIdentity>(
     cloudApiUrl,
     cloudApiStage,
@@ -4989,11 +5445,13 @@ async function ensureOysterunCloudInstallationIdentity({
       body: JSON.stringify(registerBody),
     }
   );
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const savedNative = await saveOysterunCloudInstallationIdentityToNative(
     cloudApiUrl,
     cloudApiStage,
     identity
   );
+  assertPushAuthEpochCurrent(effectiveEpoch);
   if (!savedNative) {
     saveOysterunCloudInstallationIdentity(cloudApiUrl, cloudApiStage, identity);
   }
@@ -5003,10 +5461,15 @@ async function ensureOysterunCloudInstallationIdentity({
 async function ensureOysterunCloudHostPairing({
   configuration,
   identity,
+  authEpoch,
 }: {
   configuration: OysterunManagedWebRtcConfiguration;
   identity: OysterunCloudInstallationIdentity;
+  authEpoch?: number;
 }): Promise<void> {
+  const effectiveEpoch =
+    typeof authEpoch === 'number' ? authEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const authorization = `Bearer ${identity.installation_credential}`;
   const pairs = await cloudJson<Array<{ host_id?: string; status?: string }>>(
     configuration.cloud_api_url,
@@ -5017,7 +5480,9 @@ async function ensureOysterunCloudHostPairing({
       headers: { Authorization: authorization },
     }
   );
+  assertPushAuthEpochCurrent(effectiveEpoch);
   if (pairs.some((pair) => pair.host_id === configuration.host_id && pair.status === 'paired')) {
+    assertPushAuthEpochCurrent(effectiveEpoch);
     recordOysterunCloudHostPaired({
       cloudApiUrl: configuration.cloud_api_url,
       cloudApiStage: configuration.cloud_api_stage,
@@ -5026,10 +5491,13 @@ async function ensureOysterunCloudHostPairing({
     });
     return;
   }
+  assertPushAuthEpochCurrent(effectiveEpoch);
   const bootstrap = await createOysterunCloudNotificationBootstrap();
+  assertPushAuthEpochCurrent(effectiveEpoch);
   if (bootstrap.host_id !== configuration.host_id) {
     throw new Error('Managed WebRTC Host pairing bootstrap targeted a different Host.');
   }
+  assertPushAuthEpochCurrent(effectiveEpoch);
   await cloudJson(
     configuration.cloud_api_url,
     configuration.cloud_api_stage,
@@ -5043,6 +5511,7 @@ async function ensureOysterunCloudHostPairing({
       }),
     }
   );
+  assertPushAuthEpochCurrent(effectiveEpoch);
   recordOysterunCloudHostPaired({
     cloudApiUrl: configuration.cloud_api_url,
     cloudApiStage: configuration.cloud_api_stage,
@@ -5051,54 +5520,55 @@ async function ensureOysterunCloudHostPairing({
   });
 }
 
-async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = {}): Promise<{
+function isCloudPairingRevokedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; errorCode?: string; data?: { detail?: unknown }; message?: string };
+  if (e.status !== 403) return false;
+  const detail = typeof e.data?.detail === 'string' ? e.data.detail : '';
+  return (
+    e.errorCode === 'host_pairing_revoked' ||
+    detail === 'host_pairing_revoked' ||
+    String(e.message || '').includes('host_pairing_revoked')
+  );
+}
+
+function isCloudHostUnpairedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number };
+  return e.status === 403 && !isCloudPairingRevokedError(err);
+}
+
+async function resolveOysterunPushCloudIdentity(
+  body: OysterunPushRegisterBody = {},
+  expectedAuthEpoch?: number
+): Promise<{
   configuration: OysterunManagedWebRtcConfiguration;
   identity: OysterunCloudInstallationIdentity;
   bundleId: string;
+  authEpoch: number;
 }> {
-  const configuration = await readOysterunHostPushConfiguration();
+  const authEpoch =
+    typeof expectedAuthEpoch === 'number' ? expectedAuthEpoch : oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const configuration = await readOysterunHostPushConfiguration(authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
   const bundleId = await resolveOysterunCloudBundleId({ body });
+  assertPushAuthEpochCurrent(authEpoch);
   const identity = await ensureOysterunCloudInstallationIdentity({
     cloudApiUrl: configuration.cloud_api_url,
     cloudApiStage: configuration.cloud_api_stage,
     bundleId,
+    authEpoch,
   });
-  await ensureOysterunCloudHostPairing({ configuration, identity });
-  return { configuration, identity, bundleId };
+  assertPushAuthEpochCurrent(authEpoch);
+  return { configuration, identity, bundleId, authEpoch };
 }
 
-// P867: iOS App, Android App, and desktop/mobile browsers all use the unified Host
-// /connectivity/webrtc/browser-ticket (host_owner_browser) flow in managed-host-browser.mjs.
-// Apple App Attest + Cloud installation pairing remain dedicated to APNs push notifications only.
-
-// Register (or remove on permission_state=denied) the device's APNs token.
-// P207 ownership: the app obtains a Host-issued Cloud bootstrap token, ensures
-// its own Cloud app installation credential, pairs to the Host, then registers
-// the APNs token directly with Cloud. Host device_token is not used for this.
-export async function registerOysterunPushToken(body: OysterunPushRegisterBody): Promise<unknown> {
-  const { configuration, identity, bundleId } = await resolveOysterunPushCloudContext(body);
-  const apnsEnvironment = await resolveOysterunIOSAPNsEnvironment(bundleId);
-  return cloudJson(
-    configuration.cloud_api_url,
-    configuration.cloud_api_stage,
-    '/api/push/register',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${identity.installation_credential}`,
-      },
-      body: JSON.stringify({
-        ...body,
-        host_id: configuration.host_id,
-        topic: body.topic || bundleId,
-        environment: apnsEnvironment,
-      }),
-    }
-  );
-}
-
-export async function readOysterunPushRegistrationStatus(): Promise<OysterunPushRegistrationStatus> {
-  const { configuration, identity } = await resolveOysterunPushCloudContext();
+async function readCloudPushStatusRaw(
+  configuration: OysterunManagedWebRtcConfiguration,
+  identity: OysterunCloudInstallationIdentity
+): Promise<OysterunPushRegistrationStatus> {
   return cloudJson<OysterunPushRegistrationStatus>(
     configuration.cloud_api_url,
     configuration.cloud_api_stage,
@@ -5110,6 +5580,196 @@ export async function readOysterunPushRegistrationStatus(): Promise<OysterunPush
       },
     }
   );
+}
+
+// P867: iOS App, Android App, and desktop/mobile browsers all use the unified Host
+// /connectivity/webrtc/browser-ticket (host_owner_browser) flow in managed-host-browser.mjs.
+// Apple App Attest / Android Play Integrity + Cloud installation pairing remain dedicated to native push only.
+
+// Register (or remove on permission_state=denied) the device's APNs or FCM token.
+// P871-B / P226 stale-phone hijack guard: ALWAYS read revocation state BEFORE pairing;
+// NEVER auto-re-pair on host_pairing_revoked unless explicitUserRepair=true, and NEVER
+// re-pair when reporting permission_state='denied'.
+export async function registerOysterunPushToken(
+  body: OysterunPushRegisterBody,
+  options: { allowInitialPair?: boolean; explicitUserRepair?: boolean } = {}
+): Promise<unknown> {
+  const authEpoch = oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const { configuration, identity, bundleId } = await resolveOysterunPushCloudIdentity(
+    body,
+    authEpoch
+  );
+  assertPushAuthEpochCurrent(authEpoch);
+  const resolvedTransport: OysterunPushTransport =
+    body.transport ?? (isOysterunAndroidApp() || body.fcm_token ? 'fcm' : 'apns');
+
+  const buildPayload = async (): Promise<Record<string, unknown>> => {
+    if (resolvedTransport === 'fcm') {
+      return {
+        host_id: configuration.host_id,
+        transport: 'fcm',
+        ...(body.fcm_token ? { fcm_token: body.fcm_token } : {}),
+        topic: body.topic || bundleId,
+        environment: 'fcm',
+        permission_state: body.permission_state ?? 'authorized',
+      };
+    }
+    const apnsEnvironment = await resolveOysterunIOSAPNsEnvironment(bundleId);
+    return {
+      ...body,
+      transport: 'apns',
+      host_id: configuration.host_id,
+      topic: body.topic || bundleId,
+      environment: apnsEnvironment,
+    };
+  };
+
+  if (body.permission_state === 'denied') {
+    // Never pair or re-pair on permission denial; if already unpaired/revoked, return cleanly.
+    const deniedPayload = await buildPayload();
+    assertPushAuthEpochCurrent(authEpoch);
+    try {
+      const deniedResult = await cloudJson(
+        configuration.cloud_api_url,
+        configuration.cloud_api_stage,
+        '/api/push/register',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${identity.installation_credential}`,
+          },
+          body: JSON.stringify(deniedPayload),
+        }
+      );
+      assertPushAuthEpochCurrent(authEpoch);
+      return deniedResult;
+    } catch (err) {
+      if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+        throw err;
+      }
+      assertPushAuthEpochCurrent(authEpoch);
+      if (isCloudPairingRevokedError(err) || isCloudHostUnpairedError(err)) {
+        return { status: 'removed', token_hash_prefix: null };
+      }
+      throw err;
+    }
+  }
+
+  // Check current status FIRST so a revoked stale phone never steals pairing back in the background.
+  let needsPair = false;
+  try {
+    const currentStatus = await readCloudPushStatusRaw(configuration, identity);
+    assertPushAuthEpochCurrent(authEpoch);
+    const isRevoked =
+      currentStatus.status === 'pairing_required' &&
+      currentStatus.reason === 'host_pairing_revoked';
+    if (isRevoked) {
+      if (!options.explicitUserRepair) {
+        const err = new Error('host_pairing_revoked') as Error & {
+          status?: number;
+          errorCode?: string;
+        };
+        err.status = 403;
+        err.errorCode = 'host_pairing_revoked';
+        throw err;
+      }
+      needsPair = true;
+    }
+  } catch (err) {
+    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+      throw err;
+    }
+    assertPushAuthEpochCurrent(authEpoch);
+    if (isCloudPairingRevokedError(err)) {
+      if (!options.explicitUserRepair) {
+        throw err;
+      }
+      needsPair = true;
+    } else if (isCloudHostUnpairedError(err)) {
+      if (!options.allowInitialPair && !options.explicitUserRepair) {
+        throw err;
+      }
+      needsPair = true;
+    } else {
+      throw err;
+    }
+  }
+
+  if (needsPair) {
+    assertPushAuthEpochCurrent(authEpoch);
+    await ensureOysterunCloudHostPairing({ configuration, identity, authEpoch });
+  }
+
+  assertPushAuthEpochCurrent(authEpoch);
+  const registerPayload = await buildPayload();
+  assertPushAuthEpochCurrent(authEpoch);
+  try {
+    const registerResult = await cloudJson(
+      configuration.cloud_api_url,
+      configuration.cloud_api_stage,
+      '/api/push/register',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${identity.installation_credential}`,
+        },
+        body: JSON.stringify(registerPayload),
+      }
+    );
+    assertPushAuthEpochCurrent(authEpoch);
+    return registerResult;
+  } catch (err) {
+    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+      throw err;
+    }
+    assertPushAuthEpochCurrent(authEpoch);
+    throw err;
+  }
+}
+
+/**
+ * Reads Cloud push registration status WITHOUT automatically pairing a revoked phone.
+ * Only pairs when the installation has NEVER paired with this Host and allowInitialPair=true.
+ */
+export async function readOysterunPushRegistrationStatus(
+  options: { allowInitialPair?: boolean } = {}
+): Promise<OysterunPushRegistrationStatus> {
+  const authEpoch = oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const { configuration, identity } = await resolveOysterunPushCloudIdentity({}, authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  try {
+    const status = await readCloudPushStatusRaw(configuration, identity);
+    assertPushAuthEpochCurrent(authEpoch);
+    return status;
+  } catch (err) {
+    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+      throw err;
+    }
+    assertPushAuthEpochCurrent(authEpoch);
+    if (isCloudPairingRevokedError(err)) {
+      return {
+        status: 'pairing_required',
+        reason: 'host_pairing_revoked',
+      };
+    }
+    if (isCloudHostUnpairedError(err)) {
+      if (options.allowInitialPair) {
+        assertPushAuthEpochCurrent(authEpoch);
+        await ensureOysterunCloudHostPairing({ configuration, identity, authEpoch });
+        assertPushAuthEpochCurrent(authEpoch);
+        const statusAfterPair = await readCloudPushStatusRaw(configuration, identity);
+        assertPushAuthEpochCurrent(authEpoch);
+        return statusAfterPair;
+      }
+      return {
+        status: 'missing',
+        reason: 'host_not_paired',
+      };
+    }
+    throw err;
+  }
 }
 
 export async function sendOysterunPushTestNotification(): Promise<OysterunPushTestResponse> {

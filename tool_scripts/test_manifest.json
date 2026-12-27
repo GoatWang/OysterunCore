@@ -1151,6 +1151,11 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/src/oysterun/OysterunAndroidPushRuntime.test.tsx",
+      "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
+      "tier": "manual"
+    },
+    {
       "path": "dev/client/web-chat/src/oysterun/OysterunBackgroundWorkPanel.component.test.tsx",
       "reason": "runs inside dev/client/web-chat/scripts/test-component-suite.mjs (landing), which bundles it with its test-support stand-ins; not standalone",
       "tier": "manual"
@@ -3552,6 +3557,10 @@
     },
     {
       "path": "host-service/test-p870-unified-notifications.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p871b-android-fcm-contract.mjs",
       "tier": "landing"
     },
     {

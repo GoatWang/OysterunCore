@@ -8,10 +8,13 @@ import {
   bindOysterunIOSLocalNotificationActions,
 } from './OysterunCompleteMessageNotification';
 import {
-  bindOysterunIOSRemotePushNotificationActions,
-  isOysterunCapacitorIOSRuntime,
+  bindOysterunNativeRemotePushNotificationActions,
   setOysterunInPageNotificationOpener,
 } from './OysterunNotificationRuntime';
+import {
+  useOysterunAndroidForegroundRouteSync,
+  useOysterunNativePushRuntime,
+} from './useOysterunNativePushRuntime';
 import {
   getSessionChatUrlSessionId,
   NOTIFICATION_OPEN_MESSAGE_TYPE,
@@ -51,7 +54,9 @@ function watchedMailIdFromPathname(pathname: string): string {
  */
 export function OysterunHostPageNotifications(): null {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  const nativePushRuntime = useOysterunNativePushRuntime();
+  useOysterunAndroidForegroundRouteSync(`${pathname}${search}${hash}`);
 
   // The root owns notification navigation on every warm /app route. If a Chat
   // client is retained, navigate() is intercepted by ClientRoot and completed
@@ -82,7 +87,7 @@ export function OysterunHostPageNotifications(): null {
       openSessionNotificationInPage(sessionId, focusEventId)
     );
     void bindOysterunIOSLocalNotificationActions();
-    void bindOysterunIOSRemotePushNotificationActions();
+    void bindOysterunNativeRemotePushNotificationActions();
     const serviceWorker = 'serviceWorker' in navigator ? navigator.serviceWorker : undefined;
     const onMessage = (event: MessageEvent) => {
       const data = event.data ?? {};
@@ -97,17 +102,18 @@ export function OysterunHostPageNotifications(): null {
       setOysterunInPageNotificationOpener(undefined);
       serviceWorker?.removeEventListener('message', onMessage);
     };
-  }, [openSessionNotificationInPage]);
+  }, [openSessionNotificationInPage, nativePushRuntime]);
 
   // Single root audio player lifecycle (first gesture unlock + wake health check).
+  // P871-B: disabled on iOS App and confirmed operational FCM Android App (native push owns sound/banners).
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (nativePushRuntime) return undefined;
     return getOysterunWebNotificationAudioPlayer().bindLifecycle();
-  }, []);
+  }, [nativePushRuntime]);
 
   // Cross-tab watched Mail tracking so viewing a Mail item suppresses its alert across all tabs.
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (nativePushRuntime) return undefined;
     const coordinator = getOysterunWebNotificationCoordinator();
     const refreshWatchedMail = () => {
       coordinator.setWatchedMail(
@@ -129,11 +135,11 @@ export function OysterunHostPageNotifications(): null {
       document.removeEventListener('visibilitychange', refreshWatchedMail);
       clear();
     };
-  }, [pathname]);
+  }, [nativePushRuntime, pathname]);
 
   // Single root Host notification feed subscription for Web presentation.
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (nativePushRuntime) return undefined;
     return subscribeOysterunHostNotificationFeeds((notification) => {
       // When actively on the matching Session's Chat route, its Matrix timeline
       // releases the reply with per-Session policy checks; avoid redundant work here.
@@ -167,7 +173,7 @@ export function OysterunHostPageNotifications(): null {
         },
       });
     });
-  }, [openSessionNotificationInPage]);
+  }, [nativePushRuntime, openSessionNotificationInPage]);
 
   return null;
 }

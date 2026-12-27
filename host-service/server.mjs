@@ -14444,7 +14444,7 @@ async function sendApnsTestNotification() {
       session_id: "apns-test",
       semantic_type: "test",
       title: "Oysterun",
-      body: "This iPhone can receive Oysterun APNs notifications from this Host.",
+      body: "This device can receive Oysterun notifications from this Host.",
       route: "/app",
       sound_enabled: cloudNotificationSoundEnabled(readConfig()),
     }),
@@ -14457,9 +14457,22 @@ async function sendApnsTestNotification() {
   }
   const ok = response.ok && data?.accepted !== false;
   if (!ok) {
-    throw new Error(
-      data?.reason || `Cloud rejected the test candidate (HTTP ${response.status})`
+    const err = new Error(
+      data?.detail || data?.reason || `Cloud rejected the test candidate (HTTP ${response.status})`
     );
+    err.statusCode = response.status;
+    const retryAfterHeader = response.headers.get("retry-after");
+    if (retryAfterHeader) {
+      const parsedRetryAfter = Number.parseInt(retryAfterHeader, 10);
+      if (Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0) {
+        err.retryAfterSeconds = parsedRetryAfter;
+      }
+    }
+    const cloudErrorCode = response.headers.get("x-oysterun-error-code");
+    if (cloudErrorCode) {
+      err.errorCode = cloudErrorCode;
+    }
+    throw err;
   }
   return [
     {
@@ -22909,8 +22922,16 @@ const server = createServer(async (req, res) => {
           push: buildApnsPushStatusPayload(claims.user_id || "dashboard-admin"),
         });
       } catch (err) {
-        return respond(res, 400, {
+        const statusCode = err?.statusCode === 429 ? 429 : 400;
+        if (statusCode === 429 && Number.isFinite(err?.retryAfterSeconds) && err.retryAfterSeconds > 0) {
+          res.setHeader("Retry-After", String(err.retryAfterSeconds));
+        }
+        return respond(res, statusCode, {
           error: err.message,
+          ...(err?.errorCode ? { error_code: err.errorCode } : {}),
+          ...(Number.isFinite(err?.retryAfterSeconds) && err.retryAfterSeconds > 0
+            ? { retry_after_seconds: err.retryAfterSeconds }
+            : {}),
           push: buildApnsPushStatusPayload(claims.user_id || "dashboard-admin"),
         });
       }

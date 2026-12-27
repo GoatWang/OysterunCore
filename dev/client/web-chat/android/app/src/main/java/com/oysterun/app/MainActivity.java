@@ -56,13 +56,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OysterunDownloadsPlugin.class);
         registerPlugin(OysterunKeyboardPlugin.class);
         registerPlugin(OysterunSystemBrowserPlugin.class);
+        registerPlugin(OysterunAndroidPushPlugin.class);
         super.onCreate(savedInstanceState);
+        OysterunPushChannels.ensureChannels(this);
         limitBridgeToAppAndConnectedHosts();
     }
 
     @Override
     public void onPause() {
         super.onPause();
+        OysterunPushPresentation.updateWindowFocus(false);
         // P634: a window-focus loss OysterunWebView withheld (keyboard open) reaches the page when the App really leaves.
         if (bridge != null && bridge.getWebView() instanceof OysterunWebView) {
             ((OysterunWebView) bridge.getWebView()).passWithheldWindowFocusLoss();
@@ -77,6 +80,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        OysterunPushPresentation.updateWindowFocus(hasFocus);
         Log.i(TAG, "window focus " + hasFocus + ": told to the page");
         if (bridge == null) return;
         bridge.getWebView().evaluateJavascript(
@@ -175,9 +179,15 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            String prevOrigin = shownOrigin;
             if (url != null && !url.equals(refusedMainUrl)) {
                 shownOrigin = originOrEmpty(url);
                 loadingOrigin = shownOrigin;
+                if (startScreenOrigin.equals(shownOrigin) || (!prevOrigin.isEmpty() && !prevOrigin.equals(shownOrigin))) {
+                    OysterunPushPresentation.updateActiveHostContext("", url);
+                } else {
+                    OysterunPushPresentation.updateCurrentUrl(url);
+                }
             }
             super.onPageStarted(view, url, favicon);
         }
@@ -357,6 +367,7 @@ public class MainActivity extends BridgeActivity {
 
     private void returnToStartScreen(WebView view, String reason) {
         Log.i(TAG, "Host page unavailable (" + reason + "); returning to the App start screen");
+        OysterunPushPresentation.updateActiveHostContext("", startScreenOrigin + "/index.html?host_unavailable=1");
         view.post(() -> view.loadUrl(startScreenOrigin + "/index.html?host_unavailable=1"));
     }
 

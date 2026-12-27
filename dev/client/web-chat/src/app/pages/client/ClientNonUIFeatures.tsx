@@ -24,9 +24,14 @@ import {
 import { OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH } from '../../../../../session-data/completed-unread-favicon.mjs';
 import { useOysterunUnreadFavicon } from '../../../oysterun/OysterunUnreadFavicon';
 import {
-  ensureOysterunIOSPushRegistered,
+  ensureOysterunNativePushRegistered,
   isOysterunCapacitorIOSRuntime,
 } from '../../../oysterun/OysterunNotificationRuntime';
+import {
+  useOysterunAndroidForegroundRouteSync,
+  useOysterunCapacitorAndroidFCMRuntime,
+  useOysterunNativePushRuntime,
+} from '../../../oysterun/useOysterunNativePushRuntime';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { getHomeRoomPath } from '../pathUtils';
 import { attachOysterunCompletedTurnTimelineConsumer } from '../../../oysterun/OysterunCompletedTurnTimelineConsumer.mjs';
@@ -112,12 +117,12 @@ function FaviconUpdater() {
 }
 
 function OysterunIOSPushLifecycle() {
-  const capacitorIOSRuntime = isOysterunCapacitorIOSRuntime();
+  const nativePushRuntime = useOysterunNativePushRuntime();
 
   useEffect(() => {
-    if (!capacitorIOSRuntime) return;
-    void ensureOysterunIOSPushRegistered();
-  }, [capacitorIOSRuntime]);
+    if (!nativePushRuntime) return;
+    void ensureOysterunNativePushRegistered();
+  }, [nativePushRuntime]);
 
   return null;
 }
@@ -125,8 +130,11 @@ function OysterunIOSPushLifecycle() {
 function OysterunCompleteMessageNotifications() {
   const mx = useMatrixClient();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const capacitorIOSRuntime = isOysterunCapacitorIOSRuntime();
+  const capacitorAndroidFCMRuntime = useOysterunCapacitorAndroidFCMRuntime();
+  const nativePushRuntime = capacitorIOSRuntime || capacitorAndroidFCMRuntime;
+  useOysterunAndroidForegroundRouteSync(`${pathname}${search}${hash}`);
   const pendingCompleteMessageCandidatesRef = useRef<
     Map<string, OysterunCompleteMessageNotificationCandidate>
   >(new Map());
@@ -158,14 +166,14 @@ function OysterunCompleteMessageNotifications() {
   // P403 Q1 (b) and C: this tab tells the other Oysterun tabs which Session it
   // is watching (its Chat page visible and focused).
   const refreshWatchedSession = useCallback(() => {
-    if (capacitorIOSRuntime) return;
+    if (nativePushRuntime) return;
     getOysterunWebNotificationCoordinator().setWatchedSession(
       isDocumentWatched(document) ? getSessionChatUrlSessionId(window.location.pathname) : ''
     );
-  }, [capacitorIOSRuntime]);
+  }, [nativePushRuntime]);
 
   useEffect(() => {
-    if (capacitorIOSRuntime) return undefined;
+    if (nativePushRuntime) return undefined;
     const coordinator = getOysterunWebNotificationCoordinator();
     const clear = () => coordinator.setWatchedSession('');
     refreshWatchedSession();
@@ -182,7 +190,7 @@ function OysterunCompleteMessageNotifications() {
       document.removeEventListener('visibilitychange', refreshWatchedSession);
       clear();
     };
-  }, [capacitorIOSRuntime, refreshWatchedSession, pathname]);
+  }, [nativePushRuntime, refreshWatchedSession, pathname]);
 
   const notifyReleasedCandidate = useCallback(
     async (
@@ -203,6 +211,12 @@ function OysterunCompleteMessageNotifications() {
         window.focus();
         openNotificationInPage(candidate.sessionId, candidate.matrixEventId);
       };
+
+      if (capacitorAndroidFCMRuntime) {
+        // P871-B: FCM-capable Android App presents foreground/background notifications
+        // natively in OysterunMessagingService (no Web audio/banner, no iOS local fallback).
+        return;
+      }
 
       if (capacitorIOSRuntime) {
         // The App's foreground presentation is native (P403 D2); this is only
@@ -233,7 +247,7 @@ function OysterunCompleteMessageNotifications() {
         onClick,
       });
     },
-    [capacitorIOSRuntime, openNotificationInPage, refreshWatchedSession]
+    [capacitorAndroidFCMRuntime, capacitorIOSRuntime, openNotificationInPage, refreshWatchedSession]
   );
 
   useEffect(() => {

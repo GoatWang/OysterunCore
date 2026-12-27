@@ -5,7 +5,7 @@ import {
   refreshOysterunSessionDecoration,
   subscribeOysterunSessionData,
 } from './OysterunHostClient';
-import { isOysterunCapacitorIOSRuntime } from './OysterunNotificationRuntime';
+import { useOysterunNativePushRuntime } from './useOysterunNativePushRuntime';
 import { isOysterunTrafficLimitActive } from './oysterunTrafficLimit';
 import {
   OYSTERUN_COMPLETED_UNREAD_FAVICON_PATH,
@@ -27,8 +27,9 @@ const refreshDecoration = () => {
  * page (completed-unread-favicon.mjs). The iOS App has no favicon.
  */
 export function useOysterunUnreadFavicon(): void {
+  const nativePushRuntime = useOysterunNativePushRuntime();
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (nativePushRuntime) return undefined;
     if (!webFaviconCoordinationAvailable()) {
       console.warn('[oysterun-ui] Favicon dot off: this browser offers no IndexedDB');
       return undefined;
@@ -63,7 +64,7 @@ export function useOysterunUnreadFavicon(): void {
       controller.stop();
       coordinator.close();
     };
-  }, []);
+  }, [nativePushRuntime]);
 }
 
 /**
@@ -72,9 +73,10 @@ export function useOysterunUnreadFavicon(): void {
  * (every 5 s and when the page is shown).
  */
 export function OysterunUnreadFavicon(): null {
+  const nativePushRuntime = useOysterunNativePushRuntime();
   useOysterunUnreadFavicon();
   useEffect(() => {
-    if (isOysterunCapacitorIOSRuntime()) return undefined;
+    if (nativePushRuntime) return undefined;
     const onVisibility = () => {
       if (document.visibilityState === 'visible') refreshDecoration();
     };
@@ -85,6 +87,6 @@ export function OysterunUnreadFavicon(): null {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [nativePushRuntime]);
   return null;
 }

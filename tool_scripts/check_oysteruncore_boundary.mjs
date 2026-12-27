@@ -57,6 +57,7 @@ export const FORBIDDEN_EXACT_PATHS = Object.freeze([
   "dev/client/web-chat/ios/oysterun.local.xcconfig",
   "dev/client/web-chat/ios/oysterun.sync.xcconfig",
   "dev/client/web-chat/android/oysterun.local.properties",
+  "dev/client/web-chat/android/app/google-services.json",
   "dev/client/web-chat/ios/exportOptions.app-store-connect.plist",
   "dev/client/web-chat/README.routec-capacitor-ios.md",
 ]);
@@ -69,6 +70,7 @@ export const FORBIDDEN_BASENAMES = Object.freeze([
   "oysterun.local.xcconfig",
   "oysterun.sync.xcconfig",
   "oysterun.local.properties",
+  "google-services.json",
   "capacitor.config.json",
 ]);
 
