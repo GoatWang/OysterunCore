@@ -56,13 +56,13 @@ updated: 2026-12-27
 
 1. *（選用）* 先在側邊欄通知鈴鐺左側點 **Report a Bug**（Bug 圖示；手機版先按左上角 **>|** 打開側邊抽屜），附上想保留的截圖，再按 **×** 或 **Esc** 關閉視窗以存進單一草稿。
 2. 打開側邊欄（手機版先點左上角 **>|**）。如果遇到問題的那個 **Session**（一個 Agent 在某個專案資料夾裡的工作對話）還在執行，請在 **Running Sessions**（進行中的對話）下點回它；若改在其他 Session 發問，請補充當時的畫面、操作步驟與可見錯誤訊息。
-3. 把下方要求貼到該對話底部的 **Send a message...**（訊息輸入框），再按傳送圖示（**Send message**）。`oysterun-bug-report` 是內建 **Skill**（給 AI 助手用的具名技能），直接寫出名稱、前面不加 `/`（輸入 `/` 可查看現有快捷指令）。按傳送只會把要求送給 AI 助手，**不會**送出 Bug 回報；你仍須在 **Report a Bug** 視窗核對後按 **Submit Report** 送出。
+3. 把下方要求貼到該對話底部的 **Send a message...**（訊息輸入框），再按傳送圖示（**Send message**）。`/oysterun_bug_report_skill` 是內建 **Skill**（給 AI 助手用的具名技能）的快捷指令（輸入 `/` 可查看包含 `/oysterun_bug_report_skill` 在內的現有快捷指令，也可直接以 `oysterun-bug-report` 稱呼）。按傳送只會把要求送給 AI 助手，**不會**送出 Bug 回報；你仍須在 **Report a Bug** 視窗核對後按 **Submit Report** 送出。
 
 ```prompt
-請用 oysterun-bug-report 技能幫我起草這段對話裡遇到問題的 Bug 回報（如果我是在另一段對話發問，請依我下方補充的說明整理）。請先讀取我目前的 Bug 草稿以保留我已附上的截圖，補上清楚的重現步驟、預期行為，以及可用的去敏日誌，再打開 Report a Bug 視窗讓我本人核對並按 Submit Report 送出。完整指南：https://oysterun.com/guides/report-a-bug/zh/index.html
+/oysterun_bug_report_skill 幫我起草這段對話裡遇到問題的 Bug 回報（如果我是在另一段對話發問，請依我下方補充的說明整理）。請先讀取我目前的 Bug 草稿以保留我已附上的截圖，補上清楚的重現步驟、預期行為，以及可用的去敏日誌，再打開 Report a Bug 視窗讓我本人核對並按 Submit Report 送出。完整指南：https://oysterun.com/guides/report-a-bug/zh/index.html
 ```
 
-4. AI 助手（Agent）會依具名 `oysterun-bug-report` Skill（不加 `/`）先讀取你現有的單一草稿、保留你原本的截圖、寫入重現步驟與該環境可取得之去敏證據（附件列標註 **Agent**），並嘗試在開啟中的瀏覽器分頁彈出 **Report a Bug** 視窗。Agent 永遠無法代你自動送出 Bug 回報，只有你本人按下 **Submit Report** 才會送件。
+4. AI 助手（Agent）會依 `/oysterun_bug_report_skill`（內建 `oysterun-bug-report` Skill）先讀取你現有的單一草稿、保留你原本的截圖、寫入重現步驟與該環境可取得之去敏證據（附件列標註 **Agent**），並嘗試在開啟中的瀏覽器分頁彈出 **Report a Bug** 視窗。Agent 永遠無法代你自動送出 Bug 回報，只有你本人按下 **Submit Report** 才會送件。
 5. 若 Agent 回覆完畢卻未自動彈出視窗，請打開側邊欄（手機版先點 **>|**），點選通知鈴鐺左側的 **Report a Bug** 圖示（留意右上角暖棕色草稿提示點）檢查草稿。如果視窗裡仍無 Agent 草稿或內容未更新，請回對話查看 Agent 最後一則回覆是否有錯誤或追問，也可以直接在 **Report a Bug** 自行補寫欄位並按 **Submit Report** 送出。
 
 ![Report a Bug 視窗清晰局部畫面，顯示 Drafted by Agent 標籤、標註 Agent 的附件與使用者截圖、已勾選的去敏診斷報告、Draft saved 狀態與 Submit Report 送出按鈕。](media/report-bug-dialog-review.png "審閱 Agent 整理的草稿、核對附件上的 Agent 標記，點擊任一附件或 diagnostics-summary.json 預覽內容，確認無誤後由你按 Submit Report 送出。點圖開啟原圖，必要時再放大。")

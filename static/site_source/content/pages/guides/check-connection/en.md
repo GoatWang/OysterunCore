@@ -50,7 +50,7 @@ When your Host is bound to a verified account and Managed Tunnel is enabled, **O
 
 - **How to set and verify:** Enter a short name (for example `studio-mac`), click **Save**, and wait for confirmation. If the screen reports that the name is already taken or reserved, pick a different name and save again. Once saved, click **Copy** on the **Custom address** row (not the permanent **Oysterun Managed Endpoint** row), confirm the copied URL shows your new custom hostname, and open it in a browser to verify it loads.
 - **Naming rules:** 3–32 lowercase letters, digits, or hyphens (`-`), starting with a letter, not starting with `h-`, with no trailing hyphen and no consecutive hyphens (`--`). Reserved and restricted names cannot be used.
-- **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Login QR** carries both the permanent address and custom name.
+- **Permanent address kept:** Your original `h-...` address stays active as a fallback, and **Generate Pairing QR** carries both the permanent address and custom name.
 - **Unbind & 30-day hold:** Unbinding your account immediately stops remote access and external website sharing—including Managed Tunnel, TURN/WebRTC relay/peer connections, and remote Websites (returning the Host to **Local only** while keeping local files, Sessions, and Host password intact)—and holds your Custom address for **30 days** for your same account to rebind. If the Host is later bound to a different account, previously public or password-protected Websites stay visible only to the owner until the new owner explicitly publishes them again.
 - **Renames and existing links:** Renaming is rate-limited; links you already shared keep their earlier address, and older app builds may need a fresh QR scan.
 
@@ -62,6 +62,8 @@ If you already have network forwarding or your own HTTPS reverse proxy and want 
 
 - **Oysterun Dashboard (chat and agent management):** default port **`8802`**
 - **Published websites (`/sites/...`):** default port **`8803`** (for example `http://<your-lan-ip>:8803/sites/...` on a trusted LAN, or `https://<your-domain>/sites/...` behind your HTTPS reverse proxy; if `8803` is busy during setup or first start, Oysterun picks a free port once and saves it without shifting it on later restarts—check **OYSTERUN → Web** or `oysterun service:status` to see the saved website port)
+
+For complete step-by-step setup—including reverse-proxy forwarding headers, **Host Preferences → Connection & QR → Self-Hosted HTTPS Domain / Fixed IP**, CLI flags (`--self-hosted-url`, `--self-hosted-sites-url`), account-free phone push notifications, and the full `https://` vs plain `http://` capability matrix—see [Use Your Own HTTPS Domain or Fixed IP (Self-Hosted Access)](/guides/self-hosted-https-domain/en/index.html).
 
 **About HTTPS:** Use plain `http://` only on a trusted LAN—never expose plain `http://` to the public internet, because traffic, passwords, and session tokens would not be encrypted in transit. Always put external access behind HTTPS (`https://`). In addition, on plain `http://` in a **web browser**, these two features are unavailable (the Oysterun App is not restricted by browser secure-context rules):
 

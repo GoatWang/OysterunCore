@@ -367,20 +367,20 @@ async function verifyCanonicalBuildMigration() {
       assert.deepEqual(clips.sort(), expected);
       for (const name of clips) assert(page.includes(`poster="/assets/home/${name}-poster-result.`), name);
     }
-    const skillAndCommandEntries = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "oysterun-bug-report", "/loop", "/search"];
-    const slashCommands = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/loop", "/search"];
-    const namedSkills = ["oysterun-bug-report"];
+    const skillAndCommandEntries = ["/oysterun_scheduler_skill", "/oysterun_mail_skill", "/oysterun_website_skill", "/oysterun_session_chat_skill", "/oysterun_sessions_skill", "/oysterun_notifications_skill", "/oysterun_telegram_skill", "/oysterun_bug_report_skill", "/loop", "/search"];
+    const slashCommands = skillAndCommandEntries;
+    const namedSkills = [];
     for (const [page, expectedHeaders, expectedBugLink] of [
-      [home, "<th>Named Skill or command</th><th>What the AI Agent can do</th>", '<a href="/guides/report-a-bug/en/index.html">Named Skill (no /): ask your AI Agent to draft a report. You review it in Report a Bug and click Submit Report yourself.</a>'],
-      [homeZh, "<th>技能或指令</th><th>AI 助手可以做的事</th>", '<a href="/guides/report-a-bug/zh/index.html">具名 Skill（內建技能，不加 /）：請 AI 助手用這項技能起草。由你在 Report a Bug（回報問題）視窗核對並按 Submit Report（送出回報）。</a>'],
+      [home, "<th>Named Skill or command</th><th>What the AI Agent can do</th>", '<a href="/guides/report-a-bug/en/index.html">Ask your AI Agent to draft a bug report. You review it in Report a Bug and click Submit Report yourself.</a>'],
+      [homeZh, "<th>技能或指令</th><th>AI 助手可以做的事</th>", '<a href="/guides/report-a-bug/zh/index.html">內建 Skill（給 AI 助手用的技能）：請 AI 助手用這個快捷指令起草問題回報。由你在 Report a Bug（回報問題）視窗核對並按 Submit Report（送出回報）。</a>'],
     ]) {
       const skills = page.split('<details data-phone-skills')[1].split('</details>')[0];
-      assert(!page.includes("/oysterun_bug_report_skill"));
+      assert(skills.includes("/oysterun_<wbr>bug_<wbr>report_<wbr>skill"));
       assert(skills.includes(expectedHeaders));
       assert(skills.includes(expectedBugLink));
       const rawCodes = [...skills.matchAll(/<td><code>((?:[^<]|<wbr>)+)<\/code><\/td>/gu)].map((match) => match[1]);
       const normalizedCodes = rawCodes.map((code) => code.replaceAll("<wbr>", ""));
-      // Keep 10 rows total, separating composer slash commands from named Skills (like oysterun-bug-report).
+      // Keep 10 rows total (all 10 composer slash commands including P889 /oysterun_bug_report_skill).
       assert.equal(normalizedCodes.length, 10);
       assert.deepEqual(normalizedCodes, skillAndCommandEntries);
       assert.deepEqual(normalizedCodes.filter((code) => code.startsWith("/")), slashCommands);
@@ -390,7 +390,7 @@ async function verifyCanonicalBuildMigration() {
     }
     const homeZhMain = homeZh.slice(homeZh.indexOf("<main"));
     const homeZhFirstSkill = homeZhMain.indexOf("Skill");
-    const homeZhGloss = homeZhMain.indexOf("Skill（內建技能，不加 /）");
+    const homeZhGloss = homeZhMain.indexOf("Skill（給 AI 助手用的技能）");
     assert(homeZhFirstSkill >= 0 && homeZhFirstSkill === homeZhGloss, "First Skill occurrence on ZH home must include short Chinese explanation");
     assert(!homeZhMain.includes("說明檔") && !homeZhMain.includes("SKILL.md"), "ZH home must not teach Skill file internals");
     const localized = await fs.readFile(path.join(root, "getting-started", "how-oysterun-works", "zh", "index.html"), "utf8");
