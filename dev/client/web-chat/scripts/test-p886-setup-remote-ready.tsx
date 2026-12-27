@@ -217,10 +217,18 @@ try {
     normalizeSetupRemoteUrl('https://example.com:8443/path?a=1#h'),
     'https://example.com:8443/path?a=1#h'
   );
-  // Positive internationalized controls: ordinary IDN & UTF-8 paths remain valid.
+  // Positive internationalized controls: ordinary IDN, UTF-8, composed & decomposed accents remain valid.
   assert.equal(
     normalizeSetupRemoteUrl('https://example.com/café'),
     'https://example.com/caf%C3%A9'
+  );
+  assert.equal(
+    normalizeSetupRemoteUrl('https://example.com/cafe\u0301'),
+    'https://example.com/cafe%CC%81'
+  );
+  assert.equal(
+    normalizeSetupRemoteUrl('https://example.com/e\u0302\u0301'),
+    'https://example.com/e%CC%82%CC%81'
   );
   assert.equal(
     normalizeSetupRemoteUrl('https://example.com/中文'),
@@ -236,6 +244,8 @@ try {
     'https://host.tunnel.oysterun.com/app',
     'https://example.com:8443/path?a=1#h',
     'https://example.com/café',
+    'https://example.com/cafe\u0301',
+    'https://example.com/e\u0302\u0301',
     'https://example.com/中文',
     'https://bücher.example/app',
   ]) {
@@ -279,6 +289,22 @@ try {
     '\u2060https://example.com/app',
     'https://example.com/app\u2060',
     'https://example.com/app\uD800x',
+    // Exact 8 Astra r3 Unicode noncharacter cases (path, query, fragment)
+    'https://example.com/\uFFFEx',
+    'https://example.com/\uFFFFx',
+    'https://example.com/\uFDD0x',
+    'https://example.com/\uFDEFx',
+    'https://example.com/\u{1FFFF}x',
+    'https://example.com/\u{10FFFF}x',
+    'https://example.com/app?q=\uFFFFx',
+    'https://example.com/app#\u{10FFFF}x',
+    // Exact 2 Astra r3 standalone combining marks after '/' + adjacent delimiter edges
+    'https://example.com/\u0301x',
+    'https://example.com/\u20DDx',
+    '\u0301https://example.com/app',
+    'https://example.com/app?q=\u0301x',
+    'https://example.com/app#\u0301x',
+    'https://example.\u0301com/app',
   ];
   for (const invalid of [
     null,
@@ -518,6 +544,18 @@ try {
     'https://example.com/app\u2066x',
     'https://foo\ufe0fbar.example/app',
     'https://example.com/app\u061cx',
+    // Exact 8 Astra r3 Unicode noncharacter cases (path, query, fragment)
+    'https://example.com/\uFFFEx',
+    'https://example.com/\uFFFFx',
+    'https://example.com/\uFDD0x',
+    'https://example.com/\uFDEFx',
+    'https://example.com/\u{1FFFF}x',
+    'https://example.com/\u{10FFFF}x',
+    'https://example.com/app?q=\uFFFFx',
+    'https://example.com/app#\u{10FFFF}x',
+    // Exact 2 Astra r3 standalone combining marks after '/'
+    'https://example.com/\u0301x',
+    'https://example.com/\u20DDx',
   ]) {
     const app = await mountSetup('/app/setup?step=phone', (req) => {
       if (req.pathname === '/setup/status') {
@@ -654,10 +692,11 @@ try {
     }
   }
 
-  // ── T7: Single validated canonical target across display, Copy, and <a href> (incl. internationalized text) ──
+  // ── T7: Single validated canonical target across display, Copy, and <a href> (incl. internationalized & decomposed text) ──
   for (const [rawValid, expectedCanonical] of [
     ['HTTP://EXAMPLE.COM/app', 'http://example.com/app'],
     ['https://example.com/café/中文', 'https://example.com/caf%C3%A9/%E4%B8%AD%E6%96%87'],
+    ['https://example.com/cafe\u0301', 'https://example.com/cafe%CC%81'],
     ['https://bücher.example/app', 'https://xn--bcher-kva.example/app'],
   ]) {
     const copiedCanonical: string[] = [];

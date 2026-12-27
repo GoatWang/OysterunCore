@@ -148,61 +148,54 @@ function defaultStartLocalHost({ configDir }) {
   }
 }
 
-function inspectConnectionRefusedTree(err, depth = 0, seen = new Set()) {
-  if (!err || typeof err !== "object" || depth > 8 || seen.has(err)) {
+function inspectConnectionRefusedTree(err, depth = 0, ancestors = new Set()) {
+  if (!err || typeof err !== "object" || depth > 8 || ancestors.has(err)) {
     return { valid: false, sawRefused: false };
   }
-  seen.add(err);
-
-  let sawRefused = false;
-  if (
-    Object.prototype.hasOwnProperty.call(err, "code") &&
-    err.code !== undefined &&
-    err.code !== null
-  ) {
-    if (typeof err.code !== "string") {
-      return { valid: false, sawRefused: false };
-    }
-    const ownCode = err.code.trim().toUpperCase();
-    if (ownCode) {
-      if (ownCode !== "ECONNREFUSED") {
+  ancestors.add(err);
+  try {
+    let sawRefused = false;
+    if ("code" in err && err.code !== undefined) {
+      if (typeof err.code !== "string") {
+        return { valid: false, sawRefused: false };
+      }
+      const ownCode = err.code.trim().toUpperCase();
+      if (!ownCode || ownCode !== "ECONNREFUSED") {
         return { valid: false, sawRefused: false };
       }
       sawRefused = true;
     }
-  }
 
-  if (Array.isArray(err.errors)) {
-    if (
-      err.errors.length === 0 &&
-      !sawRefused &&
-      !(err.cause && typeof err.cause === "object")
-    ) {
-      return { valid: false, sawRefused: false };
-    }
-    for (const inner of err.errors) {
-      const innerRes = inspectConnectionRefusedTree(inner, depth + 1, seen);
-      if (!innerRes.valid || !innerRes.sawRefused) {
+    if ("errors" in err && err.errors !== undefined) {
+      if (!Array.isArray(err.errors) || err.errors.length === 0) {
         return { valid: false, sawRefused: false };
       }
-      sawRefused = true;
+      for (const inner of err.errors) {
+        const innerRes = inspectConnectionRefusedTree(inner, depth + 1, ancestors);
+        if (!innerRes.valid || !innerRes.sawRefused) {
+          return { valid: false, sawRefused: false };
+        }
+        sawRefused = true;
+      }
     }
-  }
 
-  if (err.cause !== undefined && err.cause !== null) {
-    if (typeof err.cause !== "object") {
-      return { valid: false, sawRefused: false };
+    if (err.cause !== undefined && err.cause !== null) {
+      if (typeof err.cause !== "object") {
+        return { valid: false, sawRefused: false };
+      }
+      const causeRes = inspectConnectionRefusedTree(err.cause, depth + 1, ancestors);
+      if (!causeRes.valid) {
+        return { valid: false, sawRefused: false };
+      }
+      if (causeRes.sawRefused) {
+        sawRefused = true;
+      }
     }
-    const causeRes = inspectConnectionRefusedTree(err.cause, depth + 1, seen);
-    if (!causeRes.valid) {
-      return { valid: false, sawRefused: false };
-    }
-    if (causeRes.sawRefused) {
-      sawRefused = true;
-    }
-  }
 
-  return { valid: true, sawRefused };
+    return { valid: true, sawRefused };
+  } finally {
+    ancestors.delete(err);
+  }
 }
 
 function isConfirmedConnectionRefusedError(err) {

@@ -1884,6 +1884,64 @@ test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/res
         },
       },
       {
+        name: "empty_aggregate_with_refused_outer_code",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          throw Object.assign(new AggregateError([], "empty aggregate"), { code: "ECONNREFUSED" });
+        },
+      },
+      {
+        name: "empty_aggregate_with_refused_cause",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          throw new AggregateError([], "empty aggregate", { cause: refused });
+        },
+      },
+      {
+        name: "null_code_with_refused_cause",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          throw Object.assign(new TypeError("fetch failed", { cause: refused }), { code: null });
+        },
+      },
+      {
+        name: "numeric_code_with_refused_cause",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          throw Object.assign(new TypeError("fetch failed", { cause: refused }), { code: 61 });
+        },
+      },
+      {
+        name: "blank_string_code_with_refused_cause",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          throw Object.assign(new TypeError("fetch failed", { cause: refused }), { code: "   " });
+        },
+      },
+      {
+        name: "cyclic_cause_econnrefused",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const a = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          const b = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", cause: a });
+          a.cause = b;
+          throw a;
+        },
+      },
+      {
+        name: "cyclic_aggregate_econnrefused",
+        expectedStatus: "probe_uncertain",
+        fetchImpl: async () => {
+          const agg = Object.assign(new AggregateError([], "cycle"), { code: "ECONNREFUSED" });
+          agg.errors.push(agg);
+          throw agg;
+        },
+      },
+      {
         name: "status_200_starting_not_affirmatively_ready",
         expectedStatus: "not_ready",
         fetchImpl: async () =>
@@ -1953,6 +2011,15 @@ test("P851 T11 (Finding #6): cli-account-bind never guesses stopped on abort/res
               "all refused"
             ),
           }),
+      },
+      {
+        name: "acyclic_aggregate_shared_refused_instance",
+        makeErr: () => {
+          const shared = Object.assign(new Error("refused shared"), { code: "ECONNREFUSED" });
+          return new TypeError("fetch failed", {
+            cause: new AggregateError([shared, shared], "shared refused instance"),
+          });
+        },
       },
     ]) {
       let startCalls = 0;
@@ -2208,7 +2275,7 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         randomBase64UrlNonce: () => "nonce-test-123",
       });
 
-    // Negative controls: conflicting top-level, conflicting nested, blank/non-string top-level with matching nested, missing both
+    // Negative controls: conflicting top-level, conflicting nested, explicit null/undefined/blank/non-string in either slot, missing both
     for (const badResp of [
       { credential_id: "cred-bad-1", host_identity: { host_id: "host-WRONG", host_fingerprint: "fp-match" } },
       { credential_id: "cred-bad-2", host_identity: { host_fingerprint: "fp-match" } },
@@ -2217,6 +2284,14 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
       { credential_id: "cred-bad-5", host_id: "   ", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
       { credential_id: "cred-bad-6", host_id: 42, host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
       { credential_id: "cred-bad-7", host_id: null, host_identity: {} },
+      { credential_id: "cred-bad-8-nullTop", host_id: null, host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-9-nullNested", host_id: "host-EXPECTED", host_identity: { host_id: null, host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-10-undefTop", host_id: undefined, host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-11-undefNested", host_id: "host-EXPECTED", host_identity: { host_id: undefined, host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-12-nullHostIdentity", host_id: "host-EXPECTED", host_identity: null },
+      { credential_id: "cred-bad-13-objTop", host_id: {}, host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-14-numNested", host_id: "host-EXPECTED", host_identity: { host_id: 99, host_fingerprint: "fp-match" } },
+      { credential_id: "cred-bad-15-blankNested", host_id: "host-EXPECTED", host_identity: { host_id: "   ", host_fingerprint: "fp-match" } },
     ]) {
       const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness(badResp);
       await assert.rejects(
@@ -2242,11 +2317,12 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
     }
     assert.deepEqual(savedCreds, [], "conflicting/missing/blank/non-string host_id MUST save ZERO credentials");
 
-    // Positive controls: matching nested-only, matching top-level-only, and matching dual
+    // Positive controls: matching nested-only, matching top-level-only (omitted host_identity or omitted nested host_id), and matching dual
     for (const goodResp of [
       { credential_id: "cred-ok-1", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
       { credential_id: "cred-ok-2", host_id: "host-EXPECTED", host_fingerprint: "fp-match" },
       { credential_id: "cred-ok-3", host_id: "host-EXPECTED", host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" } },
+      { credential_id: "cred-ok-4", host_id: "host-EXPECTED", host_identity: { host_fingerprint: "fp-match" } },
     ]) {
       const beforeCount = savedCreds.length;
       const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness(goodResp);

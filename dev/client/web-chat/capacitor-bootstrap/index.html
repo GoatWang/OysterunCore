@@ -1895,28 +1895,31 @@
           return '';
         }
 
-        // P851 fix-r4: Require at least one valid host_id and validate EVERY supplied
-        // host_id (nested host_identity.host_id AND top-level host_id) against expectedHostId.
+        // P851 fix-r4/closure: Require at least one valid host_id and validate EVERY
+        // present host_id property (nested host_identity.host_id AND top-level host_id)
+        // against expectedHostId (rejecting explicit null, undefined-if-present,
+        // non-strings, and blank strings while preserving genuinely omitted single-ID compatibility).
         function assertEnrollmentHostIdentityMatches(enrollData, expectedHostId) {
           const expected = typeof expectedHostId === 'string' ? expectedHostId.trim() : '';
-          if (!expected) {
+          if (!expected || !enrollData || typeof enrollData !== 'object' || Array.isArray(enrollData)) {
             throw new Error('Host identity mismatch during enrollment.');
           }
           const supplied = [];
-          const hasNested =
-            enrollData?.host_identity &&
-            typeof enrollData.host_identity === 'object' &&
-            Object.prototype.hasOwnProperty.call(enrollData.host_identity, 'host_id') &&
-            enrollData.host_identity.host_id !== null &&
-            enrollData.host_identity.host_id !== undefined;
-          const hasTopLevel =
-            enrollData &&
-            typeof enrollData === 'object' &&
-            Object.prototype.hasOwnProperty.call(enrollData, 'host_id') &&
-            enrollData.host_id !== null &&
-            enrollData.host_id !== undefined;
-          if (hasNested) supplied.push(enrollData.host_identity.host_id);
-          if (hasTopLevel) supplied.push(enrollData.host_id);
+          if (Object.prototype.hasOwnProperty.call(enrollData, 'host_identity')) {
+            if (
+              !enrollData.host_identity ||
+              typeof enrollData.host_identity !== 'object' ||
+              Array.isArray(enrollData.host_identity)
+            ) {
+              throw new Error('Host identity mismatch during enrollment.');
+            }
+            if (Object.prototype.hasOwnProperty.call(enrollData.host_identity, 'host_id')) {
+              supplied.push(enrollData.host_identity.host_id);
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(enrollData, 'host_id')) {
+            supplied.push(enrollData.host_id);
+          }
           if (supplied.length === 0) {
             throw new Error('Host identity mismatch during enrollment.');
           }

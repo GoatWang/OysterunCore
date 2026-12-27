@@ -75,17 +75,33 @@ export function parseUtcExpiryMs(
 }
 
 const SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE =
-  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u180E\s\\]/u;
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\u180E\s\\]/u;
+const SETUP_REMOTE_URL_COMBINING_MARK_RE = /^\p{M}$/u;
+const SETUP_REMOTE_URL_COMBINING_BASE_RE = /^[\p{L}\p{N}]$/u;
 const SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE = /^(https?):\/\/([^/?#\\]+)(.*)$/i;
+
+function hasUnattachedCombiningMark(candidate: string): boolean {
+  let hasValidBase = false;
+  for (const cp of candidate) {
+    if (SETUP_REMOTE_URL_COMBINING_MARK_RE.test(cp)) {
+      if (!hasValidBase) return true;
+      continue;
+    }
+    hasValidBase = SETUP_REMOTE_URL_COMBINING_BASE_RE.test(cp);
+  }
+  return false;
+}
 
 export function normalizeSetupRemoteUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   // Trim only outer ASCII spaces; reject any control, invisible formatting,
-  // surrogate, separator, default-ignorable, whitespace, or backslash code point
-  // before URL parsing so browser/Node URL normalization never repairs or hides it.
+  // surrogate, separator, default-ignorable, Unicode noncharacter, unattached
+  // combining mark, whitespace, or backslash code point before URL parsing so
+  // browser/Node URL normalization never repairs or hides it.
   const candidate = value.replace(/^ +| +$/g, '');
   if (!candidate) return null;
   if (SETUP_REMOTE_URL_FORBIDDEN_CHARS_RE.test(candidate)) return null;
+  if (hasUnattachedCombiningMark(candidate)) return null;
   const match = SETUP_REMOTE_URL_ABSOLUTE_HTTP_RE.exec(candidate);
   if (!match) return null;
   const authority = match[2];
