@@ -260,17 +260,17 @@ test("Codex: a bypass_hook_trust in the user's own Codex config wins; an unreada
   assert.match(warnings.join("\n"), /bypass_hook_trust not added: the user's Codex config could not be read/);
 });
 
-// P760 (Owner B, Manager 2026-12-06): Codex's own warnings are shown as is.
+// P863 (superseding P760 in-chat display): Codex's --dangerously-bypass-hook-trust configWarning
+// stays in Host logs only (deduplicated once per thread start/resume) and emits 0 chat notices.
 const BYPASS_WARNING = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
 
-// Manager ruling 86e4bc8d: only the warning P760 causes reaches the chat; every warning is logged once.
-test("Codex: the hook-bypass warning is one chat notice per thread start/resume with Codex's text; other warnings are logged only", async () => {
+test("Codex: configWarning (including --dangerously-bypass-hook-trust) logs once per thread start/resume and emits 0 chat notices", async () => {
   const proc = new EventEmitter();
   proc.stdin = { writable: true, write() {} };
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
   const adapter = new CodexAppServerAdapter({ spawnFn: () => proc, getConfiguredCommand: () => "/user/bin/codex" });
-  const session = adapter.startSession({ sessionId: `p760-warn-${++counter}`, cwd: folder("codex-warn"), sandboxMode: "danger-full-access", approvalPolicy: "never" });
+  const session = adapter.startSession({ sessionId: `p863-warn-${++counter}`, cwd: folder("codex-warn"), sandboxMode: "danger-full-access", approvalPolicy: "never" });
   const events = [];
   session.on("event", (event) => events.push(event));
   const logged = [];
@@ -288,15 +288,15 @@ test("Codex: the hook-bypass warning is one chat notice per thread start/resume 
     session.handleNotification("configWarning", { summary: ignored, details: "  session-flags: `tools.view_image` is ignored." });
     session.handleNotification("configWarning", { details: "Only details." });
     session.handleNotification("configWarning", null);
-    let warnings = events.filter((event) => event.subtype === "provider.config_warning");
-    assert.deepEqual(warnings.map((event) => event.text), [BYPASS_WARNING], "only the hook-bypass warning reaches the chat");
-    assert.equal(events.filter((event) => event.subtype === "configWarning").length, 0, "other warnings are not sent as notices either");
-    assert.equal(warnings[0].type, "session.notice");
-    assert.equal(warnings[0].payload.summary, BYPASS_WARNING);
+    assert.deepEqual(events, [], "no configWarning (including hook-bypass) is emitted as a chat notice");
+    assert.equal(events.filter((event) => event.type === "session.notice").length, 0);
+    assert.equal(events.filter((event) => event.subtype === "provider.config_warning").length, 0);
+    assert.equal(events.filter((event) => event.subtype === "configWarning").length, 0);
+    // Next thread start/resume resets deduplication so Host logs record it once again, still with 0 chat events.
     void session.ensureThreadStarted().catch(() => {});
     session.handleNotification("configWarning", { summary: BYPASS_WARNING });
-    warnings = events.filter((event) => event.subtype === "provider.config_warning");
-    assert.equal(warnings.length, 2, "shown again after the next thread start/resume");
+    session.handleNotification("configWarning", { summary: BYPASS_WARNING });
+    assert.deepEqual(events, [], "next thread start/resume still emits 0 chat notices");
     assert.deepEqual(logged.filter((line) => line.startsWith("[codex] config warning: ")), [
       `[codex] config warning: ${startup}`,
       `[codex] config warning: ${BYPASS_WARNING}`,
@@ -309,29 +309,71 @@ test("Codex: the hook-bypass warning is one chat notice per thread start/resume 
   }
 });
 
-test("Codex: a configWarning is a chat row of the message in delivery; at a resume with none, of the next one", async () => {
+test("Codex: SessionManager emits 0 chat notices for bypass-hook-trust configWarning while preserving runtime errors", async () => {
   const cwd = folder("agent-codex-warn");
+  const proc = new EventEmitter();
+  proc.stdin = { writable: true, write() {} };
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
   let created;
+  const realAdapter = new CodexAppServerAdapter({ spawnFn: () => proc, getConfiguredCommand: () => "/user/bin/codex" });
   const codexAdapter = {
-    providerId: "codex", capabilities: { interactiveSession: true, resume: true }, supportsResume: () => true,
+    providerId: "codex",
+    capabilities: realAdapter.capabilities,
+    supportsResume: () => true,
     getResumeIdentityKind: () => "provider_metadata",
-    startSession(options) { created = new FakeSession(options, "codex", "provider_records"); return created; },
-    sendMessage() {}, stopSession(s) { s.alive = false; }, interruptSession() {}, killSession(s) { s.alive = false; },
+    startSession(options) {
+      created = realAdapter.startSession(options);
+      return created;
+    },
+    sendMessage() {},
+    stopSession(s) { s.alive = false; },
+    interruptSession() {},
+    killSession(s) { s.alive = false; },
   };
   writeFileSync(join(configDir, "config.json"), JSON.stringify({ port: 19760, codex_command: process.execPath, provider_command_intent: { codex: "manual" } }));
   const manager = new SessionManager({ codexAdapter, userLoginShellPath: readyUserLoginShellPath() });
-  const notices = [];
-  manager.on("runtimeEvent", (_agent, event) => { if (event.subtype === "provider.config_warning") notices.push(event); });
-  manager.start({ agentId: "p760", cwd, provider: "codex", sessionId: "p760-codex-warn", approvalPolicy: "never", sandboxMode: "danger-full-access" });
-  const warning = { type: "session.notice", provider: "codex", subtype: "provider.config_warning", text: BYPASS_WARNING, payload: { summary: BYPASS_WARNING } };
-  created.emit("event", warning);
-  assert.equal(notices.length, 0, "resume at restore: no message in delivery");
-  deliverMessage(manager, "p760-codex-warn", "m1");
-  created.emit("event", { type: "session.notice", provider: "codex", subtype: "turn.started", payload: {} });
-  assert.equal(notices.length, 1);
-  assertChatRow(notices[0], BYPASS_WARNING, "m1");
-  deliverMessage(manager, "p760-codex-warn", "m2");
-  created.emit("event", warning);
-  assert.equal(notices.length, 2);
-  assertChatRow(notices[1], BYPASS_WARNING, "m2");
+  const received = [];
+  manager.on("runtimeEvent", (_agent, event) => { received.push(event); });
+  manager.start({ agentId: "p863", cwd, provider: "codex", sessionId: "p863-codex-warn", approvalPolicy: "never", sandboxMode: "danger-full-access" });
+  const logged = [];
+  const original = console.warn;
+  console.warn = (message) => logged.push(String(message));
+  try {
+    assert.equal(created.buildThreadStartParams().config.bypass_hook_trust, true);
+    void created.ensureThreadStarted().catch(() => {});
+    // Warning before delivery and during active delivery must produce 0 chat notices.
+    created.handleNotification("configWarning", { summary: BYPASS_WARNING, details: null });
+    deliverMessage(manager, "p863-codex-warn", "m1");
+    created.emit("event", { type: "session.notice", provider: "codex", subtype: "turn.started", payload: {} });
+    void created.ensureThreadStarted().catch(() => {});
+    created.handleNotification("configWarning", { summary: BYPASS_WARNING, details: null });
+    assert.equal(
+      received.filter((event) => event.subtype === "provider.config_warning").length,
+      0,
+      "no provider.config_warning reaches SessionManager runtimeEvent",
+    );
+    assert.equal(
+      received.filter((event) => String(event.text || event.body || event.display_text || "").includes("--dangerously-bypass-hook-trust")).length,
+      0,
+      "no chat timeline event contains --dangerously-bypass-hook-trust",
+    );
+    // Real runtime errors must still pass through untouched.
+    created.emit("event", { type: "runtime.error", provider: "codex", error: "real runtime error" });
+    assert.equal(
+      received.filter((event) => event.type === "runtime.error" && event.error === "real runtime error").length,
+      1,
+      "real runtime errors remain intact",
+    );
+    assert.deepEqual(
+      logged.filter((line) => line === `[codex] config warning: ${BYPASS_WARNING}`),
+      [
+        `[codex] config warning: ${BYPASS_WARNING}`,
+        `[codex] config warning: ${BYPASS_WARNING}`,
+      ],
+      "Host console.warn still records the warning once per thread start/resume",
+    );
+  } finally {
+    console.warn = original;
+  }
 });
