@@ -12,7 +12,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createProviderUpdateChannel } from "./provider-update-channel.mjs";
-import { weeklyProviderMail } from "./weekly-provider-mail.mjs";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "p755-")));
 process.on("exit", () => {
@@ -123,10 +122,9 @@ test("C1: a copy in Oysterun's Node folder: the manual line installs into the us
   const row = await channelWith({ command: join(own, "bin", "codex"), hostPrefix: own,
     userPath: `${join(local, "bin")}:/usr/bin:/bin`, fetchSource: source(PKG, "codex", { "1.0.0": v1, "1.1.0": v2 }) }).inspect("codex");
   assert.equal(row.status, "report_only");
-  assert.deepEqual(row.manual, {
-    reason: "This copy belongs to the Node that Oysterun bundles for itself, not to your own installation; Oysterun does not update it",
-    command: `npm install -g --prefix '${local}' @openai/codex@1.1.0`,
-  });
+  assert.equal(row.manual.reason, "This copy belongs to the Node that Oysterun bundles for itself, not to your own installation; Oysterun does not update it");
+  assert.equal(row.manual.command, `npm install -g --prefix '${local}' @openai/codex@1.1.0`);
+  assert.ok(row.manual.prompt.includes("1.1.0") && row.manual.prompt.includes("Do NOT modify ~/.npmrc"));
   assert.doesNotMatch(row.manual.command, new RegExp(own), "never Oysterun's Node folder");
 });
 
@@ -141,11 +139,8 @@ test("C1: without a provable user npm folder there is no npm line, only the offi
     assert.equal(row.status, "report_only", String(userPath));
     assert.equal(row.manual.command, null, `${userPath}: no bare npm line`);
     assert.equal(row.manual.instructions, "https://github.com/openai/codex#installing-and-running-codex-cli");
+    assert.ok(row.manual.prompt.includes("https://github.com/openai/codex#installing-and-running-codex-cli"));
   }
-  const mail = weeklyProviderMail({ week: "2026-12-07", rows: [{ id: "codex", name: "Codex", installed: "1.0.0", latest: "1.1.0",
-    status: "report_only", reason: "x", manual: { reason: "x", command: null, instructions: "https://github.com/openai/codex#installing-and-running-codex-cli" } }] });
-  assert.match(mail.bodyHtml, /Install your own copy: https:\/\/github\.com\/openai\/codex#installing-and-running-codex-cli/);
-  assert.doesNotMatch(mail.bodyHtml, /npm install/);
 });
 
 test("C1: an unverifiable path uses the same rule", async () => {
@@ -158,8 +153,9 @@ test("C1: an unverifiable path uses the same rule", async () => {
   const v2 = tarball(PKG, "codex", "1.1.0");
   const row = await channelWith({ command: custom, hostPrefix: own, userPath: join(local, "bin"),
     fetchSource: source(PKG, "codex", { "1.0.0": v1, "1.1.0": v2 }) }).inspect("codex");
-  assert.deepEqual(row.manual, { reason: `Not an npm installation Oysterun can verify (${custom})`,
-    command: `npm install -g --prefix '${local}' @openai/codex@1.1.0` });
+  assert.equal(row.manual.reason, `Not an npm installation Oysterun can verify (${custom})`);
+  assert.equal(row.manual.command, `npm install -g --prefix '${local}' @openai/codex@1.1.0`);
+  assert.ok(row.manual.prompt.includes(custom));
 });
 
 test("4. Grok: the owning package is updated in place; success is the running grok --version", async () => {
@@ -194,7 +190,9 @@ test("5. not an npm installation: Claude Code installer and Homebrew get their o
   const claudeFetch = async () => new Response(JSON.stringify({ versions: { "2.1.0": {}, "2.2.0": {} } }));
   const claude = await channel({ id: "claude", command: join(home, ".local", "bin", "claude"), fetchSource: claudeFetch, approved: ["2.2.0"] }).inspect("claude");
   assert.equal(claude.status, "report_only");
-  assert.deepEqual(claude.manual, { reason: "Installed with the Claude Code installer, not with npm", command: "claude update" });
+  assert.equal(claude.manual.reason, "Installed with the Claude Code installer, not with npm");
+  assert.equal(claude.manual.command, "claude update");
+  assert.ok(claude.manual.prompt.includes("2.2.0"));
 
   const cellar = join(root, "brew", "Cellar", "codex", "1.0.0", "bin");
   mkdirSync(cellar, { recursive: true });
@@ -207,7 +205,9 @@ test("5. not an npm installation: Claude Code installer and Homebrew get their o
   const brew = await channel({ id: "codex", command: join(root, "brew", "bin", "codex"),
     fetchSource: source(PKG, "codex", { "1.0.0": v1, "1.1.0": v2 }), approved: ["1.1.0"] }).inspect("codex");
   assert.equal(brew.status, "report_only");
-  assert.deepEqual(brew.manual, { reason: "Installed with Homebrew; Oysterun does not update Homebrew installs", command: "brew upgrade codex" });
+  assert.equal(brew.manual.reason, "Installed with Homebrew; Oysterun does not update Homebrew installs");
+  assert.equal(brew.manual.command, "brew upgrade codex");
+  assert.ok(brew.manual.prompt.includes("1.1.0"));
 });
 
 test("an unwritable prefix is not updated; the manual command names that prefix", async (t) => {
@@ -220,7 +220,9 @@ test("an unwritable prefix is not updated; the manual command names that prefix"
   const row = await channel({ id: "codex", command: join(locked, "bin", "codex"),
     fetchSource: source(PKG, "codex", { "1.0.0": v1, "1.1.0": v2 }), approved: ["1.1.0"] }).inspect("codex");
   assert.equal(row.status, "report_only");
-  assert.deepEqual(row.manual, { reason: `Oysterun cannot write to ${locked}`, command: `npm install -g --prefix '${locked}' @openai/codex@1.1.0` });
+  assert.equal(row.manual.reason, `Oysterun cannot write to ${locked}`);
+  assert.equal(row.manual.command, `npm install -g --prefix '${locked}' @openai/codex@1.1.0`);
+  assert.ok(row.manual.prompt.includes(locked));
 });
 
 test("a command symlinked into another npm folder is not updated through the wrong prefix", async () => {
@@ -234,11 +236,13 @@ test("a command symlinked into another npm folder is not updated through the wro
   const row = await channel({ id: "codex", command: join(elsewhere, "codex"),
     fetchSource: source(PKG, "codex", { "1.0.0": v1, "1.1.0": v2 }), approved: ["1.1.0"] }).inspect("codex");
   assert.equal(row.status, "report_only");
-  assert.deepEqual(row.manual, { reason: `The command links into another npm folder (${owner})`, command: `npm install -g --prefix '${owner}' @openai/codex@1.1.0` });
+  assert.equal(row.manual.reason, `The command links into another npm folder (${owner})`);
+  assert.equal(row.manual.command, `npm install -g --prefix '${owner}' @openai/codex@1.1.0`);
+  assert.ok(row.manual.prompt.includes(owner));
   assert.equal(version(join(owner, "bin", "codex")), "codex-cli 1.0.0");
 });
 
-test("agy and OpenCode 2 update themselves: their own command is the manual step", async () => {
+test("P872 agy self-updates locally without changelog fetch; OpenCode 2 returns report_only with local prompt", async () => {
   const fake = (name, out) => {
     const path = join(root, "self", name);
     mkdirSync(dirname(path), { recursive: true });
@@ -246,24 +250,19 @@ test("agy and OpenCode 2 update themselves: their own command is the manual step
     chmodSync(path, 0o755);
     return path;
   };
-  const agy = await channel({ id: "agy", command: fake("agy", "1.0.0"), approved: ["1.1.0"],
-    fetchSource: async () => new Response("rel-cli-1.0.0 rel-cli-1.1.0") }).inspect("agy");
-  assert.deepEqual([agy.status, agy.manual], ["report_only", { reason: "Antigravity CLI updates itself", command: "agy update" }]);
+  let agyFetched = false;
+  const agy = await channel({ id: "agy", command: fake("agy", "1.6.0"), approved: ["1.7.0"],
+    fetchSource: async () => { agyFetched = true; throw Error("agy must not fetch changelog"); } }).inspect("agy");
+  assert.equal(agyFetched, false);
+  assert.equal(agy.status, "self_updating");
+  assert.equal(agy.minimum_version, "1.5.1");
   const opencode = await channel({ id: "opencode", command: fake("opencode", "2.0.0"), approved: ["2.1.0"],
     fetchSource: async () => new Response(JSON.stringify([{ tag_name: "v2.1.0" }, { tag_name: "v2.0.0" }])) }).inspect("opencode");
-  assert.deepEqual([opencode.status, opencode.manual], ["report_only", { reason: "OpenCode 2 updates itself", command: "opencode upgrade 2.1.0" }]);
-});
-
-test("the weekly Mail row says why and gives the one-line command", () => {
-  const mail = weeklyProviderMail({ week: "2026-12-07", rows: [
-    { id: "claude", name: "Claude Code", installed: "2.1.0", latest: "2.2.0", status: "report_only",
-      reason: "Installed with the Claude Code installer, not with npm",
-      manual: { reason: "Installed with the Claude Code installer, not with npm", command: "claude update" } },
-    { id: "codex", name: "Codex", installed: "1.0.0", latest: "1.1.0", status: "current" },
-  ] });
-  assert.match(mail.bodyHtml,
-    /<td>Claude Code<\/td><td>2\.1\.0<\/td><td>2\.1\.0<\/td><td>Update by hand · Installed with the Claude Code installer, not with npm · Update it yourself: claude update<\/td>/);
-  assert.match(mail.title, /1 update by hand/);
+  assert.equal(opencode.status, "report_only");
+  assert.equal(opencode.manual.reason, "OpenCode 2 updates itself");
+  assert.equal(opencode.manual.command, "opencode upgrade 2.1.0");
+  assert.ok(opencode.manual.prompt.includes("2.1.0"));
+  assert.equal(opencode.manual.instructions, "https://opencode.ai/docs/");
 });
 
 // P755 verifier corrections (team-engineer2-r1205): (a) a user command that resolves into Oysterun's
@@ -283,7 +282,7 @@ test("a user ~/bin link into Oysterun's bundled Node: no --prefix inside it; the
   assert.equal(withUserNpm.manual.command, `npm install -g --prefix '${local}' @openai/codex@1.1.0`);
   const noUserNpm = await channelWith({ command: join(userBin, "codex"), hostPrefix: own, userPath: "/usr/bin", fetchSource }).inspect("codex");
   assert.equal(noUserNpm.manual.command, null);
-  assert.equal(JSON.stringify([withUserNpm.manual, noUserNpm.manual]).includes(own), false, "no command names Oysterun's Node folder");
+  assert.equal(JSON.stringify([withUserNpm.manual.command, noUserNpm.manual.command]).includes(own), false, "no command names Oysterun's Node folder");
 });
 
 test("paths with spaces and quotes are shell-quoted so the manual command runs as one argument", async (t) => {

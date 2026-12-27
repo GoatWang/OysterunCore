@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { WeeklyProviderUpdates, providerWeek } from "./weekly-provider-updates.mjs";
+import { WeeklyProviderUpdates, providerDay, providerWeek } from "./weekly-provider-updates.mjs";
 import { createProviderUpdateChannel } from "./provider-update-channel.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { SchedulerService } from "./scheduler-service.mjs";
@@ -14,7 +14,6 @@ import { SchedulerStore } from "./scheduler-store.mjs";
 import { writeProviderModelParams } from "./provider-model-params.mjs";
 import { SessionManager } from "./session-manager.mjs";
 import { MailStore } from "./mail-store.mjs";
-import { weeklyProviderMail } from "./weekly-provider-mail.mjs";
 
 function folder(t) {
   const root = mkdtempSync(join(tmpdir(), "p713-"));
@@ -41,13 +40,15 @@ function fixture(t) {
   return { service, ops, state, options, act, installs, local };
 }
 
-test("calendar uses local Monday 08:00 across DST and coalesces late or repeated checks", async t => {
+test("calendar uses local 08:00 across DST and coalesces late or repeated checks", async t => {
   for (const zone of ["America/Los_Angeles", "Asia/Taipei"]) {
     const saved = process.env.TZ;
     try {
       process.env.TZ = zone;
       assert.deepEqual(providerWeek(new Date(2026, 2, 9, 7, 59)), { date: "2026-03-09", due: false });
       assert.deepEqual(providerWeek(new Date(2026, 2, 9, 8)), { date: "2026-03-09", due: true });
+      assert.deepEqual(providerDay(new Date(2026, 2, 10, 7, 59)), { date: "2026-03-10", due: false });
+      assert.deepEqual(providerDay(new Date(2026, 2, 10, 8)), { date: "2026-03-10", due: true });
     } finally { if (saved) process.env.TZ = saved; else delete process.env.TZ; }
   }
   const { service, ops, state, installs } = fixture(t);
@@ -383,19 +384,13 @@ test("accepted operation finishing in the following week cannot authorize the ne
   assert.deepEqual(service.reports.map(r => r.rows[1].status), ["updated", "changed"]);
 });
 
-test("one Oysterun Mail per completed week, including quiet weeks and recovery after a Mail commit", async t => {
+test("P872 cancels all user-facing provider update Mail across updates, skips, quiet days, and check failures", async t => {
   const { options, ops, state } = fixture(t);
   const store = new MailStore({ configDir: options.directory });
   t.after(() => store.close());
   const inbox = () => store.listMailItems({});
-  let failAfterCommit = true;
-  options.sendReport = report => {
-    store.createMailItem(weeklyProviderMail(report));
-    if (failAfterCommit) {
-      failAfterCommit = false;
-      throw Error("simulated interruption after commit");
-    }
-  };
+  let sendCalls = 0;
+  options.sendReport = () => { sendCalls += 1; };
   let service = new WeeklyProviderUpdates(options);
   await service.tick();
   assert.equal(inbox().length, 0);
@@ -405,37 +400,21 @@ test("one Oysterun Mail per completed week, including quiet weeks and recovery a
   await service.tail;
   assert.equal(service.view().rows[1].status, "busy");
   decide("claude", "skip");
-  assert.equal(inbox().length, 0);
   state.idle = true;
   decide("codex", "update");
-  assert.equal(inbox().length, 0, "wait for the final install outcome");
   await service.tail;
-  assert.equal(inbox().length, 1);
-  const mail = store.getMailItem(inbox()[0].id);
-  assert.equal(mail.source_type, "system");
-  assert.equal(mail.source_name, "Oysterun");
-  assert.equal(mail.severity, "info");
-  assert.equal(mail.session_id, "");
-  assert.equal(mail.schedule_id, "");
-  assert.deepEqual(mail.links, []);
-  assert.doesNotMatch(mail.body_html, /<a\b|<button\b/);
-  assert.match(mail.title, /1 skipped/);
-  assert.match(mail.title, /1 updated/);
-  assert.match(mail.body_html, /<td>codex<\/td><td>1.0.0<\/td><td>1.0.1<\/td><td>Updated<\/td>/);
+  assert.equal(sendCalls, 0);
+  assert.equal(inbox().length, 0);
   service = new WeeklyProviderUpdates(options);
   await service.tick();
-  assert.equal(inbox().length, 1, "a restart between Mail and journal commits must not duplicate it");
-  state.date = new Date(2026, 11, 7, 8);
+  assert.equal(sendCalls, 0);
+  assert.equal(inbox().length, 0);
+  state.date = new Date(2026, 11, 1, 8);
   ops.inspect = async id => ({ id, name: id, installed: "1.0.1", status: "current" });
   await service.tick();
-  await service.tick();
-  assert.equal(inbox().length, 2);
-  assert.ok(inbox().some(item => item.title === "Weekly provider check: all up to date"));
-  state.date = new Date(2026, 11, 14, 8);
+  state.date = new Date(2026, 11, 2, 8);
   ops.inspect = async id => ({ id, name: id, status: "check_failed", reason: "Source <unavailable>" });
   await service.tick();
-  const warning = inbox().find(item => item.severity === "warning");
-  assert.ok(warning);
-  assert.match(store.getMailItem(warning.id).body_html, /Source &lt;unavailable&gt;/);
-  assert.equal(inbox().length, 3);
+  assert.equal(sendCalls, 0);
+  assert.equal(inbox().length, 0);
 });

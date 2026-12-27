@@ -5,18 +5,18 @@ import { join } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { setupThrough, finishBoundaryTests, hostConfig, tempConfigDir, routeTestServer, TEST_DASHBOARD_PASSWORD } from "./host-boundary-test-support.mjs";
 import { hostStorageArea } from "./storage-layout.mjs";
-import { providerWeek } from "./weekly-provider-updates.mjs";
+import { providerDay } from "./weekly-provider-updates.mjs";
 
-// Seed a previously published week before boot. Codex will have changed since
+// Seed a previously published day before boot. Codex will have changed since
 // the check, so exercising Update cannot install anything on the test machine.
 await setupThrough(26);
 const directory = hostStorageArea(tempConfigDir, "providerUpdates");
 mkdirSync(directory, { recursive: true });
 const date = new Date();
-if (!providerWeek(date).due) date.setDate(date.getDate() - 1);
+if (!providerDay(date).due) date.setDate(date.getDate() - 1);
 const batch = "notice-test-batch";
 writeFileSync(join(directory, "reports.json"), JSON.stringify([{
-  batch, week: providerWeek(date).date, complete: true, rows: [
+  batch, day: providerDay(date).date, week: providerDay(date).date, complete: true, rows: [
     { id: "claude", name: "Claude Code", status: "available", installed: "2.1.295", latest: "2.1.296" },
     { id: "codex", name: "Codex", status: "busy", installed: "0.170.0", latest: "0.171.0" },
   ],
@@ -139,18 +139,17 @@ try {
     { batch, action: "close" },
   ]);
 
+  // P872: zero user-facing provider update system Mail is created; outcomes stay in Host Preferences.
   await page.locator('[data-oysterun-function-tile="mail"]').click();
-  const mail = page.locator(".mail-row").filter({ hasText: "Weekly provider check" });
-  await expect(mail).toHaveCount(1);
-  await expect(mail.locator('[data-oysterun-mail-avatar="oysterun"]')).toBeVisible();
-  await expect(mail.getByText("Oysterun", { exact: true })).toBeVisible();
+  await expect(page.locator(".mail-row").filter({ hasText: "Weekly provider check" })).toHaveCount(0);
   await capture("desktop-inbox");
-  await mail.locator('[data-mail-action="open"]').click();
-  const body = page.frameLocator('iframe[data-oysterun-mail-html-frame]');
-  await expect(body.getByText("Skipped this week", { exact: true })).toBeVisible();
-  await expect(body.getByText("Installation or available version changed", { exact: true })).toBeVisible();
-  await expect(body.locator("a")).toHaveCount(0);
-  await capture("desktop-mail");
+
+  // Revisit Host Preferences: same-day outcome persists for Codex and Claude shows Skipped for this version
+  // without replaying the page-top P449 error notice.
+  await page.goto(routeTestServer.baseURL + "/app/settings");
+  await expect(page.locator("#host-codex-update-outcome")).toHaveText("Installation or available version changed.");
+  await expect(page.locator("#host-claude-update-pill")).toHaveText("Skipped for this version");
+  await expect(page.locator(".oysterun-notice").filter({ hasText: "Codex: Installation or available version changed." })).toHaveCount(0);
 
   await page.goto(routeTestServer.baseURL + "/app/session-setup");
   const folder = page.locator("#create-agent-folder");

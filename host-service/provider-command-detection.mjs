@@ -326,9 +326,20 @@ function firstOutputLine(value) {
   return line ? line.replace(/[\u0000-\u001f\u007f]/gu, " ").trim() : null;
 }
 
+export function providerVersionProbeEnv(providerId, baseEnv = process.env) {
+  const env = { ...(baseEnv || process.env) };
+  if (providerId === "agy") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  else if (providerId === "opencode") env.OPENCODE_DISABLE_AUTOUPDATE = "1";
+  else if (providerId === "claude") env.DISABLE_AUTOUPDATER = "1";
+  return env;
+}
+
 function probeProviderVersion(command, options = {}) {
   const execFileFn = options.execFileFn || execFile;
   const timeoutMs = options.timeoutMs ?? 5_000;
+  const probeEnv = options.providerId
+    ? providerVersionProbeEnv(options.providerId, options.env || process.env)
+    : (options.env || process.env);
   return new Promise((resolveProbe, rejectProbe) => {
     let settled = false;
     let child = null;
@@ -350,6 +361,7 @@ function probeProviderVersion(command, options = {}) {
         ["--version"],
         {
           encoding: "utf-8",
+          env: probeEnv,
           stdio: ["ignore", "pipe", "pipe"],
           timeout: timeoutMs,
           windowsHide: true,
@@ -537,6 +549,7 @@ function runVersionCheck(providerId, resolution, options) {
         resolution.command,
         {
           ...options,
+          providerId,
           timeoutMs:
             options.backgroundLimitMs ?? PROVIDER_VERSION_CHECK_BACKGROUND_LIMIT_MS,
         }

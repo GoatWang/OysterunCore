@@ -13,7 +13,7 @@ import {
   TEST_DASHBOARD_PASSWORD,
 } from "./host-boundary-test-support.mjs";
 import { hostStorageArea } from "./storage-layout.mjs";
-import { providerWeek } from "./weekly-provider-updates.mjs";
+import { providerDay } from "./weekly-provider-updates.mjs";
 import { buildInitialSharedAgentConfig } from "./config.mjs";
 import { resolveAgentRuntimeConfig } from "./agent-config.mjs";
 import { writeProviderModelParams } from "./provider-model-params.mjs";
@@ -23,13 +23,14 @@ await setupThrough(26);
 const updatesDir = hostStorageArea(tempConfigDir, "providerUpdates");
 mkdirSync(updatesDir, { recursive: true });
 const date = new Date();
-if (!providerWeek(date).due) date.setDate(date.getDate() - 1);
+if (!providerDay(date).due) date.setDate(date.getDate() - 1);
 writeFileSync(
   join(updatesDir, "reports.json"),
   JSON.stringify([
     {
       batch: "p812-batch",
-      week: providerWeek(date).date,
+      day: providerDay(date).date,
+      week: providerDay(date).date,
       complete: true,
       rows: [
         { id: "claude", name: "Claude Code", status: "available", installed: "2.1.296", latest: "2.1.337" },

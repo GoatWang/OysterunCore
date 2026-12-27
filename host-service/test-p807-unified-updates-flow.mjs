@@ -11,20 +11,21 @@ import {
   TEST_DASHBOARD_PASSWORD,
 } from "./host-boundary-test-support.mjs";
 import { hostStorageArea } from "./storage-layout.mjs";
-import { providerWeek } from "./weekly-provider-updates.mjs";
+import { providerDay } from "./weekly-provider-updates.mjs";
 
 await setupThrough(26);
 const directory = hostStorageArea(tempConfigDir, "providerUpdates");
 mkdirSync(directory, { recursive: true });
 const date = new Date();
-if (!providerWeek(date).due) date.setDate(date.getDate() - 1);
+if (!providerDay(date).due) date.setDate(date.getDate() - 1);
 const batch = "p807-unified-batch";
 writeFileSync(
   join(directory, "reports.json"),
   JSON.stringify([
     {
       batch,
-      week: providerWeek(date).date,
+      day: providerDay(date).date,
+      week: providerDay(date).date,
       complete: true,
       rows: [
         { id: "claude", name: "Claude Code", status: "available", installed: "2.1.296", latest: "2.1.337" },

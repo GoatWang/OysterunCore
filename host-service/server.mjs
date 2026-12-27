@@ -507,7 +507,6 @@ import { createMachineSampler } from "./machine-stats.mjs";
 import { TransportUsageCircuitStore } from "./connectivity/transport-usage-circuit-store.mjs";
 import { createProviderUpdateChannel } from "./provider-update-channel.mjs";
 import { createProviderCompatListSource, PROVIDER_COMPAT_LIST_PATH } from "./provider-compat-list.mjs";
-import { weeklyProviderMail } from "./weekly-provider-mail.mjs";
 import { WeeklyProviderUpdates } from "./weekly-provider-updates.mjs";
 import { createRouteCMatrixFacade, isAllowedRouteCAuthLossDiagnosticOrigin } from "./matrix-facade.mjs";
 import { buildLifecycleRunnerArgs } from "./lifecycle-runner-args.mjs";
@@ -5439,10 +5438,8 @@ const weeklyProviderUpdates = new WeeklyProviderUpdates({
       cacheFile: join(providerUpdatesDirectory, "compatibility-list.json"),
     }),
   }),
-  sendReport(report) {
-    const result = mailStore.createMailItem(weeklyProviderMail(report));
-    if (result.created) emitCommittedMailNotification(result.mail);
-  },
+  // P872 (Owner 2026-12-26): user-facing provider update system Mail and Mail-triggered
+  // push are cancelled; updates surface only via page-top P449 notices and Host Preferences.
   // P807 Q2: do not block provider updates on unrelated running Sessions or background Scheduler runs;
   // WeeklyProviderUpdates enforces a per-provider re-entrancy lock instead.
 });

@@ -14,6 +14,11 @@ const SKILLS_STATUS_PATH = '/skills/status';
 const SKILLS_REMINDER_DISMISS_PATH = '/skills/reminder/dismiss';
 const SKILLS_SECTION_ID = 'host-oysterun-skills-section';
 
+export type ProviderUpdateManual = {
+  reason: string;
+  prompt: string;
+  instructions?: string;
+};
 export type ProviderUpdateRow = {
   id: string;
   name: string;
@@ -21,8 +26,9 @@ export type ProviderUpdateRow = {
   latest?: string;
   status: string;
   reason?: string;
+  manual?: ProviderUpdateManual | null;
 };
-export type ProviderUpdateReport = { week?: string; batch: string; rows: ProviderUpdateRow[] };
+export type ProviderUpdateReport = { day?: string; week?: string; batch: string; rows: ProviderUpdateRow[] };
 type ProviderUpdateReply = { report: ProviderUpdateReport | null };
 type SkillsStatusReply = {
   updatable?: number;
@@ -74,10 +80,10 @@ export function resolveUnifiedUpdateTargetSection(
   return hasSkillsUpdate ? SKILLS_SECTION_ID : 'host-preferences-account-section';
 }
 
-// P807: unified lightweight page-top P449 reminder for both Provider updates and
+// P807 / P872: unified lightweight page-top P449 reminder for both Provider updates and
 // Oysterun Skills updates. Clicking the action navigates to Host Preferences at the
 // first section with an update; dismissing with × hides the banner (providers for this
-// week, Skills for this Host version) while Host Preferences keeps its Update buttons.
+// version, Skills for this Host version) while Host Preferences keeps its Update buttons.
 export function OysterunWeeklyUpdatePrompt() {
   const navigate = useNavigate();
   const [report, setReport] = useState<ProviderUpdateReport | null>(null);

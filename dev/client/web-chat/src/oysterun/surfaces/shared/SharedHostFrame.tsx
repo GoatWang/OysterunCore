@@ -389,6 +389,36 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
   flex-wrap: wrap;
   font-size: 13px;
 }
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-row.is-manual {
+  background: #faf6ef;
+  border-color: #dfd6c7;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 0%;
+  min-width: 200px;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ece6dd;
+  color: #5a5248;
+  font-size: 11px;
+  font-weight: 600;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, #655d52);
+  line-height: 1.4;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-copy-btn {
+  flex-shrink: 0;
+}
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-copy {
   display: flex;
   flex-wrap: wrap;
@@ -398,6 +428,36 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-pill {
   background: #f2e2d8;
   color: var(--accent, #a65c37);
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-pill.is-skipped {
+  background: #ece6dd;
+  color: #655d52;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-outcome {
+  margin-top: 6px;
+  font-weight: 500;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-outcome.is-success {
+  color: #226643;
+}
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-outcome.is-error {
+  color: #8f2424;
+}
+@media (max-width: 640px) {
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-update-row.is-manual {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-copy {
+    flex: none;
+    min-width: 0;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .host-provider-manual-copy-btn {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-restore-collapse {
   border: 0;
