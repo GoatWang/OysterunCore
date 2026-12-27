@@ -1,13 +1,20 @@
 import { globalStyle, style } from '@vanilla-extract/css';
+import {
+  SAFE_AREA_BOTTOM,
+  SAFE_AREA_LEFT,
+  SAFE_AREA_RIGHT,
+  SAFE_AREA_TOP,
+} from './OysterunSafeArea';
 
 export const Backdrop = style({
+  boxSizing: 'border-box',
   position: 'fixed',
   zIndex: 300,
   inset: 0,
   display: 'flex',
   alignItems: 'flex-start',
   justifyContent: 'center',
-  padding: '42px 16px 16px',
+  padding: `calc(42px + ${SAFE_AREA_TOP}) calc(16px + ${SAFE_AREA_RIGHT}) calc(16px + ${SAFE_AREA_BOTTOM}) calc(16px + ${SAFE_AREA_LEFT})`,
   border: 0,
   background: 'rgb(36 28 21 / 8%)',
 });
@@ -29,8 +36,8 @@ export const Dialog = style({
   margin: 0,
   padding: 0,
   width: 522,
-  maxWidth: 'calc(100vw - 32px)',
-  maxHeight: 'calc(100dvh - 84px)',
+  maxWidth: `calc(100vw - 32px - ${SAFE_AREA_LEFT} - ${SAFE_AREA_RIGHT})`,
+  maxHeight: `calc(100dvh - 84px - ${SAFE_AREA_TOP} - ${SAFE_AREA_BOTTOM})`,
   display: 'grid',
   gridTemplateRows: 'auto minmax(0, 1fr) auto',
   overflow: 'hidden',
@@ -42,9 +49,9 @@ export const Dialog = style({
   textAlign: 'left',
   '@media': {
     '(max-width: 520px)': {
-      width: 'calc(100vw - 2px)',
+      width: `calc(100vw - 2px - ${SAFE_AREA_LEFT} - ${SAFE_AREA_RIGHT})`,
       maxWidth: 'none',
-      maxHeight: 'calc(100dvh - 96px)',
+      maxHeight: `calc(100dvh - 96px - ${SAFE_AREA_TOP} - ${SAFE_AREA_BOTTOM})`,
       borderRadius: 10,
     },
   },

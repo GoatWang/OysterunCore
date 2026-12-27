@@ -89,3 +89,22 @@ select:not([multiple]):not([size]) {
   background-position: right 12px center;
   background-size: 16px 16px;
 }
+
+/* P856: Keep folds <PopOut> overlays clear of Android/iOS edge-to-edge safe-area insets. */
+.oysterun-safe-area-popout {
+  box-sizing: border-box;
+  padding-top: calc(var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) + 16px);
+  padding-bottom: calc(var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 8px);
+  padding-left: calc(var(--oysterun-safe-area-left, env(safe-area-inset-left, 0px)) + 8px);
+  padding-right: calc(var(--oysterun-safe-area-right, env(safe-area-inset-right, 0px)) + 8px);
+}
+.oysterun-safe-area-popout > div {
+  max-width: calc(
+    100vw - 16px - var(--oysterun-safe-area-left, env(safe-area-inset-left, 0px)) -
+      var(--oysterun-safe-area-right, env(safe-area-inset-right, 0px))
+  );
+  max-height: calc(
+    100dvh - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+      var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px)) - 24px
+  );
+}

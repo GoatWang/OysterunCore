@@ -440,17 +440,26 @@
   gap: 8px;
 }
 .modal-backdrop {
+  box-sizing: border-box;
   position: fixed;
   z-index: 100;
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 18px;
+  padding: calc(18px + var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)))
+    calc(18px + var(--oysterun-safe-area-right, env(safe-area-inset-right, 0px)))
+    calc(18px + var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px)))
+    calc(18px + var(--oysterun-safe-area-left, env(safe-area-inset-left, 0px)));
   background: rgba(39, 28, 18, 0.38);
 }
 .modal {
   position: relative;
   width: min(100%, 480px);
+  max-height: calc(
+    100dvh - 36px - var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px)) -
+      var(--oysterun-safe-area-bottom, env(safe-area-inset-bottom, 0px))
+  );
+  overflow: auto;
   border-radius: 18px;
   background: #fffaf3;
   box-shadow: 0 24px 70px rgba(39, 28, 18, 0.28);

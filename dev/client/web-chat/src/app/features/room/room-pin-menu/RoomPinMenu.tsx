@@ -529,14 +529,21 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
     };
 
     return (
-      <Menu ref={ref} className={css.PinMenu}>
+      <Menu ref={ref} className={css.PinMenu} data-testid="oysterun-pinned-messages-menu">
         <Box grow="Yes" direction="Column">
           <Header className={css.PinMenuHeader} size="500">
             <Box grow="Yes">
               <Text size="H5">Pinned Messages</Text>
             </Box>
             <Box shrink="No">
-              <IconButton size="300" onClick={requestClose} radii="300">
+              <IconButton
+                className={css.PinMenuCloseButton}
+                size="300"
+                onClick={requestClose}
+                radii="300"
+                aria-label="Close Pinned Messages"
+                data-testid="oysterun-pinned-messages-close"
+              >
                 <Icon src={Icons.Cross} size="400" />
               </IconButton>
             </Box>

@@ -172,6 +172,16 @@ const sessionItemId = (row: OysterunSessionSwitcherRow) => `session:${row.sessio
 const tagGroupItemKey = (identity: string) => `tag:${identity}`;
 
 const DESKTOP_SIDEBAR_BODY_CLASS = 'oysterun-session-sidebar-expanded';
+const readOysterunSafeAreaTopPx = (): number => {
+  if (typeof document === 'undefined' || !document.body) return 0;
+  const probe = document.createElement('div');
+  probe.style.cssText =
+    'position:fixed;top:0;left:0;width:0;height:var(--oysterun-safe-area-top, env(safe-area-inset-top, 0px));pointer-events:none;visibility:hidden;';
+  document.body.appendChild(probe);
+  const height = probe.getBoundingClientRect().height;
+  probe.remove();
+  return Number.isFinite(height) && height > 0 ? height : 0;
+};
 const readPinnedSidebarViewportSize = () => ({
   width: document.body?.clientWidth || window.innerWidth,
   height: document.body?.clientHeight || window.innerHeight,
@@ -987,6 +997,7 @@ export function OysterunSessionShellProvider({
         deriveSessionSwitcherViewportBounds({
           viewport: window.visualViewport,
           innerHeight: window.innerHeight,
+          headerHeight: 56 + readOysterunSafeAreaTopPx(),
           bottomObstructionHeight:
             document
               .querySelector<HTMLElement>('[data-oysterun-routec-p020-composer-ime-transaction]')
