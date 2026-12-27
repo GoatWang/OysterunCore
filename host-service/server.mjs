@@ -78,11 +78,14 @@ import {
 import {
   createBoundMacCoreCandidate,
   detectRunningMacOsVersion,
+  getSignedReleaseIndexPath,
   readBoundMacCoreCandidate,
   saveBoundMacCoreCandidate,
+  saveSignedMacCoreReleaseIndex,
   validateMacCoreReleaseCandidate,
   verifyMacCoreArtifactAndStagedTree,
   verifySignedMacCoreReleaseIndex,
+  verifySignedReleaseIndexForBoundCandidate,
 } from "../tool_scripts/macos_core_update.mjs";
 import { isPrivateBundledRuntime } from "./provider-command-detection.mjs";
 import {
@@ -10815,6 +10818,7 @@ async function checkMacStandaloneCoreUpdate({ channel = "stable", source = "manu
       candidate: checked.candidate,
     });
     saveBoundMacCoreCandidate(coreRoot, boundCandidate);
+    saveSignedMacCoreReleaseIndex(coreRoot, target.opaqueHostId, index);
   }
   const newestVersion = checked.candidate?.version || target.version;
   if (normChannel === "beta") {
@@ -12222,6 +12226,44 @@ async function scheduleOysterunPackageUpdate({
         { code: "artifact_verification_required" }
       );
     }
+    const envIndexPath = normalizeString(process.env.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH);
+    const persistedIndexPath = getSignedReleaseIndexPath(coreRoot, target.opaqueHostId);
+    const signedIndexPath =
+      envIndexPath && existsSync(envIndexPath)
+        ? envIndexPath
+        : existsSync(persistedIndexPath)
+          ? persistedIndexPath
+          : null;
+    if (!signedIndexPath) {
+      throw Object.assign(
+        new Error("Verified signed macOS Core release index is required before applying an update. Check for updates again."),
+        { code: "release_index_required" }
+      );
+    }
+    let signedIndex;
+    try {
+      signedIndex = JSON.parse(readFileSync(signedIndexPath, "utf8"));
+    } catch {
+      throw Object.assign(new Error("Persisted macOS Core release index JSON is malformed."), {
+        code: "invalid_release_index",
+      });
+    }
+    const catalogNow = readMacCoreCatalog(coreRoot);
+    const priorHighestSeq = Number(catalogNow.highest_verified_sequence?.[normChannel] || 0);
+    const preIndexCheck = verifySignedReleaseIndexForBoundCandidate({
+      index: signedIndex,
+      boundCandidate: bound,
+      expectedChannel: normChannel,
+      priorHighestSequence: priorHighestSeq,
+      arch: process.arch,
+      macosVersion: detectRunningMacOsVersion({ env: process.env }),
+      env: process.env,
+    });
+    if (!preIndexCheck.ok) {
+      throw Object.assign(new Error(preIndexCheck.error || "Signed macOS Core release index validation failed."), {
+        code: preIndexCheck.code || "invalid_release_index",
+      });
+    }
     if (stagedSource) {
       const preVerify = verifyMacCoreArtifactAndStagedTree({
         artifactPath,
@@ -12246,6 +12288,8 @@ async function scheduleOysterunPackageUpdate({
       normChannel,
       "--beta-generation",
       String(isHostPreferencesBetaUpdateEnabled() ? 1 : 0),
+      "--index-path",
+      signedIndexPath,
       "--artifact-path",
       artifactPath,
       ...(stagedSource ? ["--staged-source", stagedSource] : []),

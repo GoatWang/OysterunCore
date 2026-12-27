@@ -47,11 +47,16 @@ import {
   createRealMacCoreLifecycleAdapters,
   detectRunningMacOsVersion,
   executeMacCoreUpdateTransaction,
+  getSignedReleaseIndexPath,
+  hasExactConfigDirBinding,
+  readSignedMacCoreReleaseIndex,
+  saveSignedMacCoreReleaseIndex,
   signMacCoreReleaseIndex,
   validateMacCoreReleaseCandidate,
   verifyMacCoreArtifactAndStagedTree,
   verifyMacCoreArtifactIntegrity,
   verifySignedMacCoreReleaseIndex,
+  verifySignedReleaseIndexForBoundCandidate,
 } from "../tool_scripts/macos_core_update.mjs";
 import { executeCompleteUninstall, preflightCompleteUninstall } from "./complete-cli-uninstall.mjs";
 import { npmRequiredPackagePaths, npmRequiredToolScripts } from "../tool_scripts/oysterun_npm_package_manifest.mjs";
@@ -1129,7 +1134,7 @@ test("6. P879 fix-r3: >128KB launchctl pipe drain, pre-identity binding migratio
     assert.equal(checkInert.status, 0, checkInert.stderr);
     const applyInert = spawnSync(
       process.execPath,
-      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", inertArt, "--staged-source", inertStaged, "--public-key-path", pubKeyPath],
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", inertIdxPath, "--artifact-path", inertArt, "--staged-source", inertStaged, "--public-key-path", pubKeyPath],
       { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
     );
     assert.notEqual(applyInert.status, 0, "40-byte inert payload MUST be rejected by CLI apply");
@@ -1170,7 +1175,7 @@ test("6. P879 fix-r3: >128KB launchctl pipe drain, pre-identity binding migratio
     assert.equal(checkV2.status, 0, checkV2.stderr);
     const applyV2 = spawnSync(
       process.execPath,
-      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", v2Tar, "--public-key-path", pubKeyPath],
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", v2IdxPath, "--artifact-path", v2Tar, "--public-key-path", pubKeyPath],
       { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
     );
     assert.equal(applyV2.status, 0, `Real CLI apply v2 failed: ${applyV2.stderr}\n${applyV2.stdout}`);
@@ -1216,7 +1221,7 @@ test("6. P879 fix-r3: >128KB launchctl pipe drain, pre-identity binding migratio
     );
     const applyV3 = spawnSync(
       process.execPath,
-      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--artifact-path", v3Tar, "--public-key-path", pubKeyPath],
+      [updaterCli, "apply", "--core-root", coreRoot, "--config-dir", cfgDir, "--channel", "beta", "--index-path", v3IdxPath, "--artifact-path", v3Tar, "--public-key-path", pubKeyPath],
       { encoding: "utf8", env: { ...process.env, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" } }
     );
     assert.notEqual(applyV3.status, 0, "Rolled-back update should exit non-zero");
@@ -1660,6 +1665,321 @@ test("7. P879 fix-r4: positive /health identity+version+listener ownership, veri
     });
     assert.equal(rVerified.ok, true);
     assert.equal(readFileSync(probeLog, "utf8").trim(), "INVOKED", "Verified tree should run staged node -v probe once");
+  } finally {
+    process.kill = origKill;
+    for (const c of spawned) {
+      try {
+        if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+      } catch {}
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("8. P879 fix-r5: space-suffix sibling config veto, mandatory signed release index revalidation before extraction, and server.mjs signed-index handoff", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "p879-fixr5-safety-"));
+  const spawned = [];
+  const origKill = process.kill;
+  try {
+    // --- 8a. Fix 1: Controlled Node server with sibling config dir `<target> Backup` in BOTH env & --config-dir -> ZERO signals! ---
+    const targetCfg = join(scratch, "cfg-target");
+    const spaceSiblingCfg = `${targetCfg} Backup`;
+    const coreRoot = join(scratch, "core-r5");
+    mkdirSync(join(targetCfg, "run"), { recursive: true, mode: 0o700 });
+    mkdirSync(spaceSiblingCfg, { recursive: true, mode: 0o700 });
+    mkdirSync(coreRoot, { recursive: true, mode: 0o700 });
+
+    const targetPort = await pickFreePortForCoreTest();
+    const siblingPort = await pickFreePortForCoreTest();
+    const siblingTree = join(scratch, "space-sibling-tree");
+    makeRunnableMiniHostCoreTree(siblingTree, {
+      digest: "ffffffff111122223333444455556666",
+      version: "1.6.0-beta.63",
+    });
+
+    const siblingServerPath = join(siblingTree, "app", "host-service", "server.mjs");
+    const spaceSiblingChild = spawn(
+      join(siblingTree, "runtime", "bin", "node"),
+      [siblingServerPath, "--config-dir", spaceSiblingCfg],
+      {
+        env: {
+          ...process.env,
+          OYSTERUN_CONFIG_DIR: spaceSiblingCfg,
+          OYSTERUN_PORT: String(siblingPort),
+        },
+        stdio: "ignore",
+      }
+    );
+    spawned.push(spaceSiblingChild);
+    await once(spaceSiblingChild, "spawn");
+    let siblingUp = false;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${siblingPort}/health`);
+        if (r.status === 200) {
+          siblingUp = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(siblingUp, true, "Space-suffix sibling mini-Host should come up");
+
+    // Stale PID file in targetCfg points to the `<targetCfg> Backup` sibling server!
+    writeFileSync(join(targetCfg, "run", "oysterun-host.pid"), `${spaceSiblingChild.pid}\n`, { mode: 0o600 });
+
+    const signalsSent = [];
+    process.kill = (pid, sig) => {
+      if (sig === 0) return origKill.call(process, pid, 0);
+      signalsSent.push({ pid, sig });
+      return true;
+    };
+    let stopResult;
+    try {
+      const stopAdapter = createRealMacCoreLifecycleAdapters({
+        coreRoot,
+        configDir: targetCfg,
+        localHostId: "fixture-r5-target",
+        env: { ...process.env, OYSTERUN_PORT: String(targetPort), OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" },
+        stopTimeoutMs: 850,
+      });
+      stopResult = await stopAdapter.stopCurrentHost({
+        opaqueHostId: "fixture-r5-target",
+        currentTarget: { binding: {} },
+      });
+    } finally {
+      process.kill = origKill;
+    }
+
+    assert.deepEqual(signalsSent, [], "Space-suffix sibling `<target> Backup` MUST receive ZERO SIGTERM/SIGKILL signals");
+    assert.equal(stopResult.stopped, true);
+    assert.ok(stopResult.ignored_unowned_pids.includes(spaceSiblingChild.pid));
+    assert.equal(spaceSiblingChild.exitCode, null, "Space-suffix sibling process must remain alive");
+    assert.equal(spaceSiblingChild.signalCode, null, "Space-suffix sibling process must remain unsignaled");
+
+    // Direct unit checks on hasExactConfigDirBinding (env veto, conflict veto, unambiguous boundaries, space-containing target)
+    const aliases = [targetCfg, `/private${targetCfg.startsWith("/private") ? targetCfg.slice("/private".length) : targetCfg}`];
+    assert.equal(
+      hasExactConfigDirBinding({
+        command: `node ${siblingServerPath} --config-dir ${targetCfg}`,
+        envDump: `node ${siblingServerPath} --config-dir ${targetCfg} OYSTERUN_CONFIG_DIR=${spaceSiblingCfg} PATH=/usr/bin`,
+        configDirAliases: aliases,
+      }),
+      false,
+      "Mismatching OYSTERUN_CONFIG_DIR env MUST veto matching --config-dir flag"
+    );
+    assert.equal(
+      hasExactConfigDirBinding({
+        command: `node ${siblingServerPath} --config-dir ${spaceSiblingCfg}`,
+        envDump: "",
+        configDirAliases: aliases,
+      }),
+      false,
+      "Flattened --config-dir `<target> Backup` without env MUST be rejected"
+    );
+    assert.equal(
+      hasExactConfigDirBinding({
+        command: `node ${siblingServerPath} --config-dir ${spaceSiblingCfg}`,
+        envDump: `node ${siblingServerPath} --config-dir ${spaceSiblingCfg} OYSTERUN_CONFIG_DIR=${targetCfg} PATH=/usr/bin`,
+        configDirAliases: aliases,
+      }),
+      false,
+      "Conflicting --config-dir flag MUST veto matching OYSTERUN_CONFIG_DIR env"
+    );
+    assert.equal(
+      hasExactConfigDirBinding({
+        command: `node ${siblingServerPath} --config-dir ${spaceSiblingCfg}`,
+        envDump: `node ${siblingServerPath} --config-dir ${spaceSiblingCfg} OYSTERUN_CONFIG_DIR=${spaceSiblingCfg} PATH=/usr/bin`,
+        configDirAliases: [spaceSiblingCfg],
+      }),
+      true,
+      "Target config dir that ITSELF contains spaces must still match unambiguously"
+    );
+
+    // --- 8b. Fix 2: Mandatory signed release index revalidation STRICTLY BEFORE extraction dir or tar ---
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const pubPath = join(scratch, "r5-pub.pem");
+    writeFileSync(pubPath, pubPem, { mode: 0o600 });
+
+    const r5Core = join(scratch, "r5-apply-core");
+    const r5Cfg = join(scratch, "r5-apply-cfg");
+    mkdirSync(r5Cfg, { recursive: true, mode: 0o700 });
+    const v1Digest = "777788889999aaaabbbbccccddddeeee";
+    makeSyntheticCoreTree(getMacCoreVersionPaths(r5Core, v1Digest).versionDir, {
+      digest: v1Digest,
+      version: "1.6.0-beta.63",
+    });
+    const adopted = adoptOrRegisterHostCoreVersion({
+      coreRoot: r5Core,
+      configDir: r5Cfg,
+      localHostId: "r5-apply-host",
+      channel: "beta",
+      candidateDigest: v1Digest,
+      candidateMetadata: { version: "1.6.0-beta.63", channel: "beta" },
+    });
+
+    // Inert 40-byte file with valid SHA-256 so any premature extraction would reach mkdtempSync/tar!
+    const inert40 = join(scratch, "inert-40.bin");
+    writeFileSync(inert40, Buffer.alloc(40, 0x41));
+    const inertSha = createHash("sha256").update(readFileSync(inert40)).digest("hex");
+    const validReleaseEntry = {
+      channel: "beta",
+      platform: "darwin",
+      arch: process.arch,
+      version: "1.6.0-beta.66",
+      min_macos: "13.0",
+      size_bytes: 40,
+      sha256: inertSha,
+    };
+    const validIdx = {
+      schema: MACOS_CORE_RELEASE_INDEX_SCHEMA,
+      sequence: 70,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      releases: [validReleaseEntry],
+    };
+    validIdx.signature = signMacCoreReleaseIndex(validIdx, privPem);
+    const validIdxPath = join(scratch, "r5-valid-index.json");
+    writeFileSync(validIdxPath, JSON.stringify(validIdx));
+
+    const updaterCli = join(repoRoot, "tool_scripts", "macos_core_update.mjs");
+    const checkRes = spawnSync(
+      process.execPath,
+      [
+        updaterCli,
+        "check",
+        "--core-root", r5Core,
+        "--config-dir", r5Cfg,
+        "--channel", "beta",
+        "--index-path", validIdxPath,
+        "--public-key-path", pubPath,
+        "--macos-version", "15.0",
+      ],
+      { encoding: "utf8" }
+    );
+    assert.equal(checkRes.status, 0, checkRes.stderr);
+
+    const isolatedTmp = join(scratch, "r5-isolated-tmp");
+    mkdirSync(isolatedTmp, { recursive: true, mode: 0o700 });
+    const cleanApplyEnv = { ...process.env, TMPDIR: isolatedTmp, OYSTERUN_DISABLE_LIVE_LAUNCHCTL: "1" };
+    delete cleanApplyEnv.OYSTERUN_MACOS_CORE_RELEASE_INDEX_PATH;
+
+    // (a) Omitted --index-path -> MUST reject BEFORE creating extraction dir or invoking tar!
+    const resOmitted = spawnSync(
+      process.execPath,
+      [
+        updaterCli,
+        "apply",
+        "--core-root", r5Core,
+        "--config-dir", r5Cfg,
+        "--channel", "beta",
+        "--artifact-path", inert40,
+        "--public-key-path", pubPath,
+      ],
+      { encoding: "utf8", env: cleanApplyEnv }
+    );
+    assert.notEqual(resOmitted.status, 0, "apply without --index-path MUST fail closed");
+    assert.match(resOmitted.stderr, /release_index_required/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "apply without --index-path must NOT create extraction dir");
+
+    // (b) Genuinely signed EXPIRED index -> MUST reject BEFORE extraction dir or tar!
+    const expiredIdx = {
+      ...validIdx,
+      expires_at: "2020-01-01T00:00:00.000Z",
+    };
+    expiredIdx.signature = signMacCoreReleaseIndex(expiredIdx, privPem);
+    const expiredIdxPath = join(scratch, "r5-expired-index.json");
+    writeFileSync(expiredIdxPath, JSON.stringify(expiredIdx));
+    const resExpired = spawnSync(
+      process.execPath,
+      [
+        updaterCli,
+        "apply",
+        "--core-root", r5Core,
+        "--config-dir", r5Cfg,
+        "--channel", "beta",
+        "--index-path", expiredIdxPath,
+        "--artifact-path", inert40,
+        "--public-key-path", pubPath,
+      ],
+      { encoding: "utf8", env: cleanApplyEnv }
+    );
+    assert.notEqual(resExpired.status, 0, "apply with signed expired index MUST fail closed");
+    assert.match(resExpired.stderr, /expired_release_index/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "apply with signed expired index must NOT create extraction dir");
+
+    // (c) Genuinely signed REGRESSED sequence (sequence=1 vs bound 70) -> MUST reject BEFORE extraction dir or tar!
+    const regressedIdx = {
+      ...validIdx,
+      sequence: 1,
+    };
+    regressedIdx.signature = signMacCoreReleaseIndex(regressedIdx, privPem);
+    const regressedIdxPath = join(scratch, "r5-regressed-index.json");
+    writeFileSync(regressedIdxPath, JSON.stringify(regressedIdx));
+    const resRegressed = spawnSync(
+      process.execPath,
+      [
+        updaterCli,
+        "apply",
+        "--core-root", r5Core,
+        "--config-dir", r5Cfg,
+        "--channel", "beta",
+        "--index-path", regressedIdxPath,
+        "--artifact-path", inert40,
+        "--public-key-path", pubPath,
+      ],
+      { encoding: "utf8", env: cleanApplyEnv }
+    );
+    assert.notEqual(resRegressed.status, 0, "apply with signed regressed sequence MUST fail closed");
+    assert.match(resRegressed.stderr, /sequence_rollback_rejected/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "apply with signed regressed sequence must NOT create extraction dir");
+
+    // (d) Genuinely signed index with altered size_bytes or tree_sha256 -> MUST reject BEFORE extraction dir or tar!
+    const mismatchTreeIdx = {
+      ...validIdx,
+      releases: [{ ...validReleaseEntry, tree_sha256: "a".repeat(64) }],
+    };
+    mismatchTreeIdx.signature = signMacCoreReleaseIndex(mismatchTreeIdx, privPem);
+    const mismatchTreeIdxPath = join(scratch, "r5-mismatch-tree-index.json");
+    writeFileSync(mismatchTreeIdxPath, JSON.stringify(mismatchTreeIdx));
+    const resMismatchTree = spawnSync(
+      process.execPath,
+      [
+        updaterCli,
+        "apply",
+        "--core-root", r5Core,
+        "--config-dir", r5Cfg,
+        "--channel", "beta",
+        "--index-path", mismatchTreeIdxPath,
+        "--artifact-path", inert40,
+        "--public-key-path", pubPath,
+      ],
+      { encoding: "utf8", env: cleanApplyEnv }
+    );
+    assert.notEqual(resMismatchTree.status, 0, "apply with mismatched tree_sha256 in signed index MUST fail closed");
+    assert.match(resMismatchTree.stderr, /candidate_index_mismatch/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], "apply with mismatched tree_sha256 must NOT create extraction dir");
+
+    // (e) Signed index persistence & server.mjs URL-check-to-apply handoff verification
+    const savedIdxPath = saveSignedMacCoreReleaseIndex(r5Core, adopted.opaqueHostId, validIdx);
+    assert.equal(savedIdxPath, getSignedReleaseIndexPath(r5Core, adopted.opaqueHostId));
+    assert.deepEqual(readSignedMacCoreReleaseIndex(r5Core, adopted.opaqueHostId), validIdx);
+    const parsedCheck = JSON.parse(checkRes.stdout);
+    const revalOk = verifySignedReleaseIndexForBoundCandidate({
+      index: readSignedMacCoreReleaseIndex(r5Core, adopted.opaqueHostId),
+      boundCandidate: parsedCheck.bound_candidate,
+      expectedChannel: "beta",
+      priorHighestSequence: 0,
+      macosVersion: "15.0",
+      publicKeyPem: pubPem,
+    });
+    assert.equal(revalOk.ok, true);
+
+    const serverSrc = readFileSync(join(repoRoot, "host-service", "server.mjs"), "utf8");
+    assert.match(serverSrc, /saveSignedMacCoreReleaseIndex\(coreRoot, target\.opaqueHostId, index\)/);
+    assert.match(serverSrc, /verifySignedReleaseIndexForBoundCandidate\(/);
+    assert.match(serverSrc, /"--index-path",\s*signedIndexPath/);
   } finally {
     process.kill = origKill;
     for (const c of spawned) {

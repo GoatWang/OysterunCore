@@ -225,6 +225,154 @@ function locateExtractedCoreRoot(extractDir) {
   return null;
 }
 
+export function verifySignedReleaseIndexForBoundCandidate({
+  index,
+  boundCandidate,
+  expectedChannel,
+  priorHighestSequence = 0,
+  arch = process.arch,
+  macosVersion = detectRunningMacOsVersion({ env }),
+  nowMs = Date.now(),
+  publicKeyPem = null,
+  env = process.env,
+} = {}) {
+  if (!boundCandidate || typeof boundCandidate !== "object") {
+    return { ok: false, code: "missing_candidate", error: "Missing bound Mac Core update candidate." };
+  }
+  if (!index || typeof index !== "object" || index.schema !== MACOS_CORE_RELEASE_INDEX_SCHEMA) {
+    return { ok: false, code: "invalid_release_index", error: "Release index schema is invalid." };
+  }
+  if (!verifySignedMacCoreReleaseIndex(index, { publicKeyPem, env })) {
+    return { ok: false, code: "invalid_index_signature", error: "Release index signature verification failed." };
+  }
+  if (!isNonEmptyString(index.expires_at) || !Number.isFinite(Date.parse(index.expires_at))) {
+    return { ok: false, code: "invalid_index_expiry", error: "Release index is missing a valid expires_at timestamp." };
+  }
+  if (Date.parse(index.expires_at) <= nowMs) {
+    return { ok: false, code: "expired_release_index", error: "Release index has expired." };
+  }
+  const indexSeq = Number(index.sequence);
+  if (!Number.isSafeInteger(indexSeq) || indexSeq < 1) {
+    return { ok: false, code: "invalid_index_sequence", error: "Release index sequence is invalid." };
+  }
+  const boundSeq = Number(boundCandidate.sequence);
+  if (!Number.isSafeInteger(boundSeq) || boundSeq < 1) {
+    return { ok: false, code: "invalid_candidate_sequence", error: "Bound candidate sequence is invalid." };
+  }
+  if (Number.isSafeInteger(priorHighestSequence) && indexSeq < priorHighestSequence) {
+    return {
+      ok: false,
+      code: "sequence_rollback_rejected",
+      error: `Release index sequence ${indexSeq} regressed behind verified catalog sequence ${priorHighestSequence}.`,
+    };
+  }
+  if (indexSeq < boundSeq) {
+    return {
+      ok: false,
+      code: "sequence_rollback_rejected",
+      error: `Release index sequence ${indexSeq} regressed behind bound candidate sequence ${boundSeq}.`,
+    };
+  }
+  if (indexSeq !== boundSeq) {
+    return {
+      ok: false,
+      code: "candidate_index_mismatch",
+      error: `Release index sequence ${indexSeq} does not match bound candidate sequence ${boundSeq}.`,
+    };
+  }
+
+  const normalizedChannel = expectedChannel === "latest" || expectedChannel === "stable" ? "stable" : "beta";
+  if (boundCandidate.channel !== normalizedChannel) {
+    return {
+      ok: false,
+      code: "candidate_channel_changed",
+      error: `Bound candidate channel (${boundCandidate.channel}) does not match requested channel (${normalizedChannel}).`,
+    };
+  }
+  if (boundCandidate.arch !== arch) {
+    return {
+      ok: false,
+      code: "candidate_arch_mismatch",
+      error: `Bound candidate arch (${boundCandidate.arch}) does not match host arch (${arch}).`,
+    };
+  }
+  const semverCheck = validateChannelSemverCompatibility(normalizedChannel, boundCandidate.target_version);
+  if (!semverCheck.ok) {
+    return { ok: false, code: semverCheck.code, error: semverCheck.error };
+  }
+
+  const entries = Array.isArray(index.releases) ? index.releases : [];
+  const matching = entries.filter(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      item.channel === normalizedChannel &&
+      item.platform === "darwin" &&
+      item.arch === arch
+  );
+  if (matching.length === 0) {
+    return {
+      ok: false,
+      code: "no_compatible_release",
+      error: `No compatible macOS Core release found in signed index for channel "${normalizedChannel}" on ${arch}.`,
+    };
+  }
+  const entry = matching[0];
+  if (entry.revoked === true) {
+    return {
+      ok: false,
+      code: "candidate_revoked",
+      error: `Release ${entry.version || boundCandidate.target_version} has been revoked in the signed release index.`,
+    };
+  }
+  const entrySha = isNonEmptyString(entry.sha256) ? entry.sha256.trim().toLowerCase() : null;
+  const boundSha = isNonEmptyString(boundCandidate.target_sha256) ? boundCandidate.target_sha256.trim().toLowerCase() : null;
+  const entryTreeSha = isNonEmptyString(entry.tree_sha256) ? entry.tree_sha256.trim().toLowerCase() : null;
+  const boundTreeSha = isNonEmptyString(boundCandidate.tree_sha256) ? boundCandidate.tree_sha256.trim().toLowerCase() : null;
+  const entryArtSig = isNonEmptyString(entry.artifact_signature) ? entry.artifact_signature.trim() : null;
+  const boundArtSig = isNonEmptyString(boundCandidate.artifact_signature) ? boundCandidate.artifact_signature.trim() : null;
+  const entryMinMacos = isNonEmptyString(entry.min_macos) ? entry.min_macos.trim() : "13.0";
+  const boundMinMacos = isNonEmptyString(boundCandidate.min_macos) ? boundCandidate.min_macos.trim() : "13.0";
+
+  if (
+    !isNonEmptyString(entry.version) ||
+    entry.version !== boundCandidate.target_version ||
+    !entrySha ||
+    entrySha !== boundSha ||
+    !Number.isSafeInteger(entry.size_bytes) ||
+    entry.size_bytes <= 0 ||
+    entry.size_bytes !== boundCandidate.size_bytes ||
+    entryTreeSha !== boundTreeSha ||
+    entryArtSig !== boundArtSig ||
+    entryMinMacos !== boundMinMacos
+  ) {
+    return {
+      ok: false,
+      code: "candidate_index_mismatch",
+      error: "Bound update candidate fields do not match the signed release index entry.",
+    };
+  }
+
+  if (isNonEmptyString(entry.min_macos)) {
+    if (!isNonEmptyString(macosVersion)) {
+      return {
+        ok: false,
+        code: "os_version_unreadable",
+        error: "Could not determine the running macOS version to verify release compatibility.",
+      };
+    }
+    if (compareOsVersions(macosVersion, entry.min_macos) < 0) {
+      return {
+        ok: false,
+        code: "os_version_unsupported",
+        error: `Release ${entry.version} requires macOS ${entry.min_macos} or later (current: ${macosVersion}).`,
+      };
+    }
+  }
+
+  return { ok: true, sequence: indexSeq, candidate: entry };
+}
+
 export function verifyMacCoreArtifactIntegrity({
   artifactPath,
   boundCandidate,
@@ -1041,6 +1189,27 @@ export function saveBoundMacCoreCandidate(coreRoot, boundCandidate) {
   return filePath;
 }
 
+export function getSignedReleaseIndexPath(coreRoot, opaqueHostId) {
+  const layout = getMacCoreLayoutPaths(coreRoot);
+  return join(layout.hostsDir, opaqueHostId, "pending-update-release-index.json");
+}
+
+export function saveSignedMacCoreReleaseIndex(coreRoot, opaqueHostId, index) {
+  const filePath = getSignedReleaseIndexPath(coreRoot, opaqueHostId);
+  writePrivateJsonAtomic(filePath, index);
+  return filePath;
+}
+
+export function readSignedMacCoreReleaseIndex(coreRoot, opaqueHostId) {
+  const filePath = getSignedReleaseIndexPath(coreRoot, opaqueHostId);
+  if (!existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 export function readBoundMacCoreCandidate(coreRoot, opaqueHostId) {
   const filePath = getBoundCandidatePath(coreRoot, opaqueHostId);
   if (!existsSync(filePath)) return null;
@@ -1115,26 +1284,125 @@ function hasOysterunHostArgv(command) {
   );
 }
 
-function hasExactConfigDirBinding({ command, envDump, configDirAliases }) {
+function matchesCanonicalConfigDir(rawPath, configDirAliases) {
+  if (!isNonEmptyString(rawPath) || !Array.isArray(configDirAliases) || configDirAliases.length === 0) {
+    return false;
+  }
+  const normalizedRaw = rawPath.replace(/\/+$/, "") || "/";
+  const expectedSet = new Set(configDirAliases.map((p) => p.replace(/\/+$/, "") || "/"));
+  if (expectedSet.has(normalizedRaw)) return true;
+  const candidateAliases = buildMacPathAliases(normalizedRaw);
+  return candidateAliases.some((alias) => expectedSet.has(alias.replace(/\/+$/, "") || "/"));
+}
+
+function extractEnvConfigDir(command, envDump) {
+  if (!isNonEmptyString(envDump)) {
+    return { present: false, value: null, ambiguous: false };
+  }
+  if (envDump.includes("\0")) {
+    const matches = envDump
+      .split("\0")
+      .filter((entry) => entry.startsWith("OYSTERUN_CONFIG_DIR="))
+      .map((entry) => entry.slice("OYSTERUN_CONFIG_DIR=".length));
+    if (matches.length === 0) return { present: false, value: null, ambiguous: false };
+    if (matches.length > 1) return { present: true, value: null, ambiguous: true };
+    return { present: true, value: matches[0], ambiguous: false };
+  }
+
+  // On macOS, `ps eww -o command=` outputs `<command> <KEY=VAL> <KEY2=VAL2> ...`.
+  // Strip the argv prefix so `--config-dir` or literal text in argv never shadows the real env block.
+  const envSection = isNonEmptyString(command) && envDump.startsWith(command)
+    ? envDump.slice(command.length)
+    : envDump;
+  const keyRegex = /(?:^|\s)OYSTERUN_CONFIG_DIR=/g;
+  const occurrences = [];
+  let m;
+  while ((m = keyRegex.exec(envSection)) !== null) {
+    occurrences.push(m.index + m[0].length);
+  }
+  if (occurrences.length === 0) return { present: false, value: null, ambiguous: false };
+  if (occurrences.length > 1) return { present: true, value: null, ambiguous: true };
+
+  const tail = envSection.slice(occurrences[0]);
+  const nextVar = /\s+[A-Za-z_][A-Za-z0-9_]*=/.exec(tail);
+  const rawValue = (nextVar ? tail.slice(0, nextVar.index) : tail).replace(/[\r\n]+$/, "");
+  return { present: true, value: rawValue, ambiguous: false };
+}
+
+function parseUnambiguousConfigDirFlag(command, configDirAliases) {
+  if (!isNonEmptyString(command)) {
+    return { present: false, matches: false };
+  }
+  const flagRegex = /(?:^|\s)--config-dir(?==|\s|$)/g;
+  const occurrences = [];
+  let m;
+  while ((m = flagRegex.exec(command)) !== null) {
+    occurrences.push(m.index + m[0].length);
+  }
+  if (occurrences.length === 0) return { present: false, matches: false };
+  // Conflicting / repeated --config-dir flags fail closed.
+  if (occurrences.length > 1) return { present: true, matches: false };
+
+  const rawAfterFlag = command.slice(occurrences[0]);
+  let afterDelimiter;
+  if (rawAfterFlag.startsWith("=")) {
+    afterDelimiter = rawAfterFlag.slice(1);
+  } else if (/^\s+/.test(rawAfterFlag)) {
+    afterDelimiter = rawAfterFlag.replace(/^\s+/, "");
+  } else {
+    return { present: true, matches: false };
+  }
+  const tail = afterDelimiter.replace(/[\r\n]+$/, "").trimEnd();
+  if (!tail) return { present: true, matches: false };
+
+  // Case 1: `--config-dir` is the final argument (unambiguous even when the path contains spaces).
+  if (matchesCanonicalConfigDir(tail, configDirAliases)) {
+    return { present: true, matches: true };
+  }
+
+  // Case 2: Another CLI option flag follows `--config-dir <path>`.
+  // Require strict flag syntax (`--option-name`) after whitespace AND reject any prefix that could
+  // actually be a space-containing sibling path on disk (such as `<target> Backup` or `<target> --backup`).
+  const sortedAliases = [...new Set(configDirAliases.map((p) => p.replace(/\/+$/, "") || "/"))].sort(
+    (a, b) => b.length - a.length
+  );
+  for (const variant of sortedAliases) {
+    const prefixPattern = new RegExp(`^${escapeRegExpLiteral(variant)}\\/?\\s+(.+)$`);
+    const prefixMatch = prefixPattern.exec(tail);
+    if (!prefixMatch) continue;
+    const remainder = prefixMatch[1].trim();
+    if (!/^--[a-z][a-z0-9-]*(?:=|\s|$)/.test(remainder)) {
+      return { present: true, matches: false };
+    }
+    const firstRemainderToken = remainder.split(/\s+/)[0];
+    if (existsSync(tail) || existsSync(`${variant} ${firstRemainderToken}`)) {
+      return { present: true, matches: false };
+    }
+    return { present: true, matches: true };
+  }
+  return { present: true, matches: false };
+}
+
+export function hasExactConfigDirBinding({ command, envDump, configDirAliases }) {
   if (!Array.isArray(configDirAliases) || configDirAliases.length === 0) return false;
-  if (isNonEmptyString(envDump)) {
-    for (const variant of configDirAliases) {
-      // Match OYSTERUN_CONFIG_DIR=<variant> followed by EOS, NUL, or whitespace + next env var (safe for spaces in paths!).
-      const envPattern = new RegExp(
-        `(?:^|[\\s\\0])OYSTERUN_CONFIG_DIR=${escapeRegExpLiteral(variant)}\\/?(?:$|[\\0]|\\s+(?=[A-Za-z_][A-Za-z0-9_]*=)|\\s+$)`
-      );
-      if (envPattern.test(envDump)) return true;
+  const envCheck = extractEnvConfigDir(command, envDump);
+  const flagCheck = parseUnambiguousConfigDirFlag(command, configDirAliases);
+
+  // Hard env veto: if OYSTERUN_CONFIG_DIR is present and does not canonically match,
+  // immediately reject — NEVER fall back to a flattened argv `--config-dir` match!
+  if (envCheck.present) {
+    if (envCheck.ambiguous || !matchesCanonicalConfigDir(envCheck.value, configDirAliases)) {
+      return false;
     }
   }
-  if (isNonEmptyString(command)) {
-    for (const variant of configDirAliases) {
-      const flagPattern = new RegExp(
-        `(?:^|\\s)--config-dir(?:=|\\s+)${escapeRegExpLiteral(variant)}\\/?(?:$|\\s)`
-      );
-      if (flagPattern.test(command)) return true;
-    }
+  // Conflict veto: if `--config-dir` is present on argv and does not unambiguously match, reject!
+  if (flagCheck.present && !flagCheck.matches) {
+    return false;
   }
-  return false;
+  return Boolean(
+    (envCheck.present && !envCheck.ambiguous && matchesCanonicalConfigDir(envCheck.value, configDirAliases)) ||
+      (flagCheck.present && flagCheck.matches)
+  );
 }
 
 function inspectLiveProcess(pid) {
@@ -1810,38 +2078,41 @@ if (isMainModule) {
           code: "sequence_rollback_rejected",
         });
       }
-      // 2. If a release index is supplied, cryptographically verify the signed release index
-      //    and confirm boundCandidate matches the verified release entry BEFORE extracting!
-      if (isNonEmptyString(indexPath)) {
-        if (!existsSync(indexPath)) {
-          throw Object.assign(new Error("Trusted macOS Core release index is unavailable."), {
-            code: "release_index_unavailable",
-          });
-        }
-        const index = JSON.parse(readFileSync(indexPath, "utf8"));
-        if (!verifySignedMacCoreReleaseIndex(index, { env: verifyEnv })) {
-          throw Object.assign(new Error("Release index signature verification failed."), {
-            code: "invalid_index_signature",
-          });
-        }
-        const matchedEntry = Array.isArray(index.releases)
-          ? index.releases.find(
-              (item) =>
-                item &&
-                item.channel === normChannel &&
-                item.platform === "darwin" &&
-                item.arch === boundCandidate.arch &&
-                item.version === boundCandidate.target_version &&
-                typeof item.sha256 === "string" &&
-                item.sha256.trim().toLowerCase() === String(boundCandidate.target_sha256 || "").trim().toLowerCase() &&
-                item.revoked !== true
-            )
-          : null;
-        if (!matchedEntry) {
-          throw Object.assign(new Error("Bound update candidate does not match the signed release index."), {
-            code: "candidate_index_mismatch",
-          });
-        }
+      // 2. MANDATORY signed release index revalidation BEFORE ANY extraction!
+      //    Fail closed if omitted, unreadable, invalid signature, expired, regressed sequence,
+      //    revoked, or if any candidate field disagrees with the signed release index.
+      if (!isNonEmptyString(indexPath)) {
+        throw Object.assign(
+          new Error("Signed macOS Core release index (--index-path) is required before extracting or applying an update."),
+          { code: "release_index_required" }
+        );
+      }
+      if (!existsSync(indexPath)) {
+        throw Object.assign(new Error("Trusted macOS Core release index is unavailable."), {
+          code: "release_index_unavailable",
+        });
+      }
+      let signedIndex;
+      try {
+        signedIndex = JSON.parse(readFileSync(indexPath, "utf8"));
+      } catch {
+        throw Object.assign(new Error("Release index JSON is malformed."), {
+          code: "invalid_release_index",
+        });
+      }
+      const indexCheck = verifySignedReleaseIndexForBoundCandidate({
+        index: signedIndex,
+        boundCandidate,
+        expectedChannel: normChannel,
+        priorHighestSequence: priorHighestSeq,
+        arch: process.arch,
+        macosVersion: readFlag("--macos-version") || detectRunningMacOsVersion({ env: verifyEnv }),
+        env: verifyEnv,
+      });
+      if (!indexCheck.ok) {
+        throw Object.assign(new Error(indexCheck.error), {
+          code: indexCheck.code,
+        });
       }
       // 3. Cryptographically verify artifact size, SHA-256, and artifact_signature BEFORE ANY extraction!
       const preExtractArtifactCheck = verifyMacCoreArtifactIntegrity({
