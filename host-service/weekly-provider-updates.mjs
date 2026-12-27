@@ -62,19 +62,31 @@ function findLatestReportForDate(reports, date) {
   return null;
 }
 
-function projectManualUpdate(row) {
+function projectManualUpdate(row, resolveCommandPath = null) {
   if (!row || row.status !== "report_only" || !row.latest) return null;
   const reason = row.manual?.reason || row.reason || "Oysterun cannot update this installation in place.";
   const instructions = row.manual?.instructions || undefined;
-  const prompt = row.manual?.prompt || buildManualUpdatePrompt({
+  const commandPath =
+    row.command_path ||
+    row.manual?.command_path ||
+    (typeof resolveCommandPath === "function" ? resolveCommandPath(row.id) : null) ||
+    null;
+  const storedPrompt = typeof row.manual?.prompt === "string" && row.manual.prompt.trim() ? row.manual.prompt : null;
+  const prompt = storedPrompt || buildManualUpdatePrompt({
     id: row.id,
     name: row.name,
+    commandPath,
     installed: row.installed,
     latest: row.latest,
     reason,
     instructions: instructions || null,
   });
-  return { reason, prompt, ...(instructions ? { instructions } : {}) };
+  return {
+    reason,
+    prompt,
+    ...(commandPath ? { command_path: commandPath } : {}),
+    ...(instructions ? { instructions } : {}),
+  };
 }
 
 function normalizeDismissedVersions(raw) {
@@ -161,19 +173,58 @@ export class WeeklyProviderUpdates {
     return false;
   }
 
+  // P872 D2: separate dismissal metadata persistence from verified install/recovery
+  // outcome handling so an I/O error writing dismissed-versions.json never triggers
+  // an unnecessary rollback of an already-verified update; metadata repair retries
+  // automatically on next check/recovery.
+  tryClearDismissedAfterUpdate(id, version) {
+    const previous = this.dismissedVersions[id];
+    if (!this.clearDismissedIfCaughtUp(id, version)) return true;
+    try {
+      this.saveDismissedVersions();
+      return true;
+    } catch (error) {
+      if (previous) this.dismissedVersions[id] = previous;
+      console.warn("Daily provider dismissal metadata cleanup deferred:", error?.message || String(error));
+      return false;
+    }
+  }
+
   applyDismissedState(row) {
     if (!row || !row.id) return;
     // Step 1: if local installed version has caught up to or passed the dismissed version,
     // clear the stale dismissal first and continue evaluating any higher approved version V2.
-    if (this.clearDismissedIfCaughtUp(row.id, row.installed)) {
-      this.saveDismissedVersions();
-    }
+    this.tryClearDismissedAfterUpdate(row.id, row.installed);
     const dismissed = this.dismissedVersions[row.id];
     if (!dismissed || row.status !== "available" || !STABLE_VERSION.test(row.latest || "")) return;
     // Step 2: keep the same or lower candidate skipped; only strictly newer V2 > V1 re-prompts.
     if (compareVersions(row.latest, dismissed) <= 0) {
       row.status = "skipped";
     }
+  }
+
+  // P872 D1 & D2: reconcile persisted dismissed-versions.json against loaded reports
+  // on startup/recovery so an interrupted write between saveDismissedVersions() and
+  // save() never revives dismissed rows as "available", and any deferred dismissal
+  // clear after an already-verified "updated" row repairs cleanly on restart.
+  reconcilePersistedDismissals() {
+    let reportChanged = false;
+    for (const report of this.reports || []) {
+      for (const row of report?.rows || []) {
+        if (row.status === "updated" && STABLE_VERSION.test(row.latest || "")) {
+          this.tryClearDismissedAfterUpdate(row.id, row.latest);
+          continue;
+        }
+        if (undecided(row) && STABLE_VERSION.test(row.latest || "")) {
+          const dismissed = this.dismissedVersions[row.id];
+          if (dismissed && compareVersions(row.latest, dismissed) <= 0) {
+            row.status = "skipped";
+            reportChanged = true;
+          }
+        }
+      }
+    }
+    if (reportChanged) this.save();
   }
 
   recordInstaller(row, pid) {
@@ -208,7 +259,6 @@ export class WeeklyProviderUpdates {
           try { actual = await this.channel.readInstalled(row); } catch {}
           if (actual === row.latest) {
             row.status = "updated";
-            if (this.clearDismissedIfCaughtUp(row.id, row.latest)) this.saveDismissedVersions();
           } else if (actual === row.installed) {
             row.status = "incomplete";
           } else {
@@ -222,10 +272,14 @@ export class WeeklyProviderUpdates {
           delete row.staging;
           delete row.stagingKey;
           this.save();
+          if (row.status === "updated") {
+            this.tryClearDismissedAfterUpdate(row.id, row.latest);
+          }
         });
         if (!accepted) return false;
       }
     }
+    this.reconcilePersistedDismissals();
     // This private directory contains only this updater's downloads. Also reap
     // older journals' unlabelled directories and a crash just after save().
     try {
@@ -306,7 +360,7 @@ export class WeeklyProviderUpdates {
           status: row.status,
           reason: row.reason,
         };
-        const manual = projectManualUpdate(row);
+        const manual = projectManualUpdate(row, this.channel?.resolveCommandPath);
         if (manual) projected.manual = manual;
         return projected;
       }),
@@ -377,9 +431,11 @@ export class WeeklyProviderUpdates {
           await this.channel.install(row, target, false, pid => this.recordInstaller(row, pid));
           if (await this.channel.readInstalled(row) !== row.latest) throw Error("Target version mismatch");
           row.status = "updated";
-          if (this.clearDismissedIfCaughtUp(row.id, row.latest)) this.saveDismissedVersions();
         } catch {
           row.status = await this.restore(row, scratch);
+        }
+        if (row.status === "updated") {
+          this.tryClearDismissedAfterUpdate(row.id, row.latest);
         }
       });
       if (!accepted) row.status = "busy";

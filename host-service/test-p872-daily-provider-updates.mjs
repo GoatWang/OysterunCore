@@ -510,7 +510,252 @@ try {
   await page.goto(routeTestServer.baseURL + "/app/mail");
   await expect(page.locator(".mail-row").filter({ hasText: /provider check/i })).toHaveCount(0);
 
-  console.log("P872 Core unit + Playwright desktop/mobile UI verification passed.");
+  // 5. P872 fix-r2 regressions: D1 (interrupted save after dismissal), D2 (dismissal I/O fault must
+  //    not roll back verified update), D3 (explicit consent + legacy resolved command path), and
+  //    cross-08:00 batch-keyed transient error clearing in HostPreferencesSurface.tsx.
+  {
+    const d1Dir = mkdtempSync(join(tmpdir(), "p872-d1-"));
+    try {
+      const channel = {
+        inspect: async (id) => ({
+          id,
+          name: id === "claude" ? "Claude Code" : "Codex",
+          installed: "1.0.0",
+          latest: "1.0.1",
+          status: "available",
+        }),
+      };
+      const first = new WeeklyProviderUpdates({
+        directory: d1Dir,
+        channel,
+        now: () => new Date(2026, 11, 27, 8, 5, 0),
+        ids: ["claude", "codex"],
+      });
+      await first.checkDay();
+      const batch = first.view().batch;
+      // Simulate crash/interruption right after saveDismissedVersions() before reports.json save()!
+      const origSave = first.save.bind(first);
+      first.save = () => { throw new Error("simulated crash before reports.json save"); };
+      assert.throws(() => first.decide({ batch, action: "close" }), /simulated crash/);
+      first.save = origSave;
+
+      // Restart fresh instance: persisted dismissed-versions.json must reconcile completed batch -> both skipped!
+      const restarted = new WeeklyProviderUpdates({
+        directory: d1Dir,
+        channel,
+        now: () => new Date(2026, 11, 27, 8, 10, 0),
+        ids: ["claude", "codex"],
+      });
+      await restarted.checkDay();
+      const view = restarted.view();
+      assert.deepEqual(
+        view.rows.map((r) => [r.id, r.status]),
+        [["claude", "skipped"], ["codex", "skipped"]],
+        "D1: restart must reconcile persisted dismissed-versions.json instead of returning dismissed rows as available"
+      );
+    } finally {
+      rmSync(d1Dir, { recursive: true, force: true });
+    }
+  }
+
+  {
+    const d2Dir = mkdtempSync(join(tmpdir(), "p872-d2-"));
+    try {
+      let currentVersion = "1.0.0";
+      let restoreCalls = 0;
+      const channel = {
+        inspect: async (id) => ({
+          id,
+          name: "Codex",
+          installed: currentVersion,
+          latest: "1.0.1",
+          status: "available",
+          binding: { pkg: "@openai/codex", command: "/tmp/codex" },
+          previous: { tarball: "prev", integrity: "sha512-prev" },
+          target: { tarball: "next", integrity: "sha512-next" },
+        }),
+        download: async () => {},
+        install: async (_row, _tarball, rollback) => {
+          if (rollback) {
+            restoreCalls += 1;
+            currentVersion = "1.0.0";
+          } else {
+            currentVersion = "1.0.1";
+          }
+        },
+        readInstalled: async () => currentVersion,
+        clearStaging: () => {},
+      };
+      const updates = new WeeklyProviderUpdates({
+        directory: d2Dir,
+        channel,
+        now: () => new Date(2026, 11, 27, 8, 5, 0),
+        ids: ["codex"],
+      });
+      await updates.checkDay();
+      const batch = updates.view().batch;
+      updates.decide({ batch, action: "skip", id: "codex" });
+      assert.equal(updates.view().rows[0].status, "skipped");
+
+      // Fail ONLY saveDismissedVersions() after verified install of 1.0.1 -> must NOT roll back!
+      const realSaveDismissed = updates.saveDismissedVersions.bind(updates);
+      updates.saveDismissedVersions = () => { throw new Error("EIO dismissed-versions.json"); };
+      updates.decide({ batch, action: "update", id: "codex" });
+      await updates.tail;
+      assert.equal(currentVersion, "1.0.1", "D2: verified update must NOT be rolled back on dismissal metadata I/O error");
+      assert.equal(restoreCalls, 0, "D2: restore must NOT be called when install & readInstalled succeeded");
+      assert.equal(updates.view().rows[0].status, "updated");
+
+      // On next restart with writable disk, deferred dismissal metadata repairs cleanly.
+      updates.saveDismissedVersions = realSaveDismissed;
+      const restarted = new WeeklyProviderUpdates({
+        directory: d2Dir,
+        channel,
+        now: () => new Date(2026, 11, 27, 8, 15, 0),
+        ids: ["codex"],
+      });
+      await restarted.checkDay();
+      assert.equal(restarted.dismissedVersions.codex, undefined, "D2: deferred dismissal clears cleanly on recovery");
+    } finally {
+      rmSync(d2Dir, { recursive: true, force: true });
+    }
+  }
+
+  {
+    // D3: Fresh manual prompt explicitly requires user consent before changes;
+    // legacy report_only rows without manual.prompt locally resolve exact command path & include consent.
+    const freshPrompt = buildManualUpdatePrompt({
+      id: "claude",
+      name: "Claude Code",
+      commandPath: "/Users/example/.local/bin/claude",
+      installed: "2.1.330",
+      latest: "2.1.358",
+      reason: "Installed with the Claude Code installer, not with npm",
+    });
+    assert.match(freshPrompt, /explicit consent before running any command or making any changes/i, "D3: fresh prompt must require explicit user consent");
+    assert.ok(freshPrompt.includes("/Users/example/.local/bin/claude"));
+
+    const d3Dir = mkdtempSync(join(tmpdir(), "p872-d3-"));
+    try {
+      const legacyBatch = {
+        day: "2026-12-27",
+        week: "2026-12-27",
+        batch: "legacy-d3-batch",
+        complete: true,
+        rows: [
+          {
+            id: "claude",
+            name: "Claude Code",
+            installed: "2.1.330",
+            latest: "2.1.358",
+            status: "report_only",
+            reason: "Installed with the Claude Code installer, not with npm",
+            // Legacy report_only row: NO manual.prompt and NO persisted command_path
+          },
+        ],
+      };
+      writeFileSync(join(d3Dir, "reports.json"), JSON.stringify([legacyBatch], null, 2));
+      const legacyUpdates = new WeeklyProviderUpdates({
+        directory: d3Dir,
+        channel: {
+          inspect: async () => { throw new Error("should not re-inspect completed batch"); },
+          resolveCommandPath: (id) => (id === "claude" ? "/Users/example/.local/bin/claude" : null),
+        },
+        now: () => new Date(2026, 11, 27, 9, 0, 0),
+        ids: ["claude"],
+      });
+      await legacyUpdates.checkDay();
+      const projected = legacyUpdates.view().rows[0];
+      assert.ok(projected.manual?.prompt.includes("/Users/example/.local/bin/claude"), "D3: legacy report_only must locally resolve exact command path");
+      assert.match(projected.manual?.prompt, /explicit consent before running any command or making any changes/i, "D3: legacy prompt must require explicit user consent");
+
+      // And when local path cannot be resolved, prompt must NOT falsely reference an absent "command path above"
+      const unresolvedPrompt = buildManualUpdatePrompt({
+        id: "claude",
+        name: "Claude Code",
+        commandPath: null,
+        installed: "2.1.330",
+        latest: "2.1.358",
+        reason: "Installed with the Claude Code installer, not with npm",
+      });
+      assert.doesNotMatch(unresolvedPrompt, /exact command path above/i, "D3: prompt without commandPath must not reference absent path above");
+      assert.match(unresolvedPrompt, /explicit consent before running any command or making any changes/i);
+    } finally {
+      rmSync(d3Dir, { recursive: true, force: true });
+    }
+  }
+
+  // Cross-08:00 batch transition UI check: transient error text from batch A must clear when batch B loads.
+  {
+    let serveBatch = "A";
+    await page.unroute("**/sessions/provider-updates");
+    await page.route("**/sessions/provider-updates", async (route) => {
+      if (route.request().method() === "GET") {
+        if (serveBatch === "A") {
+          return route.fulfill({
+            status: 200,
+            json: {
+              report: {
+                day: "2026-12-27",
+                week: "2026-12-27",
+                batch: "batch-cross-day-A",
+                rows: [{ id: "codex", name: "Codex", installed: "0.175.0", latest: "0.179.0", status: "available" }],
+              },
+            },
+          });
+        }
+        if (serveBatch === "A-failed") {
+          return route.fulfill({
+            status: 200,
+            json: {
+              report: {
+                day: "2026-12-27",
+                week: "2026-12-27",
+                batch: "batch-cross-day-A",
+                rows: [{ id: "codex", name: "Codex", installed: "0.175.0", latest: "0.179.0", status: "incomplete" }],
+              },
+            },
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          json: {
+            report: {
+              day: "2026-12-28",
+              week: "2026-12-28",
+              batch: "batch-cross-day-B",
+              rows: [{ id: "codex", name: "Codex", installed: "0.175.0", latest: "0.179.0", status: "current" }],
+            },
+          },
+        });
+      }
+      if (route.request().method() === "POST") {
+        serveBatch = "A-failed";
+        return route.fulfill({
+          status: 200,
+          json: {
+            report: {
+              day: "2026-12-27",
+              week: "2026-12-27",
+              batch: "batch-cross-day-A",
+              rows: [{ id: "codex", name: "Codex", installed: "0.175.0", latest: "0.179.0", status: "updating" }],
+            },
+          },
+        });
+      }
+      return route.continue();
+    });
+    await page.goto(routeTestServer.baseURL + "/app/settings");
+    await expect(page.locator("#host-codex-update-btn")).toBeVisible();
+    await page.locator("#host-codex-update-btn").click();
+    await expect(page.locator("#host-codex-update-outcome")).toHaveText("Update incomplete.");
+    // Simulate next-day 08:00 batch arriving while Preferences tab remains open (App/tab foreground resync).
+    serveBatch = "B";
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await expect(page.locator("#host-codex-update-outcome")).toHaveCount(0);
+  }
+
+  console.log("P872 Core unit + fix-r2 D1-D3 + Playwright desktop/mobile/cross-batch UI verification passed.");
 } finally {
   await browser?.close();
   await finishBoundaryTests();

@@ -821,7 +821,8 @@ export function HostPreferencesSurface() {
   );
   const [providerUpdates, setProviderUpdates] = useState<ProviderUpdateReport | null>(null);
   const [providerUpdateSubmitting, setProviderUpdateSubmitting] = useState<Record<string, boolean>>({});
-  const [providerUpdateOutcome, setProviderUpdateOutcome] = useState<Record<string, string>>({});
+  const [providerUpdateOutcome, setProviderUpdateOutcome] = useState<Record<string, { batch: string; text: string }>>({});
+  const providerUpdatesBatchRef = useRef<string | null>(null);
   const [providerManualCopied, setProviderManualCopied] = useState<Record<string, boolean>>({});
   const providerManualCopyTimersRef = useRef<Record<string, number>>({});
   const providerUpdatesRevisionRef = useRef(0);
@@ -858,6 +859,13 @@ export function HostPreferencesSurface() {
       const reply = await requestOysterunSessionSurface<{ report?: ProviderUpdateReport | null }>('/sessions/provider-updates');
       if (request !== providerUpdatesRevisionRef.current) return;
       const nextReport = reply?.report ?? null;
+      const nextBatch = nextReport?.batch ?? null;
+      if (providerUpdatesBatchRef.current !== null && providerUpdatesBatchRef.current !== nextBatch) {
+        // P872 cross-08:00 retest: clear transient per-provider error text when batch changes.
+        setProviderUpdateOutcome({});
+        trackedUpdatingProvidersRef.current.clear();
+      }
+      providerUpdatesBatchRef.current = nextBatch;
       setProviderUpdates(nextReport);
       if (nextReport?.rows) {
         let anyUpdated = false;
@@ -870,7 +878,12 @@ export function HostPreferencesSurface() {
           trackedUpdatingProvidersRef.current.delete(row.id);
           if (row.status === 'updated') {
             anyUpdated = true;
-            setProviderUpdateOutcome((current) => ({ ...current, [row.id]: '' }));
+            setProviderUpdateOutcome((current) => {
+              if (!current[row.id]) return current;
+              const next = { ...current };
+              delete next[row.id];
+              return next;
+            });
             showOysterunShellNotice(`${row.name} updated to ${row.latest}.`, {
               dedupeKey: `provider-update-done:${nextReport.batch}:${row.id}:${row.latest}`,
             });
@@ -882,7 +895,7 @@ export function HostPreferencesSurface() {
                 : row.status === 'changed'
                   ? 'Installation or available version changed.'
                   : 'Update incomplete.';
-            setProviderUpdateOutcome((current) => ({ ...current, [row.id]: detail }));
+            setProviderUpdateOutcome((current) => ({ ...current, [row.id]: { batch: nextReport.batch, text: detail } }));
             showOysterunShellNotice(`${row.name}: ${detail}`, {
               error: true,
               dedupeKey: `provider-update-error:${nextReport.batch}:${row.id}:${row.status}`,
@@ -900,7 +913,12 @@ export function HostPreferencesSurface() {
     const row = providerUpdates?.rows?.find((entry) => entry.id === id);
     if (!batch || !row || !isProviderRowUpdatable(row) || providerUpdateSubmitting[id]) return;
     setProviderUpdateSubmitting((current) => ({ ...current, [id]: true }));
-    setProviderUpdateOutcome((current) => ({ ...current, [id]: '' }));
+    setProviderUpdateOutcome((current) => {
+      if (!current[id]) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
     trackedUpdatingProvidersRef.current.add(id);
     try {
       const reply = await requestOysterunSessionSurface<{ report?: ProviderUpdateReport | null }>(
@@ -912,7 +930,16 @@ export function HostPreferencesSurface() {
         }
       );
       ++providerUpdatesRevisionRef.current;
-      if (reply && 'report' in reply) setProviderUpdates(reply.report ?? null);
+      if (reply && 'report' in reply) {
+        const nextReport = reply.report ?? null;
+        const nextBatch = nextReport?.batch ?? null;
+        if (providerUpdatesBatchRef.current !== null && providerUpdatesBatchRef.current !== nextBatch) {
+          setProviderUpdateOutcome({});
+          trackedUpdatingProvidersRef.current.clear();
+        }
+        providerUpdatesBatchRef.current = nextBatch;
+        setProviderUpdates(nextReport);
+      }
     } catch (reason) {
       trackedUpdatingProvidersRef.current.delete(id);
       showOysterunShellNotice(
@@ -1008,6 +1035,7 @@ export function HostPreferencesSurface() {
   catalogRef.current = catalog;
   useOysterunSettingsResync('host_preferences', () => {
     if (savingRef.current) return;
+    void loadProviderUpdates();
     if (!baselineRef.current) {
       if (!loadingRef.current) void load();
       return;
@@ -2652,11 +2680,11 @@ export function HostPreferencesSurface() {
             </div></Field>
             <Field label="Notifications"><label className="toggle-row" data-oysterun-p56postfix1-host-default-notifications="notifications.enabled"><span><strong>Enable complete message notifications</strong></span><OysterunSwitch id="host-default-notifications-enabled" checked={draft.defaultNotificationsEnabled} disabled={disabled} onChange={(event) => patch({ defaultNotificationsEnabled: event.target.checked })} /></label></Field>
           </Section>
-          <ProviderSection id="claude" sectionId="host-preferences-provider-claude-section" title="Claude Runtime Defaults" copy="Claude command path and update status for this Host." info={renderProviderInfo('claude', 'host-preferences-provider-claude-section', 'Claude Runtime Defaults', <p>Custom Claude CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.claudeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('claude')} updateSubmitting={Boolean(providerUpdateSubmitting.claude)} updateOutcomeNote={providerUpdateOutcome.claude || ''} onUpdateProvider={() => void triggerProviderUpdate('claude')} manualPromptCopied={Boolean(providerManualCopied.claude)} onCopyManualPrompt={() => void copyProviderManualPrompt('claude')} />
-          <ProviderSection id="codex" sectionId="host-preferences-provider-codex-section" title="Codex Runtime Defaults" copy="Codex command path and update status for this Host." info={renderProviderInfo('codex', 'host-preferences-provider-codex-section', 'Codex Runtime Defaults', <p>Custom Codex CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.codexCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('codex')} updateSubmitting={Boolean(providerUpdateSubmitting.codex)} updateOutcomeNote={providerUpdateOutcome.codex || ''} onUpdateProvider={() => void triggerProviderUpdate('codex')} manualPromptCopied={Boolean(providerManualCopied.codex)} onCopyManualPrompt={() => void copyProviderManualPrompt('codex')} />
-          <ProviderSection id="xai" sectionId="host-preferences-provider-xai-section" title="Grok Runtime Defaults" copy="Official Grok CLI command path and update status for this Host." info={renderProviderInfo('xai', 'host-preferences-provider-xai-section', 'Grok Runtime Defaults', <p>Custom Grok CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.xaiCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('xai')} updateSubmitting={Boolean(providerUpdateSubmitting.xai)} updateOutcomeNote={providerUpdateOutcome.xai || ''} onUpdateProvider={() => void triggerProviderUpdate('xai')} manualPromptCopied={Boolean(providerManualCopied.xai)} onCopyManualPrompt={() => void copyProviderManualPrompt('xai')} />
-          <ProviderSection id="agy" sectionId="host-preferences-provider-agy-section" title="Antigravity Runtime Defaults" copy="agy command path and status for this Host. Sign in by running agy in a terminal on this Host." info={renderProviderInfo('agy', 'host-preferences-provider-agy-section', 'Antigravity Runtime Defaults', <p>Custom agy CLI path (leave blank to auto-detect). Sign in by running <code>agy</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.agyCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('agy')} updateSubmitting={Boolean(providerUpdateSubmitting.agy)} updateOutcomeNote={providerUpdateOutcome.agy || ''} onUpdateProvider={() => void triggerProviderUpdate('agy')} manualPromptCopied={Boolean(providerManualCopied.agy)} onCopyManualPrompt={() => void copyProviderManualPrompt('agy')} />
-          <ProviderSection id="opencode" sectionId="host-preferences-provider-opencode-section" title="OpenCode Runtime Defaults" copy="OpenCode command path and status for this Host. Sign in by running opencode auth login in a terminal on this Host; models of the providers you signed in to are listed in New Session." info={renderProviderInfo('opencode', 'host-preferences-provider-opencode-section', 'OpenCode Runtime Defaults', <p>Custom OpenCode CLI path (leave blank to auto-detect). Sign in with <code>opencode auth login</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.opencodeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('opencode')} updateSubmitting={Boolean(providerUpdateSubmitting.opencode)} updateOutcomeNote={providerUpdateOutcome.opencode || ''} onUpdateProvider={() => void triggerProviderUpdate('opencode')} manualPromptCopied={Boolean(providerManualCopied.opencode)} onCopyManualPrompt={() => void copyProviderManualPrompt('opencode')} />
+          <ProviderSection id="claude" sectionId="host-preferences-provider-claude-section" title="Claude Runtime Defaults" copy="Claude command path and update status for this Host." info={renderProviderInfo('claude', 'host-preferences-provider-claude-section', 'Claude Runtime Defaults', <p>Custom Claude CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.claudeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('claude')} updateSubmitting={Boolean(providerUpdateSubmitting.claude)} updateOutcomeNote={providerUpdates?.batch && providerUpdateOutcome.claude?.batch === providerUpdates.batch ? providerUpdateOutcome.claude.text : ''} onUpdateProvider={() => void triggerProviderUpdate('claude')} manualPromptCopied={Boolean(providerManualCopied.claude)} onCopyManualPrompt={() => void copyProviderManualPrompt('claude')} />
+          <ProviderSection id="codex" sectionId="host-preferences-provider-codex-section" title="Codex Runtime Defaults" copy="Codex command path and update status for this Host." info={renderProviderInfo('codex', 'host-preferences-provider-codex-section', 'Codex Runtime Defaults', <p>Custom Codex CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.codexCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('codex')} updateSubmitting={Boolean(providerUpdateSubmitting.codex)} updateOutcomeNote={providerUpdates?.batch && providerUpdateOutcome.codex?.batch === providerUpdates.batch ? providerUpdateOutcome.codex.text : ''} onUpdateProvider={() => void triggerProviderUpdate('codex')} manualPromptCopied={Boolean(providerManualCopied.codex)} onCopyManualPrompt={() => void copyProviderManualPrompt('codex')} />
+          <ProviderSection id="xai" sectionId="host-preferences-provider-xai-section" title="Grok Runtime Defaults" copy="Official Grok CLI command path and update status for this Host." info={renderProviderInfo('xai', 'host-preferences-provider-xai-section', 'Grok Runtime Defaults', <p>Custom Grok CLI path. Leave blank to auto-detect from your terminal PATH.</p>)} draft={draft} savedCommand={baselineRef.current?.xaiCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('xai')} updateSubmitting={Boolean(providerUpdateSubmitting.xai)} updateOutcomeNote={providerUpdates?.batch && providerUpdateOutcome.xai?.batch === providerUpdates.batch ? providerUpdateOutcome.xai.text : ''} onUpdateProvider={() => void triggerProviderUpdate('xai')} manualPromptCopied={Boolean(providerManualCopied.xai)} onCopyManualPrompt={() => void copyProviderManualPrompt('xai')} />
+          <ProviderSection id="agy" sectionId="host-preferences-provider-agy-section" title="Antigravity Runtime Defaults" copy="agy command path and status for this Host. Sign in by running agy in a terminal on this Host." info={renderProviderInfo('agy', 'host-preferences-provider-agy-section', 'Antigravity Runtime Defaults', <p>Custom agy CLI path (leave blank to auto-detect). Sign in by running <code>agy</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.agyCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('agy')} updateSubmitting={Boolean(providerUpdateSubmitting.agy)} updateOutcomeNote={providerUpdates?.batch && providerUpdateOutcome.agy?.batch === providerUpdates.batch ? providerUpdateOutcome.agy.text : ''} onUpdateProvider={() => void triggerProviderUpdate('agy')} manualPromptCopied={Boolean(providerManualCopied.agy)} onCopyManualPrompt={() => void copyProviderManualPrompt('agy')} />
+          <ProviderSection id="opencode" sectionId="host-preferences-provider-opencode-section" title="OpenCode Runtime Defaults" copy="OpenCode command path and status for this Host. Sign in by running opencode auth login in a terminal on this Host; models of the providers you signed in to are listed in New Session." info={renderProviderInfo('opencode', 'host-preferences-provider-opencode-section', 'OpenCode Runtime Defaults', <p>Custom OpenCode CLI path (leave blank to auto-detect). Sign in with <code>opencode auth login</code> in a terminal on this Host.</p>)} draft={draft} savedCommand={baselineRef.current?.opencodeCommand || ''} catalog={catalog} controlsDisabled={providerControlsDisabled} policiesEditable={policiesEditable} onPatch={patch} updateRow={providerUpdateRowOf('opencode')} updateSubmitting={Boolean(providerUpdateSubmitting.opencode)} updateOutcomeNote={providerUpdates?.batch && providerUpdateOutcome.opencode?.batch === providerUpdates.batch ? providerUpdateOutcome.opencode.text : ''} onUpdateProvider={() => void triggerProviderUpdate('opencode')} manualPromptCopied={Boolean(providerManualCopied.opencode)} onCopyManualPrompt={() => void copyProviderManualPrompt('opencode')} />
         </div>
         <section id="host-debug-options" className={`table-panel${debugOptionsVisible ? '' : ' hidden'}`} aria-label="Debug options">
           {debugOptionsVisible ? <>

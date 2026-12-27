@@ -56,9 +56,12 @@ export function buildManualUpdatePrompt({
   lines.push(
     "",
     "Constraints:",
-    "1. Update ONLY this existing installed copy in place; do NOT install a second duplicate copy.",
-    "2. Do NOT modify ~/.npmrc, change global npm prefix, alter shell PATH, or write into Oysterun's own Node folder.",
-    `3. Verify the exact command path above reports version ${targetVersion} (or newer if the native updater only supports latest) with \`--version\` after updating.`
+    "1. Explain the exact update command/plan and obtain my explicit consent before running any command or making any changes.",
+    "2. Update ONLY this existing installed copy in place; do NOT install a second duplicate copy.",
+    "3. Do NOT modify ~/.npmrc, change global npm prefix, alter shell PATH, or write into Oysterun's own Node folder.",
+    commandPath
+      ? `4. Verify the exact command path above (${commandPath}) reports version ${targetVersion} (or newer if the native updater only supports latest) with \`--version\` after updating.`
+      : `4. Verify the existing ${displayName} command reports version ${targetVersion} (or newer if the native updater only supports latest) with \`--version\` after updating.`
   );
   return lines.join("\n");
 }
@@ -318,14 +321,16 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
         ? {
             ...error.manual,
             command: error.manual.command ? error.manual.command.replace("<version>", row.latest) : null,
+            command_path: local.command,
             prompt,
           }
         : {
             reason,
+            command_path: local.command,
             prompt,
             ...(instructions ? { instructions } : {}),
           };
-      return { ...row, status: "report_only", reason, manual };
+      return { ...row, command_path: local.command, status: "report_only", reason, manual };
     }
   }
   async function download(spec, destination) {
@@ -394,6 +399,14 @@ export function createProviderUpdateChannel({ config, env = process.env, fetchSo
     onStart?.(child.child.pid);
     await child;
   }
-  return { inspect, download, install, readInstalled, unusedStaging, clearStaging };
+  function resolveCommandPath(id) {
+    try {
+      const local = locate(id);
+      return local?.status === "resolved" && local.command ? local.command : null;
+    } catch {
+      return null;
+    }
+  }
+  return { inspect, download, install, readInstalled, unusedStaging, clearStaging, resolveCommandPath };
 }
 
