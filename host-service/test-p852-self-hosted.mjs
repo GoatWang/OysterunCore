@@ -1225,7 +1225,10 @@ function readServiceControlToken(configDir) {
   assert.match(bootstrapHtml, /OysterunAppAttest/);
   assert.match(bootstrapHtml, /rawCloudPush\.notification_registration_token/);
   assert.match(bootstrapHtml, /notification_registration_token:\s*\n?\s*payload\.cloudPush\.notification_registration_token/);
-  assert.match(bootstrapHtml, /qrCloudOrigin === ACCOUNT_CLOUD_ORIGIN/);
+  assert.match(bootstrapHtml, /qrCloudOrigin && qrCloudOrigin === trustedCloudOrigin/);
+  assert.match(bootstrapHtml, /oysterun-cloud-installation-identity-v1:/);
+  assert.doesNotMatch(bootstrapHtml, /oysterun\.cloud\.installation_identity\.v1/);
+  assert.match(hostClientSrc, /'oysterun-cloud-installation-identity-v1'/);
   assert.match(bootstrapHtml, /oysterun_stage/);
   assert.match(bootstrapHtml, /!pairResp \|\| !pairResp\.ok/);
 

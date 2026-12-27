@@ -3072,6 +3072,7 @@ export async function evaluateManagedFeedReconnectRevocation({
             typeof item === 'object' &&
             (item as { host_id?: unknown }).host_id === presenceConfig.host_id &&
             (item as { status?: unknown }).status === 'paired' &&
+            (item as { managed_access_authorized?: unknown }).managed_access_authorized !== false &&
             (!(item as { installation_id?: unknown }).installation_id ||
               (item as { installation_id?: unknown }).installation_id ===
                 installationIdentity.installation_id)
@@ -4727,20 +4728,32 @@ async function resolveOysterunCloudBundleId({
   return OYSTERUN_CLOUD_FALLBACK_BUNDLE_ID;
 }
 
-function normalizeOysterunCloudStage(cloudApiStage?: string | null): string {
+export function normalizeOysterunCloudStage(
+  cloudApiStage?: string | null
+): 'prod' | 'beta' | 'dev' {
   const stage = String(cloudApiStage || '')
     .trim()
     .toLowerCase();
   return stage === 'beta' || stage === 'dev' ? stage : 'prod';
 }
 
-function getOysterunCloudInstallationIdentityKey(
+export function normalizeOysterunCloudApiOrigin(cloudApiUrl: string): string {
+  const trimmed = String(cloudApiUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+export function getOysterunCloudInstallationIdentityKey(
   cloudApiUrl: string,
   cloudApiStage?: string | null
 ): string {
   return `${OYSTERUN_CLOUD_INSTALLATION_IDENTITY_KEY_PREFIX}:${normalizeOysterunCloudStage(
     cloudApiStage
-  )}:${cloudApiUrl}`;
+  )}:${normalizeOysterunCloudApiOrigin(cloudApiUrl)}`;
 }
 
 function loadOysterunCloudInstallationIdentity(
@@ -4851,7 +4864,7 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
   return null;
 }
 
-async function loadOysterunCloudInstallationIdentityFromNative(
+export async function loadOysterunCloudInstallationIdentityFromNative(
   cloudApiUrl: string,
   cloudApiStage?: string | null
 ): Promise<OysterunCloudInstallationIdentity | null> {
@@ -4862,7 +4875,7 @@ async function loadOysterunCloudInstallationIdentityFromNative(
   return parseOysterunCloudInstallationIdentity(result.identity);
 }
 
-async function saveOysterunCloudInstallationIdentityToNative(
+export async function saveOysterunCloudInstallationIdentityToNative(
   cloudApiUrl: string,
   cloudApiStage: string | null | undefined,
   identity: OysterunCloudInstallationIdentity
@@ -5039,7 +5052,9 @@ export async function ensureOysterunCloudHostPairing({
   allowUpgradeFromPushOnly?: boolean;
 }): Promise<void> {
   const authorization = `Bearer ${identity.installation_credential}`;
-  const pairs = await cloudJson<Array<{ host_id?: string; status?: string }>>(
+  const pairs = await cloudJson<
+    Array<{ host_id?: string; status?: string; managed_access_authorized?: boolean }>
+  >(
     configuration.cloud_api_url,
     configuration.cloud_api_stage,
     '/api/host-installations',
@@ -5049,7 +5064,7 @@ export async function ensureOysterunCloudHostPairing({
     }
   );
   const existingPair = pairs.find((pair) => pair.host_id === configuration.host_id);
-  if (existingPair?.status === 'paired') {
+  if (existingPair?.status === 'paired' && existingPair?.managed_access_authorized !== false) {
     recordOysterunCloudHostPaired({
       cloudApiUrl: configuration.cloud_api_url,
       cloudApiStage: configuration.cloud_api_stage,
@@ -5061,9 +5076,11 @@ export async function ensureOysterunCloudHostPairing({
   // P852: Do NOT silently upgrade an existing push-only pairing to Managed unless the
   // caller explicitly passed allowUpgradeFromPushOnly=true from a verified, user-initiated
   // same-phone Managed upgrade flow.
-  const explicitSamePhoneUpgrade =
-    existingPair?.status === 'paired_push_only' && allowUpgradeFromPushOnly === true;
-  if (existingPair?.status === 'paired_push_only' && !explicitSamePhoneUpgrade) {
+  const isExistingPushOnly =
+    existingPair?.status === 'paired_push_only' &&
+    existingPair?.managed_access_authorized !== true;
+  const explicitSamePhoneUpgrade = isExistingPushOnly && allowUpgradeFromPushOnly === true;
+  if (isExistingPushOnly && !explicitSamePhoneUpgrade) {
     return;
   }
   const bootstrap = await createOysterunCloudNotificationBootstrap();
@@ -5118,7 +5135,7 @@ async function resolveOysterunPushCloudContext(
 
 export async function upgradeOysterunSamePhoneManagedPairing(): Promise<void> {
   const configuration = await readOysterunHostPushConfiguration();
-  const bundleId = await resolveOysterunCloudBundleId();
+  const bundleId = await resolveOysterunCloudBundleId({ body: {} });
   const identity = await ensureOysterunCloudInstallationIdentity({
     cloudApiUrl: configuration.cloud_api_url,
     cloudApiStage: configuration.cloud_api_stage,

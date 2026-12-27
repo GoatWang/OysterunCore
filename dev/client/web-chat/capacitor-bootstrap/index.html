@@ -6456,14 +6456,34 @@
               );
               // P852: Best-effort optional anonymous push-only pairing (never blocks offline local pairing),
               // AND explicit user-initiated same-phone Managed upgrade when scanning a Managed Tunnel QR.
-              async function loadBootstrapCloudInstallationIdentity(trustedCloudOrigin, cloudStage) {
-                const normalizedStage =
-                  cloudStage === 'beta' || cloudStage === 'dev' ? cloudStage : 'prod';
-                const identityKey =
-                  'oysterun.cloud.installation_identity.v1:' +
-                  normalizedStage +
+              function normalizeBootstrapCloudStage(cloudStage) {
+                const stage = String(cloudStage || '')
+                  .trim()
+                  .toLowerCase();
+                return stage === 'beta' || stage === 'dev' ? stage : 'prod';
+              }
+              function normalizeBootstrapCloudOrigin(cloudApiUrl) {
+                const trimmed = String(cloudApiUrl || '').trim();
+                if (!trimmed) return '';
+                try {
+                  return new URL(trimmed).origin;
+                } catch {
+                  return trimmed.replace(/\/+$/, '').toLowerCase();
+                }
+              }
+              function getBootstrapCloudInstallationIdentityKey(trustedCloudOrigin, cloudStage) {
+                return (
+                  'oysterun-cloud-installation-identity-v1:' +
+                  normalizeBootstrapCloudStage(cloudStage) +
                   ':' +
-                  trustedCloudOrigin;
+                  normalizeBootstrapCloudOrigin(trustedCloudOrigin)
+                );
+              }
+              async function loadBootstrapCloudInstallationIdentity(trustedCloudOrigin, cloudStage) {
+                const identityKey = getBootstrapCloudInstallationIdentityKey(
+                  trustedCloudOrigin,
+                  cloudStage
+                );
                 const parseIdentity = (raw) => {
                   if (!raw || typeof raw !== 'string') return null;
                   try {
@@ -6508,8 +6528,9 @@
                 }
               }
               function buildTrustedCloudApiUrl(path, cloudStage) {
-                const url = new URL(path, `${ACCOUNT_CLOUD_ORIGIN}/`);
-                const stage = cloudStage === 'beta' || cloudStage === 'dev' ? cloudStage : 'prod';
+                const trustedOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
+                const url = new URL(path, `${trustedOrigin}/`);
+                const stage = normalizeBootstrapCloudStage(cloudStage);
                 if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
                 return url.toString();
               }
@@ -6519,14 +6540,17 @@
                 payload.cloudPush.notification_registration_token
               ) {
                 try {
+                  const trustedCloudOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
                   const qrCloudOrigin = payload.cloudPush.cloud_api_url
-                    ? new URL(payload.cloudPush.cloud_api_url).origin
-                    : ACCOUNT_CLOUD_ORIGIN;
+                    ? normalizeBootstrapCloudOrigin(payload.cloudPush.cloud_api_url)
+                    : trustedCloudOrigin;
                   // Fail closed if QR tries to redirect installation credentials to an untrusted origin.
-                  if (qrCloudOrigin === ACCOUNT_CLOUD_ORIGIN) {
-                    const cloudStage = payload.cloudPush.cloud_api_stage || 'prod';
+                  if (qrCloudOrigin && qrCloudOrigin === trustedCloudOrigin) {
+                    const cloudStage = normalizeBootstrapCloudStage(
+                      payload.cloudPush.cloud_api_stage
+                    );
                     const identity = await loadBootstrapCloudInstallationIdentity(
-                      ACCOUNT_CLOUD_ORIGIN,
+                      trustedCloudOrigin,
                       cloudStage
                     );
                     if (identity?.installation_credential) {
@@ -6572,12 +6596,10 @@
                   });
                   if (bootResp?.ok) {
                     const bootData = await bootResp.json().catch(() => null);
-                    const cloudStage =
-                      bootData?.cloud_api_stage === 'beta' || bootData?.cloud_api_stage === 'dev'
-                        ? bootData.cloud_api_stage
-                        : 'prod';
+                    const trustedCloudOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
+                    const cloudStage = normalizeBootstrapCloudStage(bootData?.cloud_api_stage);
                     const identity = await loadBootstrapCloudInstallationIdentity(
-                      ACCOUNT_CLOUD_ORIGIN,
+                      trustedCloudOrigin,
                       cloudStage
                     );
                     if (
@@ -6601,7 +6623,8 @@
                         pairs.some(
                           (pair) =>
                             pair?.host_id === bootData.host_id &&
-                            pair?.status === 'paired_push_only'
+                            pair?.status === 'paired_push_only' &&
+                            pair?.managed_access_authorized !== true
                         );
                       if (hasSamePhonePushOnly) {
                         const upgResp = await fetch(
