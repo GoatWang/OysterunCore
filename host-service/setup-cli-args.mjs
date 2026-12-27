@@ -27,6 +27,9 @@ Options:
   --service-stack <stack>           Service stack (default production)
   --local-only                      Complete Local only without Cloud pairing
   --enable-cloud                    Register with Oysterun Managed Tunnel now
+  --self-hosted-url <url>           Configure Self-Hosted Dashboard URL (https:// or fixed-IP http://)
+  --self-hosted-sites-url <url>     Configure separate Self-Hosted Websites URL (must differ from Dashboard origin)
+  --test-self-hosted                Run non-fatal self-hosted connectivity test after Host starts
   --non-interactive                 Accept defaults without prompting
   --no-start-service                Install the service without starting it
   --defer-service-activation        Install without activating the service
@@ -41,10 +44,11 @@ export const SHOW_QR_USAGE = `Oysterun show-qr
 Usage:
   oysterun show-qr
 
-Prints a fresh Host login QR for a Host with Remote Access enabled (bound to a
-verified Apple or Google account; config in OYSTERUN_CONFIG_DIR, default
-~/.oysterun). Local-only Hosts have no remote login QR until Remote Access is
-enabled with 'oysterun bind', in /app/setup?step=phone, or in Host Preferences.
+Requests a fresh 10-minute single-use Device Pairing QR from the live verified
+local Host (config in OYSTERUN_CONFIG_DIR, default ~/.oysterun). Uses the active
+Dashboard target (Self-Hosted or Managed Tunnel per Host Preferences). Never
+auto-starts a stopped Host or reads offline credentials. Non-loopback http://
+targets require interactive terminal confirmation [y/N].
   --help, -h   Print this usage only; nothing runs
 `;
 
@@ -53,10 +57,12 @@ export const BIND_USAGE = `Oysterun bind
 Usage:
   oysterun bind
 
-Enables Remote Access on an initialized Local-only Host directly from a terminal
-or SSH session without requiring localhost or ssh -L port forwarding. Prints a
-10-minute single-use Phone App Binding QR and a clickable Cloud login link, then
-activates Managed Tunnel dynamically on the running Host (same process, no restart).
+Enables Oysterun Managed Remote Access (Managed Tunnel) on an initialized Host
+directly from a terminal or SSH session without requiring localhost or ssh -L
+port forwarding. Prints a 10-minute single-use Phone App Binding QR and a
+clickable Cloud login link, then activates Managed Tunnel dynamically on the
+running Host (same process, no restart). Self-hosted access can be configured
+without an account via 'oysterun self-hosted'.
   --help, -h   Print this usage only; nothing runs
 `;
 
@@ -64,7 +70,9 @@ export const ONBOARD_USAGE = `Oysterun onboard
 
 Usage:
   oysterun onboard [--package-changed] [--channel latest|beta|exact:<version>]
-                   [--setup-input-file <path>] [--update-required | --repair-required]
+                   [--setup-input-file <path>] [--self-hosted-url <url>]
+                   [--self-hosted-sites-url <url>] [--test-self-hosted]
+                   [--update-required | --repair-required]
 
 Completes Setup and starts or updates the Host service after an install.
   --help, -h   Print this usage only; nothing runs
@@ -82,6 +90,7 @@ const RETIRED_SETUP_FLAGS = Object.freeze({
 const SETUP_FLAGS = Object.freeze({
   "--enable-cloud": { enableCloud: true, explicitEnableCloud: true },
   "--local-only": { localOnly: true },
+  "--test-self-hosted": { testSelfHosted: true },
   "--show-qr": { showQr: true },
   "--if-remote-ready": { ifRemoteReady: true },
   "--non-interactive": { nonInteractive: true },
@@ -96,6 +105,8 @@ const SETUP_FLAGS = Object.freeze({
 
 const SETUP_VALUES = Object.freeze({
   "--setup-input-file": ["setupInputFile", "--setup-input-file requires an absolute path"],
+  "--self-hosted-url": ["selfHostedUrl", "--self-hosted-url requires a URL"],
+  "--self-hosted-sites-url": ["selfHostedSitesUrl", "--self-hosted-sites-url requires a URL"],
   "--backend-url": ["backendUrl", "--backend-url requires a URL"],
   "--display-name": ["displayName", "--display-name requires a name"],
   "--default-browse-root": ["defaultBrowseRoot", "--default-browse-root requires a directory"],
@@ -155,6 +166,7 @@ export function parseOnboardArgs(argv) {
     packageChanged: false,
     updateRequired: false,
     repairRequired: false,
+    testSelfHosted: false,
     channel: "latest",
   };
   let help = false;
@@ -166,6 +178,15 @@ export function parseOnboardArgs(argv) {
     else if (arg === "--package-changed") options.packageChanged = true;
     else if (arg === "--update-required") options.updateRequired = true;
     else if (arg === "--repair-required") options.repairRequired = true;
+    else if (arg === "--test-self-hosted") options.testSelfHosted = true;
+    else if (arg === "--self-hosted-url") {
+      if (!hasValue(argv, index)) reject("--self-hosted-url requires a URL");
+      else options.selfHostedUrl = argv[++index];
+    }
+    else if (arg === "--self-hosted-sites-url") {
+      if (!hasValue(argv, index)) reject("--self-hosted-sites-url requires a URL");
+      else options.selfHostedSitesUrl = argv[++index];
+    }
     else if (arg === "--setup-input-file") {
       if (!hasValue(argv, index)) reject("--setup-input-file requires an absolute path");
       else options.setupInputFile = argv[++index];

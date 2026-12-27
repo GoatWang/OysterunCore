@@ -3554,7 +3554,11 @@
               : defaultDisplayName || normalizedOrigin;
           const saved = readSavedTargets();
           if (!['absent', 'valid'].includes(saved.status)) return false;
-          const previous = saved.targets.find((entry) => entry.direct_host_url === normalizedOrigin);
+          const previous = saved.targets.find(
+            (entry) =>
+              entry.direct_host_url === normalizedOrigin ||
+              (verifiedId && entry.host_id && entry.host_id === verifiedId)
+          );
           const target = {
             direct_host_url: normalizedOrigin,
             display_name: normalizedName,
@@ -3563,14 +3567,15 @@
             ...normalizePairingFields(pairing || previous),
             ...(verifiedId ? { host_id: verifiedId } : {}),
           };
-          // P797 (Owner 2026-12-12 A): once a verified h- pairing claims its custom origin,
-          // drop any duplicate pre-upgrade legacy record (no host_id) for that same custom origin.
+          // P797 / P852: deduplicate by origin, verified host_id (so self-hosted -> Managed upgrades
+          // never create duplicate Saved Hosts), and pre-upgrade custom origin.
           const boundCustomOrigin = verifiedId && target.custom_host_url ? target.custom_host_url : '';
           const nextTargets = [
             target,
             ...saved.targets.filter(
               (entry) =>
                 entry.direct_host_url !== normalizedOrigin &&
+                !(verifiedId && entry.host_id && entry.host_id === verifiedId) &&
                 !(boundCustomOrigin && !entry.host_id && entry.direct_host_url === boundCustomOrigin)
             ),
           ];
@@ -5843,6 +5848,48 @@
             if (!hostUrl || !enrollmentId || !enrollmentSecret || !pairHostId) {
               throw new Error('Pairing QR payload is missing Host URL, Host ID, or enrollment proof.');
             }
+            const rawCloudPush =
+              payload.cloud_push && typeof payload.cloud_push === 'object' ? payload.cloud_push : null;
+            const rawPushHostId =
+              rawCloudPush && typeof rawCloudPush.host_id === 'string'
+                ? rawCloudPush.host_id.trim()
+                : '';
+            const rawPushToken =
+              rawCloudPush && typeof rawCloudPush.notification_registration_token === 'string'
+                ? rawCloudPush.notification_registration_token.trim()
+                : '';
+            const rawPushPurpose =
+              rawCloudPush && typeof rawCloudPush.purpose === 'string' && rawCloudPush.purpose.trim()
+                ? rawCloudPush.purpose.trim()
+                : 'push_only';
+            const rawPushCloudUrl =
+              rawCloudPush && typeof rawCloudPush.cloud_api_url === 'string' && rawCloudPush.cloud_api_url.trim()
+                ? rawCloudPush.cloud_api_url.trim().replace(/\/+$/, '')
+                : null;
+            const rawPushStage =
+              rawCloudPush && typeof rawCloudPush.cloud_api_stage === 'string'
+                ? rawCloudPush.cloud_api_stage.trim().toLowerCase()
+                : 'prod';
+            const normalizedPushStage =
+              rawPushStage === 'beta' || rawPushStage === 'dev' ? rawPushStage : 'prod';
+            const cloudPush =
+              rawPushHostId && rawPushToken && rawPushPurpose === 'push_only'
+                ? {
+                    host_id: rawPushHostId,
+                    notification_registration_token: rawPushToken,
+                    purpose: 'push_only',
+                    cloud_api_url: rawPushCloudUrl,
+                    cloud_api_stage: normalizedPushStage,
+                    expires_at:
+                      typeof rawCloudPush.expires_at === 'string' && rawCloudPush.expires_at.trim()
+                        ? rawCloudPush.expires_at.trim()
+                        : null,
+                  }
+                : null;
+            const parsedFingerprint =
+              typeof payload.host_fingerprint === 'string' && payload.host_fingerprint.trim()
+                ? payload.host_fingerprint.trim()
+                : null;
             return {
               kind: 'device_pair',
               origin: normalizeHostOrigin(hostUrl),
@@ -5853,11 +5900,16 @@
                 typeof payload.expires_at === 'string' && payload.expires_at.trim()
                   ? payload.expires_at.trim()
                   : null,
-              hostFingerprint:
-                typeof payload.host_fingerprint === 'string' && payload.host_fingerprint.trim()
-                  ? payload.host_fingerprint.trim()
+              hostFingerprint: parsedFingerprint,
+              targetKind:
+                typeof payload.target_kind === 'string' && payload.target_kind.trim()
+                  ? payload.target_kind.trim()
                   : null,
-              pairing: { host_id: String(pairHostId).trim() },
+              cloudPush,
+              pairing: {
+                host_id: String(pairHostId).trim(),
+                ...(parsedFingerprint ? { host_fingerprint: parsedFingerprint } : {}),
+              },
             };
           }
           if (payload.type === 'oysterun_browser_approval' && Number(payload.version) === 2) {
@@ -6370,6 +6422,20 @@
               origin = payload.origin;
               hostInput.value = payload.origin;
               updateHostGuidance();
+              // P852: Reject Websites origins as Dashboard targets before enrolling.
+              try {
+                const probeRes = await fetch(`${origin.replace(/\/+$/, '')}/health`, {
+                  headers: { Accept: 'application/json' },
+                });
+                const probeData = probeRes.ok ? await probeRes.json().catch(() => null) : null;
+                if (probeData && probeData.surface === 'websites') {
+                  throw new Error('Enter the Host’s Dashboard address, not its Websites URL.');
+                }
+              } catch (probeErr) {
+                if (probeErr && /Dashboard address/i.test(String(probeErr.message || ''))) {
+                  throw probeErr;
+                }
+              }
               const enrollData = await enrollNativeHardwareKeyOnHost(origin, payload.hostId, {
                 enrollment_id: payload.enrollmentId,
                 enrollment_secret: payload.enrollmentSecret,
@@ -6379,7 +6445,220 @@
               const token = await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id);
               const displayName = await fetchHostDisplayName(origin, token, payload.hostId);
               await persistDashboardTokenForLogin(origin, token, 'qr');
-              await saveTarget(origin, displayName, payload.pairing, payload.hostId);
+              await saveTarget(
+                origin,
+                displayName,
+                {
+                  ...(payload.pairing || {}),
+                  ...(enrollData?.host_fingerprint ? { host_fingerprint: enrollData.host_fingerprint } : {}),
+                },
+                payload.hostId
+              );
+              // P852: Best-effort optional anonymous push-only pairing (never blocks offline local pairing),
+              // AND explicit user-initiated same-phone Managed upgrade when scanning a Managed Tunnel QR.
+              function normalizeBootstrapCloudStage(cloudStage) {
+                const stage = String(cloudStage || '')
+                  .trim()
+                  .toLowerCase();
+                return stage === 'beta' || stage === 'dev' ? stage : 'prod';
+              }
+              function normalizeBootstrapCloudOrigin(cloudApiUrl) {
+                const trimmed = String(cloudApiUrl || '').trim();
+                if (!trimmed) return '';
+                try {
+                  return new URL(trimmed).origin;
+                } catch {
+                  return trimmed.replace(/\/+$/, '').toLowerCase();
+                }
+              }
+              function getBootstrapCloudInstallationIdentityKey(trustedCloudOrigin, cloudStage) {
+                return (
+                  'oysterun-cloud-installation-identity-v1:' +
+                  normalizeBootstrapCloudStage(cloudStage) +
+                  ':' +
+                  normalizeBootstrapCloudOrigin(trustedCloudOrigin)
+                );
+              }
+              async function loadBootstrapCloudInstallationIdentity(trustedCloudOrigin, cloudStage) {
+                const identityKey = getBootstrapCloudInstallationIdentityKey(
+                  trustedCloudOrigin,
+                  cloudStage
+                );
+                const parseIdentity = (raw) => {
+                  if (!raw || typeof raw !== 'string') return null;
+                  try {
+                    const parsed = JSON.parse(raw);
+                    if (
+                      typeof parsed?.installation_id === 'string' &&
+                      parsed.installation_id &&
+                      typeof parsed?.installation_credential === 'string' &&
+                      parsed.installation_credential
+                    ) {
+                      return {
+                        installation_id: parsed.installation_id,
+                        installation_credential: parsed.installation_credential,
+                      };
+                    }
+                  } catch {
+                    return null;
+                  }
+                  return null;
+                };
+                const capacitor = window.Capacitor;
+                const attestPlugin = capacitor?.Plugins?.OysterunAppAttest;
+                if (attestPlugin && typeof attestPlugin.loadIdentity === 'function') {
+                  const res = await attestPlugin.loadIdentity({ key: identityKey }).catch(() => null);
+                  return parseIdentity(res?.identity);
+                }
+                if (
+                  capacitor &&
+                  typeof capacitor.isPluginAvailable === 'function' &&
+                  capacitor.isPluginAvailable('OysterunAppAttest') &&
+                  typeof capacitor.nativePromise === 'function'
+                ) {
+                  const res = await capacitor
+                    .nativePromise('OysterunAppAttest', 'loadIdentity', { key: identityKey })
+                    .catch(() => null);
+                  return parseIdentity(res?.identity);
+                }
+                try {
+                  return parseIdentity(window.localStorage?.getItem(identityKey));
+                } catch {
+                  return null;
+                }
+              }
+              function buildTrustedCloudApiUrl(path, cloudStage) {
+                const trustedOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
+                const url = new URL(path, `${trustedOrigin}/`);
+                const stage = normalizeBootstrapCloudStage(cloudStage);
+                if (stage !== 'prod') url.searchParams.set('oysterun_stage', stage);
+                return url.toString();
+              }
+              if (
+                payload.cloudPush &&
+                payload.cloudPush.host_id &&
+                payload.cloudPush.notification_registration_token
+              ) {
+                try {
+                  const trustedCloudOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
+                  const qrCloudOrigin = payload.cloudPush.cloud_api_url
+                    ? normalizeBootstrapCloudOrigin(payload.cloudPush.cloud_api_url)
+                    : trustedCloudOrigin;
+                  // Fail closed if QR tries to redirect installation credentials to an untrusted origin.
+                  if (qrCloudOrigin && qrCloudOrigin === trustedCloudOrigin) {
+                    const cloudStage = normalizeBootstrapCloudStage(
+                      payload.cloudPush.cloud_api_stage
+                    );
+                    const identity = await loadBootstrapCloudInstallationIdentity(
+                      trustedCloudOrigin,
+                      cloudStage
+                    );
+                    if (identity?.installation_credential) {
+                      const pairResp = await fetch(
+                        buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
+                        {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Accept: 'application/json',
+                            Authorization: `Bearer ${identity.installation_credential}`,
+                          },
+                          body: JSON.stringify({
+                            host_id: payload.cloudPush.host_id,
+                            notification_registration_token:
+                              payload.cloudPush.notification_registration_token,
+                            purpose: 'push_only',
+                          }),
+                        }
+                      );
+                      if (!pairResp || !pairResp.ok) {
+                        recordCapacitorBootstrapDiagnostic(origin, 'self_hosted_push_pair_failed', {
+                          status: pairResp?.status || 0,
+                        });
+                      }
+                    }
+                  }
+                } catch {
+                  // Offline or unavailable Cloud push never blocks self-hosted pairing.
+                }
+              } else if (payload.targetKind === 'managed_tunnel') {
+                // P852: Verified, user-initiated same-phone Managed Tunnel QR scan explicitly
+                // upgrades an existing paired_push_only row to Managed authority.
+                try {
+                  const bootResp = await fetch(`${origin}/cloud/notification-bootstrap`, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Accept: 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: '{}',
+                  });
+                  if (bootResp?.ok) {
+                    const bootData = await bootResp.json().catch(() => null);
+                    const trustedCloudOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
+                    const cloudStage = normalizeBootstrapCloudStage(bootData?.cloud_api_stage);
+                    const identity = await loadBootstrapCloudInstallationIdentity(
+                      trustedCloudOrigin,
+                      cloudStage
+                    );
+                    if (
+                      identity?.installation_credential &&
+                      bootData?.host_id &&
+                      bootData?.notification_registration_token
+                    ) {
+                      const listResp = await fetch(
+                        buildTrustedCloudApiUrl('/api/host-installations', cloudStage),
+                        {
+                          method: 'GET',
+                          headers: {
+                            Accept: 'application/json',
+                            Authorization: `Bearer ${identity.installation_credential}`,
+                          },
+                        }
+                      );
+                      const pairs = listResp?.ok ? await listResp.json().catch(() => []) : [];
+                      const hasSamePhonePushOnly =
+                        Array.isArray(pairs) &&
+                        pairs.some(
+                          (pair) =>
+                            pair?.host_id === bootData.host_id &&
+                            pair?.status === 'paired_push_only' &&
+                            pair?.managed_access_authorized !== true
+                        );
+                      if (hasSamePhonePushOnly) {
+                        const upgResp = await fetch(
+                          buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
+                          {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Accept: 'application/json',
+                              Authorization: `Bearer ${identity.installation_credential}`,
+                            },
+                            body: JSON.stringify({
+                              host_id: bootData.host_id,
+                              notification_registration_token:
+                                bootData.notification_registration_token,
+                              purpose: 'managed',
+                              allow_upgrade_from_push_only: true,
+                            }),
+                          }
+                        );
+                        if (!upgResp || !upgResp.ok) {
+                          recordCapacitorBootstrapDiagnostic(
+                            origin,
+                            'managed_push_upgrade_failed',
+                            { status: upgResp?.status || 0 }
+                          );
+                        }
+                      }
+                    }
+                  }
+                } catch {
+                  // Never block Managed login on optional push upgrade error.
+                }
+              }
               setStatus('Opening Oysterun...', 'ok');
               const handoff = await requestAppDashboardHandoff(origin, token, payload.hostId);
               await allowAppHostOrigin(origin);

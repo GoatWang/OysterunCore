@@ -136,6 +136,18 @@ import { buildSessionLifecycleRevision } from "./session-lifecycle-snapshot.mjs"
 import { resolveProductRuntimeHostOrigin } from "./product-runtime-host-origin.mjs";
 import { createTunnelAgent } from "./tunnel-agent-factory.mjs";
 import { buildWebsiteCanonicalUrlPayload } from "./website-canonical-url.mjs";
+import { MANAGED_TUNNEL_INGRESS_SYMBOL } from "./managed-tunnel-ingress.mjs";
+import {
+  createSelfHostedProbeStore,
+  isLoopbackHostname,
+  isNonLoopbackHttpUrl,
+  readSelfHostedConfig,
+  resolveAgentDashboardOrigin,
+  resolveAgentWebsitesOrigin,
+  resolveDirectPairingQrTarget,
+  testSelfHostedConnectivity,
+  validateSelfHostedConfig,
+} from "./self-hosted.mjs";
 import {
   clearSetupInitToken,
   consumeSetupInitToken,
@@ -690,6 +702,7 @@ import {
   isLocalAddressHostname,
   listSiteOrigins,
   parseRequestHost,
+  requestOwnOrigin,
   resolveSitePort,
   siteOriginForDashboardRequest,
 } from "./site-origin.mjs";
@@ -1832,7 +1845,9 @@ const zeroTrustAuth = new P851ZeroTrustAuthService({
   configDir: getConfigDir(),
   getHostId: () => {
     const cfg = readConfig();
-    return normalizeString(cfg.host_id || cfg.device_id || DEVICE_ID);
+    return normalizeString(
+      cfg.host_id || cfg.device_id || DEVICE_ID || resolveLocalHostIdentity(cfg)
+    );
   },
   getHostDisplayName: () => readConfig().display_name || getDefaultHostDisplayName(),
   now: getCurrentTimeMs,
@@ -3070,13 +3085,310 @@ function isPhoneReachablePairingUrl(rawUrl) {
 }
 
 function resolveValidatedSelfHostedDashboardUrl(cfg = readConfig()) {
+  const sh = readSelfHostedConfig(cfg);
+  if (sh.enabled && sh.active_dashboard_url) {
+    return sh.active_dashboard_url;
+  }
   const raw = normalizeString(cfg?.self_hosted_dashboard_url) || null;
+  if (cfg?.self_hosted_enabled === false) return null;
   return isPhoneReachablePairingUrl(raw) ? raw : null;
 }
 
-function createHostPairingQr(req = null) {
-  const cfg = readConfig();
+// P852: Single-use local probe challenge store & live disabled-origin tracking.
+const selfHostedProbeStore = createSelfHostedProbeStore();
+const disabledSelfHostedOrigins = new Set();
+let lastSelfHostedVerification = null;
+
+function isOriginDisabledSelfHosted(origin, cfg = readConfig()) {
+  if (!origin) return false;
+  if (disabledSelfHostedOrigins.has(origin)) return true;
+  const sh = readSelfHostedConfig(cfg);
+  if (sh.configured && !sh.enabled) {
+    if (sh.dashboard_url && origin === sh.dashboard_url) return true;
+    if (sh.sites_url && origin === sh.sites_url) return true;
+  }
+  return false;
+}
+
+function recordDisabledSelfHostedOrigins(origins) {
+  for (const raw of origins || []) {
+    if (!raw) continue;
+    try {
+      const origin = new URL(raw).origin;
+      disabledSelfHostedOrigins.add(origin);
+      // Immediately invalidate any pending Website Owner handoff tokens for this disabled origin.
+      for (const [tok, rec] of browserHandoffTokens.entries()) {
+        if (rec?.targetOrigin === origin || rec?.dashboardOrigin === origin) {
+          browserHandoffTokens.delete(tok);
+        }
+      }
+      // P852: Immediately invalidate persisted Website Owner & password sessions bound to this disabled origin.
+      if (typeof websiteSessions !== "undefined" && websiteSessions?.deleteByOrigins) {
+        websiteSessions.deleteByOrigins([origin], { channel: "self_hosted" });
+      }
+      // Immediately close any live WebSocket connections opened over this disabled origin.
+      if (typeof HOST_WEBSOCKET_SERVERS !== "undefined" && Array.isArray(HOST_WEBSOCKET_SERVERS)) {
+        for (const wsServer of HOST_WEBSOCKET_SERVERS) {
+          for (const client of wsServer.clients || []) {
+            if (client._oysterunOwnOrigin === origin || client._oysterunHeaderOrigin === origin) {
+              try {
+                client.close(4003, "self_hosted_access_disabled");
+              } catch {
+                // Ignore already-closing sockets.
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed origin strings.
+    }
+  }
+}
+
+function unmarkActiveSelfHostedOrigins(sh) {
+  if (sh?.active_dashboard_url) disabledSelfHostedOrigins.delete(sh.active_dashboard_url);
+  if (sh?.active_sites_url) disabledSelfHostedOrigins.delete(sh.active_sites_url);
+}
+
+function isAuthorizedDashboardOrigin(origin, req, cfg = readConfig()) {
+  if (!origin) return false;
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:" && parsed.protocol !== "capacitor:") {
+    return false;
+  }
+  // Capacitor native WebView origins
+  if (parsed.origin === "capacitor://localhost" || parsed.origin === "https://localhost" || parsed.origin === "http://localhost") {
+    return true;
+  }
+  if (isOriginDisabledSelfHosted(parsed.origin, cfg)) return false;
+  // Reject Websites origins explicitly (P744 + P852: Websites NEVER get Dashboard CORS/WS access).
+  const siteOrigins = readSiteOrigins();
+  if (siteOrigins.includes(parsed.origin)) return false;
+  if (parsed.hostname.includes("--sites.") || (Number(parsed.port) && Number(parsed.port) === SITE_PORT)) {
+    return false;
+  }
   const addresses = readHostAddresses();
+  if (addresses.host_origins.includes(parsed.origin)) return true;
+  // Allow same-origin direct LAN/local Dashboard requests (matches Host header on PORT).
+  const own = requestOwnOrigin(req?.headers);
+  if (own && parsed.origin === own && isLocalOrLanHostname(parsed.hostname)) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchRegisteredPlatformsStatus() {
+  const empty = {
+    ios_registered: false,
+    android_registered: false,
+    ios_count: 0,
+    android_count: 0,
+    cloud_reachable: false,
+  };
+  if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
+    return empty;
+  }
+  try {
+    const url = buildCloudApiUrl(BACKEND_URL, "/api/notifications/registered-platforms", BACKEND_STAGE);
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${DEVICE_TOKEN}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return empty;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== "object") return empty;
+    return {
+      ios_registered: data.ios_registered === true,
+      android_registered: data.android_registered === true,
+      ios_count: Number.isInteger(data.ios_count) ? data.ios_count : 0,
+      android_count: Number.isInteger(data.android_count) ? data.android_count : 0,
+      cloud_reachable: true,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+async function mintOptionalCloudPushBootstrapToken() {
+  if (!BACKEND_URL) return null;
+  try {
+    if (!DEVICE_ID || !DEVICE_TOKEN) {
+      await ensureHostCloudRegistration({ connectionMode: "local" }).catch(() => null);
+    }
+    if (!DEVICE_ID || !DEVICE_TOKEN) return null;
+    const url = buildCloudApiUrl(BACKEND_URL, "/api/host-installations/bootstrap-token", BACKEND_STAGE);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${DEVICE_TOKEN}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ purpose: "push_only" }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.notification_registration_token || !data?.host_id) return null;
+    return {
+      host_id: String(data.host_id),
+      notification_registration_token: String(data.notification_registration_token),
+      purpose: "push_only",
+      cloud_api_url: String(BACKEND_URL).replace(/\/+$/, ""),
+      cloud_api_stage: BACKEND_STAGE || "prod",
+      expires_at: typeof data.expires_at === "string" && data.expires_at.trim() ? data.expires_at.trim() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readEffectivePairingQrTarget(cfg = readConfig()) {
+  const sh = readSelfHostedConfig(cfg);
+  const managedEnabled = MANAGED_TUNNEL_ENABLED || cfg?.managed_tunnel_enabled === true;
+  const managedDashboardUrl =
+    normalizeString(tunnelAgent?.publicEndpoint) ||
+    normalizeString(tunnelAgent?.publicUrl) ||
+    normalizeString(cfg?.managed_endpoint) ||
+    null;
+  const managedReady =
+    readHostRemoteState(cfg) === "remote_ready" ||
+    (managedEnabled &&
+      Boolean(managedDashboardUrl) &&
+      !["disabled", "denied", "suspended"].includes(String(cfg?.managed_tunnel_status || "").toLowerCase()));
+  return resolveDirectPairingQrTarget({
+    selfHosted: sh,
+    managedEnabled,
+    managedReady,
+    managedDashboardUrl,
+  });
+}
+
+function readEffectiveCopyRemoteUrl(cfg = readConfig()) {
+  const sh = readSelfHostedConfig(cfg);
+  const managedEnabled = MANAGED_TUNNEL_ENABLED || cfg?.managed_tunnel_enabled === true;
+  const managedReady = readHostRemoteState(cfg) === "remote_ready";
+  const managedDashboardUrl =
+    normalizeString(tunnelAgent?.publicEndpoint) ||
+    normalizeString(tunnelAgent?.publicUrl) ||
+    normalizeString(cfg?.managed_endpoint) ||
+    null;
+  return resolveAgentDashboardOrigin({
+    selfHosted: sh,
+    managedEnabled,
+    managedReady,
+    managedDashboardUrl,
+  });
+}
+
+function countSharedWebsitesUnderBrowseRoot() {
+  let count = 0;
+  try {
+    const projects = browserRootProjectIndex.listProjects?.() || [];
+    for (const proj of projects) {
+      if (!proj?.agent_folder) continue;
+      try {
+        const layers = readAgentConfigLayers(proj.agent_folder);
+        if (layers?.web?.enabled === true && isWebsiteSharingAccess(layers.web.access)) {
+          count += 1;
+        }
+      } catch {
+        // Skip unreadable project configs.
+      }
+    }
+  } catch {
+    // Ignore browse-root scan errors.
+  }
+  return count;
+}
+
+function buildSelfHostedStatusPayload({ config = readConfig(), phoneNotifications = null } = {}) {
+  const sh = readSelfHostedConfig(config);
+  const managedEnabled = MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true;
+  const managedReady = readHostRemoteState(config) === "remote_ready";
+  const managedDashboardUrl =
+    normalizeString(tunnelAgent?.publicEndpoint) ||
+    normalizeString(tunnelAgent?.publicUrl) ||
+    normalizeString(config?.managed_endpoint) ||
+    null;
+  const managedSitesReady =
+    managedReady &&
+    (currentSitesProxyActive().custom === true || currentSitesProxyActive().managed === true);
+  const managedSitesOrigin = managedSitesReady && managedDashboardUrl
+    ? (() => {
+        try {
+          return websitesOriginForManagedOrigin(managedDashboardUrl);
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+  const agentDash = resolveAgentDashboardOrigin({
+    selfHosted: sh,
+    managedEnabled,
+    managedReady,
+    managedDashboardUrl,
+  });
+  const agentSites = resolveAgentWebsitesOrigin({
+    selfHosted: sh,
+    managedEnabled,
+    managedSitesReady,
+    managedSitesOrigin,
+  });
+  const qrTarget = resolveDirectPairingQrTarget({
+    selfHosted: sh,
+    managedEnabled,
+    managedReady,
+    managedDashboardUrl,
+  });
+  const verifiedMatchesCurrent =
+    Boolean(lastSelfHostedVerification?.ok) &&
+    lastSelfHostedVerification.self_hosted_url === sh.dashboard_url &&
+    (lastSelfHostedVerification.self_hosted_sites_url || null) === (sh.sites_url || null);
+
+  return {
+    self_hosted_enabled: sh.enabled,
+    self_hosted_configured: sh.configured,
+    self_hosted_url: sh.dashboard_url,
+    self_hosted_sites_url: sh.sites_url,
+    self_hosted_agent_url_preference: sh.agent_url_preference,
+    self_hosted_qr_target_preference: sh.qr_target_preference,
+    managed_tunnel_enabled: managedEnabled,
+    managed_tunnel_ready: managedReady,
+    local_port: PORT,
+    site_port: SITE_PORT,
+    effective_agent_dashboard_url: agentDash.url,
+    effective_agent_dashboard_origin_kind: agentDash.origin_kind,
+    effective_agent_websites_url: agentSites.url,
+    effective_agent_websites_origin_kind: agentSites.origin_kind,
+    effective_qr_target_url: qrTarget.url,
+    effective_qr_target_kind: qrTarget.target_kind,
+    pairing_qr_available: qrTarget.available,
+    pairing_qr_unavailable_reason: qrTarget.reason,
+    last_verified: verifiedMatchesCurrent ? lastSelfHostedVerification : null,
+    phone_notifications: phoneNotifications || {
+      ios_registered: false,
+      android_registered: false,
+      ios_count: 0,
+      android_count: 0,
+      cloud_reachable: false,
+    },
+  };
+}
+
+async function createHostPairingQr(req = null) {
+  const cfg = readConfig();
+  const sh = readSelfHostedConfig(cfg);
   const identity = zeroTrustAuth.getHostIdentitySummary();
   if (!identity.host_id) {
     throw new Error("host_id is required to create a Host Pairing QR.");
@@ -3085,29 +3397,47 @@ function createHostPairingQr(req = null) {
     tunnelAgent?.publicEndpoint && tunnelAgent.publicEndpoint !== tunnelAgent?.publicUrl
       ? tunnelAgent.publicEndpoint
       : null;
-  const selfHostedUrl = resolveValidatedSelfHostedDashboardUrl(cfg);
-  const requestOrigin = req ? resolveP851OriginContext(req).requestOrigin : null;
-  // Shared reachable-address policy (host-addresses.mjs + P851 UI Issue #1):
-  // Never emit a loopback Pairing QR target (localhost / 127.0.0.1 / [::1]) that a
-  // separate phone cannot reach. addresses.host_address is null when remote is disabled.
-  const hostUrl =
-    [selfHostedUrl, addresses.host_address, requestOrigin].find((candidate) =>
-      isPhoneReachablePairingUrl(candidate)
-    ) || null;
-  if (!hostUrl) {
-    throw new Error(
-      "No phone-reachable Host address is available. Enable Remote Access or open this Host via a LAN or self-hosted address before generating a Pairing QR."
-    );
+  const target = readEffectivePairingQrTarget(cfg);
+  let hostUrl = target.available && isPhoneReachablePairingUrl(target.url) ? target.url : null;
+  let targetKind = target.target_kind;
+
+  // Backward-compat for P851 LAN non-loopback requestOrigin ONLY when neither Managed
+  // nor Self-Hosted is configured (never overriding a disabled self-hosted config or
+  // an unavailable selected dual-mode target!).
+  if (!hostUrl && target.reason === "no_remote_access_configured" && !sh.configured) {
+    const requestOrigin = req ? resolveP851OriginContext(req).requestOrigin : null;
+    if (isPhoneReachablePairingUrl(requestOrigin)) {
+      hostUrl = requestOrigin;
+      targetKind = "lan_direct";
+    }
   }
+  if (!hostUrl) {
+    const msg =
+      target.reason === "managed_tunnel_unavailable"
+        ? "Selected Pairing QR target (Managed Tunnel) is not ready right now."
+        : "No phone-reachable Host address is available. Enable Remote Access or configure Self-Hosted Access before generating a Pairing QR.";
+    throw new Error(msg);
+  }
+
   const proof = zeroTrustAuth.createDeviceEnrollmentProof({ source: "pairing_qr" });
+  // P852 §2.2.8: Local pairing ALWAYS works offline. When Cloud is reachable on a
+  // self-hosted target, optionally include a single-use push_only registration token
+  // so the mobile App can register phone notifications without an Oysterun account.
+  const pushBootstrap =
+    targetKind === "self_hosted" ? await mintOptionalCloudPushBootstrapToken() : null;
+
   const qrPayload = {
     version: 2,
     type: "oysterun_device_pair",
     host_id: identity.host_id,
+    local_host_id: resolveLocalHostIdentity(cfg),
+    ...(DEVICE_ID ? { device_id: DEVICE_ID } : {}),
     host_display_name: identity.host_display_name,
     host_fingerprint: identity.host_fingerprint,
     host_url: hostUrl,
-    ...(activeCustom ? { custom_host_url: activeCustom } : {}),
+    target_kind: targetKind || "self_hosted",
+    ...(targetKind === "managed_tunnel" && activeCustom ? { custom_host_url: activeCustom } : {}),
+    ...(pushBootstrap ? { cloud_push: pushBootstrap } : {}),
     enrollment_id: proof.enrollment_id,
     enrollment_secret: proof.enrollment_secret,
     expires_at: proof.expires_at,
@@ -3116,12 +3446,16 @@ function createHostPairingQr(req = null) {
   return {
     status: "pairing_qr_created",
     host_id: identity.host_id,
+    local_host_id: resolveLocalHostIdentity(cfg),
     host_display_name: identity.host_display_name,
     host_fingerprint: identity.host_fingerprint,
     host_fingerprint_short: identity.host_fingerprint_short,
     host_url: hostUrl,
     direct_host_url: hostUrl,
-    custom_host_url: activeCustom,
+    target_kind: targetKind || "self_hosted",
+    is_non_loopback_http: isNonLoopbackHttpUrl(hostUrl),
+    custom_host_url: targetKind === "managed_tunnel" ? activeCustom : null,
+    cloud_push_available: Boolean(pushBootstrap),
     enrollment_id: proof.enrollment_id,
     expires_at: proof.expires_at,
     ttl_seconds: proof.ttl_seconds,
@@ -3275,18 +3609,96 @@ function getDeliverableCookieToken(req) {
   return getNamedCookieToken(req, DELIVERABLE_COOKIE_NAME);
 }
 
+function resolveDashboardHandoffChannel(req, cfg = readConfig()) {
+  if (req?.[MANAGED_TUNNEL_INGRESS_SYMBOL]) return "managed";
+  const reqOrigin = requestOwnOrigin(req?.headers || {});
+  const sh = readSelfHostedConfig(cfg);
+  if (sh.active_dashboard_url && reqOrigin && reqOrigin === sh.active_dashboard_url) {
+    return "self_hosted";
+  }
+  return "local";
+}
+
+function resolveSiteRequestSessionContext(req, cfg = readConfig()) {
+  const origin = requestOwnOrigin(req?.headers || {});
+  const isManagedIngress = Boolean(req?.[MANAGED_TUNNEL_INGRESS_SYMBOL]);
+  const sh = readSelfHostedConfig(cfg);
+  if (!origin) {
+    return { origin: null, channel: null, authorized: false };
+  }
+  if (isManagedIngress) {
+    return { origin, channel: "managed", authorized: true };
+  }
+  if (sh.active_sites_url && origin === sh.active_sites_url && !isOriginDisabledSelfHosted(origin, cfg)) {
+    return { origin, channel: "self_hosted", authorized: true };
+  }
+  if (isOriginDisabledSelfHosted(origin, cfg)) {
+    return { origin, channel: "self_hosted", authorized: false };
+  }
+  const matchedDashboard = dashboardOriginForSiteRequest({
+    hostHeader: req?.headers?.host,
+    forwardedProto: req?.headers?.["x-forwarded-proto"],
+    routeNames: null,
+    port: PORT,
+    sitePort: SITE_PORT,
+    localPort: req?.socket?.localPort,
+    selfHostedDashboardOrigin: null,
+    selfHostedSitesOrigin: null,
+  });
+  if (matchedDashboard) {
+    return { origin, channel: "local", authorized: true };
+  }
+  return { origin, channel: null, authorized: false };
+}
+
+function isPersistedWebsiteSessionOriginAllowed(recordOrigin, recordChannel, cfg = readConfig()) {
+  if (!recordOrigin || !recordChannel) return false;
+  if (recordChannel === "self_hosted") {
+    const sh = readSelfHostedConfig(cfg);
+    return (
+      sh.enabled === true &&
+      Boolean(sh.active_sites_url) &&
+      recordOrigin === sh.active_sites_url &&
+      !isOriginDisabledSelfHosted(recordOrigin, cfg)
+    );
+  }
+  if (recordChannel === "managed") {
+    return true;
+  }
+  if (recordChannel === "local") {
+    return !isOriginDisabledSelfHosted(recordOrigin, cfg);
+  }
+  return false;
+}
+
 // P675: a sign-in for the website as it is configured now (access mode and password).
 // P744: dashboardBinding ties it to the Dashboard sign-in that issued it (normal-tab automatic handoff only).
-function createDeliverableSession(agentId, site, dashboardBinding = null, { ownerHandoff = false } = {}) {
+// P852: origin + channel bind every Website session to the exact normalized Websites origin and trusted ingress channel.
+function createDeliverableSession(
+  agentId,
+  site,
+  dashboardBinding = null,
+  { ownerHandoff = false, origin = null, channel = null } = {}
+) {
   return websiteSessions.create(agentId, {
     access: site.web.access,
     password: site.web.password,
     dashboardBinding,
     ownerHandoff: Boolean(ownerHandoff || dashboardBinding),
+    origin,
+    channel,
   });
 }
 
-function createBrowserHandoffToken({ routePrefix, agentId, targetPath, dashboardBinding = null }) {
+function createBrowserHandoffToken({
+  routePrefix,
+  agentId,
+  targetPath,
+  dashboardBinding = null,
+  targetOrigin = null,
+  dashboardOrigin = null,
+  channel = null,
+}) {
   const token = randomUUID();
   const expiresAtMs = getCurrentTimeMs() + BROWSER_HANDOFF_TTL_MS;
   browserHandoffTokens.set(token, {
@@ -3294,6 +3706,9 @@ function createBrowserHandoffToken({ routePrefix, agentId, targetPath, dashboard
     agentId,
     targetPath,
     dashboardBinding,
+    targetOrigin: normalizeString(targetOrigin),
+    dashboardOrigin: normalizeString(dashboardOrigin),
+    channel: normalizeString(channel),
     expiresAtMs,
   });
   return {
@@ -3316,11 +3731,28 @@ function consumeBrowserHandoffToken(token) {
 }
 
 // P675: a changed password or access mode, or 30 days, ends the sign-in.
+// P852: every Website session (Owner or password) must match the exact normalized Websites origin & ingress channel.
 function authenticateDeliverableSession(req, agentId, site) {
-  return websiteSessions.verifySession(getDeliverableCookieToken(req), agentId, {
-    access: site.web.access,
-    password: site.web.password,
-  }, { dashboardActive: (hash) => dashboardSessions.hasHash(hash) });
+  const cfg = readConfig();
+  const ctx = resolveSiteRequestSessionContext(req, cfg);
+  if (!ctx.authorized || !ctx.origin || !ctx.channel) {
+    return { valid: false, ownerSession: false };
+  }
+  return websiteSessions.verifySession(
+    getDeliverableCookieToken(req),
+    agentId,
+    {
+      access: site.web.access,
+      password: site.web.password,
+    },
+    {
+      dashboardActive: (hash) => dashboardSessions.hasHash(hash),
+      expectedOrigin: ctx.origin,
+      expectedChannel: ctx.channel,
+      originAllowed: (recordOrigin, recordChannel) =>
+        isPersistedWebsiteSessionOriginAllowed(recordOrigin, recordChannel, cfg),
+    }
+  );
 }
 
 function clearDeliverableSession(req) {
@@ -11225,23 +11657,29 @@ function currentSitesProxyActive() {
   return tunnelAgent?.sitesProxyActive || { managed: false, custom: false };
 }
 
-// P744: the websites address for a Dashboard request, or null when this address has none available now.
+// P744 / P852: the websites address for a Dashboard request, or null when this address has none available now.
 function siteOriginForRequest(req) {
+  const sh = readSelfHostedConfig(readConfig());
   return siteOriginForDashboardRequest({
     hostHeader: req.headers.host,
+    forwardedProto: req.headers["x-forwarded-proto"],
     routeNames: tunnelAgent?.routeNames || null,
     sitesProxyActive: currentSitesProxyActive(),
     siteListening: siteServerListening,
     sitePort: SITE_PORT,
+    selfHostedDashboardOrigin: sh.active_dashboard_url,
+    selfHostedSitesOrigin: sh.active_sites_url,
   });
 }
 
 function readSiteOrigins() {
+  const sh = readSelfHostedConfig(readConfig());
   return listSiteOrigins({
     routeNames: tunnelAgent?.routeNames || null,
     sitesProxyActive: currentSitesProxyActive(),
     siteListening: siteServerListening,
     sitePort: SITE_PORT,
+    selfHostedSitesOrigin: sh.active_sites_url,
   });
 }
 
@@ -11309,6 +11747,7 @@ function readHostRemoteState(config = readConfig()) {
 function readHostAddresses() {
   const config = readConfig();
   const remoteEnabled = MANAGED_TUNNEL_ENABLED || config?.managed_tunnel_enabled === true;
+  const sh = readSelfHostedConfig(config);
   return buildHostAddresses({
     publicEndpoint: tunnelAgent?.publicEndpoint,
     configManagedEndpoint: config.managed_endpoint,
@@ -11316,6 +11755,9 @@ function readHostAddresses() {
     routeNames: tunnelAgent?.routeNames || null,
     port: PORT,
     remoteEnabled,
+    selfHostedEnabled: sh.enabled,
+    selfHostedUrl: sh.active_dashboard_url,
+    selfHostedAgentPreference: sh.agent_url_preference,
   });
 }
 
@@ -14121,7 +14563,7 @@ function validateSessionDefaultsProviderPermissionRequest({
   }
 }
 
-function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
+function buildHostPreferencesPayload({ managedTunnelQuota = null, phoneNotifications = null } = {}) {
   const config = readConfig();
   const managedEndpoint = normalizeString(
     tunnelAgent?.publicUrl || config.managed_endpoint
@@ -14176,6 +14618,11 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
     managed_tunnel_setup_status: managedTunnelRuntime.persisted_status,
     managed_endpoint: managedTunnelRuntime.endpoint,
     self_hosted_dashboard_url: resolveValidatedSelfHostedDashboardUrl(config),
+    self_hosted: buildSelfHostedStatusPayload({ config, phoneNotifications }),
+    website_sharing_available: Boolean(
+      readAccountBindingSummary().bound ||
+        (readSelfHostedConfig(config).enabled && readSelfHostedConfig(config).active_sites_url)
+    ),
     managed_tunnel_quota:
       managedTunnelQuota && typeof managedTunnelQuota === "object"
         ? { ...managedTunnelQuota }
@@ -14227,19 +14674,21 @@ function buildHostPreferencesPayload({ managedTunnelQuota = null } = {}) {
 }
 
 async function buildHostPreferencesPayloadWithManagedTunnelQuota() {
-  let managedTunnelQuota = null;
-  if (managedWebRtcSignalingService) {
-    try {
-      managedTunnelQuota =
-        await managedWebRtcSignalingService.getQuotaStatus({ force: true });
-    } catch (error) {
-      managedTunnelQuota = {
-        state: "unavailable",
-        error: String(error?.message || error),
-      };
-    }
-  }
-  return buildHostPreferencesPayload({ managedTunnelQuota });
+  const [managedTunnelQuota, phoneNotifications] = await Promise.all([
+    (async () => {
+      if (!managedWebRtcSignalingService) return null;
+      try {
+        return await managedWebRtcSignalingService.getQuotaStatus({ force: true });
+      } catch (error) {
+        return {
+          state: "unavailable",
+          error: String(error?.message || error),
+        };
+      }
+    })(),
+    fetchRegisteredPlatformsStatus(),
+  ]);
+  return buildHostPreferencesPayload({ managedTunnelQuota, phoneNotifications });
 }
 
 function resolveSessionNotificationMatrixRoomId({
@@ -18035,6 +18484,7 @@ async function buildP86WebsiteUrlPayload(agentId, folder, requestedPath = "") {
     throw managedRouteReadbackUnavailableError();
   }
   const site = resolveSiteRoot(folder, agentId);
+  const sh = readSelfHostedConfig(readConfig());
   return {
     ...buildWebsiteCanonicalUrlPayload({
       projectId: agentId,
@@ -18042,6 +18492,8 @@ async function buildP86WebsiteUrlPayload(agentId, folder, requestedPath = "") {
       requestedPath,
       routeReadback,
       localSiteOrigin,
+      selfHostedSitesOrigin: sh.active_sites_url,
+      agentUrlPreference: sh.agent_url_preference,
     }),
     contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
     agent_id: agentId,
@@ -18646,6 +19098,23 @@ function serveSiteBrowserHandoff(req, res, path) {
       }
     );
   }
+  // P852: Verify handoff origin & ingress channel are still authorized (not disabled/cleared and match request).
+  const siteSessionCtx = resolveSiteRequestSessionContext(req);
+  const reqOrigin = siteSessionCtx.origin;
+  if (
+    !siteSessionCtx.authorized ||
+    (record.targetOrigin && reqOrigin && record.targetOrigin !== reqOrigin) ||
+    (record.channel && siteSessionCtx.channel && record.channel !== siteSessionCtx.channel) ||
+    (record.targetOrigin && isOriginDisabledSelfHosted(record.targetOrigin)) ||
+    (record.dashboardOrigin && isOriginDisabledSelfHosted(record.dashboardOrigin))
+  ) {
+    return respondText(
+      res,
+      403,
+      "This self-hosted Website origin is no longer active.",
+      { "Cache-Control": "no-store" }
+    );
+  }
   // P690: an error-page target whose project does not exist has no website to sign in to.
   if (!record.agentId) {
     return redirect(res, 302, record.targetPath, { "Cache-Control": "no-store" });
@@ -18659,6 +19128,8 @@ function serveSiteBrowserHandoff(req, res, path) {
   }
   const siteToken = createDeliverableSession(record.agentId, handoffSite, record.dashboardBinding, {
     ownerHandoff: true,
+    origin: siteSessionCtx.origin,
+    channel: siteSessionCtx.channel,
   });
   return redirect(res, 302, record.targetPath, {
     "Cache-Control": "no-store",
@@ -18746,8 +19217,16 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
 
   const bindingSummary = readAccountBindingSummary();
   const hostConfigForSite = readConfig();
+  const selfHostedForSite = readSelfHostedConfig(hostConfigForSite);
+  const isManagedIngress = Boolean(req[MANAGED_TUNNEL_INGRESS_SYMBOL]);
+  const selfHostedSitesUnlocked =
+    !isManagedIngress &&
+    selfHostedForSite.enabled &&
+    Boolean(selfHostedForSite.active_sites_url);
   const pausedUnbound =
-    isWebsiteSharingAccess(site.web.access) && !bindingSummary.bound;
+    isWebsiteSharingAccess(site.web.access) &&
+    !bindingSummary.bound &&
+    !selfHostedSitesUnlocked;
   const pausedByOwnerEpoch = isWebsiteSharingBlockedByOwnerEpoch(site.web, {
     binding: bindingSummary,
     config: hostConfigForSite,
@@ -18812,7 +19291,19 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
         }
       );
     }
-    const token = createDeliverableSession(agentId, site);
+    const siteSessionCtx = resolveSiteRequestSessionContext(req);
+    if (!siteSessionCtx.authorized || !siteSessionCtx.origin || !siteSessionCtx.channel) {
+      return respondText(
+        res,
+        403,
+        "This self-hosted Website origin is not active.",
+        { "Cache-Control": "no-store" }
+      );
+    }
+    const token = createDeliverableSession(agentId, site, null, {
+      origin: siteSessionCtx.origin,
+      channel: siteSessionCtx.channel,
+    });
     return redirect(res, 302, next, {
       "Cache-Control": "no-store",
       "Set-Cookie": buildPasswordCookie(token),
@@ -18989,25 +19480,57 @@ async function serveSiteRoute(req, res, url, path, dashboardOrigin) {
 
 const SITE_FRAME_BRIDGE = Symbol("oysterun.siteFrameBridge");
 
-// P744 C5: the websites address serves only websites, the handoff and /health; everything else is 404, and no CORS.
+// P744 C5 / P852: the websites address serves only websites, the handoff and /health; everything else is 404, and no CORS.
 async function handleSiteSurfaceRequest(req, res) {
   res.once("finish", () => recordUnrecordedRefusal(req, res));
   const url = new URL(req.url, `http://localhost:${SITE_PORT}`);
   const path = url.pathname;
   try {
     attachRouteCRequestTrafficLogger(req, res, url, path);
+    const currentConfig = readConfig();
+    const sh = readSelfHostedConfig(currentConfig);
+    const reqSiteOrigin = requestOwnOrigin(req.headers);
+    const isManagedIngress = Boolean(req[MANAGED_TUNNEL_INGRESS_SYMBOL]);
+    const isSiteProbeHealth =
+      req.method === "GET" && path === "/health" && url.searchParams.has("self_hosted_probe");
+    // P852: Live Disable / Clear immediately rejects requests targeting disabled/cleared self-hosted Websites origins
+    // (while still allowing single-use local probe verification during Test Connection).
+    if (
+      !isManagedIngress &&
+      !isSiteProbeHealth &&
+      reqSiteOrigin &&
+      isOriginDisabledSelfHosted(reqSiteOrigin, currentConfig)
+    ) {
+      return respondText(res, 403, "Self-hosted Websites access is disabled on this Host.", {
+        "Cache-Control": "no-store",
+      });
+    }
     const dashboardOrigin = dashboardOriginForSiteRequest({
       hostHeader: req.headers.host,
+      forwardedProto: req.headers["x-forwarded-proto"],
       routeNames: tunnelAgent?.routeNames || null,
       port: PORT,
       sitePort: SITE_PORT,
       localPort: req.socket?.localPort,
+      selfHostedDashboardOrigin: sh.active_dashboard_url,
+      selfHostedSitesOrigin: sh.active_sites_url,
     });
     if (dashboardOrigin) {
       res[SITE_FRAME_BRIDGE] = { parentOrigin: dashboardOrigin, script: buildSiteFrameBridgeScript(dashboardOrigin) };
     }
     if (req.method === "GET" && path === "/health") {
-      return respond(res, 200, { status: "ok", surface: "websites" });
+      const probeId = normalizeString(url.searchParams.get("self_hosted_probe"));
+      const probeAnswer = probeId
+        ? selfHostedProbeStore.answerProbe(probeId, {
+            actualSurface: "websites",
+            hostId: zeroTrustAuth.getHostIdentitySummary().host_id || resolveLocalHostIdentity(currentConfig),
+          })
+        : null;
+      return respond(res, 200, {
+        status: "ok",
+        surface: "websites",
+        ...(probeAnswer || {}),
+      });
     }
     if (req.method === "GET" && path.startsWith("/browser-handoff/")) {
       return serveSiteBrowserHandoff(req, res, path);
@@ -19036,8 +19559,12 @@ async function handleSiteSurfaceRequest(req, res) {
 
 const server = createServer(async (req, res) => {
   res.once("finish", () => recordUnrecordedRefusal(req, res));
-  // CORS headers for browser clients
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // P852: Exact authorized Dashboard CORS (replaces wildcard "*"; never grants Websites origins Dashboard CORS).
+  const reqOriginHeader = normalizeString(req.headers?.origin);
+  if (reqOriginHeader && isAuthorizedDashboardOrigin(reqOriginHeader, req)) {
+    res.setHeader("Access-Control-Allow-Origin", reqOriginHeader);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader(
     "Access-Control-Allow-Methods",
     "GET, POST, PUT, PATCH, DELETE, OPTIONS"
@@ -19054,6 +19581,24 @@ const server = createServer(async (req, res) => {
     // The traffic logger reads Host config, so its failures use this request's
     // error flow instead of escaping as a process-terminating rejection.
     attachRouteCRequestTrafficLogger(req, res, url, path);
+
+    // P852: Live Disable / Clear immediately rejects requests targeting a disabled/cleared external Dashboard origin
+    // while keeping local loopback access intact (and allowing local self-hosted probe checks).
+    const incomingOwnOrigin = requestOwnOrigin(req.headers);
+    const isProbeHealth = req.method === "GET" && path === "/health" && url.searchParams.has("self_hosted_probe");
+    if (
+      !req[MANAGED_TUNNEL_INGRESS_SYMBOL] &&
+      !isProbeHealth &&
+      incomingOwnOrigin &&
+      !isLoopbackHostname(new URL(incomingOwnOrigin).hostname) &&
+      isOriginDisabledSelfHosted(incomingOwnOrigin)
+    ) {
+      recordRefusedRequest(req, 403, "self_hosted_access_disabled", { origin: incomingOwnOrigin });
+      return respond(res, 403, {
+        error: "Self-hosted access is disabled on this Host.",
+        code: "self_hosted_access_disabled",
+      });
+    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -19081,8 +19626,21 @@ const server = createServer(async (req, res) => {
       const setupRequired = !Boolean(getDashboardCredentialConfig()?.passwordHash);
       const addresses = readHostAddresses();
       const remoteState = readHostRemoteState(currentConfig);
-      const remoteReady = remoteState === "remote_ready";
+      const managedRemoteReady = remoteState === "remote_ready";
+      const sh = readSelfHostedConfig(currentConfig);
+      const selfHostedActive = Boolean(sh.enabled && sh.active_dashboard_url);
+      const anyRemoteReady = managedRemoteReady || selfHostedActive;
+      const copyRemote = readEffectiveCopyRemoteUrl(currentConfig);
+      const pairingTarget = readEffectivePairingQrTarget(currentConfig);
+      const remoteReady = managedRemoteReady;
       const localHostId = resolveLocalHostIdentity(currentConfig);
+      const probeId = normalizeString(url.searchParams.get("self_hosted_probe"));
+      const probeAnswer = probeId
+        ? selfHostedProbeStore.answerProbe(probeId, {
+            actualSurface: "dashboard",
+            hostId: zeroTrustAuth.getHostIdentitySummary().host_id || localHostId,
+          })
+        : null;
       let cachedNewestVersion = null;
       let cachedUpdateAvailable = false;
       try {
@@ -19102,13 +19660,27 @@ const server = createServer(async (req, res) => {
 
       return respond(res, 200, {
         status: healthy ? "ok" : "degraded",
+        surface: "dashboard",
         host_local_ready: healthy,
         setup_required: setupRequired,
         remote_state: remoteState,
         remote_ready: remoteReady,
+        managed_remote_ready: managedRemoteReady,
+        any_remote_ready: anyRemoteReady,
+        self_hosted_enabled: sh.enabled,
+        self_hosted_active: selfHostedActive,
+        self_hosted_url: sh.dashboard_url,
+        self_hosted_sites_url: sh.sites_url,
+        self_hosted_agent_url_preference: sh.agent_url_preference,
+        self_hosted_qr_target_preference: sh.qr_target_preference,
+        site_port: SITE_PORT,
+        pairing_qr_available: pairingTarget.available,
+        pairing_qr_target_url: pairingTarget.url,
+        pairing_qr_target_kind: pairingTarget.target_kind,
         local_host_id: localHostId,
         local_url: `http://localhost:${PORT}`,
-        remote_url: remoteReady ? addresses.host_address : null,
+        remote_url: copyRemote.url || (remoteReady ? addresses.host_address : null),
+        ...(probeAnswer || {}),
         sessions: sessionManager.sessions.size,
         active_sessions_count: sessionManager.sessions.size,
         update_available: cachedUpdateAvailable,
@@ -19522,6 +20094,9 @@ const server = createServer(async (req, res) => {
       const handoff = createBrowserHandoffToken({
         ...target,
         dashboardBinding: dashboardSessionHash(getDashboardSessionToken(req)),
+        targetOrigin: siteOrigin,
+        dashboardOrigin: requestOwnOrigin(req.headers),
+        channel: resolveDashboardHandoffChannel(req),
       });
       return redirect(res, 302, `${siteOrigin}${buildBrowserHandoffPath(handoff.token)}`, { "Cache-Control": "no-store" });
     }
@@ -20808,7 +21383,17 @@ const server = createServer(async (req, res) => {
     }
 
     // ── Authenticate all other routes ──────────────────────
-    const claims = authenticate(req, res);
+    // P852: Allow loopback owner-only service-control token on CLI self-hosted & show-qr endpoints
+    // without weakening browser/remote/Agent authentication.
+    const isLocalControlAllowedRoute =
+      (req.method === "POST" && path === "/auth/pairing-qr") ||
+      (path === "/dev/self-hosted" &&
+        (req.method === "GET" || req.method === "PUT" || req.method === "DELETE")) ||
+      (req.method === "POST" &&
+        (path === "/dev/self-hosted/test" || path === "/dev/self-hosted/clear"));
+    const claims =
+      (isLocalControlAllowedRoute ? authenticateLocalServiceControlRequest(req) : null) ||
+      authenticate(req, res);
     if (!claims) return;
 
     // ── POST /routec/matrix/bootstrap ─────────────────────
@@ -21445,14 +22030,21 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // ── POST /auth/pairing-qr & /auth/bootstrap-token (P851 single Generate Pairing QR) ──
+    // ── POST /auth/pairing-qr & /auth/bootstrap-token (P851/P852 single Generate Pairing QR) ──
     if (req.method === "POST" && (path === "/auth/pairing-qr" || path === "/auth/bootstrap-token")) {
-      if (!requireDashboardMode(claims, res)) return;
+      if (
+        !(path === "/auth/pairing-qr" && claims?._localServiceControlAuth) &&
+        !requireDashboardMode(claims, res)
+      ) {
+        return;
+      }
       try {
         return respond(
           res,
           201,
-          path === "/auth/pairing-qr" ? createHostPairingQr(req) : createHostLoginBootstrapQr()
+          path === "/auth/pairing-qr"
+            ? await createHostPairingQr(req)
+            : createHostLoginBootstrapQr()
         );
       } catch (err) {
         return respond(res, 400, { error: err.message });
@@ -21951,7 +22543,12 @@ const server = createServer(async (req, res) => {
       if (!siteOrigin) {
         return respond(res, 503, { error: WEBSITES_ADDRESS_UNAVAILABLE_COPY, code: "websites_address_unavailable" });
       }
-      const handoff = createBrowserHandoffToken(target);
+      const handoff = createBrowserHandoffToken({
+        ...target,
+        targetOrigin: siteOrigin,
+        dashboardOrigin: requestOwnOrigin(req.headers),
+        channel: resolveDashboardHandoffChannel(req),
+      });
       return respond(res, 200, {
         launch_url: `${siteOrigin}${buildBrowserHandoffPath(handoff.token)}`,
         expires_at: new Date(handoff.expiresAtMs).toISOString(),
@@ -23178,7 +23775,13 @@ const server = createServer(async (req, res) => {
               ...(synced.sync_error ? { sync_error: synced.sync_error } : {}),
             });
           }
-          return respond(res, 200, { account: readAccountBindingSummary() });
+          const currentSh = readSelfHostedConfig(readConfig());
+          const accountSummary = readAccountBindingSummary();
+          return respond(res, 200, {
+            account: accountSummary,
+            website_sharing_available:
+              accountSummary.bound === true || Boolean(currentSh.active_sites_url),
+          });
         }
         if (req.method === "POST" && path === "/dev/preferences/account/bind-start") {
           const body = await readBody(req).catch(() => ({}));
@@ -23382,11 +23985,13 @@ const server = createServer(async (req, res) => {
               remote_state: readHostRemoteState(),
             });
           }
+          const existingSharedWebsitesCount = countSharedWebsitesUnderBrowseRoot();
           return respond(res, 200, {
             status: "enabled",
             remote_enabled: MANAGED_TUNNEL_ENABLED,
             persisted_remote_enabled: readPersistedRemoteEnabled(),
             remote_state: readHostRemoteState(),
+            existing_shared_websites_count: existingSharedWebsitesCount,
             preferences: await buildHostPreferencesPayloadWithManagedTunnelQuota(),
           });
         });
@@ -23394,6 +23999,174 @@ const server = createServer(async (req, res) => {
         return respond(res, 500, {
           error: err?.message || "Could not update Remote Access setting.",
           error_code: err?.code || "remote_access_toggle_failed",
+        });
+      }
+    }
+
+    // ── P852: Self-Hosted HTTPS Domain / Fixed IP API ──
+    if (req.method === "GET" && path === "/dev/preferences/registered-platforms") {
+      if (!requireDashboardMode(claims, res)) return;
+      return respond(res, 200, await fetchRegisteredPlatformsStatus());
+    }
+
+    if (req.method === "GET" && path === "/dev/self-hosted") {
+      if (!claims?._localServiceControlAuth && !requireDashboardMode(claims, res)) return;
+      const phoneNotifications = await fetchRegisteredPlatformsStatus();
+      return respond(res, 200, buildSelfHostedStatusPayload({ phoneNotifications }));
+    }
+
+    if (req.method === "PUT" && path === "/dev/self-hosted") {
+      if (!claims?._localServiceControlAuth && !requireDashboardMode(claims, res)) return;
+      try {
+        const body = await readBody(req);
+        const currentConfig = readConfig();
+        const prev = readSelfHostedConfig(currentConfig);
+        const nextRawUrl = Object.prototype.hasOwnProperty.call(body, "self_hosted_url")
+          ? body.self_hosted_url
+          : prev.dashboard_url;
+        const nextRawSites = Object.prototype.hasOwnProperty.call(body, "self_hosted_sites_url")
+          ? body.self_hosted_sites_url
+          : prev.sites_url;
+        const nextEnabledInput = Object.prototype.hasOwnProperty.call(body, "self_hosted_enabled")
+          ? Boolean(body.self_hosted_enabled)
+          : !prev.configured && Boolean(normalizeString(nextRawUrl))
+            ? true
+            : prev.enabled;
+        const validated = validateSelfHostedConfig({
+          self_hosted_url: nextRawUrl,
+          self_hosted_sites_url: nextRawSites,
+          self_hosted_enabled: nextEnabledInput,
+          self_hosted_agent_url_preference: Object.prototype.hasOwnProperty.call(
+            body,
+            "self_hosted_agent_url_preference"
+          )
+            ? body.self_hosted_agent_url_preference
+            : prev.agent_url_preference,
+          self_hosted_qr_target_preference: Object.prototype.hasOwnProperty.call(
+            body,
+            "self_hosted_qr_target_preference"
+          )
+            ? body.self_hosted_qr_target_preference
+            : prev.qr_target_preference,
+        });
+
+        const urlsChanged =
+          validated.self_hosted_url !== prev.dashboard_url ||
+          validated.self_hosted_sites_url !== prev.sites_url;
+        if (urlsChanged) {
+          lastSelfHostedVerification = null;
+        }
+        // Record any previously active origins that are now disabled or replaced.
+        const toDisable = [];
+        if (prev.active_dashboard_url && (!validated.self_hosted_enabled || validated.self_hosted_url !== prev.active_dashboard_url)) {
+          toDisable.push(prev.active_dashboard_url);
+        }
+        if (prev.active_sites_url && (!validated.self_hosted_enabled || validated.self_hosted_sites_url !== prev.active_sites_url)) {
+          toDisable.push(prev.active_sites_url);
+        }
+        if (toDisable.length) recordDisabledSelfHostedOrigins(toDisable);
+
+        writeConfig({
+          ...validated,
+          self_hosted_dashboard_url: validated.self_hosted_enabled ? validated.self_hosted_url : null,
+        });
+        const nextState = readSelfHostedConfig(readConfig());
+        unmarkActiveSelfHostedOrigins(nextState);
+        notifyHostSettingsChanged("host_preferences");
+
+        const preferences = await buildHostPreferencesPayloadWithManagedTunnelQuota();
+        return respond(res, 200, {
+          status: "saved",
+          ...buildSelfHostedStatusPayload({
+            phoneNotifications: preferences.self_hosted?.phone_notifications,
+          }),
+          preferences,
+        });
+      } catch (err) {
+        return respond(res, err?.httpStatus || 400, {
+          error: err?.message || "Could not save self-hosted configuration.",
+          error_code: err?.code || "invalid_self_hosted_config",
+        });
+      }
+    }
+
+    if (req.method === "POST" && path === "/dev/self-hosted/test") {
+      if (!claims?._localServiceControlAuth && !requireDashboardMode(claims, res)) return;
+      try {
+        const body = await readBody(req).catch(() => ({}));
+        const currentConfig = readConfig();
+        const saved = readSelfHostedConfig(currentConfig);
+        const targetDashboard = Object.prototype.hasOwnProperty.call(body || {}, "self_hosted_url")
+          ? body.self_hosted_url
+          : saved.dashboard_url;
+        const targetSites = Object.prototype.hasOwnProperty.call(body || {}, "self_hosted_sites_url")
+          ? body.self_hosted_sites_url
+          : saved.sites_url;
+        const hostId =
+          zeroTrustAuth.getHostIdentitySummary().host_id || resolveLocalHostIdentity(currentConfig);
+        const testResult = await testSelfHostedConnectivity({
+          dashboardUrl: targetDashboard,
+          websitesUrl: targetSites,
+          hostId,
+          probeStore: selfHostedProbeStore,
+        });
+        if (
+          testResult.ok &&
+          testResult.dashboard?.url === saved.dashboard_url &&
+          (testResult.websites?.url || null) === (saved.sites_url || null)
+        ) {
+          lastSelfHostedVerification = {
+            ...testResult,
+            self_hosted_url: saved.dashboard_url,
+            self_hosted_sites_url: saved.sites_url,
+          };
+        }
+        return respond(res, 200, testResult);
+      } catch (err) {
+        return respond(res, err?.httpStatus || 400, {
+          ok: false,
+          error: err?.message || "Could not test self-hosted connectivity.",
+          error_code: err?.code || "self_hosted_test_failed",
+        });
+      }
+    }
+
+    if (
+      (req.method === "DELETE" && path === "/dev/self-hosted") ||
+      (req.method === "POST" && path === "/dev/self-hosted/clear")
+    ) {
+      if (!claims?._localServiceControlAuth && !requireDashboardMode(claims, res)) return;
+      try {
+        const currentConfig = readConfig();
+        const prev = readSelfHostedConfig(currentConfig);
+        recordDisabledSelfHostedOrigins([
+          prev.dashboard_url,
+          prev.sites_url,
+          prev.active_dashboard_url,
+          prev.active_sites_url,
+        ]);
+        lastSelfHostedVerification = null;
+        writeConfig({
+          self_hosted_enabled: false,
+          self_hosted_url: null,
+          self_hosted_sites_url: null,
+          self_hosted_dashboard_url: null,
+          self_hosted_agent_url_preference: "self_hosted",
+          self_hosted_qr_target_preference: "self_hosted",
+        });
+        notifyHostSettingsChanged("host_preferences");
+        const preferences = await buildHostPreferencesPayloadWithManagedTunnelQuota();
+        return respond(res, 200, {
+          status: "cleared",
+          ...buildSelfHostedStatusPayload({
+            phoneNotifications: preferences.self_hosted?.phone_notifications,
+          }),
+          preferences,
+        });
+      } catch (err) {
+        return respond(res, 500, {
+          error: err?.message || "Could not clear self-hosted configuration.",
+          error_code: err?.code || "self_hosted_clear_failed",
         });
       }
     }
@@ -31322,39 +32095,76 @@ server.on("upgrade", (req, socket, head) => {
     );
     return;
   }
+  // P852: Enforce disabled self-hosted rejection & exact Dashboard Origin check across ALL 6 WebSockets.
+  const wsOwnOrigin = requestOwnOrigin(req.headers);
+  if (
+    !req[MANAGED_TUNNEL_INGRESS_SYMBOL] &&
+    wsOwnOrigin &&
+    !isLoopbackHostname(new URL(wsOwnOrigin).hostname) &&
+    isOriginDisabledSelfHosted(wsOwnOrigin)
+  ) {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    return;
+  }
+  const wsOrigin = normalizeString(req.headers?.origin);
+  if (wsOrigin) {
+    let parsedWsOrigin = null;
+    try {
+      parsedWsOrigin = new URL(wsOrigin).origin;
+    } catch {
+      parsedWsOrigin = null;
+    }
+    const allowedWsOrigin =
+      Boolean(parsedWsOrigin) &&
+      (parsedWsOrigin === wsOwnOrigin || isAuthorizedDashboardOrigin(parsedWsOrigin, req));
+    if (!allowedWsOrigin) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+  }
   const url = new URL(req.url, `http://localhost:${PORT}`);
+  const tagWsOrigin = (ws) => {
+    ws._oysterunOwnOrigin = wsOwnOrigin || null;
+    ws._oysterunHeaderOrigin = wsOrigin ? (() => { try { return new URL(wsOrigin).origin; } catch { return null; } })() : null;
+  };
   if (url.pathname === "/terminal/stream") {
     terminalStreamWss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       terminalStreamWss.emit("connection", ws, req);
     });
     return;
   }
   if (url.pathname === "/notifications/complete-message") {
     notificationWss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       notificationWss.emit("connection", ws, req);
     });
     return;
   }
   if (url.pathname === "/notifications/mail") {
     mailNotificationWss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       mailNotificationWss.emit("connection", ws, req);
     });
     return;
   }
   if (url.pathname === "/notifications/agent") {
     agentNotificationWss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       agentNotificationWss.emit("connection", ws, req);
     });
     return;
   }
   if (url.pathname === "/sessions/collection/stream") {
     sessionCollectionWss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       sessionCollectionWss.emit("connection", ws, req);
     });
     return;
   }
   if (url.pathname === "/session/stream") {
     wss.handleUpgrade(req, socket, head, (ws) => {
+      tagWsOrigin(ws);
       wss.emit("connection", ws, req);
     });
     return;
@@ -31363,17 +32173,18 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 function authenticateDashboardNotificationWebSocket(req) {
-  const origin = req.headers.origin;
-  const host = req.headers.host;
-  const proto =
-    typeof req.headers["x-forwarded-proto"] === "string"
-      ? req.headers["x-forwarded-proto"].split(",")[0].trim()
-      : req.socket.encrypted
-        ? "https"
-        : "http";
-  const expectedOrigin = host ? `${proto}://${host}` : "";
-  if (!origin || origin === expectedOrigin) {
+  const origin = normalizeString(req.headers.origin);
+  const expectedOrigin = requestOwnOrigin(req.headers) || "";
+  if (!origin) {
     return dashboardAuthenticate(req);
+  }
+  try {
+    const normalized = new URL(origin).origin;
+    if (normalized === expectedOrigin || isAuthorizedDashboardOrigin(normalized, req)) {
+      return dashboardAuthenticate(req);
+    }
+  } catch {
+    return null;
   }
   return null;
 }

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom';
 import { OYSTERUN_HOST_AUTH_CHANGED_EVENT } from '../../OysterunHostAuthBoundary';
 import { OysterunInfoButton } from '../../OysterunInfoButton';
+import { OysterunOverlay } from '../../OysterunOverlay';
+import { isNonLoopbackHttpUrl } from '../../OysterunZeroTrustAuthHelpers';
 import { resolveOysterunShellNotice, showOysterunShellNotice } from '../../OysterunShellNotice';
 import { getSetupTabSessionId, resolveSetupStep2aBackDecision } from './setupReturnPath';
 import OysterunAvatarUrl from '../../../../public/res/oysterun/avatars/oysterun.png';
@@ -215,6 +217,8 @@ export function OysterunSetupSurface({
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const initialInitToken = useMemo(() => searchParams.get('init_token')?.trim() || '', [searchParams]);
   const requestedStep = useMemo(() => searchParams.get('step')?.trim() || '', [searchParams]);
+  const requestedIntent = useMemo(() => searchParams.get('intent')?.trim() || '', [searchParams]);
+  const isDirectPairIntent = requestedIntent === 'direct_pair';
 
   const [initToken] = useState(initialInitToken);
   const [status, setStatus] = useState<HostSetupStatusPayload | null>(null);
@@ -248,6 +252,7 @@ export function OysterunSetupSurface({
   const [step2bError, setStep2bError] = useState('');
   const [step2bBoundEmail, setStep2bBoundEmail] = useState<string | null>(null);
   const [step2bRemoteUrl, setStep2bRemoteUrl] = useState<string | null>(null);
+  const [pendingHttpPairUrl, setPendingHttpPairUrl] = useState<string | null>(null);
   const step2bPollTimerRef = useRef<number | null>(null);
   const step2bGenRef = useRef(0);
 
@@ -405,7 +410,29 @@ export function OysterunSetupSurface({
   // Step 2B ONLY: resolve authoritative live binding/eligibility at actual QR
   // generation or regeneration time (never trusting stale cached status.remote_ready).
   // NEVER invoked on Step 2 localhost path or Step 2A (Back / Skip).
-  const startStep2bQr = useCallback(async () => {
+  // P852 D1-A: intent=direct_pair issues a direct hardware-key Pairing QR via POST /auth/pairing-qr
+  // (offline/pure self-hosted compatible; prompts Pair over HTTP? when target is non-loopback http://).
+  const issueDirectPairingQr = useCallback(async (gen: number) => {
+    const loginResponse = await fetch('/auth/pairing-qr', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: '{}',
+    });
+    const loginData = await loginResponse.json().catch(() => ({}));
+    if (gen !== step2bGenRef.current) return;
+    if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
+      throw new Error(loginData?.error || 'Could not generate Pairing QR code.');
+    }
+    setStep2bQr({
+      mode: 'login',
+      qr_svg_data_uri: loginData.qr_svg_data_uri,
+      expires_at: loginData.expires_at,
+    });
+    setStep2bState('waiting_scan');
+  }, []);
+
+  const startStep2bQr = useCallback(async ({ confirmedHttpUrl = null }: { confirmedHttpUrl?: string | null } = {}) => {
     stopStep2bPolling();
     const gen = step2bGenRef.current;
     setStep2bState('loading');
@@ -413,8 +440,20 @@ export function OysterunSetupSurface({
     setStep2bQr(null);
     setStep2bBoundEmail(null);
     setStep2bRemoteUrl(null);
+    setPendingHttpPairUrl(null);
     resolveOysterunShellNotice('setup-phone-pair-expired');
     try {
+      if (isDirectPairIntent) {
+        const candidateTarget = status?.remote_url || '';
+        if (isNonLoopbackHttpUrl(candidateTarget) && confirmedHttpUrl !== candidateTarget) {
+          setPendingHttpPairUrl(candidateTarget);
+          setStep2bState('idle');
+          return;
+        }
+        await issueDirectPairingQr(gen);
+        return;
+      }
+
       const syncResponse = await fetch('/dev/preferences/account?sync=1&require_eligibility=1', {
         method: 'GET',
         credentials: 'same-origin',
@@ -456,23 +495,13 @@ export function OysterunSetupSurface({
         return;
       }
       if (decision.action === 'login_qr') {
-        const loginResponse = await fetch('/auth/bootstrap-token', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: '{}',
-        });
-        const loginData = await loginResponse.json().catch(() => ({}));
-        if (gen !== step2bGenRef.current) return;
-        if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
-          throw new Error(loginData?.error || 'Could not generate Login QR code.');
+        const candidateTarget = syncData.remote_url || status?.remote_url || '';
+        if (isNonLoopbackHttpUrl(candidateTarget) && confirmedHttpUrl !== candidateTarget) {
+          setPendingHttpPairUrl(candidateTarget);
+          setStep2bState('idle');
+          return;
         }
-        setStep2bQr({
-          mode: 'login',
-          qr_svg_data_uri: loginData.qr_svg_data_uri,
-          expires_at: loginData.expires_at,
-        });
-        setStep2bState('waiting_scan');
+        await issueDirectPairingQr(gen);
         return;
       }
 
@@ -620,7 +649,7 @@ export function OysterunSetupSurface({
       setStep2bError(msg);
       setStep2bState('error');
     }
-  }, [stopStep2bPolling]);
+  }, [isDirectPairIntent, issueDirectPairingQr, status?.remote_url, stopStep2bPolling]);
 
   const enterStep2B = async () => {
     setStep('step2b');
@@ -1246,6 +1275,59 @@ export function OysterunSetupSurface({
           </div>
         )}
       </main>
+      <OysterunOverlay
+        open={Boolean(pendingHttpPairUrl)}
+        title="Pair over HTTP?"
+        testId="setup-http-pairing-qr-confirm-overlay"
+        onDialogKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setPendingHttpPairUrl(null);
+            return;
+          }
+          if (event.key === 'Tab') {
+            const buttons = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+            );
+            if (buttons.length === 0) return;
+            event.preventDefault();
+            const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const nextIdx = event.shiftKey
+              ? idx <= 0
+                ? buttons.length - 1
+                : idx - 1
+              : idx < 0 || idx >= buttons.length - 1
+                ? 0
+                : idx + 1;
+            buttons[nextIdx]?.focus();
+          }
+        }}
+        actions={[
+          {
+            label: 'Cancel',
+            kind: 'secondary',
+            buttonProps: { autoFocus: true, 'data-testid': 'setup-http-pairing-qr-cancel' },
+            onClick: () => setPendingHttpPairUrl(null),
+          },
+          {
+            label: 'Continue anyway',
+            kind: 'danger',
+            buttonProps: { 'data-testid': 'setup-http-pairing-qr-continue' },
+            onClick: () => {
+              const target = pendingHttpPairUrl;
+              setPendingHttpPairUrl(null);
+              if (target) void startStep2bQr({ confirmedHttpUrl: target });
+            },
+          },
+        ]}
+      >
+        <p>
+          This QR code points to <strong>{pendingHttpPairUrl}</strong>, which uses unencrypted HTTP.
+          Someone on the network could steal your credentials or take over your session when you
+          pair or sign in.
+        </p>
+      </OysterunOverlay>
     </div>
   );
 }

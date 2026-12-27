@@ -1199,10 +1199,18 @@ function SessionSetupForm() {
           webEnabled: objectDefaults('web').enabled === true,
           webAccess: String(objectDefaults('web').access || 'owner_only'),
           accountBound:
-            typeof (preferences as { account?: { bound?: boolean } | null }).account?.bound ===
-            'boolean'
-              ? (preferences as { account?: { bound?: boolean } | null }).account?.bound === true
-              : null,
+            (preferences as { website_sharing_available?: boolean }).website_sharing_available === true ||
+            Boolean(
+              (preferences as { self_hosted?: { self_hosted_enabled?: boolean; self_hosted_sites_url?: string | null } })
+                .self_hosted?.self_hosted_enabled &&
+                (preferences as { self_hosted?: { self_hosted_sites_url?: string | null } })
+                  .self_hosted?.self_hosted_sites_url
+            )
+              ? true
+              : typeof (preferences as { account?: { bound?: boolean } | null }).account?.bound ===
+                  'boolean'
+                ? (preferences as { account?: { bound?: boolean } | null }).account?.bound === true
+                : null,
           permissionPolicyDropdown:
             preferences.provider_permission?.debug_mode_dropdown_enable === true,
           providers: Object.fromEntries(

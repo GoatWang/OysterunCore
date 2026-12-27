@@ -22,6 +22,18 @@ export function hostOrigin(value) {
     throw new Error("Specify a single HTTPS Host origin or an exact local listener");
   return url.origin;
 }
+// P852: Display/shareable link validation (sessions url, chat search open_url) accepts
+// configured self-hosted fixed-IP http:// origins while hostOrigin() above keeps
+// authenticated CLI transport strictly protected.
+export function displayHostOrigin(value) {
+  if (typeof value !== "string" || !value.trim()) throw new Error("A Host address is required");
+  const text = value.trim();
+  const url = new URL(text);
+  if (!["http:", "https:"].includes(url.protocol) || !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(text)) {
+    throw new Error("Specify a single HTTP or HTTPS Host origin");
+  }
+  return url.origin;
+}
 export const isManaged = origin => new URL(origin).hostname.endsWith(".tunnel.oysterun.com");
 export const isPermanent = origin => /^https:\/\/h-[a-z2-7]{16}\.tunnel\.oysterun\.com$/.test(origin);
 

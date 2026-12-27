@@ -1,11 +1,12 @@
 import { resolveHostStorage } from "./storage-layout.mjs";
+import { validateSelfHostedConfig } from "./self-hosted.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const validator=fileURLToPath(new URL('../tool_scripts/oysterun_setup_input.sh',import.meta.url));
 const hasText=value=>typeof value==='string' && Boolean(value.trim());
-const fields=['display_name','default_browse_root','dashboard_password','daily_telemetry_enabled'];
+const fields=['display_name','default_browse_root','dashboard_password','daily_telemetry_enabled','self_hosted_url','self_hosted_sites_url'];
 function objectFile(file) {
   if (!fs.existsSync(file)) return {};
   try {const value=JSON.parse(fs.readFileSync(file,'utf8'));if(value && typeof value==='object' && !Array.isArray(value))return value;} catch {}
@@ -23,6 +24,12 @@ function validateValues(values) {
     if (!path.isAbsolute(values.default_browse_root)) throw new Error('Setup Browse Root must be absolute');
     let directory=false;try{directory=fs.statSync(values.default_browse_root).isDirectory();}catch{}
     if (!directory) throw new Error('Setup Browse Root must be an existing directory');
+  }
+  if (values.self_hosted_url !== undefined || values.self_hosted_sites_url !== undefined) {
+    validateSelfHostedConfig({
+      self_hosted_url: values.self_hosted_url,
+      self_hosted_sites_url: values.self_hosted_sites_url,
+    });
   }
 }
 // All checks apply to the bytes actually consumed, never to an earlier path read.
@@ -90,4 +97,6 @@ export function applySetupInput(opts,values,raw={}) {
   if(!hasText(raw.default_browse_path)&&opts.defaultBrowseRoot===undefined&&values.default_browse_root!==undefined)opts.defaultBrowseRoot=values.default_browse_root;
   if(!hasText(raw.dashboard_password_hash)&&opts.hostPassword===undefined&&opts.dashboardPassword===undefined&&values.dashboard_password!==undefined)opts.hostPassword=values.dashboard_password;
   if(values.daily_telemetry_enabled!==undefined&&!(typeof raw.daily_telemetry_enabled==='boolean'&&hasText(raw.daily_telemetry_consent_recorded_at)))opts.setupTelemetryConsent=values.daily_telemetry_enabled==='true';
+  if(opts.selfHostedUrl===undefined&&hasText(values.self_hosted_url))opts.selfHostedUrl=values.self_hosted_url.trim();
+  if(opts.selfHostedSitesUrl===undefined&&hasText(values.self_hosted_sites_url))opts.selfHostedSitesUrl=values.self_hosted_sites_url.trim();
 }

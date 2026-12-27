@@ -5,6 +5,8 @@ import { initializeHostStorage, storageMigrationFiles } from "./storage-migratio
 import {readSetupInputFile, applySetupInput} from "./setup-input-file.mjs";
 import { parseSetupArgs, SETUP_USAGE, SHOW_QR_USAGE } from "./setup-cli-args.mjs";
 import { probeLocalHostHealth, runCliAccountBind } from "./cli-account-bind.mjs";
+import { readSelfHostedConfig, validateSelfHostedConfig } from "./self-hosted.mjs";
+import { runCliSelfHosted, runCliShowQr } from "./cli-self-hosted.mjs";
 import {
   buildLinuxSetupMemoryWarning,
   OYSTERUN_UPDATE_MEMORY_HELP_URL,
@@ -1317,6 +1319,28 @@ async function configureCloudMode(
   const telemetryUpdates = await promptDailyTelemetryConsentForSetup(config, opts);
   const managedTunnelAllocated = Boolean(allocation.route);
 
+  const selfHostedUpdates =
+    opts.selfHostedUrl !== undefined || opts.selfHostedSitesUrl !== undefined
+      ? (() => {
+          const prevSh = readSelfHostedConfig(config);
+          const validated = validateSelfHostedConfig({
+            self_hosted_url:
+              opts.selfHostedUrl !== undefined ? opts.selfHostedUrl : prevSh.dashboard_url,
+            self_hosted_sites_url:
+              opts.selfHostedSitesUrl !== undefined ? opts.selfHostedSitesUrl : prevSh.sites_url,
+            self_hosted_enabled: Boolean(
+              opts.selfHostedUrl !== undefined ? opts.selfHostedUrl : prevSh.dashboard_url
+            ),
+            self_hosted_agent_url_preference: prevSh.agent_url_preference,
+            self_hosted_qr_target_preference: prevSh.qr_target_preference,
+          });
+          return {
+            ...validated,
+            self_hosted_dashboard_url: validated.self_hosted_enabled ? validated.self_hosted_url : null,
+          };
+        })()
+      : {};
+
   writeConfig(
     withOptionalDefaultBrowseRoot(
       {
@@ -1351,6 +1375,7 @@ async function configureCloudMode(
         ...providerCommandUpdates,
         ...taskLifecycleUpdate,
         ...telemetryUpdates,
+        ...selfHostedUpdates,
       },
       defaultBrowseRoot
     )
@@ -1403,19 +1428,12 @@ async function configureCloudMode(
   }
 
   if (phoneStep?.optedIn === true) {
-    printManagedHostLoginQr({
-      hostId: data.device_id,
-      managedEndpoint: allocation.route.managed_endpoint,
-      // A re-run on a registered Host keeps its active custom name in the QR, as --show-qr does.
-      customHostUrl: await readRunningHostCustomAddress({
-        port,
-        device_id: data.device_id,
-        managed_endpoint: allocation.route.managed_endpoint,
-      }),
-    });
-    console.log("  Scan the JSON login QR above with the Oysterun iOS or Android app.");
+    console.log("  Generate a pairing QR anytime with `oysterun show-qr` or in Host Preferences.");
   } else {
     console.log("  Skipped phone QR output. Generate a QR anytime with `oysterun show-qr` or in Host Preferences.");
+  }
+  if (opts.testSelfHosted && selfHostedUpdates.self_hosted_url) {
+    await runCliSelfHosted(["test"], { port, configDir: getConfigDir() });
   }
   console.log("  Browser, iOS, and Android use the same Managed Endpoint.");
   console.log("  Use --reset only when you intend to replace this Host identity.\n");
@@ -1551,11 +1569,25 @@ export async function finalizeLocalFirstSetupPostService({
   };
 }
 
-function printLocalOnlyReadySummary({ port, localHostUrl, print = (line) => console.log(line) }) {
+function printLocalOnlyReadySummary({
+  port,
+  localHostUrl,
+  selfHosted = null,
+  print = (line) => console.log(line),
+}) {
   const sessionsUrl = `${localHostUrl}/app/sessions`;
   print("\n  ✓ Oysterun Host is running");
-  print("  ✓ Local access is ready");
-  print(`\n  Open Oysterun\n  ${sessionsUrl}`);
+  if (selfHosted?.active_dashboard_url) {
+    print("  ✓ Self-hosted access is configured");
+    print(`\n  Open Oysterun (Self-Hosted)\n  ${selfHosted.active_dashboard_url}/app/sessions`);
+    if (selfHosted.active_sites_url) {
+      print(`  Websites URL\n  ${selfHosted.active_sites_url}`);
+    }
+    print(`  Local access\n  ${sessionsUrl}`);
+  } else {
+    print("  ✓ Local access is ready");
+    print(`\n  Open Oysterun\n  ${sessionsUrl}`);
+  }
   if (isSshOrHeadlessSetupEnv()) {
     const user = process.env.USER || process.env.LOGNAME || "<user>";
     print("\n  Accessing over SSH? Run this on your local computer:");
@@ -1608,6 +1640,28 @@ async function configureLocalFirstMode(opts, config, providerState) {
     config.managed_tunnel_enabled === true &&
     Boolean(normalizePublicBaseUrlInput(config.managed_endpoint));
 
+  const selfHostedUpdates =
+    opts.selfHostedUrl !== undefined || opts.selfHostedSitesUrl !== undefined
+      ? (() => {
+          const prevSh = readSelfHostedConfig(config);
+          const validated = validateSelfHostedConfig({
+            self_hosted_url:
+              opts.selfHostedUrl !== undefined ? opts.selfHostedUrl : prevSh.dashboard_url,
+            self_hosted_sites_url:
+              opts.selfHostedSitesUrl !== undefined ? opts.selfHostedSitesUrl : prevSh.sites_url,
+            self_hosted_enabled: Boolean(
+              opts.selfHostedUrl !== undefined ? opts.selfHostedUrl : prevSh.dashboard_url
+            ),
+            self_hosted_agent_url_preference: prevSh.agent_url_preference,
+            self_hosted_qr_target_preference: prevSh.qr_target_preference,
+          });
+          return {
+            ...validated,
+            self_hosted_dashboard_url: validated.self_hosted_enabled ? validated.self_hosted_url : null,
+          };
+        })()
+      : {};
+
   writeConfig(
     withOptionalDefaultBrowseRoot(
       {
@@ -1623,6 +1677,7 @@ async function configureLocalFirstMode(opts, config, providerState) {
         ...providerCommandUpdates,
         ...taskLifecycleUpdate,
         ...telemetryUpdates,
+        ...selfHostedUpdates,
       },
       defaultBrowseRoot
     )
@@ -1639,7 +1694,7 @@ async function configureLocalFirstMode(opts, config, providerState) {
     suppressReadyBanner: true,
   });
   const latestCfg = readConfig();
-  await finalizeLocalFirstSetupPostService({
+  const postResult = await finalizeLocalFirstSetupPostService({
     opts,
     serviceResult,
     port,
@@ -1649,6 +1704,17 @@ async function configureLocalFirstMode(opts, config, providerState) {
     isInteractive: isInteractiveSetup(),
     hasTty: Boolean(process.stdin.isTTY && process.stdout.isTTY),
   });
+  const finalSh = readSelfHostedConfig(latestCfg);
+  if (finalSh.active_dashboard_url && postResult?.hostReady) {
+    console.log(`  Self-Hosted URL: ${finalSh.active_dashboard_url}/app/sessions`);
+    if (finalSh.active_sites_url) {
+      console.log(`  Self-Hosted Websites URL: ${finalSh.active_sites_url}`);
+    }
+    if (opts.testSelfHosted) {
+      // Non-fatal connectivity verification: reports structured diagnostics without failing setup.
+      await runCliSelfHosted(["test"], { port, configDir: getConfigDir() });
+    }
+  }
 }
 
 // ── Main ─────────────────────────────────────────────────────
@@ -1682,28 +1748,13 @@ async function main() {
     );
   }
 
-  // ── --show-qr: Re-display existing QR (Remote Ready only) ──
+  // ── --show-qr (P852 D2-B): Explicit live-Host QR only; never auto-print on start/restart ──
   if (opts.showQr) {
-    const config = readConfig();
-    const raw = readRawConfigSource();
-    const remoteEnabled =
-      raw?.managed_tunnel_enabled !== false &&
-      Boolean(config.device_id) &&
-      Boolean(config.managed_endpoint);
-    if (!remoteEnabled) {
-      if (opts.ifRemoteReady) {
-        return;
-      }
-      console.error(
-        "This Host is in Local only mode (no remote login QR). Enable Remote Access in /app/setup?step=phone or Host Preferences first."
-      );
-      process.exit(1);
+    if (opts.ifRemoteReady) {
+      return;
     }
-    printManagedHostLoginQr({
-      hostId: config.device_id,
-      managedEndpoint: config.managed_endpoint,
-      customHostUrl: await readRunningHostCustomAddress(config),
-    });
+    const result = await runCliShowQr(process.argv.slice(2).filter((a) => a !== "--show-qr"));
+    process.exitCode = typeof result === "number" ? result : (result?.exitCode ?? (result?.ok ? 0 : 1));
     return;
   }
 

@@ -46,6 +46,8 @@ import {
   parseOnboardArgs,
   parseSetupArgs,
 } from "../host-service/setup-cli-args.mjs";
+import { readSelfHostedConfig } from "../host-service/self-hosted.mjs";
+import { runCliSelfHosted, runCliShowQr } from "../host-service/cli-self-hosted.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -670,6 +672,7 @@ Usage:
   oysterun setup [options]
   oysterun onboard [--package-changed] [--channel latest|beta] [--setup-input-file <path>]
   oysterun bind
+  oysterun self-hosted [status|set|enable|disable|test|clear] [options]
   oysterun show-qr
   oysterun uninstall [--confirm DELETE] [--keep-config] [--dry-run]
   oysterun start
@@ -883,17 +886,26 @@ function printConfiguredStatus(status) {
   const port = Number(config.port) || 8802;
   const localSessionsUrl = `http://localhost:${port}/app/sessions`;
   const identity = readCloudIdentity();
+  const selfHosted = readSelfHostedConfig(config);
   const hasRemote =
     config.managed_tunnel_enabled !== false &&
     isNonEmptyString(config.managed_endpoint) &&
     isNonEmptyString(identity.device_token || identity.host_credential);
+  const hasSelfHosted = Boolean(selfHosted.active_dashboard_url);
   console.log("Oysterun Host is configured.");
   console.log(`Config: ${status.configPath}`);
   console.log(`Local:  ${localSessionsUrl}`);
   if (hasRemote) {
     console.log(`Remote: ${config.managed_endpoint}/app/sessions`);
-  } else {
-    console.log("Mode:   Local only (enable Remote Access anytime with `oysterun bind` or in Host Preferences)");
+  }
+  if (hasSelfHosted) {
+    console.log(`Self-Hosted: ${selfHosted.active_dashboard_url}/app/sessions`);
+    if (selfHosted.active_sites_url) {
+      console.log(`Websites:    ${selfHosted.active_sites_url}`);
+    }
+  }
+  if (!hasRemote && !hasSelfHosted) {
+    console.log("Mode:   Local only (enable Remote Access anytime with `oysterun bind`, `oysterun self-hosted set`, or in Host Preferences)");
     if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) {
       const user = process.env.USER || process.env.LOGNAME || "<user>";
       console.log(`SSH:    ssh -L ${port}:localhost:${port} ${user}@<this-server-host>`);
@@ -907,7 +919,8 @@ function printConfiguredStatus(status) {
   console.log("  oysterun service:restart");
   console.log("  oysterun service:restart --restore-sessions");
   console.log("  oysterun service:logs");
-  if (hasRemote) {
+  console.log("  oysterun self-hosted status");
+  if (hasRemote || hasSelfHosted) {
     console.log("  oysterun show-qr");
   } else {
     console.log("  oysterun bind");
@@ -988,12 +1001,17 @@ switch (command) {
       }
     }
     break;
-  case "show-qr":
-    if (isHelpRequest(parseSetupArgs, rest)) {
-      process.stdout.write(SHOW_QR_USAGE);
-      break;
+  case "self-hosted":
+    {
+      const result = await runCliSelfHosted(rest);
+      process.exitCode = typeof result === "number" ? result : (result?.exitCode ?? (result?.ok ? 0 : 1));
     }
-    run(process.execPath, [setupScript, "--show-qr", ...rest]);
+    break;
+  case "show-qr":
+    {
+      const result = await runCliShowQr(rest);
+      process.exitCode = typeof result === "number" ? result : (result?.exitCode ?? (result?.ok ? 0 : 1));
+    }
     break;
   case "uninstall":
     await runUninstall(rest);

@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { websitesOriginForManagedOrigin } from "./site-origin.mjs";
 
+export const MANAGED_TUNNEL_INGRESS_SYMBOL = Symbol.for("oysterun.managed_tunnel_ingress");
+
 // A private directory per process prevents socket reuse during concurrent startup.
 // The stack identifier scopes crash cleanup to this Host and keeps names short.
 async function removeOrphanSockets(parent, prefix) {
@@ -76,6 +78,10 @@ export async function openManagedTunnelIngress(dashboardServer, websiteServer, g
           req.headers["x-forwarded-host"] = carried;
         }
       }
+      req[MANAGED_TUNNEL_INGRESS_SYMBOL] = {
+        surface,
+        publicHost: typeof req.headers.host === "string" ? req.headers.host : null,
+      };
       destination.emit(event, req, ...args);
     }
     ingress.on("request", (req, res) => dispatch("request", req, res));

@@ -100,6 +100,7 @@ type Props = {
   account?: HostAccountSummary | null;
   disabled?: boolean;
   localOnly?: boolean;
+  selfHostedActive?: boolean;
   onEnableRemote?: () => void;
   onAccountChanged?: (next: HostAccountSummary) => void;
   bindRuntime?: HostAccountBindRuntime;
@@ -173,6 +174,7 @@ export function HostAccountSection({
   account,
   disabled = false,
   localOnly = false,
+  selfHostedActive = false,
   onEnableRemote,
   onAccountChanged,
   bindRuntime = defaultBindRuntime,
@@ -570,7 +572,15 @@ export function HostAccountSection({
         ]}
       >
         <p>
-          External remote access, Managed Tunnel, and any <code>password</code> or <code>public</code> website sharing will stop immediately, and this Host will return to <strong>Local only</strong> mode. Your local files, chats, and local Host password stay untouched.
+          {selfHostedActive ? (
+            <>
+              Managed Tunnel and Managed-channel <code>password</code> or <code>public</code> website sharing will stop immediately. Your <strong>Self-Hosted access</strong>, local files, chats, and local Host password will continue unaffected.
+            </>
+          ) : (
+            <>
+              External remote access, Managed Tunnel, and any <code>password</code> or <code>public</code> website sharing will stop immediately, and this Host will return to <strong>Local only</strong> mode. Your local files, chats, and local Host password stay untouched.
+            </>
+          )}
         </p>
       </OysterunOverlay>
     </>

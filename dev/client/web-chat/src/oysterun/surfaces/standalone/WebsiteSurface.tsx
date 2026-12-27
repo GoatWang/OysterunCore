@@ -34,6 +34,12 @@ export type WebsiteRow = {
 export type WebsitePreferencesSnapshot = {
   managed_tunnel_quota?: { site?: { state?: string } | null } | null;
   account?: { bound?: boolean } | null;
+  website_sharing_available?: boolean;
+  self_hosted?: {
+    self_hosted_enabled?: boolean;
+    self_hosted_url?: string | null;
+    self_hosted_sites_url?: string | null;
+  } | null;
 };
 
 export type WebsiteSurfaceRuntime = {
@@ -143,20 +149,31 @@ export function WebsiteSurface({ runtime = defaultRuntime }: { runtime?: Website
   const [loading, setLoading] = useState(true);
   const [sitePaused, setSitePaused] = useState(false);
   const [accountBound, setAccountBound] = useState<boolean>(true);
+  const [selfHostedSitesActive, setSelfHostedSitesActive] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
     // Reset derived preferences state when runtime/Host/account changes so stale replies never stick.
     setSitePaused(false);
     setAccountBound(true);
+    setSelfHostedSitesActive(false);
     // M6: share ONE /dev/preferences promise per active mount (no global cache); catalog stays independent.
     if (runtime.requestPreferences) {
       runtime
         .requestPreferences()
         .then((preferences) => {
           if (!active) return;
+          const shSitesActive = Boolean(
+            preferences?.self_hosted?.self_hosted_enabled &&
+              preferences?.self_hosted?.self_hosted_sites_url
+          );
+          setSelfHostedSitesActive(shSitesActive);
           setSitePaused(preferences?.managed_tunnel_quota?.site?.state === 'site_suspended');
-          setAccountBound(preferences?.account?.bound !== false);
+          setAccountBound(
+            preferences?.website_sharing_available === true ||
+              shSitesActive ||
+              preferences?.account?.bound !== false
+          );
         })
         .catch(() => undefined);
     } else {
@@ -267,10 +284,13 @@ export function WebsiteSurface({ runtime = defaultRuntime }: { runtime?: Website
             <div>
               {rows.map((entry) => {
                 const paused = sitePaused && entry.available;
+                const dualModeSelfHostedActive = paused && selfHostedSitesActive;
                 const sharingRequiresAccount =
                   !accountBound &&
                   (entry.access === 'password' || entry.access === 'public');
-                const statusPill: { label: string; tone: 'warning' | 'error' } | null = paused
+                const statusPill: { label: string; tone: 'warning' | 'error' } | null = dualModeSelfHostedActive
+                  ? { label: 'Tunnel paused · Self-hosted active', tone: 'warning' }
+                  : paused
                   ? { label: 'Paused', tone: 'warning' }
                   : !entry.available
                   ? {
@@ -280,7 +300,9 @@ export function WebsiteSurface({ runtime = defaultRuntime }: { runtime?: Website
                   : sharingRequiresAccount
                   ? { label: 'Limited', tone: 'warning' }
                   : null;
-                const previewText = paused
+                const previewText = dualModeSelfHostedActive
+                  ? 'Managed Tunnel site traffic is paused until next UTC month. Self-hosted Websites URL remains active.'
+                  : paused
                   ? WEBSITE_SITE_TRAFFIC_PAUSED_TEXT
                   : entry.available
                   ? ''

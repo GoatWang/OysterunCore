@@ -87,7 +87,51 @@ const UPDATE_MEMORY_HELP_URL = 'https://oysterun.com/getting-started/en/index.ht
 const MANAGED_RELAY_USAGE_DOC_URL = 'https://oysterun.com/guides/managed-relay-usage/en/index.html';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
 const OYSTERUN_SKILLS_TUTORIAL_URL = 'https://oysterun.com/guides/install-and-use-a-skill/en/index.html#skills-video-walkthrough';
+const SELF_HOSTED_GUIDE_URL = 'https://oysterun.com/guides/self-hosted-https-domain/en/index.html#configure-in-oysterun';
 const UPDATE_MEMORY_ERROR_PREFIX = 'This machine does not have enough free memory to update Oysterun safely.';
+
+function validateSelfHostedDraftUrls(rawUrl: string, rawSitesUrl: string): {
+  valid: boolean;
+  error: string;
+  normalizedUrl: string | null;
+  normalizedSitesUrl: string | null;
+} {
+  const parseOrigin = (raw: string, label: string): { origin: string | null; error: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { origin: null, error: '' };
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { origin: null, error: `${label} must be a valid http:// or https:// URL.` };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { origin: null, error: `${label} must use http:// or https://.` };
+    }
+    if (parsed.username || parsed.password) {
+      return { origin: null, error: `${label} must not include credentials.` };
+    }
+    if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+      return { origin: null, error: `${label} must be an origin without a path, query, or fragment.` };
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0') {
+      return { origin: null, error: `${label} must be a phone-reachable address, not localhost.` };
+    }
+    return { origin: parsed.origin, error: '' };
+  };
+  const dash = parseOrigin(rawUrl, 'Dashboard URL');
+  if (dash.error) return { valid: false, error: dash.error, normalizedUrl: null, normalizedSitesUrl: null };
+  const sites = parseOrigin(rawSitesUrl, 'Websites URL');
+  if (sites.error) return { valid: false, error: sites.error, normalizedUrl: null, normalizedSitesUrl: null };
+  if (sites.origin && !dash.origin) {
+    return { valid: false, error: 'Enter a Dashboard URL before setting a Websites URL.', normalizedUrl: null, normalizedSitesUrl: null };
+  }
+  if (dash.origin && sites.origin && dash.origin === sites.origin) {
+    return { valid: false, error: 'Websites URL must be a different origin from Dashboard URL.', normalizedUrl: null, normalizedSitesUrl: null };
+  }
+  return { valid: true, error: '', normalizedUrl: dash.origin, normalizedSitesUrl: sites.origin };
+}
 
 // The markup, classes, texts and conditions below follow the v1.6.0-beta.32
 // Host Preferences page (dev/client/web/src/index.template.html
@@ -136,9 +180,40 @@ type DesiredRestoreSession = {
   session_id?: string; session_name?: string; provider?: string; agent_folder?: string;
   state?: string; reason?: string | null; oom_confirmed?: boolean; is_live?: boolean;
 };
+type SelfHostedPhoneNotifications = {
+  ios_registered?: boolean;
+  android_registered?: boolean;
+  ios_count?: number;
+  android_count?: number;
+  cloud_available?: boolean;
+};
+type SelfHostedPreferencesState = {
+  self_hosted_enabled?: boolean;
+  self_hosted_configured?: boolean;
+  self_hosted_url?: string | null;
+  self_hosted_sites_url?: string | null;
+  self_hosted_agent_url_preference?: 'self_hosted' | 'managed_tunnel';
+  self_hosted_qr_target_preference?: 'self_hosted' | 'managed_tunnel';
+  local_port?: number;
+  site_port?: number;
+  verified?: boolean;
+  last_verified?: {
+    ok?: boolean;
+    verified_at?: string | null;
+    summary?: string | null;
+  } | null;
+  last_verification?: {
+    ok?: boolean;
+    verified_at?: string | null;
+    summary?: string | null;
+  } | null;
+  phone_notifications?: SelfHostedPhoneNotifications | null;
+};
 type Preferences = {
   platform?: string; display_name?: string; local_url?: string; managed_endpoint?: string;
   host_address?: string; custom_host_url?: string; self_hosted_dashboard_url?: string | null;
+  self_hosted?: SelfHostedPreferencesState | null;
+  website_sharing_available?: boolean;
   managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
@@ -968,6 +1043,20 @@ export function HostPreferencesSurface() {
   const [voiceSample, setVoiceSample] = useState<{ url: string; loading: boolean; error: string }>({ url: '', loading: false, error: '' });
   const [voiceUsage, setVoiceUsage] = useState<{ usage: VoiceUsage | null; loading: boolean; loaded: boolean; error: string }>({ usage: null, loading: false, loaded: false, error: '' });
   const [nativeAppVersion, setNativeAppVersion] = useState<{ loaded: boolean; version: string }>({ loaded: false, version: '' });
+  const [selfHostedExpanded, setSelfHostedExpanded] = useState(false);
+  const selfHostedUserToggledRef = useRef(false);
+  const [selfHostedEnabledDraft, setSelfHostedEnabledDraft] = useState(false);
+  const [selfHostedUrlDraft, setSelfHostedUrlDraft] = useState('');
+  const [selfHostedSitesUrlDraft, setSelfHostedSitesUrlDraft] = useState('');
+  const [selfHostedAgentPrefDraft, setSelfHostedAgentPrefDraft] = useState<'self_hosted' | 'managed_tunnel'>('self_hosted');
+  const [selfHostedQrPrefDraft, setSelfHostedQrPrefDraft] = useState<'self_hosted' | 'managed_tunnel'>('self_hosted');
+  const [selfHostedSaving, setSelfHostedSaving] = useState(false);
+  const [selfHostedTesting, setSelfHostedTesting] = useState(false);
+  const [selfHostedTestSlow, setSelfHostedTestSlow] = useState(false);
+  const [selfHostedClearing, setSelfHostedClearing] = useState(false);
+  const [selfHostedVerifiedText, setSelfHostedVerifiedText] = useState('');
+  const selfHostedTestTimerRef = useRef<number | null>(null);
+  const selfHostedDirtyRef = useRef(false);
   const [openInfoId, setOpenInfoId] = useState<string | null>(null);
   const closeInfo = useCallback(() => setOpenInfoId(null), []);
   const renderInfo = (sectionId: string, label: string, content: React.ReactNode) => (
@@ -1009,10 +1098,27 @@ export function HostPreferencesSurface() {
   const hasDebugDraft = Object.keys(effectiveDebugDraft).length > 0;
   const voiceTokenDirty = Boolean(voiceToken.trim()) || voiceTestRunning || voiceTokenClearing;
   const dirty = Boolean(baselineRef.current && !loading && !saving && (hasGeneralDraft || hasDebugDraft));
+  const selfHostedServerState = preferences?.self_hosted || null;
+  const selfHostedServerUrl = clean(selfHostedServerState?.self_hosted_url);
+  const selfHostedServerSitesUrl = clean(selfHostedServerState?.self_hosted_sites_url);
+  const selfHostedServerEnabled = selfHostedServerState?.self_hosted_enabled === true;
+  const selfHostedServerAgentPref =
+    selfHostedServerState?.self_hosted_agent_url_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted';
+  const selfHostedServerQrPref =
+    selfHostedServerState?.self_hosted_qr_target_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted';
+  const selfHostedDirty = Boolean(
+    baselineRef.current &&
+      (selfHostedEnabledDraft !== selfHostedServerEnabled ||
+        selfHostedUrlDraft.trim() !== selfHostedServerUrl ||
+        selfHostedSitesUrlDraft.trim() !== selfHostedServerSitesUrl ||
+        selfHostedAgentPrefDraft !== selfHostedServerAgentPref ||
+        selfHostedQrPrefDraft !== selfHostedServerQrPref)
+  );
+  selfHostedDirtyRef.current = selfHostedDirty;
   const hasUnsavedChanges = Boolean(
     baselineRef.current &&
       !loading &&
-      (saving || hasGeneralDraft || hasDebugDraft || voiceTokenDirty || customAddressDirty)
+      (saving || hasGeneralDraft || hasDebugDraft || voiceTokenDirty || customAddressDirty || selfHostedDirty)
   );
   const patch = (next: Partial<Draft>) => setDraft((current) => ({ ...current, ...next }));
   const hostHandoffScopeKey = (data?: Preferences | null) =>
@@ -1264,6 +1370,37 @@ export function HostPreferencesSurface() {
     }
     return true;
   };
+  const hydrateSelfHostedFromPreferences = useCallback(
+    (data: Preferences | null | undefined, { initialLoad }: { initialLoad: boolean }) => {
+      const shData = data?.self_hosted || null;
+      if (!initialLoad && selfHostedDirtyRef.current) {
+        return;
+      }
+      setSelfHostedEnabledDraft(shData?.self_hosted_enabled === true);
+      setSelfHostedUrlDraft(clean(shData?.self_hosted_url));
+      setSelfHostedSitesUrlDraft(clean(shData?.self_hosted_sites_url));
+      setSelfHostedAgentPrefDraft(
+        shData?.self_hosted_agent_url_preference === 'managed_tunnel'
+          ? 'managed_tunnel'
+          : 'self_hosted'
+      );
+      setSelfHostedQrPrefDraft(
+        shData?.self_hosted_qr_target_preference === 'managed_tunnel'
+          ? 'managed_tunnel'
+          : 'self_hosted'
+      );
+      const lastVerified = shData?.last_verified || null;
+      const verifiedSummary =
+        (lastVerified?.ok && lastVerified.summary) ||
+        (shData?.verified && shData?.last_verification?.summary) ||
+        '';
+      setSelfHostedVerifiedText(verifiedSummary ? `✓ ${verifiedSummary}` : '');
+      if (!selfHostedUserToggledRef.current) {
+        setSelfHostedExpanded(Boolean(shData?.self_hosted_configured || shData?.self_hosted_url));
+      }
+    },
+    []
+  );
   const reconcilePreferencesFromHost = useCallback(
     async ({
       submittedBaseline,
@@ -1316,6 +1453,7 @@ export function HostPreferencesSurface() {
           setDraft(restored);
           setUpdate(fresh.update || null);
           setDebugDraft(restoredDebug);
+          hydrateSelfHostedFromPreferences(fresh, { initialLoad: true });
           setVoiceToken(restoredVoiceToken);
           if (restoredCustomAddressDraft !== null) {
             customAddressDraftRef.current = restoredCustomAddressDraft;
@@ -1339,6 +1477,7 @@ export function HostPreferencesSurface() {
           setDraft((current) => mergeOysterunSettingsRead(current, previousBaseline, saved));
           setDebugDraft((current) => pruneEqualDebugDraft(current, fresh.debug_options?.entries));
           setPreferences(fresh);
+          hydrateSelfHostedFromPreferences(fresh, { initialLoad: false });
           if (fresh.update) setUpdate(fresh.update);
           if (forInitialLoad) setLoading(false);
         }
@@ -1346,7 +1485,7 @@ export function HostPreferencesSurface() {
         if (forInitialLoad && mountedRef.current) setLoading(false);
       }
     },
-    [consumeRememberedDraft, loadDiagnostics, loadProviders]
+    [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders]
   );
   const refreshPreferencesPreservingDrafts = useCallback(async () => {
     if (!mountedRef.current) return;
@@ -1380,10 +1519,18 @@ export function HostPreferencesSurface() {
       setDebugDraft((current) => pruneEqualDebugDraft(current, data.debug_options?.entries));
       setPreferences(data);
       if (data.update) setUpdate(data.update);
+      hydrateSelfHostedFromPreferences(data, { initialLoad: false });
+      if (typeof window !== 'undefined') {
+        try {
+          window.dispatchEvent(new window.Event('oysterun:refresh-host-origins'));
+        } catch {
+          // Ignore restricted/headless event environments.
+        }
+      }
     } catch {
       /* preserve user drafts on failed partial refresh */
     }
-  }, [reconcilePreferencesFromHost]);
+  }, [hydrateSelfHostedFromPreferences, reconcilePreferencesFromHost]);
   const load = useCallback(async () => {
     setLoading(true); setError(''); setTrafficLimited(false);
     const genAtStart = prefsSaveGenRef.current;
@@ -1417,6 +1564,7 @@ export function HostPreferencesSurface() {
         customAddressDraft: restoredCustomAddressDraft,
       } = consumeRememberedDraft(saved, data);
       setPreferences(data); setDraft(restored); setUpdate(data.update || null); setDebugDraft(restoredDebug);
+      hydrateSelfHostedFromPreferences(data, { initialLoad: true });
       setUpdateStatus(''); setUpdateError(''); lifecycleController.cancelUpdateConfirmation(); setRestoreStatus(''); setRestartStatus('');
       setRecoveryDiagnosticLoading(false); setRecoveryDiagnosticStatus('');
       setQrError(''); setVoiceToken(restoredVoiceToken); setVoiceTestStatus(''); setVoiceTestError(''); setVoiceTranscript(''); setVoiceLatencyMs(null);
@@ -1440,7 +1588,7 @@ export function HostPreferencesSurface() {
       if (!mountedRef.current) return;
       setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false);
     }
-  }, [consumeRememberedDraft, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
+  }, [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadProviderUpdates(); }, [loadProviderUpdates]);
   const anyProviderUpdating = Boolean(providerUpdates?.rows?.some((row) => row.status === 'updating'));
@@ -1842,17 +1990,36 @@ export function HostPreferencesSurface() {
       ? preferences.remote_runtime_enabled
       : persistedRemoteEnabled;
   const isLocalOnly = !runtimeRemoteEnabled;
-  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl([
-    clean(preferences?.self_hosted_dashboard_url),
-    !isLocalOnly ? clean(preferences?.custom_host_url) : '',
-    !isLocalOnly && managedStatus === 'ready'
-      ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)
-      : '',
-    typeof window !== 'undefined' ? window.location.origin : '',
-  ]);
+  const selfHostedActiveSaved = Boolean(
+    preferences?.self_hosted?.self_hosted_enabled && clean(preferences?.self_hosted?.self_hosted_url)
+  );
+  const selfHostedDualModeActive = !isLocalOnly && selfHostedActiveSaved;
+  const managedQrCandidate =
+    !isLocalOnly
+      ? clean(preferences?.custom_host_url) ||
+        (managedStatus === 'ready'
+          ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)
+          : '')
+      : '';
+  const selfHostedQrCandidate =
+    selfHostedActiveSaved
+      ? clean(preferences?.self_hosted?.self_hosted_url)
+      : clean(preferences?.self_hosted_dashboard_url);
+  const pairingQrCandidates =
+    selfHostedDualModeActive && preferences?.self_hosted?.self_hosted_qr_target_preference === 'managed_tunnel'
+      ? [managedQrCandidate, selfHostedQrCandidate, typeof window !== 'undefined' ? window.location.origin : '']
+      : [selfHostedQrCandidate, managedQrCandidate, typeof window !== 'undefined' ? window.location.origin : ''];
+  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl(pairingQrCandidates);
+  useEffect(() => {
+    // P852 security: if the resolved Pairing QR target changes while the HTTP confirmation overlay
+    // is open (e.g. saved URL changed or toggle switched), invalidate prior consent immediately.
+    if (pendingHttpQrTargetUrl && pendingHttpQrTargetUrl !== pairingQrTargetUrl) {
+      setPendingHttpQrTargetUrl(null);
+    }
+  }, [pendingHttpQrTargetUrl, pairingQrTargetUrl]);
   const directAccessStatus = qrError || (pairingQrTargetUrl
     ? `Pairs a phone to ${pairingQrTargetUrl} with a 10-minute single-use hardware-key enrollment QR.`
-    : 'Phone pairing requires a phone-reachable address. Turn on Remote Access above or open this Host via a LAN or self-hosted address.');
+    : 'Phone pairing requires a phone-reachable address. Turn on Remote Access or Self-Hosted Access above, or open this Host via a LAN address.');
   const performGenerateQr = async () => {
     if (qrLoading) return;
     setQrLoading(true); setQrError(''); setQr(null);
@@ -1867,6 +2034,175 @@ export function HostPreferencesSurface() {
     }
     void performGenerateQr();
   };
+  const selfHostedValidation = validateSelfHostedDraftUrls(
+    selfHostedUrlDraft,
+    selfHostedSitesUrlDraft
+  );
+  const syncSelfHostedFromServer = (
+    shData?: SelfHostedPreferencesState | null,
+    nextPrefs?: Preferences | null
+  ) => {
+    if (nextPrefs) setPreferences(nextPrefs);
+    if (shData) {
+      setSelfHostedEnabledDraft(shData.self_hosted_enabled === true);
+      setSelfHostedUrlDraft(clean(shData.self_hosted_url));
+      setSelfHostedSitesUrlDraft(clean(shData.self_hosted_sites_url));
+      setSelfHostedAgentPrefDraft(
+        shData.self_hosted_agent_url_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
+      );
+      setSelfHostedQrPrefDraft(
+        shData.self_hosted_qr_target_preference === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
+      );
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new window.Event('oysterun:refresh-host-origins'));
+      } catch {
+        // Ignore restricted/headless event environments.
+      }
+    }
+  };
+  const saveSelfHosted = async (overrideEnabled?: boolean) => {
+    if (disabled || selfHostedSaving || selfHostedClearing) return;
+    if (!selfHostedValidation.valid) {
+      showOysterunShellNotice(selfHostedValidation.error, { error: true });
+      return;
+    }
+    const targetEnabled =
+      typeof overrideEnabled === 'boolean'
+        ? overrideEnabled
+        : selfHostedValidation.normalizedUrl
+          ? selfHostedEnabledDraft || !selfHostedServerState?.self_hosted_configured
+          : false;
+    setSelfHostedSaving(true);
+    try {
+      const result = await requestOysterunSessionSurface<
+        SelfHostedPreferencesState & { preferences?: Preferences }
+      >('/dev/self-hosted', {
+        method: 'PUT',
+        body: JSON.stringify({
+          self_hosted_enabled: targetEnabled,
+          self_hosted_url: selfHostedValidation.normalizedUrl,
+          self_hosted_sites_url: selfHostedValidation.normalizedSitesUrl,
+          self_hosted_agent_url_preference: selfHostedAgentPrefDraft,
+          self_hosted_qr_target_preference: selfHostedQrPrefDraft,
+        }),
+      });
+      const nextSh = result.preferences?.self_hosted || result;
+      syncSelfHostedFromServer(nextSh, result.preferences || null);
+      if (
+        clean(nextSh?.self_hosted_url) !== selfHostedServerUrl ||
+        clean(nextSh?.self_hosted_sites_url) !== selfHostedServerSitesUrl
+      ) {
+        setSelfHostedVerifiedText('');
+      }
+      const managedStateLabel = isLocalOnly ? 'disabled' : 'enabled';
+      if (nextSh?.self_hosted_enabled && nextSh?.self_hosted_url) {
+        const noticeText = nextSh.self_hosted_sites_url
+          ? `Your domains for Oysterun (${nextSh.self_hosted_url}) and Websites (${nextSh.self_hosted_sites_url}) are available now. Managed Tunnel remains unchanged (${managedStateLabel}).`
+          : `Your domain for Oysterun (${nextSh.self_hosted_url}) is available now. Managed Tunnel remains unchanged (${managedStateLabel}).`;
+        showOysterunShellNotice(noticeText);
+      } else {
+        showOysterunShellNotice(
+          `Self-hosted access disabled. Managed Tunnel remains unchanged (${managedStateLabel}).`
+        );
+      }
+    } catch (reason) {
+      showOysterunShellNotice(
+        errorText(reason, { fallback: 'Could not save self-hosted configuration.' }),
+        { error: true }
+      );
+    } finally {
+      setSelfHostedSaving(false);
+    }
+  };
+  const testSelfHosted = async () => {
+    if (disabled || selfHostedTesting) return;
+    if (!selfHostedValidation.valid || !selfHostedValidation.normalizedUrl) {
+      showOysterunShellNotice(
+        selfHostedValidation.error || 'Enter a Dashboard URL to test.',
+        { error: true }
+      );
+      return;
+    }
+    setSelfHostedTesting(true);
+    setSelfHostedTestSlow(false);
+    if (selfHostedTestTimerRef.current !== null) {
+      window.clearTimeout(selfHostedTestTimerRef.current);
+    }
+    selfHostedTestTimerRef.current = window.setTimeout(() => {
+      setSelfHostedTestSlow(true);
+    }, 5000);
+    try {
+      const result = await requestOysterunSessionSurface<{
+        ok?: boolean;
+        summary?: string;
+        verified_at?: string;
+        dashboard?: { ok?: boolean; message?: string; url?: string };
+        websites?: { ok?: boolean; message?: string; url?: string } | null;
+      }>('/dev/self-hosted/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          self_hosted_url: selfHostedValidation.normalizedUrl,
+          self_hosted_sites_url: selfHostedValidation.normalizedSitesUrl,
+        }),
+      });
+      if (result?.ok) {
+        const summary = result.summary || `Verified ${selfHostedValidation.normalizedUrl}`;
+        setSelfHostedVerifiedText(`✓ ${summary}`);
+        showOysterunShellNotice(summary);
+      } else {
+        setSelfHostedVerifiedText('');
+        const detail =
+          result?.dashboard?.ok === false
+            ? result.dashboard.message
+            : result?.websites?.ok === false
+              ? result.websites.message
+              : result?.summary || 'Self-hosted connectivity test failed.';
+        showOysterunShellNotice(detail || 'Self-hosted connectivity test failed.', { error: true });
+      }
+    } catch (reason) {
+      setSelfHostedVerifiedText('');
+      showOysterunShellNotice(
+        errorText(reason, { fallback: 'Could not test self-hosted connectivity.' }),
+        { error: true }
+      );
+    } finally {
+      if (selfHostedTestTimerRef.current !== null) {
+        window.clearTimeout(selfHostedTestTimerRef.current);
+        selfHostedTestTimerRef.current = null;
+      }
+      setSelfHostedTestSlow(false);
+      setSelfHostedTesting(false);
+    }
+  };
+  const clearSelfHosted = async () => {
+    if (disabled || selfHostedClearing || selfHostedSaving) return;
+    setSelfHostedClearing(true);
+    try {
+      const result = await requestOysterunSessionSurface<
+        SelfHostedPreferencesState & { preferences?: Preferences }
+      >('/dev/self-hosted/clear', { method: 'POST', body: '{}' });
+      setSelfHostedVerifiedText('');
+      syncSelfHostedFromServer(result.preferences?.self_hosted || result, result.preferences || null);
+      showOysterunShellNotice('Self-hosted URLs cleared. Local access continues normally.');
+    } catch (reason) {
+      showOysterunShellNotice(
+        errorText(reason, { fallback: 'Could not clear self-hosted configuration.' }),
+        { error: true }
+      );
+    } finally {
+      setSelfHostedClearing(false);
+    }
+  };
+  useEffect(
+    () => () => {
+      if (selfHostedTestTimerRef.current !== null) {
+        window.clearTimeout(selfHostedTestTimerRef.current);
+      }
+    },
+    []
+  );
   // beta.32 restartHostFromPreferences; the shared handoff owns the request,
   // the follow, the countdown and the sign-in gate signal.
   // P450: Restart Host goes straight to the overlay's step progress. While an
@@ -2739,6 +3075,7 @@ export function HostPreferencesSurface() {
       const result = await requestOysterunSessionSurface<{
         preferences?: Preferences;
         remote_enabled?: boolean;
+        existing_shared_websites_count?: number;
       }>('/dev/preferences/remote-access', {
         method: 'POST',
         body: JSON.stringify({ enabled: nextEnabled }),
@@ -2748,9 +3085,13 @@ export function HostPreferencesSurface() {
       } else {
         await refreshPreferencesPreservingDrafts();
       }
+      const sharedWebsitesNote =
+        nextEnabled && Number(result?.existing_shared_websites_count || 0) > 0
+          ? ' Existing shared websites on this Host are now also reachable via Managed Tunnel.'
+          : '';
       showOysterunShellNotice(
         nextEnabled
-          ? 'Remote Access turned on. Connecting to Oysterun Managed Tunnel…'
+          ? `Remote Access turned on. Connecting to Oysterun Managed Tunnel…${sharedWebsitesNote}`
           : 'Remote Access turned off. Your account stays linked and local access continues normally.'
       );
     } catch (reason) {
@@ -2987,6 +3328,7 @@ export function HostPreferencesSurface() {
             account={preferences?.account ?? null}
             disabled={disabled}
             localOnly={isLocalOnly}
+            selfHostedActive={selfHostedActiveSaved}
             onEnableRemote={openRemoteSetup}
             onAccountChanged={(next) => {
               const boundChanged = Boolean(preferences?.account?.bound) !== Boolean(next.bound);
@@ -3091,6 +3433,282 @@ export function HostPreferencesSurface() {
                 </div></details></Field>
               </>
             ) : null}
+            <Field label="Self-Hosted Access" full>
+              <div
+                className="hp-self-hosted-disclosure"
+                id="host-self-hosted-section"
+                data-oysterun-self-hosted-expanded={String(selfHostedExpanded)}
+              >
+                <div className="hp-self-hosted-header">
+                  <button
+                    type="button"
+                    id="host-self-hosted-disclosure-btn"
+                    className="hp-self-hosted-toggle-btn"
+                    aria-expanded={selfHostedExpanded}
+                    aria-controls="host-self-hosted-panel"
+                    onClick={() => {
+                      selfHostedUserToggledRef.current = true;
+                      setSelfHostedExpanded((current) => !current);
+                    }}
+                  >
+                    <OysterunChevron variant="inline" size={16} expanded={selfHostedExpanded} />
+                    <span>Self-Hosted HTTPS Domain / Fixed IP</span>
+                  </button>
+                  {renderInfo(
+                    'host-self-hosted-info',
+                    'Self-Hosted HTTPS Domain / Fixed IP',
+                    <>
+                      <p>
+                        Use your own HTTPS reverse proxy or fixed IP to reach this Host and share websites without an Oysterun account or Managed Tunnel.
+                      </p>
+                      <p>
+                        <a href={SELF_HOSTED_GUIDE_URL} target="_blank" rel="noreferrer">
+                          Setup guide<ExternalLinkIcon />
+                        </a>
+                      </p>
+                    </>
+                  )}
+                </div>
+                {selfHostedExpanded ? (
+                  <div className="hp-self-hosted-body" id="host-self-hosted-panel">
+                    <div className="toggle-row">
+                      <span>
+                        <strong>Enable Self-Hosted Access</strong>
+                        <div className="field-hint">
+                          Works independently of Managed Tunnel; turning off immediately refuses self-hosted traffic.
+                        </div>
+                      </span>
+                      <OysterunSwitch
+                        id="host-self-hosted-enabled-toggle"
+                        aria-label="Enable Self-Hosted Access"
+                        checked={selfHostedEnabledDraft}
+                        disabled={disabled || selfHostedSaving || selfHostedClearing}
+                        onChange={(event) => {
+                          const nextVal = event.target.checked;
+                          setSelfHostedEnabledDraft(nextVal);
+                          if (
+                            selfHostedServerUrl &&
+                            selfHostedUrlDraft.trim() === selfHostedServerUrl &&
+                            selfHostedSitesUrlDraft.trim() === selfHostedServerSitesUrl
+                          ) {
+                            void saveSelfHosted(nextVal);
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="hp-self-hosted-field">
+                      <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-url-input">
+                        Dashboard HTTPS URL
+                      </label>
+                      <div className="settings-copy-url-control">
+                        <input
+                          id="host-self-hosted-url-input"
+                          type="url"
+                          value={selfHostedUrlDraft}
+                          placeholder="https://oysterun.example.com"
+                          disabled={disabled || selfHostedSaving || selfHostedClearing}
+                          onChange={(event) => {
+                            setSelfHostedUrlDraft(event.target.value);
+                            setSelfHostedVerifiedText('');
+                          }}
+                        />
+                        <button
+                          className="btn-primary btn-compact settings-copy-url-btn"
+                          id="host-self-hosted-url-copy-btn"
+                          type="button"
+                          disabled={!selfHostedUrlDraft.trim()}
+                          onClick={() => void copyValue(selfHostedUrlDraft.trim(), 'Self-Hosted Dashboard URL')}
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <div className="field-hint">
+                        Forward to <code>http://127.0.0.1:{selfHostedServerState?.local_port || 8802}</code> (or enter a fixed-IP <code>http://</code> URL).
+                      </div>
+                    </div>
+                    <div className="hp-self-hosted-field">
+                      <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-sites-url-input">
+                        Websites HTTPS URL (optional)
+                      </label>
+                      <div className="settings-copy-url-control">
+                        <input
+                          id="host-self-hosted-sites-url-input"
+                          type="url"
+                          value={selfHostedSitesUrlDraft}
+                          placeholder="https://sites.example.com"
+                          disabled={disabled || selfHostedSaving || selfHostedClearing}
+                          onChange={(event) => {
+                            setSelfHostedSitesUrlDraft(event.target.value);
+                            setSelfHostedVerifiedText('');
+                          }}
+                        />
+                        <button
+                          className="btn-primary btn-compact settings-copy-url-btn"
+                          id="host-self-hosted-sites-url-copy-btn"
+                          type="button"
+                          disabled={!selfHostedSitesUrlDraft.trim()}
+                          onClick={() => void copyValue(selfHostedSitesUrlDraft.trim(), 'Self-Hosted Websites URL')}
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <div className="field-hint">
+                        Separate origin for shared <code>/sites/</code> websites (forward to <code>http://127.0.0.1:{selfHostedServerState?.site_port || 8803}</code>). Must differ from Dashboard URL.
+                      </div>
+                    </div>
+                    {!isLocalOnly && selfHostedEnabledDraft && Boolean(selfHostedUrlDraft.trim()) ? (
+                      <div
+                        className="hp-self-hosted-dual-grid"
+                        id="host-self-hosted-dual-mode-prefs"
+                        data-oysterun-self-hosted-dual-mode="true"
+                      >
+                        <div className="hp-self-hosted-field">
+                          <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-agent-url-pref">
+                            Default URL for Agent links
+                          </label>
+                          <select
+                            id="host-self-hosted-agent-url-pref"
+                            value={selfHostedAgentPrefDraft}
+                            disabled={disabled || selfHostedSaving || selfHostedClearing}
+                            onChange={(event) =>
+                              setSelfHostedAgentPrefDraft(
+                                event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
+                              )
+                            }
+                          >
+                            <option value="self_hosted">Self-Hosted</option>
+                            <option value="managed_tunnel">Managed Tunnel</option>
+                          </select>
+                        </div>
+                        <div className="hp-self-hosted-field">
+                          <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-qr-target-pref">
+                            Pairing QR target
+                          </label>
+                          <select
+                            id="host-self-hosted-qr-target-pref"
+                            value={selfHostedQrPrefDraft}
+                            disabled={disabled || selfHostedSaving || selfHostedClearing}
+                            onChange={(event) =>
+                              setSelfHostedQrPrefDraft(
+                                event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
+                              )
+                            }
+                          >
+                            <option value="self_hosted">Self-Hosted</option>
+                            <option value="managed_tunnel">Managed Tunnel</option>
+                          </select>
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="hp-self-hosted-field" id="host-self-hosted-phone-notifications">
+                      <span className="hp-title-with-info">
+                        <span className="hp-self-hosted-field-label">Phone Notifications</span>
+                        {renderInfo(
+                          'host-self-hosted-phone-notifications-info',
+                          'Phone Notifications',
+                          <p>
+                            iOS and Android push alerts are relayed through Oysterun Cloud with no Oysterun account required when you pair your phone via QR.
+                          </p>
+                        )}
+                      </span>
+                      <div className="hp-self-hosted-pills">
+                        <span
+                          className="hp-self-hosted-pill"
+                          id="host-self-hosted-ios-pill"
+                          data-registered={String(
+                            selfHostedServerState?.phone_notifications?.ios_registered === true
+                          )}
+                        >
+                          {selfHostedServerState?.phone_notifications?.ios_registered === true
+                            ? '✓ iPhone: Registered'
+                            : 'iPhone: Not registered'}
+                        </span>
+                        <span
+                          className="hp-self-hosted-pill"
+                          id="host-self-hosted-android-pill"
+                          data-registered={String(
+                            selfHostedServerState?.phone_notifications?.android_registered === true
+                          )}
+                        >
+                          {selfHostedServerState?.phone_notifications?.android_registered === true
+                            ? '✓ Android: Registered'
+                            : 'Android: Not registered'}
+                        </span>
+                      </div>
+                    </div>
+                    {!selfHostedValidation.valid ? (
+                      <div className="field-hint field-warning" id="host-self-hosted-validation-error">
+                        {selfHostedValidation.error}
+                      </div>
+                    ) : null}
+                    {selfHostedTesting ? (
+                      <div className="field-hint" id="host-self-hosted-test-status" role="status" aria-live="polite">
+                        {selfHostedTestSlow
+                          ? 'Still checking DNS, TLS, and reverse proxy routing…'
+                          : 'Testing connection…'}
+                      </div>
+                    ) : selfHostedVerifiedText ? (
+                      <div
+                        className="hp-self-hosted-verified"
+                        id="host-self-hosted-test-status"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        {selfHostedVerifiedText}
+                      </div>
+                    ) : null}
+                    <div className="toolbar">
+                      <button
+                        className="btn-primary"
+                        type="button"
+                        id="host-self-hosted-save-btn"
+                        disabled={
+                          disabled ||
+                          selfHostedSaving ||
+                          selfHostedClearing ||
+                          !selfHostedValidation.valid ||
+                          (!selfHostedUrlDraft.trim() && !selfHostedServerState?.self_hosted_configured)
+                        }
+                        onClick={() => void saveSelfHosted()}
+                      >
+                        {selfHostedSaving ? 'Saving...' : 'Save'}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        type="button"
+                        id="host-self-hosted-test-btn"
+                        disabled={
+                          disabled ||
+                          selfHostedTesting ||
+                          selfHostedClearing ||
+                          !selfHostedValidation.valid ||
+                          !selfHostedValidation.normalizedUrl
+                        }
+                        onClick={() => void testSelfHosted()}
+                      >
+                        {selfHostedTesting ? 'Testing...' : 'Test Connection'}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        type="button"
+                        id="host-self-hosted-clear-btn"
+                        disabled={
+                          disabled ||
+                          selfHostedClearing ||
+                          selfHostedSaving ||
+                          (!selfHostedServerState?.self_hosted_configured &&
+                            !selfHostedUrlDraft.trim() &&
+                            !selfHostedSitesUrlDraft.trim())
+                        }
+                        onClick={() => void clearSelfHosted()}
+                      >
+                        {selfHostedClearing ? 'Clearing...' : 'Clear'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </Field>
             <Field label="Pairing QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" data-testid="host-pairing-qr-btn" disabled={disabled || qrLoading || !pairingQrTargetUrl} onClick={() => generateQr()}>{qrLoading ? 'Generating...' : 'Generate Pairing QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun pairing QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.{qr?.host_url ? ` Target: ${qr.host_url}` : ''}</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
@@ -3407,8 +4025,32 @@ export function HostPreferencesSurface() {
     <OysterunLifecycleOverlay view={lifecycleOverlay} busy={disabled} onConfirm={runUpdate} onCancel={lifecycleController.cancelUpdateConfirmation} onClose={lifecycleController.closeResult} />
     <OysterunOverlay
       open={Boolean(pendingHttpQrTargetUrl)}
-      title="Generate Pairing QR over unencrypted HTTP?"
+      title="Pair over HTTP?"
       testId="oysterun-http-pairing-qr-confirm-overlay"
+      onDialogKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setPendingHttpQrTargetUrl(null);
+          return;
+        }
+        if (event.key === 'Tab') {
+          const buttons = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+          );
+          if (buttons.length === 0) return;
+          event.preventDefault();
+          const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          const nextIdx = event.shiftKey
+            ? idx <= 0
+              ? buttons.length - 1
+              : idx - 1
+            : idx < 0 || idx >= buttons.length - 1
+              ? 0
+              : idx + 1;
+          buttons[nextIdx]?.focus();
+        }
+      }}
       actions={[
         {
           label: 'Cancel',
@@ -3420,25 +4062,24 @@ export function HostPreferencesSurface() {
           onClick: () => setPendingHttpQrTargetUrl(null),
         },
         {
-          label: 'Generate Pairing QR over HTTP',
+          label: 'Continue anyway',
           kind: 'danger',
           buttonProps: {
             'data-testid': 'oysterun-http-pairing-qr-continue',
           },
           onClick: () => {
+            const expectedTarget = pendingHttpQrTargetUrl;
             setPendingHttpQrTargetUrl(null);
+            if (!expectedTarget || expectedTarget !== pairingQrTargetUrl) return;
             void performGenerateQr();
           },
         },
       ]}
     >
       <p>
-        This Pairing QR points to <strong>{pendingHttpQrTargetUrl}</strong> over an unencrypted HTTP
-        connection.
-      </p>
-      <p>
-        Pairing over unencrypted HTTP exposes enrollment proofs on the network. Use HTTPS or enable
-        Managed Tunnel whenever possible.
+        This QR code points to <strong>{pendingHttpQrTargetUrl}</strong>, which uses unencrypted
+        HTTP. Someone on the network could steal your credentials or take over your session when you
+        pair or sign in.
       </p>
     </OysterunOverlay>
   {dialog}

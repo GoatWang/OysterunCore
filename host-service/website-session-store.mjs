@@ -34,6 +34,23 @@ function passwordBinding(token, access, password) {
   return value ? sha256(`oysterun-website-password\0${token}\0${value}`) : null;
 }
 
+function normalizeSessionOrigin(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSessionChannel(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed ? trimmed : null;
+}
+
 export class WebsiteSessionStore {
   constructor({ configDir, now = () => Date.now(), ttlMs = WEBSITE_SESSION_TTL_MS } = {}) {
     if (!configDir) throw new Error("Website session store configDir is required");
@@ -60,13 +77,17 @@ export class WebsiteSessionStore {
       Number.isInteger(row.expires_at_ms) &&
       (row.password_binding === null || /^[a-f0-9]{64}$/.test(row.password_binding)) &&
       (row.dashboard_binding === undefined || row.dashboard_binding === null || /^[a-f0-9]{64}$/.test(row.dashboard_binding)) &&
-      (row.owner_handoff === undefined || typeof row.owner_handoff === "boolean")
+      (row.owner_handoff === undefined || typeof row.owner_handoff === "boolean") &&
+      (row.origin === undefined || row.origin === null || normalizeSessionOrigin(row.origin) !== null) &&
+      (row.channel === undefined || row.channel === null || typeof row.channel === "string")
         ? [[row.hash, {
             agentId: row.agent_id,
             access: row.access,
             passwordBinding: row.password_binding,
             dashboardBinding: row.dashboard_binding ?? null,
             ownerHandoff: Boolean(row.owner_handoff || row.dashboard_binding),
+            origin: normalizeSessionOrigin(row.origin),
+            channel: normalizeSessionChannel(row.channel),
             issuedAtMs: row.issued_at_ms,
             expiresAtMs: row.expires_at_ms,
           }]]
@@ -88,7 +109,11 @@ export class WebsiteSessionStore {
   // A new sign-in for the website as it is configured now.
   // dashboardBinding: the hash of the Dashboard sign-in this one depends on, or null.
   // ownerHandoff: true when issued through Owner handoff (Dashboard tab or App website view), false for visitor password login.
-  create(agentId, { access, password, dashboardBinding = null, ownerHandoff = false } = {}) {
+  // origin / channel: exact normalized Websites origin and trusted ingress channel that issued this session (P852).
+  create(
+    agentId,
+    { access, password, dashboardBinding = null, ownerHandoff = false, origin = null, channel = null } = {}
+  ) {
     if (!agentId) throw new Error("Website session agentId is required");
     const token = randomUUID();
     const issuedAtMs = this.now();
@@ -98,6 +123,8 @@ export class WebsiteSessionStore {
       passwordBinding: passwordBinding(token, access, password),
       dashboardBinding: dashboardBinding || null,
       ownerHandoff: Boolean(ownerHandoff || dashboardBinding),
+      origin: normalizeSessionOrigin(origin),
+      channel: normalizeSessionChannel(channel),
       issuedAtMs,
       expiresAtMs: issuedAtMs + this.ttlMs,
     });
@@ -106,9 +133,19 @@ export class WebsiteSessionStore {
   }
 
   // Whether this token signs in to this website as it is configured now, plus whether it is an Owner session.
-  // An expired sign-in, or one made under another password or access mode, is removed.
+  // An expired sign-in, or one made under another password, access mode, or revoked origin/channel, is removed.
   // dashboardActive(hash) says whether a bound Dashboard sign-in still exists.
-  verifySession(token, agentId, { access, password } = {}, { dashboardActive = () => false } = {}) {
+  verifySession(
+    token,
+    agentId,
+    { access, password } = {},
+    {
+      dashboardActive = () => false,
+      expectedOrigin = undefined,
+      expectedChannel = undefined,
+      originAllowed = null,
+    } = {}
+  ) {
     if (!token) return { valid: false, ownerSession: false };
     const hash = websiteSessionHash(token);
     const record = this.sessions.get(hash);
@@ -117,16 +154,50 @@ export class WebsiteSessionStore {
       this.now() >= record.expiresAtMs ||
       record.access !== String(access || "") ||
       record.passwordBinding !== passwordBinding(token, access, password) ||
-      (record.dashboardBinding !== null && !dashboardActive(record.dashboardBinding));
+      (record.dashboardBinding !== null && !dashboardActive(record.dashboardBinding)) ||
+      (typeof originAllowed === "function" && !originAllowed(record.origin, record.channel));
     if (stale) {
       this.sessions.delete(hash);
       this.#persist();
       return { valid: false, ownerSession: false };
     }
+    if (expectedOrigin !== undefined) {
+      const normalizedExpected = normalizeSessionOrigin(expectedOrigin);
+      if (!normalizedExpected || !record.origin || record.origin !== normalizedExpected) {
+        return { valid: false, ownerSession: false };
+      }
+    }
+    if (expectedChannel !== undefined) {
+      const normalizedExpectedChannel = normalizeSessionChannel(expectedChannel);
+      if (!normalizedExpectedChannel || !record.channel || record.channel !== normalizedExpectedChannel) {
+        return { valid: false, ownerSession: false };
+      }
+    }
     const ownerSession = Boolean(
       record.dashboardBinding || record.ownerHandoff || record.access === "owner_only"
     );
     return { valid: true, ownerSession };
+  }
+
+  deleteByOrigins(origins, { channel = null } = {}) {
+    const targetOrigins = new Set(
+      (origins || []).map((raw) => normalizeSessionOrigin(raw)).filter(Boolean)
+    );
+    if (!targetOrigins.size) return 0;
+    const normalizedChannel = normalizeSessionChannel(channel);
+    let removed = 0;
+    for (const [hash, record] of this.sessions) {
+      if (
+        record.origin &&
+        targetOrigins.has(record.origin) &&
+        (!normalizedChannel || record.channel === normalizedChannel)
+      ) {
+        this.sessions.delete(hash);
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.#persist();
+    return removed;
   }
 
   verify(token, agentId, site = {}, options = {}) {
@@ -153,6 +224,8 @@ export class WebsiteSessionStore {
         password_binding: record.passwordBinding,
         ...(record.dashboardBinding ? { dashboard_binding: record.dashboardBinding } : {}),
         ...(record.ownerHandoff ? { owner_handoff: true } : {}),
+        ...(record.origin ? { origin: record.origin } : {}),
+        ...(record.channel ? { channel: record.channel } : {}),
         issued_at_ms: record.issuedAtMs,
         expires_at_ms: record.expiresAtMs,
       })),

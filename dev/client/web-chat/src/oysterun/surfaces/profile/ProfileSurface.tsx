@@ -736,12 +736,15 @@ export function ProfileSurface() {
 
   useEffect(() => {
     let active = true;
-    requestOysterunSessionSurface<{ account?: { bound?: boolean } | null }>(
-      '/dev/preferences/account'
-    )
+    requestOysterunSessionSurface<{
+      account?: { bound?: boolean } | null;
+      website_sharing_available?: boolean;
+    }>('/dev/preferences/account')
       .then((res) => {
         if (!active) return;
-        if (typeof res?.account?.bound === 'boolean') {
+        if (res?.website_sharing_available === true) {
+          setHostAccountBound(true);
+        } else if (typeof res?.account?.bound === 'boolean') {
           setHostAccountBound(res.account.bound);
         }
       })

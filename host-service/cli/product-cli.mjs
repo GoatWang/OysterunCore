@@ -1,4 +1,4 @@
-import { HostIdentityError, hostOrigin, isLoopback, isManaged, isPermanent, selectHostRoute } from "./host-route.mjs";
+import { HostIdentityError, displayHostOrigin, hostOrigin, isLoopback, isManaged, isPermanent, selectHostRoute } from "./host-route.mjs";
 import { localListenerBindingPath } from "../host-listener-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { oysterunProductSkillRoot } from "../provider-skill-roots.mjs";
@@ -955,7 +955,7 @@ async function resolveHostUserOrigin({ options, env, fetchFn }) {
   const { target, data } = await apiRequest({ method: "GET", path: "/health", options, env, fetchFn, auth: false });
   const address = typeof data?.host_address === "string" ? data.host_address.trim() : "";
   const shareable = address || (!isLoopback(target.origin) && !isManaged(target.origin) ? target.origin : null);
-  return shareable && !isLoopback(shareable) ? hostOrigin(shareable) : null;
+  return shareable && !isLoopback(shareable) ? displayHostOrigin(shareable) : null;
 }
 
 async function awaitBackgroundMessageSearch({ response, clientId, options, env, fetchFn }) {

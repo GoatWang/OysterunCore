@@ -92,6 +92,10 @@ try {
       "https://h-pabc2345efgh5672--sites.tunnel.oysterun.com/sites/P130%20Site/posts/managed-url/",
     index_url:
       "https://h-pabc2345efgh5672--sites.tunnel.oysterun.com/sites/P130%20Site/",
+    open_path: "/sites/P130%20Site/posts/managed-url/",
+    managed_origin: "https://h-pabc2345efgh5672--sites.tunnel.oysterun.com",
+    managed_url:
+      "https://h-pabc2345efgh5672--sites.tunnel.oysterun.com/sites/P130%20Site/posts/managed-url/",
     deliverable_kind: "directory_index",
     raw_local_path_returned: false,
   });

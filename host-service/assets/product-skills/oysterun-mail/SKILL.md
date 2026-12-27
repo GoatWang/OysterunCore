@@ -42,6 +42,11 @@ then send it:
   note needs a small `.html` file.
 - `--summary` is the short line shown in the inbox list. `--severity` is a
   free label (default `info`). `--site-url` links a related page.
+- Before putting a Website URL into `--site-url` or your HTML body, query the
+  Host's active authorized Website URL (`"$OYSTERUN_CLI_BIN" website status --json`
+  or `"$OYSTERUN_CLI_BIN" sessions url --json`) so links always use the Host's
+  current active Self-Hosted or Managed address rather than guessing `localhost`
+  or a stale domain.
 - `--idempotency-key <key>` makes a retried send with the same key create
   only one Mail.
 - The new Mail's ID is `result.mail_id`.

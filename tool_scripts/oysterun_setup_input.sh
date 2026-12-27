@@ -128,13 +128,14 @@ setup_input_validate() {
       [[ -z "$line" || "$line" == \#* ]] && continue
       [[ "$line" == *=* ]] || { setup_input_error 'Invalid setup input format'; return 1; }
       key=${line%%=*}; value=${line#*=}
-      case "$key" in display_name|default_browse_root|dashboard_password|daily_telemetry_enabled) ;; *) setup_input_error 'Unknown setup input field'; return 1;; esac
+      case "$key" in display_name|default_browse_root|dashboard_password|daily_telemetry_enabled|self_hosted_url|self_hosted_sites_url) ;; *) setup_input_error 'Unknown setup input field'; return 1;; esac
       [[ "$seen" != *"|$key|"* ]] || { setup_input_error 'Duplicate setup input field'; return 1; }; seen="$seen$key|"
       case "$key" in
         display_name) name="$value" ;;
         default_browse_root) [[ -z "$value" || "$value" == /* ]] || { setup_input_error 'Setup Browse Root must be absolute'; return 1; }; root="$value" ;;
         dashboard_password) password="$value" ;;
         daily_telemetry_enabled) [[ "$value" == true || "$value" == false ]] || { setup_input_error 'Setup telemetry consent must be true or false'; return 1; }; consent="$value" ;;
+        self_hosted_url|self_hosted_sites_url) ;;
       esac
     done < <(builtin printf '%s' "$setup_input_snapshot")
     [[ -z "$root" || -d "$root" ]] || { setup_input_error "Setup Browse Root must be an existing directory"; return 1; }

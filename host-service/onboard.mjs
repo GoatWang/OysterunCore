@@ -24,6 +24,7 @@ import {
 import { resolveOnboardLifecycleObservation } from "./onboard-lifecycle-status.mjs";
 import { bootAutostartMessage, bootAutostartStatus } from "./linux-boot-autostart.mjs";
 import { runCliAccountBind } from "./cli-account-bind.mjs";
+import { readSelfHostedConfig } from "./self-hosted.mjs";
 import { createInterface } from "node:readline";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -497,6 +498,8 @@ async function main() {
     rawAfter?.managed_tunnel_enabled !== false &&
     Boolean(normalizeString(config.managed_endpoint)) &&
     Boolean(normalizeString(identity.device_token || identity.host_credential));
+  const selfHosted = readSelfHostedConfig(config);
+  const hasActiveSelfHosted = Boolean(selfHosted.active_dashboard_url);
   if (hasActiveRemote) {
     await verifyManagedRoute(config, identity);
   }
@@ -507,7 +510,14 @@ async function main() {
   if (hasActiveRemote) {
     console.log(`Open Oysterun: ${config.managed_endpoint}/app/sessions`);
     console.log(`Host URL: ${config.managed_endpoint}/app/sessions`);
-  } else {
+  }
+  if (hasActiveSelfHosted) {
+    console.log(`Self-Hosted URL: ${selfHosted.active_dashboard_url}/app/sessions`);
+    if (selfHosted.active_sites_url) {
+      console.log(`Websites URL: ${selfHosted.active_sites_url}`);
+    }
+  }
+  if (!hasActiveRemote && !hasActiveSelfHosted) {
     console.log(`Open Oysterun: ${localSessionsUrl}`);
     console.log("Mode: Local only (Remote Access can be enabled anytime in Host Preferences)");
     if (isSshSessionEnv()) {
@@ -520,7 +530,9 @@ async function main() {
       ? "Existing Host configuration, identity and settings were preserved."
       : hasActiveRemote
         ? "Host configuration, Cloud identity, service health, and endpoint were verified."
-        : "Local Host configuration and service health were verified."
+        : hasActiveSelfHosted
+          ? "Local and self-hosted Host configuration and service health were verified."
+          : "Local Host configuration and service health were verified."
   );
   // P494: Linux start-at-boot result (absent on macOS, which uses launchd).
   const bootAutostart = bootAutostartStatus();
@@ -529,7 +541,7 @@ async function main() {
   await maybeRunDeferredFirstRunPhonePairing({
     hadReadyConfig,
     setupActivationDeferred,
-    hasActiveRemote,
+    hasActiveRemote: hasActiveRemote || hasActiveSelfHosted,
     setupInputFile: options.setupInputFile,
     port: localPort,
     configDir: getConfigDir(),

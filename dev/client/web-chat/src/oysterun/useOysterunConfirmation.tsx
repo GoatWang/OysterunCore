@@ -4,7 +4,7 @@ import { OysterunOverlay } from './OysterunOverlay';
 type Confirmation = {
   title: string;
   action: string;
-  description?: string;
+  description?: React.ReactNode;
   cancel?: string;
   danger?: boolean;
 };
@@ -29,20 +29,46 @@ export function useOysterunConfirmation() {
     previousFocus.current?.focus();
     resolve?.(accepted);
   };
+  const handleDialogKeyDown: React.KeyboardEventHandler<HTMLElement> = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+      return;
+    }
+    if (event.key === 'Tab') {
+      const buttons = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+      );
+      if (buttons.length === 0) return;
+      event.preventDefault();
+      const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const nextIdx = event.shiftKey
+        ? idx <= 0
+          ? buttons.length - 1
+          : idx - 1
+        : idx < 0 || idx >= buttons.length - 1
+          ? 0
+          : idx + 1;
+      buttons[nextIdx]?.focus();
+    }
+  };
   const dialog = question && (
-    <div className="oysterun-confirmation" onKeyDown={(event) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(false); }
-      if (event.key === 'Tab') {
-        const buttons = event.currentTarget.querySelectorAll('button');
-        event.preventDefault();
-        buttons[document.activeElement === buttons[0] ? 1 : 0]?.focus();
-      }
-    }}>
-      <OysterunOverlay open title={question.title} actions={[
-        { label: question.cancel || 'Cancel', onClick: () => finish(false), buttonProps: { autoFocus: true } },
-        { label: question.action, kind: question.danger ? 'danger' : 'primary', onClick: () => finish(true) },
-      ]}>{question.description && <p>{question.description}</p>}</OysterunOverlay>
-    </div>);
+    <div className="oysterun-confirmation">
+      <OysterunOverlay
+        open
+        title={question.title}
+        onDialogKeyDown={handleDialogKeyDown}
+        actions={[
+          { label: question.cancel || 'Cancel', onClick: () => finish(false), buttonProps: { autoFocus: true } },
+          { label: question.action, kind: question.danger ? 'danger' : 'primary', onClick: () => finish(true) },
+        ]}
+      >
+        {question.description &&
+          (typeof question.description === 'string' ? <p>{question.description}</p> : question.description)}
+      </OysterunOverlay>
+    </div>
+  );
   return { ask, dialog };
 }
 

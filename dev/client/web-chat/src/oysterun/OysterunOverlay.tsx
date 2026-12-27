@@ -26,6 +26,8 @@ type Props = {
   backdropClassName?: string;
   onClose?: () => void;
   closeLabel?: string;
+  dialogRef?: React.Ref<HTMLElement>;
+  onDialogKeyDown?: React.KeyboardEventHandler<HTMLElement>;
 };
 
 /**
@@ -48,6 +50,8 @@ export function OysterunOverlay({
   backdropClassName = '',
   onClose,
   closeLabel = 'Close',
+  dialogRef,
+  onDialogKeyDown,
 }: Props) {
   if (!open) return null;
   const overlay = (
@@ -63,11 +67,13 @@ export function OysterunOverlay({
       }
     >
       <section
+        ref={dialogRef}
         className={`oysterun-overlay ${dialogClassName}`.trim()}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
         data-testid={testId}
+        onKeyDown={onDialogKeyDown}
       >
         {onClose ? (
           <>

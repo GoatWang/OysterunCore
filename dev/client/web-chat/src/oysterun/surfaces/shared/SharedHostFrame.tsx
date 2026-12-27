@@ -843,12 +843,94 @@ const ANDROID_APP_PAGE_BOTTOM_INSET = `.oysterun-shared-host-shell[data-oysterun
   margin-bottom: env(safe-area-inset-bottom, 0px);
 }`;
 
+const SELF_HOSTED_PREFERENCES_STYLES = `.oysterun-shared-host-shell .hp-self-hosted-disclosure {
+  border: 1px solid rgba(62, 47, 31, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 252, 247, 0.72);
+  padding: 10px 12px;
+}
+.oysterun-shared-host-shell .hp-self-hosted-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.oysterun-shared-host-shell .hp-self-hosted-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+.oysterun-shared-host-shell .hp-self-hosted-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(62, 47, 31, 0.1);
+}
+.oysterun-shared-host-shell .hp-self-hosted-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.oysterun-shared-host-shell .hp-self-hosted-field-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.oysterun-shared-host-shell .hp-self-hosted-dual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .oysterun-shared-host-shell .hp-self-hosted-dual-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.oysterun-shared-host-shell .hp-self-hosted-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.oysterun-shared-host-shell .hp-self-hosted-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid rgba(62, 47, 31, 0.16);
+  background: rgba(244, 236, 221, 0.65);
+  color: var(--ink-soft);
+}
+.oysterun-shared-host-shell .hp-self-hosted-pill[data-registered="true"] {
+  border-color: rgba(42, 139, 78, 0.35);
+  background: rgba(42, 139, 78, 0.12);
+  color: #1f6b3b;
+}
+.oysterun-shared-host-shell .hp-self-hosted-verified {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1f6b3b;
+}`;
+
 export const SHARED_HOST_SCOPED_STYLES = `${sharedHostStyles.keyframes}
 .oysterun-shared-host-shell {
 ${sharedHostStyles.rules}
 }
 ${HOST_PREFERENCES_WIDE_TOC_LAYOUT}
-${ANDROID_APP_PAGE_BOTTOM_INSET}`;
+${ANDROID_APP_PAGE_BOTTOM_INSET}
+${SELF_HOSTED_PREFERENCES_STYLES}`;
 
 export function SharedHostFrame({
   title,
