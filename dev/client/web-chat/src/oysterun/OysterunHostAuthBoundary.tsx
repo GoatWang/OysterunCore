@@ -2,9 +2,11 @@ import React, { FormEvent, ReactNode, useCallback, useEffect, useRef, useState, 
 
 import {
   closeManagedHostBrowserConnection,
+  getManagedHostConfirmedAuthState,
   isTrustedManagedCloudApiOrigin,
   managedHostFetch,
   refreshManagedHostAuthentication,
+  setManagedHostConfirmedAuthentication,
 } from '../../../connectivity/managed-host-browser.mjs';
 import { isManagedHostUnavailableResponse } from '../../../connectivity/managed-host-unavailable-response.mjs';
 import './OysterunHostAuthBoundary.css';
@@ -615,6 +617,7 @@ function hasHostSignInExpiredMark(): boolean {
 }
 
 let hostAuthBoundarySessionEpoch = 0;
+let hostAuthBoundaryCurrentState: 'checking' | 'authenticated' | 'unauthenticated' | 'setup' = 'checking';
 
 function bumpHostAuthBoundarySessionEpoch(): number {
   hostAuthBoundarySessionEpoch += 1;
@@ -623,7 +626,13 @@ function bumpHostAuthBoundarySessionEpoch(): number {
 }
 
 function stopHostFeedsAndTransportForRevocation(): void {
-  bumpHostAuthBoundarySessionEpoch();
+  const nextEpoch = bumpHostAuthBoundarySessionEpoch();
+  if (typeof hostAuthBoundaryCurrentState === 'string') {
+    hostAuthBoundaryCurrentState = 'unauthenticated';
+  }
+  if (typeof setManagedHostConfirmedAuthentication === 'function') {
+    setManagedHostConfirmedAuthentication(false, { authEpoch: nextEpoch, closeExistingPeer: true });
+  }
   setOysterunHostSignedIn(false);
   void closeManagedHostBrowserConnection();
 }
@@ -650,8 +659,27 @@ export function expireOysterunHostSession(
     showExpiredOysterunHostSignIn('remote_revoked', code);
     return;
   }
-  if (!storedToken()) return;
-  bumpHostAuthBoundarySessionEpoch();
+  const boundaryState =
+    typeof hostAuthBoundaryCurrentState === 'string' ? hostAuthBoundaryCurrentState : 'checking';
+  const hasConfirmedCookieSession =
+    boundaryState !== 'setup' &&
+    (boundaryState === 'authenticated' ||
+      (typeof getManagedHostConfirmedAuthState === 'function' &&
+        Boolean(getManagedHostConfirmedAuthState().authenticated)));
+  if (!storedToken() && !hasConfirmedCookieSession) return;
+  const nextEpoch = bumpHostAuthBoundarySessionEpoch();
+  if (typeof hostAuthBoundaryCurrentState === 'string') {
+    hostAuthBoundaryCurrentState = 'unauthenticated';
+  }
+  if (typeof setManagedHostConfirmedAuthentication === 'function') {
+    setManagedHostConfirmedAuthentication(false, { authEpoch: nextEpoch, closeExistingPeer: true });
+  }
+  if (typeof setOysterunHostSignedIn === 'function') {
+    setOysterunHostSignedIn(false);
+  }
+  if (typeof closeManagedHostBrowserConnection === 'function') {
+    void closeManagedHostBrowserConnection();
+  }
   if (
     redirectToOysterunCapacitorBootstrapAfterLogout(
       reason ? { reason, ...(code ? { code } : {}) } : undefined
@@ -806,7 +834,11 @@ function clearPendingLogout(): void {
 
 export async function logoutOysterunHost(): Promise<void> {
   const token = storedToken();
-  bumpHostAuthBoundarySessionEpoch();
+  const nextEpoch = bumpHostAuthBoundarySessionEpoch();
+  hostAuthBoundaryCurrentState = 'unauthenticated';
+  if (typeof setManagedHostConfirmedAuthentication === 'function') {
+    setManagedHostConfirmedAuthentication(false, { authEpoch: nextEpoch, closeExistingPeer: true });
+  }
   setHostSignInExpiredMark(false);
   try {
     if (!(await sendHostLogout(token))) {
@@ -829,6 +861,84 @@ type BrowserAuthCheck =
   | { status: 'remote_revoked'; code?: string }
   | { status: 'rejected' };
 
+type CookiePrecheckResult = BrowserAuthCheck | { status: 'direct_network_error' };
+
+// P867 (VC-0): When a browser holds a stale localStorage.oysterun_token after a P847
+// single-hop 302 HttpOnly Cookie login, sending Authorization: Bearer <stale> causes the Host
+// to reject the request with 401 without falling back to the Cookie (preserving site-origin CSRF
+// invariants). Verify the same-origin HttpOnly Cookie first; only once the Cookie session is
+// confirmed valid, probe the stored Bearer token with credentials:'omit' and clear
+// localStorage.oysterun_token if the Host confirms that Bearer is expired/rejected.
+async function verifySameOriginCookieBeforeBearer(
+  sentToken: string,
+  sentEpoch: number
+): Promise<CookiePrecheckResult | null> {
+  let cookieResponse: Response;
+  try {
+    cookieResponse = await fetchWithTimeout(
+      '/auth/status',
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      },
+      HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS
+    );
+  } catch {
+    return { status: 'direct_network_error' };
+  }
+  if (hostAuthBoundarySessionEpoch !== sentEpoch) return null;
+  if (cookieResponse.ok) {
+    try {
+      const bearerProbe = await fetchWithTimeout(
+        '/auth/status',
+        {
+          method: 'GET',
+          credentials: 'omit',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${sentToken}` },
+        },
+        HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS
+      );
+      if (!bearerProbe.ok && (bearerProbe.status === 401 || bearerProbe.status === 403)) {
+        const { payload: bearerPayload } = await readAuthResponsePayloadAndText(bearerProbe);
+        const bearerConfirmedInvalid =
+          bearerPayload.error === 'Authentication required' ||
+          bearerPayload.code === 'dashboard_session_inactivity_expired' ||
+          bearerPayload.code === 'dashboard_restart_recovery_expired';
+        if (
+          bearerConfirmedInvalid &&
+          storedToken() === sentToken &&
+          hostAuthBoundarySessionEpoch === sentEpoch
+        ) {
+          window.localStorage.removeItem('oysterun_token');
+        }
+      }
+    } catch {
+      // Do not clear localStorage.oysterun_token unless Host explicitly confirmed it expired.
+    }
+    return { status: 'authenticated' };
+  }
+  if (cookieResponse.status === 401) {
+    const { payload } = await readAuthResponsePayloadAndText(cookieResponse);
+    if (payload.code === 'dashboard_restart_recovery_expired') {
+      const lifecycleKind = await readCurrentRestartLifecycleKind();
+      return {
+        status: 'restart_recovery_expired',
+        ...(lifecycleKind ? { lifecycleKind } : {}),
+      };
+    }
+  }
+  if (cookieResponse.status === 403) {
+    const { payload, rawText } = await readAuthResponsePayloadAndText(cookieResponse);
+    const revocationCode = extractRemoteRevocationCode(cookieResponse, payload, rawText);
+    if (revocationCode) {
+      return { status: 'remote_revoked', code: revocationCode };
+    }
+  }
+  return null;
+}
+
 async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
   const pendingLogout = readPendingLogout();
   if (pendingLogout) {
@@ -838,6 +948,15 @@ async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
   }
   const sentToken = storedToken();
   const sentEpoch = hostAuthBoundarySessionEpoch;
+  let directPrecheckNetworkError = false;
+  if (sentToken && typeof verifySameOriginCookieBeforeBearer === 'function') {
+    const cookieCheck = await verifySameOriginCookieBeforeBearer(sentToken, sentEpoch);
+    if (cookieCheck?.status === 'direct_network_error') {
+      directPrecheckNetworkError = true;
+    } else if (cookieCheck) {
+      return cookieCheck;
+    }
+  }
   const request = {
     method: 'GET',
     credentials: 'same-origin',
@@ -848,10 +967,14 @@ async function checkBrowserAuthentication(): Promise<BrowserAuthCheck> {
   // configuration layer. Prefer that exact response; use the managed path
   // when direct bootstrap transport is unavailable.
   let response: Response;
-  try {
-    response = await fetchWithTimeout('/auth/status', request, HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS);
-  } catch {
+  if (directPrecheckNetworkError) {
     response = await managedHostFetch('/auth/status', request);
+  } else {
+    try {
+      response = await fetchWithTimeout('/auth/status', request, HOST_AUTH_DIRECT_FETCH_TIMEOUT_MS);
+    } catch {
+      response = await managedHostFetch('/auth/status', request);
+    }
   }
   if (response.ok) return { status: 'authenticated' };
   const { payload, rawText } = await readAuthResponsePayloadAndText(response);
@@ -1110,10 +1233,25 @@ export async function expireOysterunHostSessionIfRejected(): Promise<boolean> {
     return false;
   }
   if (decision.status === 'really_expired') {
+    const isRemoteRevoked = decision.reason === 'remote_revoked';
+    const boundaryState =
+      typeof hostAuthBoundaryCurrentState === 'string' ? hostAuthBoundaryCurrentState : 'checking';
+    if (!isRemoteRevoked && !storedToken()) {
+      const hasConfirmedCookieSession =
+        boundaryState !== 'setup' &&
+        (boundaryState === 'authenticated' ||
+          (typeof getManagedHostConfirmedAuthState === 'function' &&
+            Boolean(getManagedHostConfirmedAuthState().authenticated)));
+      if (!hasConfirmedCookieSession) {
+        return false;
+      }
+    } else if (isRemoteRevoked && boundaryState === 'unauthenticated') {
+      return false;
+    }
     expireOysterunHostSession(
       decision.reason === 'inactivity_expired'
         ? 'inactivity_expired'
-        : decision.reason === 'remote_revoked'
+        : isRemoteRevoked
           ? 'remote_revoked'
           : undefined,
       decision.code
@@ -1127,6 +1265,19 @@ async function askHostSignInDecision(): Promise<OysterunDashboardAuthDecision> {
   const sentToken = storedToken();
   const sentEpoch = typeof hostAuthBoundarySessionEpoch === 'number' ? hostAuthBoundarySessionEpoch : 0;
   try {
+    if (sentToken && typeof verifySameOriginCookieBeforeBearer === 'function') {
+      const cookieCheck = await verifySameOriginCookieBeforeBearer(sentToken, sentEpoch);
+      if (cookieCheck?.status === 'authenticated') {
+        return { status: 'valid' };
+      }
+      if (cookieCheck?.status === 'remote_revoked') {
+        return {
+          status: 'really_expired',
+          reason: 'remote_revoked',
+          ...(cookieCheck.code ? { code: cookieCheck.code } : {}),
+        };
+      }
+    }
     const response = await fetchAuthenticationStatus({
       method: 'GET',
       credentials: 'same-origin',
@@ -1290,12 +1441,15 @@ function LoginScreen({
   const finalizeAuthenticatedSession = useCallback(
     async (token: string, form?: HTMLFormElement | null) => {
       clearAutoAccountLoginGuard();
-      bumpHostAuthBoundarySessionEpoch();
+      const nextEpoch = bumpHostAuthBoundarySessionEpoch();
       window.localStorage.setItem('oysterun_token', token);
       clearPendingLogout();
       setHostSignInExpiredMark(false);
       // beta.32 doLogin saveOysterunCapacitorDashboardToken: the App keeps this sign-in (R1027-OW18).
       saveOysterunCapacitorDashboardToken(token);
+      if (typeof setManagedHostConfirmedAuthentication === 'function') {
+        setManagedHostConfirmedAuthentication(true, { authEpoch: nextEpoch });
+      }
       await refreshManagedHostAuthentication();
       await recoverStaleCleanSessionPath();
       if (consumeRestartLoginReturnPending()) replaceRouteForRestartLoginReturn();
@@ -1666,10 +1820,29 @@ function LoginScreen({
 }
 
 export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<'checking' | 'authenticated' | 'unauthenticated' | 'setup'>('checking');
+  const [state, setStateRaw] = useState<'checking' | 'authenticated' | 'unauthenticated' | 'setup'>('checking');
   // P539 follow-up: whether this tab shows the login, read by the refused-request listener.
   const stateRef = useRef(state);
+  const setState = useCallback(
+    (nextState: 'checking' | 'authenticated' | 'unauthenticated' | 'setup') => {
+      stateRef.current = nextState;
+      hostAuthBoundaryCurrentState = nextState;
+      if (typeof setManagedHostConfirmedAuthentication === 'function') {
+        if (nextState === 'authenticated') {
+          setManagedHostConfirmedAuthentication(true, { authEpoch: hostAuthBoundarySessionEpoch });
+        } else if (nextState === 'unauthenticated' || nextState === 'setup') {
+          setManagedHostConfirmedAuthentication(false, {
+            authEpoch: hostAuthBoundarySessionEpoch,
+            closeExistingPeer: true,
+          });
+        }
+      }
+      setStateRaw(nextState);
+    },
+    []
+  );
   stateRef.current = state;
+  hostAuthBoundaryCurrentState = state;
   const [expiredLifecycleKind, setExpiredLifecycleKind] = useState<string | null | undefined>(() => {
     const stored = window.sessionStorage.getItem(HOST_RESTART_LOGIN_EXPIRED_KIND_STORAGE_KEY);
     return stored === null ? undefined : stored || null;
@@ -2097,10 +2270,19 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     cancelBrowserCheck();
     cancelReconnectCheck();
     clearReconnectUnknown();
+    if (typeof setManagedHostConfirmedAuthentication === 'function') {
+      setManagedHostConfirmedAuthentication(false, {
+        authEpoch: hostAuthBoundarySessionEpoch,
+        closeExistingPeer: true,
+      });
+    }
+    setOysterunHostSignedIn(false);
+    void closeManagedHostBrowserConnection();
     stateRef.current = 'unauthenticated';
+    hostAuthBoundaryCurrentState = 'unauthenticated';
     setState('unauthenticated');
     void initializeLoggedOutLoginAvailability();
-  }, [cancelAppCheck, cancelBrowserCheck, cancelReconnectCheck, clearReconnectUnknown]);
+  }, [cancelAppCheck, cancelBrowserCheck, cancelReconnectCheck, clearReconnectUnknown, setState]);
 
   const initialHandoff = useRef((window as Window & {
     __oysterunMatchesAppHandoff?: (token: string) => boolean;
@@ -2189,6 +2371,7 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
     };
     window.addEventListener('storage', onSignInChangedInAnotherTab);
     return () => {
+      hostAuthBoundaryCurrentState = 'checking';
       window.removeEventListener('storage', onSignInChangedInAnotherTab);
       window.removeEventListener(OYSTERUN_HOST_REQUEST_REJECTED_EVENT, onRequestRejected);
       window.removeEventListener(OYSTERUN_HOST_REMOTE_REVOKED_EVENT_NAME, onRemoteRevoked);
@@ -2208,8 +2391,20 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
 
   // P793: signed out, the Session list feed and the unread readers stop asking (they were refused every few seconds);
   // signed in again, they start at once.
+  // P867: sync confirmed /auth/status authentication + auth epoch into Managed WebRTC without
+  // treating initial !oysterunHostSignedOut as authenticated or exposing HttpOnly Cookie to JS.
   useEffect(() => {
     if (state !== 'checking') setOysterunHostSignedIn(state === 'authenticated');
+    if (typeof setManagedHostConfirmedAuthentication === 'function') {
+      if (state === 'authenticated') {
+        setManagedHostConfirmedAuthentication(true, { authEpoch: hostAuthBoundarySessionEpoch });
+      } else if (state === 'unauthenticated' || state === 'setup') {
+        setManagedHostConfirmedAuthentication(false, {
+          authEpoch: hostAuthBoundarySessionEpoch,
+          closeExistingPeer: true,
+        });
+      }
+    }
   }, [state]);
 
   useEffect(() => {

@@ -2796,13 +2796,25 @@ function getDashboardSessionToken(req) {
   return getDashboardSessionRecord(token) ? token : null;
 }
 
-function buildDashboardCookie(token, { clear = false } = {}) {
+function isHttpsRequest(req) {
+  if (!req) return false;
+  const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return forwardedProto === "https" || Boolean(req.socket?.encrypted);
+}
+
+function buildDashboardCookie(token, { clear = false, secure = false } = {}) {
   const parts = [
     `${DASHBOARD_COOKIE_NAME}=${clear ? "" : encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
   ];
+  if (secure) {
+    parts.push("Secure");
+  }
   if (clear) {
     parts.push("Max-Age=0");
     return parts.join("; ");
@@ -2819,12 +2831,12 @@ function buildDashboardCookie(token, { clear = false } = {}) {
 function renewDashboardCookie(req, res) {
   if (readConfig().debug_dashboard_session_ttl_hours !== -1) return;
   const token = getDashboardSessionToken(req);
-  if (token) res.setHeader("Set-Cookie", buildDashboardCookie(token));
+  if (token) res.setHeader("Set-Cookie", buildDashboardCookie(token, { secure: isHttpsRequest(req) }));
 }
 
 function issueDashboardLoginSession(
   res,
-  { source = null, userId = null, extraBody = null, extraCookies = null } = {}
+  { source = null, userId = null, extraBody = null, extraCookies = null, secure = false } = {}
 ) {
   const token = randomUUID();
   const nowMs = getCurrentTimeMs();
@@ -2839,7 +2851,7 @@ function issueDashboardLoginSession(
     ? (Number.isInteger(stored?.expiresAtMs) ? stored.expiresAtMs : null)
     : nowMs + ttlHours * 60 * 60 * 1000;
   const cookies = [
-    buildDashboardCookie(token),
+    buildDashboardCookie(token, { secure }),
     ...(Array.isArray(extraCookies) ? extraCookies.filter(Boolean) : []),
   ];
   res.writeHead(200, {
@@ -2860,7 +2872,7 @@ const pendingAccountLoginStates = createPendingAccountLoginStateStore();
 
 function issueDashboardLoginSessionRedirect(
   res,
-  { location = "/app/sessions", source = null, userId = null, extraCookies = null } = {}
+  { location = "/app/sessions", source = null, userId = null, extraCookies = null, secure = false } = {}
 ) {
   const token = randomUUID();
   const nowMs = getCurrentTimeMs();
@@ -2870,7 +2882,7 @@ function issueDashboardLoginSessionRedirect(
     ...(userId ? { userId } : {}),
   });
   const cookies = [
-    buildDashboardCookie(token),
+    buildDashboardCookie(token, { secure }),
     ...(Array.isArray(extraCookies) ? extraCookies.filter(Boolean) : []),
   ];
   res.writeHead(302, {
@@ -19099,7 +19111,7 @@ const server = createServer(async (req, res) => {
           `[setup] Could not align stack PID/origin files during /setup/complete: ${pidErr?.message || pidErr}`
         );
       }
-      issueDashboardLoginSession(res);
+      issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
       console.log(`[setup] Local-first setup completed via /app/setup for "${displayName}"`);
       return;
     }
@@ -19603,6 +19615,7 @@ const server = createServer(async (req, res) => {
         source: "account",
         userId: verified.user_id,
         extraCookies: clearCookies,
+        secure: isHttpsReq,
       });
       console.log(
         `[dashboard] Web account login callback succeeded for user ${verified.user_id}`
@@ -19800,6 +19813,7 @@ const server = createServer(async (req, res) => {
         source: "account",
         userId: verified.user_id,
         extraCookies: [clearNonceCookie],
+        secure: isHttpsReq,
         extraBody: {
           status: "authenticated",
           auth_source: "account",
@@ -19908,6 +19922,7 @@ const server = createServer(async (req, res) => {
       issueDashboardLoginSession(res, {
         source: "account",
         userId: verified.user_id,
+        secure: isHttpsRequest(req),
         extraBody: {
           status: "authenticated",
           auth_source: "account",
@@ -19956,7 +19971,7 @@ const server = createServer(async (req, res) => {
       if (bootstrapToken.trim()) {
         const consumed = consumeHostLoginBootstrapToken(bootstrapToken);
         if (consumed.ok) {
-          issueDashboardLoginSession(res);
+          issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
           console.log(
             `[dashboard] Login successful with one-time bootstrap token ${consumed.token_id}`
           );
@@ -19985,7 +20000,7 @@ const server = createServer(async (req, res) => {
         password.trim() &&
         verifyDashboardPassword(password, credentials.passwordHash)
       ) {
-        issueDashboardLoginSession(res);
+        issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
         console.log(`[dashboard] Login successful for user "${credentials.username}"`);
         return;
       }
@@ -20033,7 +20048,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
-        "Set-Cookie": buildDashboardCookie(handoff.dashboardToken),
+        "Set-Cookie": buildDashboardCookie(handoff.dashboardToken, { secure: isHttpsRequest(req) }),
       });
       res.end(JSON.stringify({
         status: "app_handoff_exchanged",
@@ -21224,7 +21239,7 @@ const server = createServer(async (req, res) => {
       closeTerminalStreamsWithoutValidLogin();
       res.writeHead(200, {
         "Content-Type": "application/json",
-        "Set-Cookie": buildDashboardCookie("", { clear: true }),
+        "Set-Cookie": buildDashboardCookie("", { clear: true, secure: isHttpsRequest(req) }),
       });
       res.end(JSON.stringify({ status: "logged_out" }));
       return;
@@ -21696,7 +21711,7 @@ const server = createServer(async (req, res) => {
         );
         res.writeHead(200, {
           "Content-Type": "application/json",
-          "Set-Cookie": buildDashboardCookie("", { clear: true }),
+          "Set-Cookie": buildDashboardCookie("", { clear: true, secure: isHttpsRequest(req) }),
         });
         res.end(JSON.stringify({ status: "password_changed" }));
         return;

@@ -1083,6 +1083,27 @@ function getStoredDashboardToken() {
   }
 }
 
+let managedHostConfirmedAuthenticated = false;
+let managedHostConfirmedAuthEpoch = 0;
+
+function hasManagedHostAuthentication() {
+  return Boolean(getStoredDashboardToken()) || managedHostConfirmedAuthenticated;
+}
+
+export function getManagedHostAuthTokenState() {
+  if (getStoredDashboardToken()) return "bearer";
+  if (managedHostConfirmedAuthenticated) return "cookie";
+  return "absent";
+}
+
+export function getManagedHostConfirmedAuthState() {
+  return {
+    authenticated: managedHostConfirmedAuthenticated,
+    auth_epoch: managedHostConfirmedAuthEpoch,
+    token_state: getManagedHostAuthTokenState(),
+  };
+}
+
 function getClientInstanceId() {
   // This identity owns one page runtime, not one origin session. Browsers copy
   // sessionStorage into window.open/duplicated tabs, which would otherwise make
@@ -1538,7 +1559,7 @@ function droppedDiagnosticRecord(report, status) {
     event_type: "browser_diagnostic_send_failed",
     failure_kind: "dropped_refused",
     status_code: status,
-    token_state: getStoredDashboardToken() ? "present" : "absent",
+    token_state: getManagedHostAuthTokenState(),
   });
 }
 
@@ -1591,7 +1612,7 @@ function failedDiagnosticRecord(failureKind, statusCode) {
     event_type: "browser_diagnostic_send_failed",
     failure_kind: failureKind,
     status_code: statusCode,
-    token_state: getStoredDashboardToken() ? "present" : "absent",
+    token_state: getManagedHostAuthTokenState(),
   });
 }
 
@@ -1628,7 +1649,7 @@ async function sendBrowserDiagnosticNow(options) {
       event_type: "browser_diagnostic_send_failed",
       failure_kind: classifyDiagnosticSendFailure(error),
       status_code: Number.isInteger(error?.status) ? error.status : undefined,
-      token_state: getStoredDashboardToken() ? "present" : "absent",
+      token_state: getManagedHostAuthTokenState(),
       error_name: typeof error?.name === "string" ? error.name : "Error",
     });
     writeFailedDiagnosticBuffer([
@@ -1657,7 +1678,7 @@ async function sendBrowserDiagnosticNow(options) {
   const summary = sanitizeBrowserTransportDiagnostic({
     event_type: "browser_diagnostic_failures_resent",
     buffered_count: resent,
-    token_state: getStoredDashboardToken() ? "present" : "absent",
+    token_state: getManagedHostAuthTokenState(),
   });
   if (summary) await postBrowserDiagnostic({ ...options, report: summary });
 }
@@ -2173,11 +2194,11 @@ export class ManagedHostBrowserConnection {
       globalThis.__oysterunManagedTransportDiagnostics.splice(0, 50);
     }
     const report = sanitizeBrowserTransportDiagnostic(diagnostic);
-    // Without a dashboard token only the P482 records are accepted (the Host
-    // answers others with 401), so the others are not sent, as before P482.
+    // Without confirmed dashboard authentication (Bearer or Cookie-only) only the P482
+    // records are accepted (the Host answers others with 401), so the others are not sent.
     if (
       report &&
-      !getStoredDashboardToken() &&
+      !hasManagedHostAuthentication() &&
       !P482_TOKENLESS_DIAGNOSTIC_EVENTS.has(report.event_type)
     ) {
       return;
@@ -2296,12 +2317,14 @@ export class ManagedHostBrowserConnection {
 
   async nativeJson(path, body, { signal = null } = {}) {
     const token = getStoredDashboardToken();
-    if (!token) throw new Error("Dashboard authentication is unavailable");
+    if (!token && !managedHostConfirmedAuthenticated) {
+      throw new Error("Dashboard authentication is unavailable");
+    }
     const response = await this.fetchImpl(`${this.origin}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
         client_instance_id: this.clientInstanceId,
@@ -2435,7 +2458,7 @@ export class ManagedHostBrowserConnection {
       reconciliationStatus.pending ||
       document.visibilityState === "hidden" ||
       globalThis.navigator?.onLine === false ||
-      !getStoredDashboardToken() ||
+      !hasManagedHostAuthentication() ||
       typeof RTCPeerConnection !== "function"
     ) {
       return this.startPromise;
@@ -2540,6 +2563,7 @@ export class ManagedHostBrowserConnection {
       this.pendingIceCandidateReadiness = null;
     }
     const connectionGeneration = ++this.connectionGeneration;
+    const authEpochAtStart = managedHostConfirmedAuthEpoch;
     const connectionAttemptId = createConnectivityRandomId();
     const attempt = {
       connectionAttemptId,
@@ -2560,6 +2584,8 @@ export class ManagedHostBrowserConnection {
       if (
         this.closed ||
         connectionGeneration !== this.connectionGeneration ||
+        authEpochAtStart !== managedHostConfirmedAuthEpoch ||
+        !hasManagedHostAuthentication() ||
         (peer && this.connectingPeer !== peer && this.peer !== peer)
       ) {
         const error = new Error("Managed WebRTC connect attempt was replaced");
@@ -2838,7 +2864,7 @@ export class ManagedHostBrowserConnection {
       !this.reconciliationOwner.isCurrent(reconciliationEpoch) ||
       document.visibilityState === "hidden" ||
       globalThis.navigator?.onLine === false ||
-      !getStoredDashboardToken()
+      !hasManagedHostAuthentication()
     ) {
       return;
     }
@@ -2999,7 +3025,7 @@ export class ManagedHostBrowserConnection {
           : 0,
       });
     }
-    if (notifyHost && hadPeer && getStoredDashboardToken()) {
+    if (notifyHost && hadPeer && hasManagedHostAuthentication()) {
       void this.nativeJson(SIGNALING_PATH_PREFIX + "disconnect", {
         connection_id: connection?.connectionId || null,
         reason,
@@ -3039,19 +3065,19 @@ export class ManagedHostBrowserConnection {
     return this.restartWebRtc("page_backgrounded", { initiator: "browser" });
   }
 
-  // P463: the old Host peer would otherwise stay open after a full page load; a
-  // keepalive request outlives the page and, unlike sendBeacon, carries the
-  // Authorization header the Host requires.
+  // P463 / P867: the old Host peer would otherwise stay open after a full page load;
+  // a keepalive POST outlives the page and carries the same-origin HttpOnly Cookie
+  // (plus Authorization Bearer when present).
   handlePageHide() {
     const connectionId = this.activeConnection?.connectionId;
     const token = getStoredDashboardToken();
-    if (!connectionId || !token) return;
+    if (!connectionId || (!token && !managedHostConfirmedAuthenticated)) return;
     void Promise.resolve(
       this.fetchImpl(`${this.origin}${SIGNALING_PATH_PREFIX}disconnect`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           client_instance_id: this.clientInstanceId,
@@ -3555,7 +3581,7 @@ export class ManagedHostBrowserConnection {
       this.routeUnavailable ||
       document.visibilityState === "hidden" ||
       globalThis.navigator?.onLine === false ||
-      !getStoredDashboardToken()
+      !hasManagedHostAuthentication()
     ) {
       this.emitDiagnostic({
         event_type: "managed_webrtc_reconciliation_quiesced",
@@ -3610,12 +3636,14 @@ export class ManagedHostBrowserConnection {
   captureProbeGuard() {
     const authEpoch = this.authProbeEpoch;
     const globalEpoch = managedHostAvailabilityEpoch;
+    const confirmedAuthEpoch = managedHostConfirmedAuthEpoch;
     const token = getStoredDashboardToken();
     return () =>
       !this.closed &&
       !this.revocationDispatched &&
       this.authProbeEpoch === authEpoch &&
       managedHostAvailabilityEpoch === globalEpoch &&
+      managedHostConfirmedAuthEpoch === confirmedAuthEpoch &&
       getStoredDashboardToken() === token;
   }
 
@@ -4369,7 +4397,7 @@ function installBrowserLifecycleDiagnostics() {
   const record = (eventType) =>
     getManagedHostBrowserConnection().emitDiagnostic({
       event_type: eventType,
-      token_state: getStoredDashboardToken() ? "present" : "absent",
+      token_state: getManagedHostAuthTokenState(),
     });
   // The Page Lifecycle events fire at the document and do not bubble.
   globalThis.document.addEventListener(
@@ -4377,7 +4405,7 @@ function installBrowserLifecycleDiagnostics() {
     () => {
       const report = sanitizeBrowserTransportDiagnostic({
         event_type: "browser_page_frozen",
-        token_state: getStoredDashboardToken() ? "present" : "absent",
+        token_state: getManagedHostAuthTokenState(),
         started_at: new Date().toISOString(),
       });
       if (report) void holdBrowserDiagnosticForResend(report);
@@ -4405,9 +4433,69 @@ export function recordManagedHostBrowserDiagnostic(event) {
   const connection = getManagedHostBrowserConnection();
   connection.emitDiagnostic({
     selected_path: connection.status().active_path_kind,
-    token_state: getStoredDashboardToken() ? "present" : "absent",
+    token_state: getManagedHostAuthTokenState(),
     ...event,
   });
+}
+
+export function setManagedHostConfirmedAuthentication(
+  authenticated,
+  { authEpoch = null, closeExistingPeer = !authenticated } = {}
+) {
+  const nextAuthenticated = authenticated === true;
+  const previousAuthenticated = managedHostConfirmedAuthenticated;
+  const epochChanged =
+    Number.isInteger(authEpoch) && authEpoch !== managedHostConfirmedAuthEpoch;
+  if (Number.isInteger(authEpoch)) {
+    managedHostConfirmedAuthEpoch = authEpoch;
+  } else if (nextAuthenticated !== previousAuthenticated) {
+    managedHostConfirmedAuthEpoch += 1;
+  }
+  managedHostConfirmedAuthenticated = nextAuthenticated;
+
+  if (!nextAuthenticated || epochChanged) {
+    invalidateManagedHostAvailabilityProbes();
+  }
+  if (!nextAuthenticated && closeExistingPeer && singleton && !singleton.closed) {
+    if (typeof singleton.closePeer === "function") {
+      void singleton
+        .closePeer("dashboard_auth_ended", {
+          notifyHost: false,
+          initiator: "browser",
+        })
+        .catch(() => {});
+    }
+  }
+  if (nextAuthenticated && (!previousAuthenticated || epochChanged)) {
+    if (
+      singleton instanceof ManagedHostBrowserConnection &&
+      !singleton.closed
+    ) {
+      if (
+        epochChanged &&
+        (singleton.peer || singleton.connectingPeer || singleton.startPromise)
+      ) {
+        void singleton
+          .restartWebRtc("dashboard_login", { initiator: "browser" })
+          .catch(() => {});
+      } else {
+        void singleton
+          .start({ lifecycleReason: "dashboard_auth_confirmed" })
+          .catch(() => {});
+      }
+    } else if (
+      !singleton &&
+      classifyManagedHostBrowserOrigin().managed_transport_enabled === true
+    ) {
+      const connection = getManagedHostBrowserConnection();
+      if (connection instanceof ManagedHostBrowserConnection && !connection.closed) {
+        void connection
+          .start({ lifecycleReason: "dashboard_auth_confirmed" })
+          .catch(() => {});
+      }
+    }
+  }
+  return getManagedHostConfirmedAuthState();
 }
 
 export function configureManagedHostTicketProvider(ticketProvider) {
@@ -4423,6 +4511,7 @@ export function startManagedHostConnection() {
 // it. Keep the Host's connection-bound authorization policy: a new login must
 // retire that connection rather than send a new bearer through the old peer.
 export async function refreshManagedHostAuthentication() {
+  managedHostConfirmedAuthEpoch += 1;
   invalidateManagedHostAvailabilityProbes();
   const connection = ensureManagedHostBrowserConnectionActive();
   if (connection instanceof ManagedHostBrowserConnection) {
@@ -4498,9 +4587,11 @@ export function waitForManagedHostAvailability() {
       ? probeConnection.captureProbeGuard()
       : (() => {
           const probeEpoch = managedHostAvailabilityEpoch;
+          const confirmedAuthEpoch = managedHostConfirmedAuthEpoch;
           const probeToken = getStoredDashboardToken();
           return () =>
             probeEpoch === managedHostAvailabilityEpoch &&
+            confirmedAuthEpoch === managedHostConfirmedAuthEpoch &&
             singleton === probeConnection &&
             probeConnection.closed !== true &&
             getStoredDashboardToken() === probeToken;

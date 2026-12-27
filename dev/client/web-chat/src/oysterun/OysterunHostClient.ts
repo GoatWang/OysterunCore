@@ -15,7 +15,6 @@ import { sha256Hex } from '../../../connectivity/sha256.mjs';
 import {
   classifyManagedHostBrowserOrigin,
   closeManagedHostBrowserConnection,
-  configureManagedHostTicketProvider,
   ensureManagedHostBrowserConnectionActive,
   getManagedHostCloudIdentity,
   getManagedHostConnectionStatus,
@@ -3017,11 +3016,12 @@ export async function evaluateManagedFeedReconnectRevocation({
     if (timeout !== null) globalThis.clearTimeout(timeout);
   }
 
-  // Managed-only fallback when Host is unreachable (e.g. FRP dropped before HAProxy map updated)
-  // or when edge returned ambiguous 403 HTML without an authoritative reason code:
-  // GET /api/host-installations returns ONLY currently paired rows (status === "paired").
-  // Require positive evidence of prior pairing for this exact (installation_id, host_id) before
-  // interpreting disappearance as revocation; never-paired and offline (still paired) stay online.
+  // Managed-only fallback when Host is unreachable or edge returned ambiguous 403 HTML
+  // without an authoritative reason code: check Cloud only for explicit 403 revocation/suspension
+  // signals (e.g. account_suspended, account_deleted).
+  // P867: APNs push pairing is single-phone-per-Host and independent of WebRTC/account access;
+  // missing push pairing in GET /api/host-installations alone MUST NEVER be treated as unbind.
+  void hadPriorPairing;
   const validatedCloudStage = normalizeTrustedManagedCloudStage(
     presenceConfig?.cloud_api_stage
   );
@@ -3074,25 +3074,14 @@ export async function evaluateManagedFeedReconnectRevocation({
               (item as { installation_id?: unknown }).installation_id ===
                 installationIdentity.installation_id)
         );
-        if (stillPaired) {
-          if (sawAmbiguousManagedBlockHtml) {
-            return {
-              action: 'revoked',
-              code: 'connectivity_credential_revoked',
-              source: 'feed_reconnect_probe',
-            };
-          }
-          return { action: 'reconnect', pairingObserved: true };
-        }
-        if (hadPriorPairing || sawAmbiguousManagedBlockHtml) {
-          // Disappearance of a previously paired (installation_id, host_id) or edge 403 HTML
-          // proves revocation without mislabeling generic unbind/delete as suspension.
+        if (sawAmbiguousManagedBlockHtml) {
           return {
             action: 'revoked',
             code: 'connectivity_credential_revoked',
-            source: sawAmbiguousManagedBlockHtml ? 'feed_reconnect_probe' : 'cloud_pairing_probe',
+            source: 'feed_reconnect_probe',
           };
         }
+        return { action: 'reconnect', pairingObserved: stillPaired };
       }
     } catch {
       // Cloud unreachable: fall through below (preserve offline recovery unless edge returned 403 HTML).
@@ -4992,22 +4981,6 @@ async function ensureOysterunCloudInstallationIdentity({
   return identity;
 }
 
-function assertOysterunManagedWebRtcConfiguration(
-  value: Record<string, unknown>
-): OysterunManagedWebRtcConfiguration {
-  const hostId = String(value.host_id || '').trim();
-  const cloudApiUrl = String(value.cloud_api_url || '').trim();
-  const cloudApiStage = typeof value.cloud_api_stage === 'string' ? value.cloud_api_stage : null;
-  if (!hostId || !cloudApiUrl) {
-    throw new Error('Managed WebRTC iOS configuration is missing Host Cloud identity.');
-  }
-  return {
-    host_id: hostId,
-    cloud_api_url: cloudApiUrl,
-    cloud_api_stage: cloudApiStage,
-  };
-}
-
 async function ensureOysterunCloudHostPairing({
   configuration,
   identity,
@@ -5075,54 +5048,9 @@ async function resolveOysterunPushCloudContext(body: OysterunPushRegisterBody = 
   return { configuration, identity, bundleId };
 }
 
-async function issueOysterunIOSManagedWebRtcTicket({
-  configuration: rawConfiguration,
-  connectionAttemptId,
-  dtlsFingerprintSha256,
-}: {
-  configuration: Record<string, unknown>;
-  connectionAttemptId: string;
-  dtlsFingerprintSha256: string;
-}): Promise<{
-  credential: string;
-  client_authority_kind: 'app_installation';
-}> {
-  const configuration = assertOysterunManagedWebRtcConfiguration(rawConfiguration);
-  const bundleId = await resolveOysterunCloudBundleId({ body: {} });
-  const identity = await ensureOysterunCloudInstallationIdentity({
-    cloudApiUrl: configuration.cloud_api_url,
-    cloudApiStage: configuration.cloud_api_stage,
-    bundleId,
-  });
-  await ensureOysterunCloudHostPairing({ configuration, identity });
-  const ticket = await cloudJson<{ credential?: string }>(
-    configuration.cloud_api_url,
-    configuration.cloud_api_stage,
-    '/api/connectivity/client/webrtc-ticket',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${identity.installation_credential}`,
-      },
-      body: JSON.stringify({
-        host_id: configuration.host_id,
-        connection_attempt_id: connectionAttemptId,
-        dtls_fingerprint_sha256: dtlsFingerprintSha256,
-      }),
-    }
-  );
-  if (typeof ticket.credential !== 'string' || !ticket.credential) {
-    throw new Error('Connectivity Cloud returned an invalid iOS WebRTC ticket.');
-  }
-  return {
-    credential: ticket.credential,
-    client_authority_kind: 'app_installation',
-  };
-}
-
-if (isOysterunCapacitorIOSRuntime()) {
-  configureManagedHostTicketProvider(issueOysterunIOSManagedWebRtcTicket);
-}
+// P867: iOS App, Android App, and desktop/mobile browsers all use the unified Host
+// /connectivity/webrtc/browser-ticket (host_owner_browser) flow in managed-host-browser.mjs.
+// Apple App Attest + Cloud installation pairing remain dedicated to APNs push notifications only.
 
 // Register (or remove on permission_state=denied) the device's APNs token.
 // P207 ownership: the app obtains a Host-issued Cloud bootstrap token, ensures

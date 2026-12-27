@@ -68,6 +68,9 @@ export function createNodeWebRtcPeer({
       connection_id: connectionId,
       state,
     });
+    if (state === "closed") {
+      activePeers.delete(connectionId);
+    }
   });
   peer.onIceStateChange((state) => {
     emitDiagnostic(diagnostic, {

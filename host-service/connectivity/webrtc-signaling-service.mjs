@@ -1676,6 +1676,8 @@ export class ManagedWebRtcSignalingService {
     );
     const usageHighWater = { bytes_sent: 0, bytes_received: 0 };
     let peerForUsage = null;
+    let peerRecord = null;
+    let pendingTerminalReason = null;
     const resolvedNodeIceServers =
       this.nodeIceServersOverride ??
       nodeIceServers(turn, this.stunHostname, this.stunPort);
@@ -1693,15 +1695,38 @@ export class ManagedWebRtcSignalingService {
         iceTransportPolicy: this.iceTransportPolicy,
       },
       diagnostic: (event) => {
+        const eventType = String(event?.event_type || "");
         // P564: read the counters at every state change, while they still hold the
         // peer's totals (they read 0 once the peer is closed).
-        if (peerForUsage && /_state_changed$/.test(String(event?.event_type || ""))) {
+        if (peerForUsage && /_state_changed$/.test(eventType)) {
           readPeerUsageHighWater(usageHighWater, peerForUsage);
         }
         this.emitDiagnostic({
           ...event,
           client_reference_hash: browserReferenceHash,
         });
+        // P867 fix-r3: retire this exact peer record on terminal peer/ICE close
+        // or failure (never on transient "disconnected" alone), preserving final
+        // usage accounting and never disturbing a newer replacement connection.
+        if (
+          (eventType === "peer_state_changed" ||
+            eventType === "ice_state_changed") &&
+          (event?.state === "closed" || event?.state === "failed")
+        ) {
+          const terminalReason =
+            eventType === "ice_state_changed"
+              ? `ice_${event.state}`
+              : `peer_${event.state}`;
+          if (!peerRecord) {
+            pendingTerminalReason = terminalReason;
+          } else if (!peerRecord.cleanupComplete) {
+            void this.closeClient(
+              browserReferenceHash,
+              terminalReason,
+              peerRecord
+            ).catch(() => {});
+          }
+        }
       },
     });
     peerForUsage = peer;
@@ -1739,6 +1764,16 @@ export class ManagedWebRtcSignalingService {
       staleOwnershipReported: false,
     };
     this.activeClients.set(browserReferenceHash, record);
+    peerRecord = record;
+    if (pendingTerminalReason && !record.cleanupComplete) {
+      const terminalReason = pendingTerminalReason;
+      pendingTerminalReason = null;
+      void this.closeClient(
+        browserReferenceHash,
+        terminalReason,
+        record
+      ).catch(() => {});
+    }
 
     peer.onLocalDescription((description) => {
       if (description.type === "answer") descriptionSignal.resolve(description);
@@ -1931,7 +1966,12 @@ export class ManagedWebRtcSignalingService {
           reason:
             reason === "channel_open_failed"
               ? "stale_channel_open_timeout"
-              : "stale_signaling_failure",
+              : reason === "peer_closed" ||
+                  reason === "peer_failed" ||
+                  reason === "ice_closed" ||
+                  reason === "ice_failed"
+                ? `stale_${reason}`
+                : "stale_signaling_failure",
           initiator: "host",
           ownership_decision: "stale_attempt_ignored",
           cleanup_scope: "record_local",
