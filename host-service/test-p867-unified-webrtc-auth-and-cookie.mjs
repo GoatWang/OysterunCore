@@ -67,13 +67,19 @@ function parseCookies(header) {
   return out;
 }
 
-function bundleBrowserTransport() {
-  const entryPath = fileURLToPath(
+async function bundleBrowserTransport() {
+  const managedEntryPath = fileURLToPath(
     new URL("../dev/client/connectivity/managed-host-browser.mjs", import.meta.url)
   );
-  return esbuild.buildSync({
+  const boundaryEntryPath = fileURLToPath(
+    new URL("../dev/client/web-chat/src/oysterun/OysterunHostAuthBoundary.tsx", import.meta.url)
+  );
+  const webChatDir = join(REPO_ROOT, "dev/client/web-chat");
+  const result = await esbuild.build({
     stdin: {
       contents: `
+        import React, { useEffect } from "react";
+        import { createRoot } from "react-dom/client";
         import {
           ManagedHostBrowserConnection,
           getManagedHostAuthTokenState,
@@ -82,7 +88,25 @@ function bundleBrowserTransport() {
           getManagedHostBrowserConnection,
           refreshManagedHostAuthentication,
           recordManagedHostBrowserDiagnostic,
-        } from ${JSON.stringify(entryPath)};
+        } from ${JSON.stringify(managedEntryPath)};
+        import {
+          OysterunHostAuthBoundary,
+          expireOysterunHostSession,
+          expireOysterunHostSessionIfRejected,
+          logoutOysterunHost,
+          OYSTERUN_HOST_AUTH_CHANGED_EVENT,
+          OYSTERUN_HOST_SESSION_EXPIRED_EVENT,
+          OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
+          HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY,
+          HOST_SESSION_EXPIRED_NOTICE_COPY,
+        } from ${JSON.stringify(boundaryEntryPath)};
+
+        window.__p867ForceManagedSingleton = true;
+        window.__p867ExpiredEventCount = 0;
+        window.addEventListener(OYSTERUN_HOST_SESSION_EXPIRED_EVENT, () => {
+          window.__p867ExpiredEventCount += 1;
+        });
+
         window.p867 = {
           ManagedHostBrowserConnection,
           getManagedHostAuthTokenState,
@@ -91,15 +115,61 @@ function bundleBrowserTransport() {
           getManagedHostBrowserConnection,
           refreshManagedHostAuthentication,
           recordManagedHostBrowserDiagnostic,
+          expireOysterunHostSession,
+          expireOysterunHostSessionIfRejected,
+          logoutOysterunHost,
+          OYSTERUN_HOST_AUTH_CHANGED_EVENT,
+          OYSTERUN_HOST_SESSION_EXPIRED_EVENT,
+          OYSTERUN_UTILITY_LOGIN_NOTICE_STORAGE_KEY,
+          HOST_SESSION_INACTIVITY_EXPIRED_NOTICE_COPY,
+          HOST_SESSION_EXPIRED_NOTICE_COPY,
         };
+
+        function TestSessionsWorkspace() {
+          useEffect(() => {
+            const conn = getManagedHostBrowserConnection();
+            window.__conn = conn;
+            void conn.start();
+          }, []);
+          return React.createElement("div", { "data-testid": "p867-sessions" }, "Sessions Ready");
+        }
+
+        const rootEl = document.getElementById("root");
+        if (rootEl) {
+          createRoot(rootEl).render(
+            React.createElement(
+              OysterunHostAuthBoundary,
+              null,
+              React.createElement(TestSessionsWorkspace)
+            )
+          );
+        }
       `,
-      resolveDir: process.cwd(),
-      sourcefile: "p867-browser-entry.mjs",
+      resolveDir: webChatDir,
+      sourcefile: "p867-browser-entry.tsx",
+      loader: "tsx",
     },
     bundle: true,
     format: "iife",
+    loader: { ".css": "empty", ".svg": "text" },
+    define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [
+      {
+        name: "p867-loopback-managed-origin",
+        setup(build) {
+          build.onLoad({ filter: /managed-host-browser\.mjs$/ }, (args) => {
+            const src = readFileSync(args.path, "utf8").replace(
+              "export function classifyManagedHostBrowserOrigin(value = window.location.href) {",
+              'export function classifyManagedHostBrowserOrigin(value = window.location.href) { if (globalThis.__p867ForceManagedSingleton) return { kind: "managed_endpoint", managed_transport_enabled: true };'
+            );
+            return { contents: src, loader: "js" };
+          });
+        },
+      },
+    ],
     write: false,
-  }).outputFiles[0].text;
+  });
+  return result.outputFiles[0].text;
 }
 
 test("P867 Part A: iOS WebRTC removes forced App Attest ticket branch while preserving APNs push pairing", () => {
@@ -225,8 +295,10 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   mockCloudServer.unref();
   const mockCloudUrl = `http://127.0.0.1:${mockCloudServer.address().port}`;
 
-  const bundle = bundleBrowserTransport();
+  const bundle = await bundleBrowserTransport();
   let service;
+  let authStatusMode = "normal";
+  let deferredAuthStatus = null;
   const hostServer = createServer(async (req, res) => {
     try {
     const reqUrl = new URL(req.url, `http://${req.headers.host}`);
@@ -249,9 +321,58 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
       return;
     }
 
-    if (req.method === "GET" && reqUrl.pathname === "/p867-app") {
+    if (req.method === "GET" && reqUrl.pathname === "/p867-away") {
       res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(`<!doctype html><html><head></head><body><script>${bundle}</script></body></html>`);
+      res.end("<!doctype html><html><body>navigated away</body></html>");
+      return;
+    }
+
+    if (req.method === "GET" && (reqUrl.pathname === "/p867-app" || reqUrl.pathname === "/app/sessions")) {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(
+        `<!doctype html><html><head></head><body><div id="root"></div><script>window.__p867ForceManagedSingleton=true;</script><script>${bundle}</script></body></html>`
+      );
+      return;
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/auth/status") {
+      if (deferredAuthStatus && !deferredAuthStatus.captured) {
+        const slot = deferredAuthStatus;
+        slot.captured = true;
+        slot.arrivedResolve();
+        await slot.releasePromise;
+        return respondJson(res, slot.status, slot.body);
+      }
+      if (authStatusMode === "inactivity_expired") {
+        return respondJson(res, 401, {
+          error: "Authentication required",
+          code: "dashboard_session_inactivity_expired",
+        });
+      }
+      if (authStatusMode === "generic_expired") {
+        return respondJson(res, 401, { error: "Authentication required" });
+      }
+      if (authStatusMode === "server_error") {
+        return respondJson(res, 503, { error: "Service unavailable" });
+      }
+      if (!verifiedToken) return respondJson(res, 401, { error: "Authentication required" });
+      return respondJson(res, 200, { authenticated: true });
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/auth/restart-status") {
+      return respondJson(res, 200, { status: "ready", login_blocked: false });
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/auth/account-login-options") {
+      return respondJson(res, 200, { account_login_available: false, provider: null });
+    }
+
+    if (req.method === "POST" && reqUrl.pathname === "/auth/logout") {
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Set-Cookie": "oysterun_dashboard_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+      });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
 
@@ -261,29 +382,38 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
     }
 
     if (reqUrl.pathname.startsWith("/connectivity/webrtc/")) {
-      signalingLogs.push({
+      const baseLog = {
         method: req.method,
         path: reqUrl.pathname,
         has_auth_header: Boolean(authHeader),
         has_cookie: Boolean(cookies.oysterun_dashboard_token),
         origin: originHeader || null,
-      });
+        client_instance_id: null,
+        status: null,
+        ticket_issued: false,
+      };
       if (!originHeader || originHeader !== expectedOrigin) {
+        signalingLogs.push({ ...baseLog, status: 403 });
         return respondJson(res, 403, { code: "managed_webrtc_origin_rejected" });
       }
       if (req.method !== "POST") {
+        signalingLogs.push({ ...baseLog, status: 405 });
         return respondJson(res, 405, { code: "managed_webrtc_method_not_allowed" });
       }
       const body = await readJson(req);
+      const clientInstanceId = String(body.client_instance_id || "");
+      baseLog.client_instance_id = clientInstanceId || null;
       if (reqUrl.pathname === "/connectivity/webrtc/diagnostic") {
+        signalingLogs.push({ ...baseLog, status: 202 });
         return respondJson(res, 202, { status: "managed_webrtc_diagnostic_recorded" });
       }
       if (!verifiedToken) {
+        signalingLogs.push({ ...baseLog, status: 401 });
         return respondJson(res, 401, { code: "managed_webrtc_owner_auth_required" });
       }
-      const clientInstanceId = String(body.client_instance_id || "");
       const browserReferenceHash = hashBrowserClientReference(verifiedToken, clientInstanceId);
       if (reqUrl.pathname === "/connectivity/webrtc/configuration") {
+        signalingLogs.push({ ...baseLog, status: 200 });
         return respondJson(res, 200, {
           ...(await service.browserConfiguration()),
           client_instance_id: clientInstanceId,
@@ -295,6 +425,7 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
           connectionAttemptId: body.connection_attempt_id,
           dtlsFingerprintSha256: body.dtls_fingerprint_sha256,
         });
+        signalingLogs.push({ ...baseLog, status: 200, ticket_issued: Boolean(ticket.credential) });
         return respondJson(res, 200, {
           status: "managed_webrtc_ticket_issued",
           credential: ticket.credential,
@@ -318,9 +449,11 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
           candidates: body.candidates,
           authenticatedHostOrigin: "https://h-p867test00000001.tunnel.oysterun.com",
         });
+        signalingLogs.push({ ...baseLog, status: 201 });
         return respondJson(res, 201, result);
       }
       if (reqUrl.pathname === "/connectivity/webrtc/status") {
+        signalingLogs.push({ ...baseLog, status: 200 });
         return respondJson(res, 200, service.status(browserReferenceHash));
       }
       if (reqUrl.pathname === "/connectivity/webrtc/disconnect") {
@@ -328,6 +461,7 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
           connectionId: body.connection_id,
           reason: body.reason || "browser_connection_closed",
         });
+        signalingLogs.push({ ...baseLog, status: 200 });
         return respondJson(res, 200, { ...result, client_instance_id: clientInstanceId });
       }
     }
@@ -400,21 +534,19 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   const tabA = await context.newPage();
   const tabB = await context.newPage();
 
-  // VC-3 (3): Unauthenticated page opening -> token_state === "absent", 0 WebRTC attempts!
+  // VC-3 (3): Unauthenticated page opening via REAL OysterunHostAuthBoundary -> Login screen, token_state === "absent", 0 WebRTC attempts!
   await tabA.goto(`${hostOrigin}/p867-app`, { waitUntil: "domcontentloaded" });
-  const unauthState = await tabA.evaluate(async () => {
-    const conn = new window.p867.ManagedHostBrowserConnection({ origin: window.location.origin });
-    window.__conn = conn;
-    await conn.start();
-    return {
-      tokenState: window.p867.getManagedHostAuthTokenState(),
-      localStorageToken: window.localStorage.getItem("oysterun_token"),
-      status: conn.status(),
-    };
-  });
+  await tabA.waitForSelector('input[type="password"]', { timeout: 10_000 });
+  const unauthState = await tabA.evaluate(() => ({
+    sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
+    tokenState: window.p867.getManagedHostAuthTokenState(),
+    confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
+    localStorageToken: window.localStorage.getItem("oysterun_token"),
+  }));
+  assert.equal(unauthState.sessionsVisible, false);
   assert.equal(unauthState.tokenState, "absent");
+  assert.equal(unauthState.confirmedAuth.authenticated, false);
   assert.equal(unauthState.localStorageToken, null);
-  assert.equal(unauthState.status.active_path_kind, "bootstrap");
   assert.equal(
     signalingLogs.filter((l) => l.path === "/connectivity/webrtc/configuration").length,
     0,
@@ -422,91 +554,129 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   );
 
   // Set HttpOnly Cookie (simulating P847 single-hop 302 login; localStorage remains empty!)
+  await tabA.bringToFront();
   await tabA.goto(`${hostOrigin}/p867-set-cookie`, { waitUntil: "domcontentloaded" });
-  await tabA.goto(`${hostOrigin}/p867-app`, { waitUntil: "domcontentloaded" });
+  await tabA.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
+  await tabA.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
 
-  // VC-2: Cookie-only Direct WebRTC upgrade with localStorage.oysterun_token === null
+  // Wait for REAL OysterunHostAuthBoundary-driven Cookie-only Direct WebRTC upgrade (ZERO manual auth calls!)
+  try {
+    await tabA.waitForFunction(
+      () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+      null,
+      { timeout: 15_000 }
+    );
+  } catch (err) {
+    const debugState = await tabA.evaluate(() => ({
+      visibilityState: document.visibilityState,
+      confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
+      connStatus: window.__conn?.status?.() || null,
+      diagnostics: (globalThis.__oysterunManagedTransportDiagnostics || []).slice(-12),
+    }));
+    throw new Error(
+      `Tab A WebRTC upgrade timed out: ${err.message}; debugState=${JSON.stringify(debugState)}; signalingLogs=${JSON.stringify(signalingLogs)}`
+    );
+  }
+
   const tabAResult = await tabA.evaluate(async () => {
-    window.localStorage.removeItem("oysterun_token");
-    // Confirm token_state transitions: absent -> cookie -> bearer -> cookie
-    const stateBefore = window.p867.getManagedHostAuthTokenState();
-    window.p867.setManagedHostConfirmedAuthentication(true, { authEpoch: 1 });
     const stateCookie = window.p867.getManagedHostAuthTokenState();
     window.localStorage.setItem("oysterun_token", "temp-bearer-check");
     const stateBearer = window.p867.getManagedHostAuthTokenState();
     window.localStorage.removeItem("oysterun_token");
     const stateCookieAgain = window.p867.getManagedHostAuthTokenState();
 
-    const conn = new window.p867.ManagedHostBrowserConnection({ origin: window.location.origin });
-    window.__conn = conn;
-    await conn.start();
-    const pingRes = await conn.fetch("/api/ping", { method: "GET" });
+    const pingRes = await window.__conn.fetch("/api/ping", { method: "GET" });
     const pingJson = await pingRes.json();
-    const status = conn.status();
+    const status = window.__conn.status();
     return {
-      stateBefore,
       stateCookie,
       stateBearer,
       stateCookieAgain,
       localStorageToken: window.localStorage.getItem("oysterun_token"),
+      confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
       pingStatus: pingRes.status,
       pingJson,
       activePathKind: status.active_path_kind,
-      clientInstanceId: conn.clientInstanceId,
-      connectionId: conn.activeConnection?.connectionId || null,
+      clientInstanceId: window.__conn.clientInstanceId,
+      connectionId: window.__conn.activeConnection?.connectionId || null,
       datachannelRequestCount: status.transport_accounting?.datachannel_request_count || 0,
       diagnostics: (globalThis.__oysterunManagedTransportDiagnostics || []).slice(-10),
     };
   });
 
-  assert.equal(tabAResult.stateBefore, "absent");
   assert.equal(tabAResult.stateCookie, "cookie");
   assert.equal(tabAResult.stateBearer, "bearer");
   assert.equal(tabAResult.stateCookieAgain, "cookie");
   assert.equal(tabAResult.localStorageToken, null);
-  assert.equal(
-    tabAResult.activePathKind,
-    "webrtc",
-    `Cookie-only browser must upgrade to Direct WebRTC. diagnostics=${JSON.stringify(tabAResult.diagnostics)} signalingLogs=${JSON.stringify(signalingLogs)} cloudCalls=${JSON.stringify(cloudCalls)}`
-  );
+  assert.equal(tabAResult.confirmedAuth.authenticated, true);
+  assert.equal(tabAResult.activePathKind, "webrtc");
   assert.equal(tabAResult.pingStatus, 200);
   assert.equal(tabAResult.pingJson.pong, true);
   assert.ok(tabAResult.datachannelRequestCount > 0, "Expected DataChannel request count > 0");
   assert.ok(tabAResult.connectionId, "Expected active WebRTC connection ID");
 
-  // Verify signaling used Cookie-only (0 Authorization headers) and host_owner_browser ticket (0 app_installation calls!)
-  const ticketLogs = signalingLogs.filter((l) => l.path === "/connectivity/webrtc/browser-ticket");
-  assert.ok(ticketLogs.length >= 1);
-  assert.equal(ticketLogs[0].has_auth_header, false, "Cookie-only signaling must omit Authorization header");
-  assert.equal(ticketLogs[0].has_cookie, true, "Cookie-only signaling must carry HttpOnly cookie");
+  // VC-2: Explicitly distinguish rejected wrong-Origin/GET probes from accepted same-origin POST tickets!
+  const rejectedTicketLogs = signalingLogs.filter(
+    (l) => l.path === "/connectivity/webrtc/browser-ticket" && l.ticket_issued === false
+  );
+  assert.equal(rejectedTicketLogs.length, 2, "Expected 2 rejected probes (403 wrong Origin + 405 GET)");
+  assert.equal(rejectedTicketLogs[0].status, 403);
+  assert.equal(rejectedTicketLogs[1].status, 405);
+
+  const acceptedTabATickets = signalingLogs.filter(
+    (l) =>
+      l.path === "/connectivity/webrtc/browser-ticket" &&
+      l.method === "POST" &&
+      l.origin === hostOrigin &&
+      l.status === 200 &&
+      l.ticket_issued === true &&
+      l.client_instance_id === tabAResult.clientInstanceId
+  );
+  assert.ok(acceptedTabATickets.length >= 1, "Expected accepted same-origin POST ticket for Tab A");
+  for (const ticketLog of acceptedTabATickets) {
+    assert.equal(ticketLog.has_cookie, true, "Accepted Cookie-only ticket POST must carry HttpOnly Cookie");
+    assert.equal(ticketLog.has_auth_header, false, "Accepted Cookie-only ticket POST must omit Authorization Bearer");
+  }
   assert.equal(
     cloudCalls.filter((c) => c.path.includes("client/webrtc-ticket") || c.path.includes("app-installations")).length,
     0,
     "Zero legacy iOS client/webrtc-ticket or app-installations calls allowed"
   );
 
-  // VC-3 (1): Multi-tab isolation + pagehide keepalive disconnect on Tab A does NOT affect Tab B!
+  // VC-3 (1): Multi-tab isolation via REAL OysterunHostAuthBoundary + REAL navigation away on Tab A!
   await tabB.bringToFront();
-  await tabB.goto(`${hostOrigin}/p867-app`, { waitUntil: "domcontentloaded" });
-  const tabBStart = await tabB.evaluate(async () => {
-    window.p867.setManagedHostConfirmedAuthentication(true, { authEpoch: 1 });
-    const conn = new window.p867.ManagedHostBrowserConnection({ origin: window.location.origin });
-    window.__conn = conn;
-    await conn.start();
-    return {
-      visibilityState: document.visibilityState,
-      activePathKind: conn.status().active_path_kind,
-      clientInstanceId: conn.clientInstanceId,
-      connectionId: conn.activeConnection?.connectionId || null,
-      diagnostics: (globalThis.__oysterunManagedTransportDiagnostics || []).slice(-12),
-    };
-  });
-  assert.equal(
-    tabBStart.activePathKind,
-    "webrtc",
-    `Tab B must upgrade to WebRTC. tabBStart=${JSON.stringify(tabBStart)} signalingLogs=${JSON.stringify(signalingLogs.slice(-8))}`
+  await tabB.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
+  await tabB.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
+  await tabB.waitForFunction(
+    () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+    null,
+    { timeout: 15_000 }
   );
+  const tabBStart = await tabB.evaluate(() => ({
+    visibilityState: document.visibilityState,
+    activePathKind: window.__conn.status().active_path_kind,
+    clientInstanceId: window.__conn.clientInstanceId,
+    connectionId: window.__conn.activeConnection?.connectionId || null,
+    localStorageToken: window.localStorage.getItem("oysterun_token"),
+  }));
+  assert.equal(tabBStart.activePathKind, "webrtc");
+  assert.equal(tabBStart.localStorageToken, null);
   assert.notEqual(tabBStart.clientInstanceId, tabAResult.clientInstanceId, "Tabs must have distinct client_instance_id");
+
+  const acceptedTabBTickets = signalingLogs.filter(
+    (l) =>
+      l.path === "/connectivity/webrtc/browser-ticket" &&
+      l.method === "POST" &&
+      l.origin === hostOrigin &&
+      l.status === 200 &&
+      l.ticket_issued === true &&
+      l.client_instance_id === tabBStart.clientInstanceId
+  );
+  assert.ok(acceptedTabBTickets.length >= 1, "Expected accepted same-origin POST ticket for Tab B");
+  for (const ticketLog of acceptedTabBTickets) {
+    assert.equal(ticketLog.has_cookie, true, "Tab B Cookie-only ticket POST must carry HttpOnly Cookie");
+    assert.equal(ticketLog.has_auth_header, false, "Tab B Cookie-only ticket POST must omit Authorization Bearer");
+  }
 
   const hashA = hashBrowserClientReference(cookieToken, tabAResult.clientInstanceId);
   const hashB = hashBrowserClientReference(cookieToken, tabBStart.clientInstanceId);
@@ -517,53 +687,249 @@ test("P867 VC-2 & VC-3: real Chromium Cookie-only Direct WebRTC upgrade, multi-t
   assert.notEqual(service.status(hashA).peers[0].selected_path, "turn_udp");
   assert.notEqual(service.status(hashA).peers[0].selected_path, "turn_tcp_tls");
 
-  // Trigger Tab A pagehide -> keepalive disconnect closes ONLY Tab A on Host, Tab B stays alive!
-  await tabA.evaluate(() => {
-    window.__conn.handlePageHide();
-  });
-  await new Promise((r) => setTimeout(r, 250));
-  assert.equal(service.status(hashA).peers.length, 0, "Tab A pagehide must close Tab A's Host peer");
+  // REAL navigation away on Tab A (triggers browser pagehide + keepalive disconnect; NO manual handlePageHide!)
+  await tabA.goto(`${hostOrigin}/p867-away`, { waitUntil: "domcontentloaded" });
+  const navDeadline = Date.now() + 5_000;
+  while (Date.now() < navDeadline && service.status(hashA).peers.length > 0) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(service.status(hashA).peers.length, 0, "Real navigation away on Tab A must close Tab A's Host peer");
   assert.equal(service.status(hashB).peers.length, 1, "Tab B's Host peer must stay alive");
   assert.equal(service.status().active_peer_count, 1);
 
-  const tabBPingAfterTabAClose = await tabB.evaluate(async () => {
+  const tabBPingAfterTabANav = await tabB.evaluate(async () => {
     const res = await window.__conn.fetch("/api/ping", { method: "GET" });
     return { status: res.status, activePathKind: window.__conn.status().active_path_kind };
   });
-  assert.equal(tabBPingAfterTabAClose.status, 200);
-  assert.equal(tabBPingAfterTabAClose.activePathKind, "webrtc");
+  assert.equal(tabBPingAfterTabANav.status, 200);
+  assert.equal(tabBPingAfterTabANav.activePathKind, "webrtc");
 
-  // VC-3 (2): Auth-epoch transition (logout / switch account) closes old peer and discards stale probe!
-  const epochResult = await tabB.evaluate(async () => {
-    const conn = window.__conn;
-    const oldProbeGuard = conn.captureProbeGuard();
-    assertCondition(oldProbeGuard() === true, "oldProbeGuard initially current");
-    // Simulate logout -> epoch 2
-    window.p867.setManagedHostConfirmedAuthentication(false, { authEpoch: 2 });
-    const afterLogoutGuard = oldProbeGuard();
-    const afterLogoutTokenState = window.p867.getManagedHostAuthTokenState();
-    // Simulate new account login -> epoch 3
-    window.p867.setManagedHostConfirmedAuthentication(true, { authEpoch: 3 });
-    const afterReloginOldGuard = oldProbeGuard();
-    const newProbeGuard = conn.captureProbeGuard();
-    const afterReloginNewGuard = newProbeGuard();
-    await conn.close();
+  // VC-3 Direct Rejection Regression 1: Cookie-only inactivity_expired 401 via expireOysterunHostSessionIfRejected()
+  // WITHOUT any accompanying rejection event -> MUST transition UI to Login, increment auth epoch,
+  // AUTOMATICALLY tear down browser & Host WebRTC peer (no manual close!), and make 0 new connection attempts!
+  authStatusMode = "inactivity_expired";
+  const inactivityBefore = await tabB.evaluate(() => {
+    window.__capturedPeerBeforeInactivity = window.__conn.peer;
     return {
-      afterLogoutGuard,
-      afterLogoutTokenState,
-      afterReloginOldGuard,
-      afterReloginNewGuard,
+      epoch: window.p867.getManagedHostConfirmedAuthState().auth_epoch,
+      expiredEvents: window.__p867ExpiredEventCount,
+      localStorageToken: window.localStorage.getItem("oysterun_token"),
+      peerStateBefore: window.__conn.peer?.connectionState || null,
     };
-    function assertCondition(ok, msg) {
-      if (!ok) throw new Error(msg);
-    }
   });
-  assert.equal(epochResult.afterLogoutGuard, false, "Old probe guard invalidated on logout");
-  assert.equal(epochResult.afterLogoutTokenState, "absent");
-  assert.equal(epochResult.afterReloginOldGuard, false, "Old epoch probe stays invalid even after new login");
-  assert.equal(epochResult.afterReloginNewGuard, true, "New epoch probe is valid");
+  assert.equal(inactivityBefore.localStorageToken, null);
+  assert.equal(inactivityBefore.peerStateBefore, "connected");
+  const configCallsBeforeInactivity = signalingLogs.filter(
+    (l) => l.path === "/connectivity/webrtc/configuration"
+  ).length;
+  const ticketCallsBeforeInactivity = signalingLogs.filter(
+    (l) => l.path === "/connectivity/webrtc/browser-ticket"
+  ).length;
 
-  await tabA.evaluate(() => window.__conn.close());
+  const inactivityHandled = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
+  assert.equal(inactivityHandled, true);
+  await tabB.waitForSelector('input[type="password"]', { timeout: 10_000 });
+  await new Promise((r) => setTimeout(r, 600));
+
+  const inactivityAfter = await tabB.evaluate(() => ({
+    sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
+    bodyText: document.body.innerText,
+    confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
+    tokenState: window.p867.getManagedHostAuthTokenState(),
+    activePathKind: window.__conn.status().active_path_kind,
+    hasActivePeer: Boolean(window.__conn.activeConnection || window.__conn.peer),
+    connClosed: Boolean(window.__conn.closed),
+    capturedPeerStateAfter: window.__capturedPeerBeforeInactivity?.connectionState || null,
+    expiredEvents: window.__p867ExpiredEventCount,
+  }));
+  assert.equal(inactivityAfter.sessionsVisible, false, "Sessions UI must exit to Login on inactivity_expired");
+  assert.match(inactivityAfter.bodyText, /30 days of inactivity/i, "Login must display inactivity notice");
+  assert.equal(inactivityAfter.confirmedAuth.authenticated, false);
+  assert.ok(inactivityAfter.confirmedAuth.auth_epoch > inactivityBefore.epoch, "Auth epoch must increment");
+  assert.equal(inactivityAfter.tokenState, "absent");
+  assert.equal(inactivityAfter.activePathKind, "bootstrap", "WebRTC peer must tear down automatically");
+  assert.equal(inactivityAfter.hasActivePeer, false, "Browser active WebRTC peer must be null");
+  assert.equal(inactivityAfter.connClosed, true, "ManagedHostBrowserConnection must close automatically");
+  assert.equal(inactivityAfter.capturedPeerStateAfter, "closed", "Real Chromium RTCPeerConnection must be closed");
+  assert.equal(inactivityAfter.expiredEvents, inactivityBefore.expiredEvents + 1);
+  assert.equal(
+    signalingLogs.filter((l) => l.path === "/connectivity/webrtc/configuration").length,
+    configCallsBeforeInactivity,
+    "Zero new WebRTC configuration attempts after inactivity_expired"
+  );
+  assert.equal(
+    signalingLogs.filter((l) => l.path === "/connectivity/webrtc/browser-ticket").length,
+    ticketCallsBeforeInactivity,
+    "Zero new WebRTC ticket attempts after inactivity_expired"
+  );
+  // Already on Login: repeated direct rejection helper call is a no-op (returns false, no duplicate expiry event)
+  const repeatedWhileLoggedOut = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
+  assert.equal(repeatedWhileLoggedOut, false);
+  assert.equal(
+    await tabB.evaluate(() => window.__p867ExpiredEventCount),
+    inactivityAfter.expiredEvents
+  );
+  await service.closeAllClients("mock_session_expired");
+
+  // VC-3 Direct Rejection Regression 2: Cookie-only generic 401 expiry via expireOysterunHostSessionIfRejected()
+  // WITHOUT any accompanying rejection event -> transitions to Login, bumps epoch, tears down peer, 0 new attempts!
+  authStatusMode = "normal";
+  await tabB.goto(`${hostOrigin}/p867-set-cookie`, { waitUntil: "domcontentloaded" });
+  await tabB.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
+  await tabB.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
+  await tabB.waitForFunction(
+    () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+    null,
+    { timeout: 15_000 }
+  );
+  const genericBefore = await tabB.evaluate(() => {
+    window.__capturedPeerBeforeGeneric = window.__conn.peer;
+    return {
+      epoch: window.p867.getManagedHostConfirmedAuthState().auth_epoch,
+      clientInstanceId: window.__conn.clientInstanceId,
+      localStorageToken: window.localStorage.getItem("oysterun_token"),
+      peerStateBefore: window.__conn.peer?.connectionState || null,
+    };
+  });
+  assert.equal(genericBefore.localStorageToken, null);
+  assert.equal(genericBefore.peerStateBefore, "connected");
+  const hashB2 = hashBrowserClientReference(cookieToken, genericBefore.clientInstanceId);
+  assert.equal(service.status(hashB2).peers.length, 1);
+
+  authStatusMode = "generic_expired";
+  const configCallsBeforeGeneric = signalingLogs.filter(
+    (l) => l.path === "/connectivity/webrtc/configuration"
+  ).length;
+  const genericHandled = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
+  assert.equal(genericHandled, true);
+  await tabB.waitForSelector('input[type="password"]', { timeout: 10_000 });
+  await new Promise((r) => setTimeout(r, 600));
+
+  const genericAfter = await tabB.evaluate(() => ({
+    sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
+    bodyText: document.body.innerText,
+    confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
+    activePathKind: window.__conn.status().active_path_kind,
+    hasActivePeer: Boolean(window.__conn.activeConnection || window.__conn.peer),
+    connClosed: Boolean(window.__conn.closed),
+    capturedPeerStateAfter: window.__capturedPeerBeforeGeneric?.connectionState || null,
+  }));
+  assert.equal(genericAfter.sessionsVisible, false, "Sessions UI must exit to Login on generic 401 expiry");
+  assert.match(genericAfter.bodyText, /Your dashboard session expired\. Please log in again\./);
+  assert.equal(genericAfter.confirmedAuth.authenticated, false);
+  assert.ok(genericAfter.confirmedAuth.auth_epoch > genericBefore.epoch);
+  assert.equal(genericAfter.activePathKind, "bootstrap");
+  assert.equal(genericAfter.hasActivePeer, false);
+  assert.equal(genericAfter.connClosed, true);
+  assert.equal(genericAfter.capturedPeerStateAfter, "closed", "Real Chromium RTCPeerConnection must be closed");
+  assert.equal(
+    signalingLogs.filter((l) => l.path === "/connectivity/webrtc/configuration").length,
+    configCallsBeforeGeneric,
+    "Zero new WebRTC configuration attempts after generic 401 expiry"
+  );
+  await service.closeAllClients("mock_session_expired");
+
+  // VC-3 Direct Rejection Regression 3: Deferred stale 401 response arriving AFTER Cookie-only relogin
+  // + unknown/503 preservation!
+  authStatusMode = "normal";
+  await tabB.goto(`${hostOrigin}/p867-set-cookie`, { waitUntil: "domcontentloaded" });
+  await tabB.goto(`${hostOrigin}/app/sessions`, { waitUntil: "domcontentloaded" });
+  await tabB.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
+  await tabB.waitForFunction(
+    () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+    null,
+    { timeout: 15_000 }
+  );
+
+  // Unknown 503 response preserves Cookie-only session & WebRTC peer
+  authStatusMode = "server_error";
+  const serverErrBefore = await tabB.evaluate(() => window.p867.getManagedHostConfirmedAuthState().auth_epoch);
+  const serverErrHandled = await tabB.evaluate(() => window.p867.expireOysterunHostSessionIfRejected());
+  assert.equal(serverErrHandled, false);
+  const serverErrAfter = await tabB.evaluate(() => ({
+    sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
+    epoch: window.p867.getManagedHostConfirmedAuthState().auth_epoch,
+    activePathKind: window.__conn.status().active_path_kind,
+  }));
+  assert.equal(serverErrAfter.sessionsVisible, true);
+  assert.equal(serverErrAfter.epoch, serverErrBefore);
+  assert.equal(serverErrAfter.activePathKind, "webrtc");
+
+  // Deferred 401 from epoch N arrives AFTER Cookie-only relogin bumps epoch to N+1 -> MUST be discarded!
+  authStatusMode = "normal";
+  let arrivedResolve;
+  let releaseResolve;
+  deferredAuthStatus = {
+    captured: false,
+    arrivedPromise: new Promise((r) => {
+      arrivedResolve = r;
+    }),
+    arrivedResolve: null,
+    releasePromise: new Promise((r) => {
+      releaseResolve = r;
+    }),
+    status: 401,
+    body: { error: "Authentication required" },
+  };
+  deferredAuthStatus.arrivedResolve = arrivedResolve;
+
+  await tabB.evaluate(() => {
+    window.__oldProbeGuard = window.__conn.captureProbeGuard();
+    window.__staleExpirePromise = window.p867.expireOysterunHostSessionIfRejected();
+  });
+  await deferredAuthStatus.arrivedPromise;
+
+  // Simulate same-origin Cookie-only relogin while the old 401 check is still in flight
+  await tabB.evaluate(() => {
+    window.dispatchEvent(new CustomEvent(window.p867.OYSTERUN_HOST_AUTH_CHANGED_EVENT));
+  });
+  await tabB.waitForSelector('[data-testid="p867-sessions"]', { timeout: 10_000 });
+  await tabB.waitForFunction(
+    () => window.__conn && window.__conn.status().active_path_kind === "webrtc",
+    null,
+    { timeout: 15_000 }
+  );
+  const epochAfterRelogin = await tabB.evaluate(
+    () => window.p867.getManagedHostConfirmedAuthState().auth_epoch
+  );
+
+  // Release the deferred stale 401 response from the earlier epoch
+  releaseResolve();
+  const staleResult = await tabB.evaluate(async () => {
+    const handled = await window.__staleExpirePromise;
+    const ping = await window.__conn.fetch("/api/ping", { method: "GET" });
+    return {
+      handled,
+      oldProbeStillValid: window.__oldProbeGuard(),
+      sessionsVisible: Boolean(document.querySelector('[data-testid="p867-sessions"]')),
+      confirmedAuth: window.p867.getManagedHostConfirmedAuthState(),
+      activePathKind: window.__conn.status().active_path_kind,
+      pingStatus: ping.status,
+    };
+  });
+  assert.equal(staleResult.handled, false, "Stale 401 response after relogin must return false");
+  assert.equal(staleResult.oldProbeStillValid, false, "Old epoch probe guard must remain invalidated after relogin");
+  assert.equal(staleResult.sessionsVisible, true, "Stale 401 after relogin must NOT kick user out of Sessions");
+  assert.equal(staleResult.confirmedAuth.authenticated, true);
+  assert.equal(staleResult.confirmedAuth.auth_epoch, epochAfterRelogin);
+  assert.equal(staleResult.activePathKind, "webrtc");
+  assert.equal(staleResult.pingStatus, 200);
+
+  // Final global check: every accepted same-origin POST browser-ticket across the entire run
+  // carried HttpOnly Cookie and omitted Authorization Bearer.
+  const allAcceptedTickets = signalingLogs.filter(
+    (l) =>
+      l.path === "/connectivity/webrtc/browser-ticket" &&
+      l.method === "POST" &&
+      l.origin === hostOrigin &&
+      l.status === 200 &&
+      l.ticket_issued === true
+  );
+  assert.ok(allAcceptedTickets.length >= 4, `Expected >=4 accepted Cookie-only tickets, got ${allAcceptedTickets.length}`);
+  for (const tLog of allAcceptedTickets) {
+    assert.equal(tLog.has_cookie, true);
+    assert.equal(tLog.has_auth_header, false);
+  }
 });
 
 test("P867 Part B.3: buildDashboardCookie aligns HTTPS Secure attribute via X-Forwarded-Proto without breaking http://localhost", async (t) => {
