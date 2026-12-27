@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "tmux_version": "3.8a",
+  "protocol_version": 8,
+  "terminfo_dir": "terminfo",
+  "licenses_dir": "licenses",
+  "build_recipe": "tool_scripts/build_bundled_tmux.sh",
+  "upstream_sources": {
+    "tmux": {
+      "version": "3.8a",
+      "url": "https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz",
+      "sha256": "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9",
+      "license": "ISC / BSD-style (see licenses/COPYING.tmux)"
+    },
+    "libevent": {
+      "version": "2.1.12-stable",
+      "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
+      "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb",
+      "license": "BSD-3-Clause (see licenses/LICENSE.libevent)"
+    },
+    "ncurses": {
+      "version": "6.5",
+      "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz",
+      "sha256": "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6",
+      "license": "MIT/X11-style (see licenses/COPYING.ncurses)"
+    },
+    "utf8proc": {
+      "version": "2.11.2",
+      "url": "https://github.com/JuliaStrings/utf8proc/releases/download/v2.11.2/utf8proc-2.11.2.tar.gz",
+      "sha256": "da15a8b5c1ae1b267884599c8f937a006f7c1afed5c69fba01f1bdb1abfc25ff",
+      "license": "MIT + Unicode (see licenses/LICENSE.utf8proc)"
+    },
+    "tmux_builds_linux_static": {
+      "version": "v3.8a",
+      "musl_version": "1.2.5",
+      "linux_arm64_url": "https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-linux-arm64.tar.gz",
+      "linux_arm64_sha256": "8ded7724c932105d36caa6a3ba841f9dd4f31ae825c4c5e1edce8fd9a30ecca2",
+      "linux_x64_url": "https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-linux-x86_64.tar.gz",
+      "linux_x64_sha256": "246a351ab97115f5ed73b76e34cf483e7fdfbee36ba0b1d2ccac6b3210b59c20",
+      "licenses_url": "https://github.com/tmux/tmux-builds/releases/download/v3.8a/LICENSES.tar.gz",
+      "licenses_sha256": "8ca7257508bc598d9688cc1fe86fe50bf22666ebf700eff09bf9ddb293155753",
+      "license": "MIT musl + component licenses (see licenses/COPYRIGHT.musl)"
+    }
+  },
+  "targets": {
+    "darwin-arm64": {
+      "platform": "darwin",
+      "arch": "arm64",
+      "relative_path": "bin/darwin-arm64/tmux",
+      "sha256": "3d9b92b4485cfe56dd61bcb100358394deea1a9bc04684bf4e455a6f0b85822b",
+      "bytes": 1771624,
+      "linking": "Mach-O 64-bit arm64 (static libevent/ncurses/utf8proc)",
+      "min_os": "13.0",
+      "allowed_dylibs": [
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libresolv.9.dylib"
+      ]
+    },
+    "darwin-x64": {
+      "platform": "darwin",
+      "arch": "x64",
+      "relative_path": "bin/darwin-x64/tmux",
+      "sha256": "b1402e23cfd2025bc7ccf535de44c34b94498899b657940e83c34120e5366df4",
+      "bytes": 1819840,
+      "linking": "Mach-O 64-bit x86_64 (static libevent/ncurses/utf8proc)",
+      "min_os": "13.0",
+      "allowed_dylibs": [
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libresolv.9.dylib"
+      ]
+    },
+    "linux-arm64": {
+      "platform": "linux",
+      "arch": "arm64",
+      "relative_path": "bin/linux-arm64/tmux",
+      "sha256": "68e59c7d7561b42b0d2921679123cf43e126f546007f964de7239332dadd836f",
+      "bytes": 2852408,
+      "linking": "ELF 64-bit aarch64 static musl (tmux/tmux-builds)",
+      "min_os": "linux-any-glibc-independent",
+      "allowed_dylibs": []
+    },
+    "linux-x64": {
+      "platform": "linux",
+      "arch": "x64",
+      "relative_path": "bin/linux-x64/tmux",
+      "sha256": "3af4e0be8fe93f63f91b64e8b1417a1e94a8d4ed7a72b1ab62a4dcf271bc7afa",
+      "bytes": 2792752,
+      "linking": "ELF 64-bit x86_64 static musl (tmux/tmux-builds)",
+      "min_os": "linux-any-glibc-independent",
+      "allowed_dylibs": []
+    }
+  },
+  "terminfo_entries": {
+    "terminfo/61/ansi": "93ec8cb9beb0c898ebc7dda0f670de31addb605be9005735228680d592cff657",
+    "terminfo/64/dumb": "123c85a2812a517d967db5f31660db0e6aded4a0b95ed943c5ab435368e7a25c",
+    "terminfo/6c/linux": "b70a4941416eb703a01b5a06fd1c914880452302b0e0b2a7dea12600607824a7",
+    "terminfo/73/screen": "173d3433ab6c064a1d2e01308603aa85f873d58e9cfecdb4c8cfe7dce1fd1250",
+    "terminfo/73/screen-256color": "cbac29ca9641403d7c2e377f4c54c52f24e811f98d47c71b599707e00ad91f0c",
+    "terminfo/74/tmux": "1ba64c97a13daf4e0629c66d20933597d8804a58af1fd404bb30c22c199e0b29",
+    "terminfo/74/tmux-256color": "b6b2e5fc2649b8248ff40572217a379a6228f20e90b4bac05521c80a7cdfbc9b",
+    "terminfo/76/vt100": "779a219d6ed2ed282f9416ee04fe65f92a1c90606cf6e93a61cebfc3aa96c982",
+    "terminfo/76/vt220": "463acf11d61e842340295dfd230bfdca83d6fc3ee8b3a52aed0058b3f7ea7f17",
+    "terminfo/78/xterm": "588f74f5a9a0500697a23f8074e22ab683346bd2f62db17324ffc77f223fe1f9",
+    "terminfo/78/xterm-256color": "375da81b08a91cbbe97b1316f567346e7f31b3ec1cd4fb5be048908e920d4a3e",
+    "terminfo/a/ansi": "93ec8cb9beb0c898ebc7dda0f670de31addb605be9005735228680d592cff657",
+    "terminfo/d/dumb": "123c85a2812a517d967db5f31660db0e6aded4a0b95ed943c5ab435368e7a25c",
+    "terminfo/l/linux": "b70a4941416eb703a01b5a06fd1c914880452302b0e0b2a7dea12600607824a7",
+    "terminfo/s/screen": "173d3433ab6c064a1d2e01308603aa85f873d58e9cfecdb4c8cfe7dce1fd1250",
+    "terminfo/s/screen-256color": "cbac29ca9641403d7c2e377f4c54c52f24e811f98d47c71b599707e00ad91f0c",
+    "terminfo/t/tmux": "1ba64c97a13daf4e0629c66d20933597d8804a58af1fd404bb30c22c199e0b29",
+    "terminfo/t/tmux-256color": "b6b2e5fc2649b8248ff40572217a379a6228f20e90b4bac05521c80a7cdfbc9b",
+    "terminfo/v/vt100": "779a219d6ed2ed282f9416ee04fe65f92a1c90606cf6e93a61cebfc3aa96c982",
+    "terminfo/v/vt220": "463acf11d61e842340295dfd230bfdca83d6fc3ee8b3a52aed0058b3f7ea7f17",
+    "terminfo/x/xterm": "588f74f5a9a0500697a23f8074e22ab683346bd2f62db17324ffc77f223fe1f9",
+    "terminfo/x/xterm-256color": "375da81b08a91cbbe97b1316f567346e7f31b3ec1cd4fb5be048908e920d4a3e"
+  },
+  "licenses": {
+    "licenses/COPYING.ncurses": "b2feb54f39529abe226f709a292584fde48a2e5721559fee417d2cdd51cb7cc1",
+    "licenses/COPYING.tmux": "2116115d46eeb1e736acfa562eed14fe6c34760794bc5b484642fe694adde0fd",
+    "licenses/COPYRIGHT.musl": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+    "licenses/LICENSE.libevent": "ff02effc9b331edcdac387d198691bfa3e575e7d244ad10cb826aa51ef085670",
+    "licenses/LICENSE.utf8proc": "3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256"
+  }
+}

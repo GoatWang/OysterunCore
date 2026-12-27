@@ -6,6 +6,7 @@ import { constants, accessSync, existsSync, lstatSync, readdirSync, readFileSync
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { userInfo } from "node:os";
 import { resolveNodeNpmRuntimeIdentity, buildNodeNpmChildEnvironment, assertNodeNpmRuntimeIdentityMatches } from "./node-npm-runtime-identity.mjs";
+import { pruneUnusedPrivateTmuxRuntimes } from "./private-tmux-runtime.mjs";
 
 function inside(parent, child) {
   const r = relative(parent, child);
@@ -237,6 +238,11 @@ export async function executeCompleteUninstall(plan, { retireCloud, spawn = spaw
     checkedRun(spawn, plan.identity.node_path, [plan.identity.npm_cli_path, "uninstall", ...plan.npmArgs, "oysterun"], { env: plan.childEnv, cwd: plan.prefix, stdio: "inherit" });
     if (existsSync(plan.root) || existsSync(plan.bin) || (() => { try { lstatSync(plan.bin); return true; } catch (e) { if (e.code === "ENOENT") return false; throw e; } })()) throw new Error("npm completed but the exact Oysterun package/bin remains.");
     steps.cli = "removed/absent";
+    try {
+      pruneUnusedPrivateTmuxRuntimes({ sharedSocketRoot: join(userInfo().homedir, ".otx") });
+    } catch {
+      // Best-effort post-uninstall cache prune; never blocks or fails completed removal.
+    }
     current = "launchers";
     const leftovers = removeInstallerLeftovers(plan, { remove });
     steps.launchers = leftovers.needsAdmin.length ? "needs administrator" : "removed/absent";

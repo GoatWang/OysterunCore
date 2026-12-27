@@ -369,6 +369,31 @@ if [[ -d "${REPO_ROOT}/skills" ]]; then
   cp -R "${REPO_ROOT}/skills" "${RUNTIME_APP_DIR}/skills"
 fi
 
+# P881: Prune non-matching platform/arch private tmux binaries from the macOS .app bundle
+# (keep ONLY the matching darwin-<arch> binary + terminfo + licenses + manifest) so DMG
+# size stays lean and every nested Mach-O matches the bundle architecture.
+MACOS_BUNDLE_TMUX_ARCH="arm64"
+if [[ "${APP_BIN_ARCH}" == "x86_64" ]]; then
+  MACOS_BUNDLE_TMUX_ARCH="x64"
+fi
+BUNDLED_TMUX_ROOT="${RUNTIME_APP_DIR}/host-service/assets/private-tmux"
+BUNDLED_TMUX_BIN="${BUNDLED_TMUX_ROOT}/bin/darwin-${MACOS_BUNDLE_TMUX_ARCH}/tmux"
+for candidate_arch_dir in "${BUNDLED_TMUX_ROOT}/bin/"*; do
+  if [[ -d "${candidate_arch_dir}" && "$(basename "${candidate_arch_dir}")" != "darwin-${MACOS_BUNDLE_TMUX_ARCH}" ]]; then
+    rm -rf "${candidate_arch_dir}"
+  fi
+done
+if [[ ! -x "${BUNDLED_TMUX_BIN}" ]]; then
+  echo "ERROR: Missing executable bundled private tmux at ${BUNDLED_TMUX_BIN}." >&2
+  exit 1
+fi
+NON_SYSTEM_TMUX_LIBS="$(otool -L "${BUNDLED_TMUX_BIN}" | tail -n +2 | awk '{print $1}' | grep -vE '^/usr/lib/(libSystem\.B\.dylib|libresolv\.9\.dylib)$' || true)"
+if [[ -n "${NON_SYSTEM_TMUX_LIBS}" ]]; then
+  echo "ERROR: Bundled private tmux links non-system libraries:" >&2
+  echo "${NON_SYSTEM_TMUX_LIBS}" >&2
+  exit 1
+fi
+
 # Copy production runtime node_modules (host-service/package.json has runtime deps only; zero devDependencies).
 mkdir -p "${RUNTIME_APP_DIR}/node_modules"
 rsync -a \
@@ -386,6 +411,10 @@ for must_exist in \
   "${RUNTIME_APP_DIR}/bin/oysterun.mjs" \
   "${RUNTIME_APP_DIR}/host-service/server.mjs" \
   "${RUNTIME_APP_DIR}/dev/client/web-chat/dist/index.html" \
+  "${BUNDLED_TMUX_BIN}" \
+  "${BUNDLED_TMUX_ROOT}/manifest.json" \
+  "${BUNDLED_TMUX_ROOT}/terminfo/t/tmux-256color" \
+  "${BUNDLED_TMUX_ROOT}/licenses/COPYING.tmux" \
   "${RUNTIME_APP_DIR}/node_modules/better-sqlite3/package.json" \
   "${RUNTIME_APP_DIR}/node_modules/node-datachannel/package.json"; do
   if [[ ! -e "${must_exist}" ]]; then
@@ -396,6 +425,7 @@ done
 for must_not_exist in \
   "${RUNTIME_DIR}/bin/npm" \
   "${RUNTIME_DIR}/bin/npx" \
+  "${RUNTIME_DIR}/bin/tmux" \
   "${RUNTIME_APP_DIR}/.git" \
   "${RUNTIME_APP_DIR}/.secrets" \
   "${RUNTIME_DIR}/lib/node_modules/@openai" \
@@ -444,8 +474,42 @@ while IFS= read -r -d '' candidate; do
     fi
     SIGNED_MACHO_COUNT=$((SIGNED_MACHO_COUNT + 1))
   fi
-done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
+done < <(find "${RUNTIME_DIR}" -type f \( -name 'node' -o -name 'tmux' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm -111 \) -print0)
 echo "Signed ${SIGNED_MACHO_COUNT} nested Mach-O binary file(s) inside runtime/."
+
+# P881: codesign modifies the nested tmux Mach-O signature blob, so refresh
+# the app-bundle manifest.json with the exact post-signing sha256 & byte size
+# (and keep only the bundled macOS arch entry) BEFORE sealing the outer .app signature.
+python3 - "${BUNDLED_TMUX_ROOT}" "darwin-${MACOS_BUNDLE_TMUX_ARCH}" <<'PY'
+import hashlib, json, os, sys
+
+tmux_root, target_key = sys.argv[1], sys.argv[2]
+manifest_path = os.path.join(tmux_root, "manifest.json")
+with open(manifest_path, "r", encoding="utf-8") as f:
+    manifest = json.load(f)
+target = manifest["targets"][target_key]
+bin_path = os.path.join(tmux_root, target["relative_path"])
+h = hashlib.sha256()
+with open(bin_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        h.update(chunk)
+target["sha256"] = h.hexdigest()
+target["bytes"] = os.path.getsize(bin_path)
+manifest["targets"] = {target_key: target}
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+    f.write("\n")
+PY
+
+# Verify the signed bundled tmux passes Oysterun's own integrity & startup check before sealing .app.
+(
+  cd "${RUNTIME_APP_DIR}" && "${RUNTIME_DIR}/bin/node" --input-type=module -e '
+import { verifyPrivateTmuxExecutable } from "./host-service/private-tmux-runtime.mjs";
+const res = verifyPrivateTmuxExecutable({ packageRoot: process.cwd() });
+if (!res.verified) process.exit(1);
+console.log("Verified signed bundled private tmux:", res.targetKey, res.reportedVersion, res.sha256.slice(0, 12));
+'
+)
 
 sign_macho_file "${APP_BUNDLE}/Contents/MacOS/OysterunHostApp"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
