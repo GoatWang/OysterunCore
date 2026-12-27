@@ -979,6 +979,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p857-android-gboard-cursor.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p869-voice-disabled-notice.mjs",
       "tier": "landing"
     },

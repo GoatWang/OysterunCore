@@ -26,8 +26,11 @@ import { BlockType } from './types';
 import { RenderElement, RenderLeaf } from './Elements';
 import { CustomElement } from './slate';
 import * as css from './Editor.css';
+import { AndroidDomSelectionGuard } from './AndroidDomSelectionGuard';
 import { isFormattingKeyboardShortcut } from './keyboard';
 import { withUriListPaste } from './uriListPaste';
+
+export { AndroidDomSelectionGuard };
 
 const initialValue: CustomElement[] = [
   {
@@ -156,6 +159,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     return (
       <div className={css.Editor} ref={ref} data-oysterun-editor-frame="">
         <Slate editor={editor} initialValue={initialValue} onChange={onChange}>
+          <AndroidDomSelectionGuard editor={editor} />
           {top}
           <Box alignItems="Start">
             {before && (

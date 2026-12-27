@@ -6,7 +6,12 @@ import {
   Text as SlateText,
   Transforms,
 } from 'slate';
-import { IS_ANDROID } from 'slate-dom';
+import {
+  EDITOR_TO_PENDING_ACTION,
+  EDITOR_TO_PENDING_DIFFS,
+  IS_ANDROID,
+  IS_NODE_MAP_DIRTY,
+} from 'slate-dom';
 import { ReactEditor } from 'slate-react';
 
 export const OYSTERUN_P020_COMPOSITION_DELETION_ZWS = '\u200b';
@@ -44,6 +49,15 @@ export const isOysterunSlateRangeValid = (
 ): range is BaseRange => {
   if (!range || !SlateRange.isRange(range)) return false;
   return isValidSlatePoint(editor, range.anchor) && isValidSlatePoint(editor, range.focus);
+};
+
+export const areOysterunSlateRangesEqual = (
+  a: BaseRange | null | undefined,
+  b: BaseRange | null | undefined
+): boolean => {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return SlateRange.equals(a, b);
 };
 
 export const isOysterunAppleWebKitIME = (
@@ -204,4 +218,102 @@ export const reconcileOysterunCompositionSelection = (
   } catch {
     return 'unresolved';
   }
+};
+
+/**
+ * P857: Read the live focused DOM selection as a validated Slate range on Android ONLY when
+ * Slate is not composing (Zhuyin/CJK IME) and has no pending Android input-manager diffs,
+ * pending actions (P598 Gboard autocorrect), or dirty node map.
+ */
+export const getSafeAndroidDOMSlateRange = (editor: Editor): BaseRange | null => {
+  if (ReactEditor.isComposing(editor)) return null;
+  if (IS_NODE_MAP_DIRTY.get(editor)) return null;
+  if (EDITOR_TO_PENDING_ACTION.get(editor)) return null;
+  const pendingDiffs = EDITOR_TO_PENDING_DIFFS.get(editor);
+  if (pendingDiffs && pendingDiffs.length > 0) return null;
+
+  const editorElement = getFocusedEditorElement(editor);
+  if (!editorElement) return null;
+
+  const domSel = editorElement.ownerDocument.getSelection();
+  if (!domSel || domSel.rangeCount === 0 || !domSel.anchorNode || !domSel.focusNode) return null;
+
+  try {
+    if (
+      !ReactEditor.hasEditableTarget(editor, domSel.anchorNode) ||
+      !ReactEditor.hasTarget(editor, domSel.focusNode)
+    ) {
+      return null;
+    }
+
+    const slateRange = ReactEditor.toSlateRange(editor, domSel, {
+      exactMatch: false,
+      suppressThrow: true,
+    });
+    return isOysterunSlateRangeValid(editor, slateRange) ? slateRange : null;
+  } catch {
+    // slate-dom's toSlateNode can still throw during mid-commit DOM transitions even when
+    // suppressThrow is true; fail safely without mutating editor.selection.
+    return null;
+  }
+};
+
+/**
+ * P857: Runs synchronously BEFORE sibling <Editable>'s useIsomorphicLayoutEffect on Android.
+ * If Slate did NOT programmatically move editor.selection or mutate editor.children since the
+ * previous commit, but Gboard's InputConnection.setSelection() already moved the live DOM caret
+ * (inside slate-react's 100ms selectionchange throttle window or the Chromium sub-frame gap),
+ * adopt the live DOM selection into editor.selection so <Editable> never snaps the caret backward
+ * via setBaseAndExtent().
+ */
+export const adoptAndroidDOMSelectionBeforeLayout = (
+  editor: Editor,
+  lastCommittedSelection: BaseRange | null,
+  android: boolean = IS_ANDROID,
+  lastCommittedChildren: unknown = editor.children
+): { nextCommittedSelection: BaseRange | null; adopted: boolean } => {
+  const currentSel = isOysterunSlateRangeValid(editor, editor.selection)
+    ? cloneOysterunSlateRange(editor.selection)
+    : null;
+  if (!android) {
+    return { nextCommittedSelection: currentSel, adopted: false };
+  }
+
+  const slateMutated =
+    editor.children !== lastCommittedChildren ||
+    !areOysterunSlateRangesEqual(currentSel, lastCommittedSelection);
+  if (!slateMutated) {
+    const domRange = getSafeAndroidDOMSlateRange(editor);
+    if (domRange && !areOysterunSlateRangesEqual(currentSel, domRange)) {
+      const cloned = cloneOysterunSlateRange(domRange);
+      // eslint-disable-next-line no-param-reassign
+      editor.selection = cloned;
+      return { nextCommittedSelection: cloneOysterunSlateRange(cloned), adopted: true };
+    }
+  }
+
+  return { nextCommittedSelection: currentSel, adopted: false };
+};
+
+/**
+ * P857: Synchronously forward Android DOM selectionchange events (such as Gboard spacebar glide)
+ * into Slate without waiting for slate-react's 100ms throttle, preserving IME/autocorrect guards.
+ */
+export const syncAndroidDOMSelectionChange = (
+  editor: Editor,
+  android: boolean = IS_ANDROID,
+  adoptedSilently: BaseRange | null = null
+): boolean => {
+  if (!android) return false;
+  const domRange = getSafeAndroidDOMSlateRange(editor);
+  if (!domRange) return false;
+  if (editor.selection && SlateRange.equals(editor.selection, domRange)) {
+    if (adoptedSilently && SlateRange.equals(adoptedSilently, domRange)) {
+      editor.onChange();
+      return true;
+    }
+    return false;
+  }
+  Transforms.select(editor, domRange);
+  return true;
 };
