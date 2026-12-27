@@ -62,7 +62,7 @@ import {
   sendOysterunIOSPushTestNotification,
   subscribeOysterunPushReconciliation,
 } from '../../OysterunNotificationRuntime';
-import { showOysterunShellNotice } from '../../OysterunShellNotice';
+import { resolveOysterunShellNotice, showOysterunShellNotice } from '../../OysterunShellNotice';
 import { SharedHostFrame } from '../shared/SharedHostFrame';
 
 const UPDATE_MEMORY_HELP_URL = 'https://oysterun.com/getting-started/en/index.html#add-linux-swap';
@@ -2266,9 +2266,57 @@ export function HostPreferencesSurface() {
       lastPersistenceWarningNotifiedRef.current = false;
     }
   }, [hasRemoteOffPersistenceWarning]);
-  const openRemoteSetup = () => navigate('/app/setup?step=phone');
+  const REMOTE_ACCESS_ACCOUNT_REQUIRED_NOTICE_KEY = 'host-remote-access-account-required';
+  const REMOTE_ACCESS_ACCOUNT_REQUIRED_MESSAGE =
+    'Bind an Apple or Google account in Account & Remote above to enable Remote Access.';
+  const isAccountConfirmedUnbound = preferences?.account?.bound === false;
+  const remoteAccessUnboundBlocked =
+    loaded && !disabled && !remoteAccessSaving && isAccountConfirmedUnbound;
+  const notifyRemoteAccessAccountRequired = () => {
+    showOysterunShellNotice(REMOTE_ACCESS_ACCOUNT_REQUIRED_MESSAGE, {
+      error: true,
+      dedupeKey: REMOTE_ACCESS_ACCOUNT_REQUIRED_NOTICE_KEY,
+      skipRemoteHistory: true,
+    });
+  };
+  useEffect(() => {
+    if (isAccountBound) resolveOysterunShellNotice?.(REMOTE_ACCESS_ACCOUNT_REQUIRED_NOTICE_KEY);
+  }, [isAccountBound]);
+  const openRemoteSetup = () => {
+    const normalizedCurrentPath = location.pathname.replace(/\/+$/, '') || '/';
+    const callerPath =
+      normalizedCurrentPath === '/app/host-preferences'
+        ? '/app/host-preferences'
+        : '/app/settings';
+    const win =
+      typeof window !== 'undefined'
+        ? (window as Window & { __oysterunSetupTabSessionId?: string })
+        : null;
+    let tabSessionId: string | undefined;
+    if (win) {
+      if (!win.__oysterunSetupTabSessionId) {
+        win.__oysterunSetupTabSessionId = `setup-tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      tabSessionId = win.__oysterunSetupTabSessionId;
+    }
+    const fromIdx =
+      typeof win?.history?.state?.idx === 'number' ? (win.history.state.idx as number) : null;
+    navigate(`/app/setup?step=phone&return_path=${encodeURIComponent(callerPath)}`, {
+      state: {
+        oysterunSetupReturn: {
+          returnPath: callerPath,
+          tabSessionId,
+          fromIdx,
+        },
+      },
+    });
+  };
   const toggleRemoteAccess = async (nextEnabled: boolean) => {
-    if (disabled || remoteAccessSaving || !isAccountBound) return;
+    if (disabled || remoteAccessSaving) return;
+    if (!isAccountBound) {
+      if (remoteAccessUnboundBlocked) notifyRemoteAccessAccountRequired();
+      return;
+    }
     setRemoteAccessSaving(true);
     try {
       const result = await requestOysterunSessionSurface<{
@@ -2588,7 +2636,19 @@ export function HostPreferencesSurface() {
                     id="host-remote-access-toggle"
                     aria-label="Remote Access"
                     checked={isAccountBound && !isLocalOnly}
-                    disabled={disabled || remoteAccessSaving || !isAccountBound}
+                    disabled={disabled || remoteAccessSaving || (!isAccountBound && !remoteAccessUnboundBlocked)}
+                    aria-disabled={remoteAccessUnboundBlocked ? 'true' : undefined}
+                    data-oysterun-unbound-blocked={remoteAccessUnboundBlocked ? 'true' : undefined}
+                    onKeyDown={
+                      remoteAccessUnboundBlocked
+                        ? (event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              notifyRemoteAccessAccountRequired();
+                            }
+                          }
+                        : undefined
+                    }
                     onChange={(event) => void toggleRemoteAccess(event.target.checked)}
                   />
                 </div>
