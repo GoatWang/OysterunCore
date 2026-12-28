@@ -91,11 +91,16 @@ starts do not require asking the user for a separate confirmation each time.
 Tags are an ordered list; the first tag is the group shown on the Sessions
 page and in the Chat list.
 
-- **Agent guidance:** Review the task before each start, follow the user's tag
-  instructions and any required project or round grouping (keeping a required
-  group tag first), prefer a short task-relevant tag, reuse an existing tag
-  for related work, and never automatically copy the parent Session's name as
-  a default.
+- **Agent guidance:** Always prioritize the owner's or user's explicit tag
+  instructions (and any required project or round grouping, keeping a required
+  group tag first). Before starting a new Session, read the current Session's
+  tags (`sessions profile get --json`): if the new Session is working on a task
+  in the same scope, reuse the same tag(s). Otherwise, give the new Session a
+  short, proper task-relevant tag by default (reusing an existing tag for
+  related work when appropriate). Treat `--clear-tags` as the last option—use
+  `--clear-tags` only when the owner explicitly specifies untagged in the
+  prompt or in an Agent file; otherwise give a proper task tag by default.
+  Never automatically copy the parent Session's name as a default.
 - **CLI enforcement on `sessions start`:** Exactly one of `--tags 'first,second'`
   or `--clear-tags` is required and may appear only once. Omitting both,
   combining them, repeating either flag, or passing an empty/invalid list is

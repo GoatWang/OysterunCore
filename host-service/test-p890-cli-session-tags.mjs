@@ -404,5 +404,13 @@ test("P890 CLI help text and all 4 oysterun-sessions SKILL.md mirrors match requ
   assert.match(skill, /--tags 'none'/);
   assert.match(skill, /--tags 'false'/);
   assert.match(skill, /--tags '\[\]'/);
+  assert.match(skill, /prioritize[\s\S]*owner'?s or user'?s explicit tag\s+instructions/i);
+  assert.match(skill, /sessions profile get --json/);
+  assert.match(skill, /current Session'?s\s+tags[\s\S]*same scope[\s\S]*reuse the same tag/i);
+  assert.match(
+    skill,
+    /--clear-tags.*last option[\s\S]*only when the owner explicitly specifies untagged in the[\s\S]*prompt or in an Agent file/i
+  );
+  assert.match(skill, /proper task(?:-relevant)? tag by default/i);
   assert.match(skill, /never automatically copy the parent/i);
 });
