@@ -20380,10 +20380,13 @@ const server = createServer(async (req, res) => {
           : { ok: false, reason: setupRequired ? "missing_token" : "already_initialized" };
       const authenticatedToken = getDashboardSessionToken(req);
       const canSeeDefaults = (setupRequired && initTokenCheck.ok) || Boolean(authenticatedToken);
+      const effectiveSetupTarget = readEffectivePairingQrTarget(currentConfig);
       const effectiveSetupRemoteUrl =
-        remoteState === "remote_ready"
-          ? addresses.host_address
-          : readEffectivePairingQrTarget(currentConfig).url || null;
+        effectiveSetupTarget.url ||
+        (remoteState === "remote_ready" ? addresses.host_address : null);
+      const effectiveSetupTargetKind =
+        effectiveSetupTarget.target_kind ||
+        (remoteState === "remote_ready" ? "managed_tunnel" : null);
       return respond(
         res,
         200,
@@ -20397,6 +20400,7 @@ const server = createServer(async (req, res) => {
             currentConfig.remote_access_setup_completed_once === true,
           local_origin: `http://localhost:${PORT}`,
           remote_url: effectiveSetupRemoteUrl,
+          remote_target_kind: effectiveSetupTargetKind,
           download_url: "https://oysterun.com/download",
           download_qr_svg_data_uri: buildQrSvgDataUri("https://oysterun.com/download"),
           init_token_valid: initTokenCheck.ok,
@@ -24622,8 +24626,14 @@ const server = createServer(async (req, res) => {
             const currentConfig = readConfig();
             const remoteState = readHostRemoteState(currentConfig);
             const remoteReady = remoteState === "remote_ready";
+            const effectivePairingTarget = readEffectivePairingQrTarget(currentConfig);
             const remoteUrl = remoteReady
-              ? readHostAddresses().host_address || normalizeString(tunnelAgent?.publicUrl)
+              ? effectivePairingTarget.url ||
+                readHostAddresses().host_address ||
+                normalizeString(tunnelAgent?.publicUrl)
+              : null;
+            const remoteTargetKind = remoteReady
+              ? effectivePairingTarget.target_kind || "managed_tunnel"
               : null;
             return respond(res, 200, {
               account: synced.account,
@@ -24638,6 +24648,7 @@ const server = createServer(async (req, res) => {
               remote_state: remoteState,
               remote_ready: remoteReady,
               remote_url: remoteUrl,
+              remote_target_kind: remoteTargetKind,
               ...(synced.sync_error ? { sync_error: synced.sync_error } : {}),
             });
           }

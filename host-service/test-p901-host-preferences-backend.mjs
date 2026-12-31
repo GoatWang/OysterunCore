@@ -1085,11 +1085,83 @@ try {
       assert.equal(prefMetrics.allButtonsInside, true, `H08 HostPrefs ${vw}px buttons out of bounds`);
       await page.locator('[data-testid="oysterun-http-pairing-qr-cancel"]').click();
 
-      // Now verify OysterunSetupSurface direct_pair Pair over HTTP? dialog at the exact same viewport!
+      // Now verify OysterunSetupSurface direct_pair:
+      // H10 State 1 (BEFORE QR generation) + H08 State 2 (HTTP overlay) + H10 State 3 (AFTER QR generation)
+      // measuring card scrollWidth/clientWidth, text Range bounds vs card & viewport, prefix, port, and buttons!
       await page.goto(`${hostH08.baseUrl}/app/setup?step=phone&intent=direct_pair`, { waitUntil: "domcontentloaded" });
       await page.locator("#setup-phone-next-btn").waitFor({ state: "visible", timeout: 10000 });
       await page.locator("#setup-phone-next-btn").click();
       await page.locator("#setup-pair-generate-btn").waitFor({ state: "visible", timeout: 10000 });
+
+      const measureSetupCardState = async (stageLabel, targetSelector, buttonSelector, expectedUrl) => {
+        const metrics = await page.evaluate(({ tSel, bSel }) => {
+          const card = document.querySelector(".oysterun-setup-card");
+          const qrBox = document.querySelector(".oysterun-setup-qr-box");
+          const targetEl = document.querySelector(tSel);
+          const btnEl = document.querySelector(bSel);
+          const cardRect = card ? card.getBoundingClientRect() : null;
+          const boxRect = qrBox ? qrBox.getBoundingClientRect() : null;
+          const btnRect = btnEl ? btnEl.getBoundingClientRect() : null;
+          const rangeRects = [];
+          if (targetEl) {
+            const range = document.createRange();
+            range.selectNodeContents(targetEl);
+            for (const r of Array.from(range.getClientRects())) {
+              if (r.width > 0 && r.height > 0) {
+                rangeRects.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+              }
+            }
+          }
+          const minRangeLeft = rangeRects.length ? Math.min(...rangeRects.map((r) => r.left)) : 0;
+          const maxRangeRight = rangeRects.length ? Math.max(...rangeRects.map((r) => r.right)) : 0;
+          return {
+            viewportWidth: window.innerWidth,
+            cardScrollWidth: card ? card.scrollWidth : 0,
+            cardClientWidth: card ? card.clientWidth : 0,
+            boxScrollWidth: qrBox ? qrBox.scrollWidth : 0,
+            boxClientWidth: qrBox ? qrBox.clientWidth : 0,
+            cardLeft: cardRect ? cardRect.left : 0,
+            cardRight: cardRect ? cardRect.right : 0,
+            boxLeft: boxRect ? boxRect.left : 0,
+            boxRight: boxRect ? boxRect.right : 0,
+            minRangeLeft,
+            maxRangeRight,
+            lineCount: rangeRects.length,
+            targetText: targetEl?.textContent || "",
+            btnInside: Boolean(
+              btnRect &&
+                cardRect &&
+                btnRect.width > 0 &&
+                btnRect.left >= cardRect.left - 1 &&
+                btnRect.right <= cardRect.right + 1 &&
+                btnRect.right <= window.innerWidth + 1
+            ),
+          };
+        }, { tSel: targetSelector, bSel: buttonSelector });
+        assert.ok(
+          metrics.cardScrollWidth <= metrics.cardClientWidth + 1,
+          `H10 ${stageLabel} ${vw}px card overflow: ${JSON.stringify(metrics)}`
+        );
+        assert.ok(
+          metrics.boxScrollWidth <= metrics.boxClientWidth + 1,
+          `H10 ${stageLabel} ${vw}px qr-box overflow: ${JSON.stringify(metrics)}`
+        );
+        assert.ok(
+          metrics.minRangeLeft >= metrics.cardLeft - 1 && metrics.minRangeLeft >= -1,
+          `H10 ${stageLabel} ${vw}px text left out of card/viewport: ${JSON.stringify(metrics)}`
+        );
+        assert.ok(
+          metrics.maxRangeRight <= metrics.cardRight + 1 && metrics.maxRangeRight <= metrics.viewportWidth + 1,
+          `H10 ${stageLabel} ${vw}px text right out of card/viewport: ${JSON.stringify(metrics)}`
+        );
+        assert.ok(metrics.targetText.includes(expectedUrl), `H10 ${stageLabel} ${vw}px must preserve full URL`);
+        assert.equal(metrics.btnInside, true, `H10 ${stageLabel} ${vw}px button must stay inside card & viewport`);
+      };
+
+      // H10 State 1: BEFORE QR generation (119-char HTTP)
+      await measureSetupCardState("HTTP-before", '[data-testid="setup-pair-idle-target"]', "#setup-pair-generate-btn", longHttpUrl);
+
+      // H08 State 2: Pair over HTTP? confirmation overlay
       await page.locator("#setup-pair-generate-btn").click();
       const setupOverlay = page.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]');
       await setupOverlay.waitFor({ state: "visible", timeout: 5000 });
@@ -1119,14 +1191,168 @@ try {
       assert.ok(setupMetrics.strongRight <= setupMetrics.dialogRight + 1, `H08 Setup ${vw}px URL clipped: ${JSON.stringify(setupMetrics)}`);
       assert.equal(setupMetrics.strongText, longHttpUrl);
       assert.equal(setupMetrics.allButtonsInside, true, `H08 Setup ${vw}px buttons out of bounds`);
+
+      // H10 State 3: AFTER QR generation (119-char HTTP)
+      await page.locator('[data-testid="setup-http-pairing-qr-continue"]').click();
+      await page.locator("#setup-pair-qr-image").waitFor({ state: "visible", timeout: 10000 });
+      await measureSetupCardState("HTTP-after", '[data-testid="setup-pair-qr-target"]', "#setup-pair-refresh-btn", longHttpUrl);
       await ctx.close();
+    }
+
+    // H10 120-char HTTPS across all 4 viewports (before & after QR generation, zero HTTP overlay)
+    const longHttpsUrl = `https://${"x".repeat(50)}.${"y".repeat(44)}.example.com:8443`;
+    assert.equal(longHttpsUrl.length, 120);
+    const saveLongHttps = await hostH08.api("/dev/self-hosted", {
+      method: "PUT",
+      body: { self_hosted_enabled: true, self_hosted_url: longHttpsUrl, self_hosted_qr_target_preference: "self_hosted" },
+    });
+    assert.equal(saveLongHttps.status, 200);
+    for (const [vw, vh] of [
+      [340, 844],
+      [375, 844],
+      [390, 844],
+      [1280, 860],
+    ]) {
+      const ctx = await browserH08.newContext({ viewport: { width: vw, height: vh } });
+      const page = await ctx.newPage();
+      await page.goto(`${hostH08.baseUrl}/app/setup?step=phone&intent=direct_pair`, { waitUntil: "domcontentloaded" });
+      await page.locator("#oysterun-host-login-password").fill("p901-test-password");
+      await page.getByRole("button", { name: "Open Oysterun" }).click();
+      await page.locator("#setup-phone-next-btn").waitFor({ state: "visible", timeout: 10000 });
+      await page.locator("#setup-phone-next-btn").click();
+      await page.locator("#setup-pair-generate-btn").waitFor({ state: "visible", timeout: 10000 });
+      for (const [stage, tSel, bSel] of [
+        ["HTTPS-before", '[data-testid="setup-pair-idle-target"]', "#setup-pair-generate-btn"],
+        ["HTTPS-after", '[data-testid="setup-pair-qr-target"]', "#setup-pair-refresh-btn"],
+      ]) {
+        if (stage === "HTTPS-after") {
+          await page.locator("#setup-pair-generate-btn").click();
+          await page.locator("#setup-pair-qr-image").waitFor({ state: "visible", timeout: 10000 });
+        }
+        const m = await page.evaluate(({ t, b }) => {
+          const card = document.querySelector(".oysterun-setup-card");
+          const qrBox = document.querySelector(".oysterun-setup-qr-box");
+          const targetEl = document.querySelector(t);
+          const btnEl = document.querySelector(b);
+          const cardRect = card.getBoundingClientRect();
+          const btnRect = btnEl.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(targetEl);
+          const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          return {
+            vw: window.innerWidth,
+            cardScrollWidth: card.scrollWidth,
+            cardClientWidth: card.clientWidth,
+            boxScrollWidth: qrBox.scrollWidth,
+            boxClientWidth: qrBox.clientWidth,
+            cardLeft: cardRect.left,
+            cardRight: cardRect.right,
+            minLeft: Math.min(...rects.map((r) => r.left)),
+            maxRight: Math.max(...rects.map((r) => r.right)),
+            text: targetEl.textContent || "",
+            btnInside: btnRect.left >= cardRect.left - 1 && btnRect.right <= cardRect.right + 1,
+          };
+        }, { t: tSel, b: bSel });
+        assert.ok(m.cardScrollWidth <= m.cardClientWidth + 1, `H10 ${stage} ${vw}px card overflow: ${JSON.stringify(m)}`);
+        assert.ok(m.boxScrollWidth <= m.boxClientWidth + 1, `H10 ${stage} ${vw}px box overflow: ${JSON.stringify(m)}`);
+        assert.ok(m.minLeft >= m.cardLeft - 1 && m.maxRight <= m.cardRight + 1 && m.maxRight <= m.vw + 1, `H10 ${stage} ${vw}px range overflow: ${JSON.stringify(m)}`);
+        assert.ok(m.text.includes(longHttpsUrl));
+        assert.equal(m.btnInside, true);
+      }
+      await ctx.close();
+    }
+
+    // ── H09: Real-Chromium Setup direct_pair Target Change Guards (HTTPS->HTTP & HTTP :8443->:9443 + Cancel & Same-URL) ──
+    {
+      // 1. HTTPS -> HTTP cross-tab change: stale Setup tab MUST get 409 (0 QR issued), update Target to HTTP,
+      //    and require explicit Pair over HTTP? confirmation before issuing 201!
+      await hostH08.api("/dev/self-hosted", {
+        method: "PUT",
+        body: { self_hosted_enabled: true, self_hosted_url: "https://test.example:8443", self_hosted_qr_target_preference: "self_hosted" },
+      });
+      const ctxA = await browserH08.newContext({ viewport: { width: 390, height: 844 } });
+      const pageA = await ctxA.newPage();
+      const qrResponses = [];
+      pageA.on("response", async (res) => {
+        if (new URL(res.url()).pathname === "/auth/pairing-qr" && res.request().method() === "POST") {
+          const json = await res.json().catch(() => null);
+          qrResponses.push({ status: res.status(), json });
+        }
+      });
+      await pageA.goto(`${hostH08.baseUrl}/app/setup?step=phone&intent=direct_pair`, { waitUntil: "domcontentloaded" });
+      await pageA.locator("#oysterun-host-login-password").fill("p901-test-password");
+      await pageA.getByRole("button", { name: "Open Oysterun" }).click();
+      await pageA.locator("#setup-phone-next-btn").waitFor({ state: "visible", timeout: 10000 });
+      await pageA.locator("#setup-phone-next-btn").click();
+      await pageA.locator('[data-testid="setup-pair-idle-target"]').waitFor({ state: "visible", timeout: 10000 });
+      assert.ok((await pageA.locator('[data-testid="setup-pair-idle-target"]').textContent())?.includes("https://test.example:8443"));
+
+      // Another tab saves HTTP on the same host:port!
+      const flipToHttp = await hostH08.api("/dev/self-hosted", {
+        method: "PUT",
+        body: { self_hosted_enabled: true, self_hosted_url: "http://test.example:8443", self_hosted_qr_target_preference: "self_hosted" },
+      });
+      assert.equal(flipToHttp.status, 200);
+
+      // Clicking Generate on stale HTTPS tab MUST NOT issue QR (Host returns 409 pairing_qr_target_changed),
+      // updates Target to http://test.example:8443, and shows P449 error notice!
+      await pageA.locator("#setup-pair-generate-btn").click();
+      await pageA.waitForFunction(
+        () => document.querySelector('[data-testid="setup-pair-idle-target"]')?.textContent?.includes("http://test.example:8443"),
+        undefined,
+        { timeout: 10000 }
+      );
+      assert.equal(await pageA.locator("#setup-pair-qr-image").count(), 0, "H09 HTTPS->HTTP must NOT issue QR on stale click");
+      assert.equal(qrResponses.length, 1);
+      assert.equal(qrResponses[0].status, 409);
+      assert.equal(qrResponses[0].json?.code, "pairing_qr_target_changed");
+
+      // Next click MUST open Pair over HTTP? for http://test.example:8443; Cancel emits ZERO new POSTs!
+      await pageA.locator("#setup-pair-generate-btn").click();
+      await pageA.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]').waitFor({ state: "visible", timeout: 5000 });
+      assert.equal(await pageA.locator('[data-testid="setup-http-pairing-qr-url"]').textContent(), "http://test.example:8443");
+      await pageA.locator('[data-testid="setup-http-pairing-qr-cancel"]').click();
+      assert.equal(qrResponses.length, 1, "H09 Cancel must emit zero QR requests");
+
+      // 2. HTTP :8443 -> :9443 while paused on Pair over HTTP? confirmation overlay!
+      await pageA.locator("#setup-pair-generate-btn").click();
+      await pageA.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]').waitFor({ state: "visible", timeout: 5000 });
+      const flipPort = await hostH08.api("/dev/self-hosted", {
+        method: "PUT",
+        body: { self_hosted_enabled: true, self_hosted_url: "http://test.example:9443", self_hosted_qr_target_preference: "self_hosted" },
+      });
+      assert.equal(flipPort.status, 200);
+
+      // Clicking Continue anyway on stale :8443 modal MUST get 409 (ZERO QR issued!), close modal, & update Target to :9443!
+      await pageA.locator('[data-testid="setup-http-pairing-qr-continue"]').click();
+      await pageA.waitForFunction(
+        () => document.querySelector('[data-testid="setup-pair-idle-target"]')?.textContent?.includes("http://test.example:9443"),
+        undefined,
+        { timeout: 10000 }
+      );
+      assert.equal(await pageA.locator("#setup-pair-qr-image").count(), 0, "H09 :8443->:9443 must NOT issue QR on stale modal confirmation");
+      assert.equal(qrResponses.length, 2);
+      assert.equal(qrResponses[1].status, 409);
+      assert.equal(qrResponses[1].json?.code, "pairing_qr_target_changed");
+
+      // Re-clicking Generate opens NEW modal showing :9443; confirming issues ONCE (201) with host_url=:9443!
+      await pageA.locator("#setup-pair-generate-btn").click();
+      await pageA.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]').waitFor({ state: "visible", timeout: 5000 });
+      assert.equal(await pageA.locator('[data-testid="setup-http-pairing-qr-url"]').textContent(), "http://test.example:9443");
+      await pageA.locator('[data-testid="setup-http-pairing-qr-continue"]').click();
+      await pageA.locator("#setup-pair-qr-image").waitFor({ state: "visible", timeout: 10000 });
+      assert.equal(qrResponses.length, 3);
+      assert.equal(qrResponses[2].status, 201);
+      assert.equal(qrResponses[2].json?.host_url, "http://test.example:9443");
+      assert.equal(qrResponses[2].json?.qr_payload?.host_url, "http://test.example:9443");
+      await ctxA.close();
     }
   } finally {
     await browserH08?.close();
     await hostH08.stop();
   }
 
-  console.log("P901 Host backend verification suite PASS (T1..T6 + H01..H08 all green)");
+  console.log("P901 Host backend verification suite PASS (T1..T6 + H01..H10 all green)");
 } finally {
   if (host1) await host1.stop();
   if (host2) await host2.stop();

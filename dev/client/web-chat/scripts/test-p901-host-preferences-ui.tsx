@@ -908,7 +908,116 @@ try {
     unsub();
   }
 
-  console.log('P901 Host Preferences & Setup UI suite PASS (U1..U4 all green)');
+  // ── U5 (H09): Setup direct_pair & login_qr branches MUST send expected_target_url/expected_target_kind
+  //              and handle 409 pairing_qr_target_changed by refreshing /setup/status & surfacing P449 notice ──
+  {
+    const notices: Array<{ text: string; error?: boolean }> = [];
+    const unsub = subscribeOysterunShellNotice((n) => {
+      if (n) notices.push({ text: String(n.message ?? ''), error: n.error });
+    });
+    let currentRemoteUrl = 'https://test.example:8443';
+    let currentTargetKind = 'self_hosted';
+    fetchLog = [];
+    currentResponder = (req) => {
+      if (req.pathname === '/setup/status') {
+        return jsonResponse({
+          initialized: true,
+          setup_required: false,
+          local_only: true,
+          remote_state: 'local_only',
+          remote_ready: false,
+          remote_access_setup_completed_once: true,
+          local_origin: 'http://localhost:8802',
+          remote_url: currentRemoteUrl,
+          remote_target_kind: currentTargetKind,
+          default_display_name: 'My Mac',
+          init_token_valid: false,
+        });
+      }
+      if (req.pathname === '/auth/pairing-qr' && req.method === 'POST') {
+        if (req.body?.expected_target_url !== currentRemoteUrl) {
+          return jsonResponse(
+            {
+              error: 'Pairing QR target changed. Save your remote settings or reload before generating a QR code.',
+              code: 'pairing_qr_target_changed',
+            },
+            409
+          );
+        }
+        return jsonResponse(
+          {
+            status: 'pairing_qr_created',
+            enrollment_id: 'enr-h09-1',
+            allow_device_key: Boolean(req.body?.allow_device_key),
+            host_url: currentRemoteUrl,
+            expires_at: '2026-12-31T01:00:00Z',
+            qr_svg_data_uri: 'data:image/svg+xml;base64,UVI=',
+          },
+          201
+        );
+      }
+      return jsonResponse({});
+    };
+
+    const container = document.createElement('div');
+    document.body.innerHTML = '';
+    document.body.appendChild(container);
+    const rootH09 = createRoot(container);
+    await act(async () => {
+      rootH09.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/app/setup?step=phone&intent=direct_pair'] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, { path: '/app/setup', element: React.createElement(OysterunSetupSurface) })
+          )
+        )
+      );
+    });
+    await flush();
+    await act(async () => {
+      (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.match(document.querySelector('[data-testid="setup-pair-idle-target"]')?.textContent || '', /https:\/\/test\.example:8443/);
+
+    // Target flips HTTPS -> HTTP externally
+    currentRemoteUrl = 'http://test.example:8443';
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const stalePost = fetchLog.find((r) => r.pathname === '/auth/pairing-qr');
+    assert.equal(stalePost?.body?.expected_target_url, 'https://test.example:8443', 'H09: must send displayed expected_target_url');
+    assert.equal(stalePost?.body?.expected_target_kind, 'self_hosted', 'H09: must send expected_target_kind');
+    assert.equal(Boolean(document.getElementById('setup-pair-qr-image')), false, 'H09: 409 must not render QR');
+    assert.match(
+      document.querySelector('[data-testid="setup-pair-idle-target"]')?.textContent || '',
+      /http:\/\/test\.example:8443/,
+      'H09: 409 must refresh Target to new HTTP URL'
+    );
+    assert.ok(notices.some((n) => n.error && /target changed/i.test(n.text)), 'H09: 409 must emit P449 error notice');
+
+    // Next click must open Pair over HTTP? for http://test.example:8443
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(
+      document.querySelector('[data-testid="setup-http-pairing-qr-url"]')?.textContent,
+      'http://test.example:8443',
+      'H09: next click must prompt Pair over HTTP? with updated URL'
+    );
+    await act(async () => {
+      rootH09.unmount();
+    });
+    unsub();
+  }
+
+  console.log('P901 Host Preferences & Setup UI suite PASS (U1..U5 all green)');
 } catch (err) {
   const e = err as Error & { actual?: unknown; expected?: unknown };
   process.stderr.write(

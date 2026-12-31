@@ -20,6 +20,7 @@ export type HostSetupStatusPayload = {
   remote_access_setup_completed_once?: boolean;
   local_origin: string;
   remote_url?: string | null;
+  remote_target_kind?: string | null;
   download_url?: string;
   download_qr_svg_data_uri?: string;
   init_token_valid: boolean;
@@ -148,6 +149,7 @@ export type Step2bAccountSyncPayload = {
   remote_state?: string | null;
   remote_ready?: boolean;
   remote_url?: string | null;
+  remote_target_kind?: string | null;
   sync_error?: { code?: string; message?: string } | null;
 };
 
@@ -517,20 +519,55 @@ export function OysterunSetupSurface({
     [clearConfirmedCancel, recordUnconfirmedCancel]
   );
 
+  const refreshSetupStatusOnly = useCallback(async (): Promise<HostSetupStatusPayload | null> => {
+    try {
+      const qs = initToken ? `?init_token=${encodeURIComponent(initToken)}` : '';
+      const response = await fetch(`/setup/status${qs}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (!response.ok) return null;
+      const payload = (await response.json()) as HostSetupStatusPayload;
+      setStatus((prev) => (prev ? { ...prev, ...payload } : payload));
+      return payload;
+    } catch {
+      return null;
+    }
+  }, [initToken]);
+
   const issueDirectPairingQr = useCallback(
     async (
       gen: number,
       {
         allowDeviceKey,
         replaceEnrollmentIds = [],
-      }: { allowDeviceKey: boolean; replaceEnrollmentIds?: string[] }
+        expectedTargetUrl = null,
+        expectedTargetKind = null,
+      }: {
+        allowDeviceKey: boolean;
+        replaceEnrollmentIds?: string[];
+        expectedTargetUrl?: string | null;
+        expectedTargetKind?: string | null;
+      }
     ) => {
+      const trimmedExpectedUrl =
+        typeof expectedTargetUrl === 'string' && expectedTargetUrl.trim()
+          ? expectedTargetUrl.trim()
+          : null;
+      const trimmedExpectedKind =
+        typeof expectedTargetKind === 'string' && expectedTargetKind.trim()
+          ? expectedTargetKind.trim()
+          : null;
       const loginResponse = await fetch('/auth/pairing-qr', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           allow_device_key: allowDeviceKey,
+          ...(trimmedExpectedUrl ? { expected_target_url: trimmedExpectedUrl } : {}),
+          ...(trimmedExpectedKind ? { expected_target_kind: trimmedExpectedKind } : {}),
           ...(replaceEnrollmentIds.length > 0
             ? {
                 replace_enrollment_id: replaceEnrollmentIds[0],
@@ -540,6 +577,19 @@ export function OysterunSetupSurface({
         }),
       });
       const loginData = await loginResponse.json().catch(() => ({}));
+      if (loginResponse.status === 409 && loginData?.code === 'pairing_qr_target_changed') {
+        if (gen !== step2bGenRef.current) return;
+        setPendingHttpPairUrl(null);
+        setStep2bQr(null);
+        setStep2bError('');
+        setStep2bState('idle');
+        await refreshSetupStatusOnly();
+        showOysterunShellNotice(
+          loginData?.error || 'Pairing QR target changed. Review the updated target and try again.',
+          { error: true, dedupeKey: 'setup-pair-target-changed' }
+        );
+        return;
+      }
       if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
         if (gen !== step2bGenRef.current) return;
         throw new Error(loginData?.error || 'Could not generate Pairing QR code.');
@@ -567,7 +617,7 @@ export function OysterunSetupSurface({
       setRegenerating(true);
       setStep2bState('waiting_scan');
     },
-    [cancelStep2bQrOnHost, clearConfirmedCancel]
+    [cancelStep2bQrOnHost, clearConfirmedCancel, refreshSetupStatusOnly]
   );
 
   const abandonActiveStep2bQr = useCallback(() => {
@@ -660,7 +710,14 @@ export function OysterunSetupSurface({
     };
     try {
       if (isDirectPairIntent) {
-        const candidateTarget = status?.remote_url || '';
+        let candidateTarget = confirmedHttpUrl || status?.remote_url || '';
+        let candidateKind = status?.remote_target_kind || null;
+        if (!candidateTarget) {
+          const refreshed = await refreshSetupStatusOnly();
+          if (gen !== step2bGenRef.current) return;
+          candidateTarget = refreshed?.remote_url || '';
+          candidateKind = refreshed?.remote_target_kind || candidateKind;
+        }
         if (isNonLoopbackHttpUrl(candidateTarget) && confirmedHttpUrl !== candidateTarget) {
           setPendingHttpPairUrl(candidateTarget);
           setStep2bState('idle');
@@ -671,6 +728,8 @@ export function OysterunSetupSurface({
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
           replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
+          expectedTargetUrl: candidateTarget || null,
+          expectedTargetKind: candidateKind,
         });
         return;
       }
@@ -705,6 +764,9 @@ export function OysterunSetupSurface({
                 remote_ready: syncData.remote_ready === true,
                 remote_state: syncData.remote_state || prev.remote_state,
                 remote_url: syncData.remote_ready ? syncData.remote_url || prev.remote_url || null : null,
+                remote_target_kind: syncData.remote_ready
+                  ? syncData.remote_target_kind || prev.remote_target_kind || 'managed_tunnel'
+                  : prev.remote_target_kind || null,
               }
             : prev
         );
@@ -716,9 +778,22 @@ export function OysterunSetupSurface({
         return;
       }
       if (decision.action === 'login_qr') {
-        const candidateTarget = syncData.remote_url || status?.remote_url || '';
-        if (isNonLoopbackHttpUrl(candidateTarget) && confirmedHttpUrl !== candidateTarget) {
-          setPendingHttpPairUrl(candidateTarget);
+        const freshTarget = syncData.remote_url || status?.remote_url || '';
+        const freshKind =
+          syncData.remote_target_kind ||
+          status?.remote_target_kind ||
+          (syncData.remote_ready ? 'managed_tunnel' : null);
+        if (confirmedHttpUrl && freshTarget && confirmedHttpUrl !== freshTarget) {
+          setPendingHttpPairUrl(null);
+          setStep2bState('idle');
+          showOysterunShellNotice(
+            'Pairing QR target changed. Review the updated target and try again.',
+            { error: true, dedupeKey: 'setup-pair-target-changed' }
+          );
+          return;
+        }
+        if (isNonLoopbackHttpUrl(freshTarget) && confirmedHttpUrl !== freshTarget) {
+          setPendingHttpPairUrl(freshTarget);
           setStep2bState('idle');
           return;
         }
@@ -727,6 +802,8 @@ export function OysterunSetupSurface({
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
           replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
+          expectedTargetUrl: freshTarget || null,
+          expectedTargetKind: freshKind,
         });
         return;
       }
@@ -923,6 +1000,8 @@ export function OysterunSetupSurface({
     isDirectPairIntent,
     issueDirectPairingQr,
     recordUnconfirmedCancel,
+    refreshSetupStatusOnly,
+    status?.remote_target_kind,
     status?.remote_url,
     step2bQr,
     step2bState,
@@ -1458,7 +1537,18 @@ export function OysterunSetupSurface({
                 </div>
                 {step2bState === 'idle' ? (
                   <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-idle="true">
-                    <strong>Target: {status?.remote_url || status?.default_display_name || 'This Host'}</strong>
+                    <strong
+                      data-testid="setup-pair-idle-target"
+                      style={{
+                        width: '100%',
+                        maxWidth: '100%',
+                        minWidth: 0,
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      Target: {status?.remote_url || status?.default_display_name || 'This Host'}
+                    </strong>
                     <button
                       id="setup-pair-generate-btn"
                       data-testid="setup-pair-generate-btn"
@@ -1504,14 +1594,34 @@ export function OysterunSetupSurface({
                       src={step2bQr.qr_svg_data_uri}
                       alt="Oysterun Host pairing QR code"
                     />
-                    <div className="oysterun-setup-hint" data-testid="setup-pair-qr-meta">
+                    <div
+                      className="oysterun-setup-hint"
+                      data-testid="setup-pair-qr-meta"
+                      style={{
+                        width: '100%',
+                        maxWidth: '100%',
+                        minWidth: 0,
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
+                    >
                       <strong id="setup-pair-qr-mode">
                         {(step2bQr.allow_device_key ?? allowKey)
                           ? 'Allow future sign-ins with phone unlock'
                           : 'This sign-in only'}
                       </strong>
                       <br />
-                      Target: {step2bQr.remote_url || step2bQr.host_display_name || status?.remote_url || status?.default_display_name || 'This Host'}
+                      <span
+                        data-testid="setup-pair-qr-target"
+                        style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                      >
+                        Target:{' '}
+                        {step2bQr.remote_url ||
+                          step2bQr.host_display_name ||
+                          status?.remote_url ||
+                          status?.default_display_name ||
+                          'This Host'}
+                      </span>
                       <br />
                       Expires at {step2bQr.expires_at || '--'}.
                     </div>
