@@ -1023,6 +1023,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p903-i5-push-devices-ui.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-r1027-ow15-restart-handoff.mjs",
       "tier": "landing"
     },
@@ -3653,6 +3657,10 @@
     },
     {
       "path": "host-service/test-p901-host-preferences-backend.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p903-i3-host-push-targets.mjs",
       "tier": "landing"
     },
     {

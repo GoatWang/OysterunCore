@@ -29,10 +29,17 @@ The Oysterun index skill (`Oysterun/SKILL.md`) explains running commands,
 
 - `--title` defaults to `Oysterun`. `--url` is the app page opened when the
   user taps it (default `/app`).
+- Recipients are controlled by this Host's **Host Preferences → Notification →
+  Push Devices** list. `notifications send` does not accept recipient or device
+  override flags.
 - When the user asks for a notification, send it. `--dry-run` only shows what
-  would be sent; use it when the user asks for a preview.
-- If the Host has no push setup, the command fails with
-  `notification_delivery_target_unavailable`. Report that and point the user
-  to `notifications status`; do not retry in a loop.
+  would be sent without sending or revealing device IDs; use it when the user
+  asks for a preview.
+- If all phones are turned off in **Push Devices**, the command still delivers
+  to open web pages and returns `status: "notification_skipped"`
+  (`reason: "no_targets"`, `push_targets: "none"`).
+- If the Host has no push setup (`notification_delivery_target_unavailable`),
+  needs a Cloud update (`update_required`), or is rate-limited (`429`), report
+  that and point the user to `notifications status`; do not retry in a loop.
 
 Do not print tokens, passwords or other secrets.

@@ -4837,7 +4837,7 @@ test("P63 APNs runtime observability is debug-gated and hidden from Host Prefere
       ) &&
       apnsDispatcherSource.includes("runtime_event_not_notification_truth") &&
       apnsDispatcherSource.includes("notificationReleased: true") &&
-      apnsDispatcherSource.includes('"/api/notifications/candidates"') &&
+      apnsDispatcherSource.includes("dispatchV2Candidate") &&
       !apnsDispatcherSource.includes("ViaHostDirect"),
     "P63 must preserve product APNs dispatch, P40 release semantics, and runtime-event rejection"
   );

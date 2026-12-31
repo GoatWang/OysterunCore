@@ -24,6 +24,10 @@ import {
 } from "./routec-p135-semantic-bridge-pacing.mjs";
 import { writeAtomicJsonFile } from "./atomic-file.mjs";
 import {
+  createHostPushTargetManager,
+  isQualifiedPersistentAuthSource,
+} from "./push-targets.mjs";
+import {
   DashboardSessionStore,
   dashboardSessionHash,
   releaseRestartGateAndActivateDashboardSessions,
@@ -3391,30 +3395,14 @@ async function fetchRegisteredPlatformsStatus() {
     ios_count: 0,
     android_count: 0,
     cloud_reachable: false,
+    update_required: false,
+    sync_error: false,
   };
   if (!DEVICE_ID || !DEVICE_TOKEN || !BACKEND_URL) {
     return empty;
   }
   try {
-    const url = buildCloudApiUrl(BACKEND_URL, "/api/notifications/registered-platforms", BACKEND_STAGE);
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${DEVICE_TOKEN}`,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!res.ok) return empty;
-    const data = await res.json().catch(() => null);
-    if (!data || typeof data !== "object") return empty;
-    return {
-      ios_registered: data.ios_registered === true,
-      android_registered: data.android_registered === true,
-      ios_count: Number.isInteger(data.ios_count) ? data.ios_count : 0,
-      android_count: Number.isInteger(data.android_count) ? data.android_count : 0,
-      cloud_reachable: true,
-    };
+    return await hostPushTargetManager.deriveRegisteredPlatformsSummary();
   } catch {
     return empty;
   }
@@ -3817,21 +3805,27 @@ function getDashboardSessionRecord(token, { touch = true } = {}) {
 function dashboardAuthenticate(req) {
   const token = getDashboardSessionToken(req);
   if (!token) return null;
+  const sessionRecord = getDashboardSessionRecord(token, { touch: false });
   recordContinuityAuthenticatedUserPath(req);
   return {
     user_id: "dashboard-admin",
     device_id: DEVICE_ID || "local",
     agent_ids: [],
+    auth_source: sessionRecord?.source || null,
+    credential_id: sessionRecord?.credentialId || null,
     _dashboardAuth: true,
   };
 }
 
 function dashboardAuthenticateToken(token) {
-  if (!getDashboardSessionRecord(token)) return null;
+  const sessionRecord = getDashboardSessionRecord(token);
+  if (!sessionRecord) return null;
   return {
     user_id: "dashboard-admin",
     device_id: DEVICE_ID || "local",
     agent_ids: [],
+    auth_source: sessionRecord?.source || null,
+    credential_id: sessionRecord?.credentialId || null,
     _dashboardAuth: true,
   };
 }
@@ -6128,6 +6122,24 @@ setTranscriptSiteProjectFolderResolver((projectId) =>
   browserRootProjectIndex.resolveProjectFolder(projectId, { allowInvalid: true })
 );
 const apnsDeviceStore = new ApnsDeviceStore({ configDir: getConfigDir() });
+const hostPushTargetManager = createHostPushTargetManager({
+  configDir: getConfigDir(),
+  getHostConfig: readConfig,
+  getCloudDeliveryConfig: () => {
+    const cfg = readConfig();
+    const backendUrl = normalizeString(BACKEND_URL || cfg?.backend_url);
+    const deviceToken = normalizeString(DEVICE_TOKEN || cfg?.device_token);
+    if (!backendUrl || !deviceToken) return null;
+    return {
+      backendUrl,
+      backendStage: BACKEND_STAGE || resolveCloudBackendStage(cfg),
+      deviceToken,
+      hostId: normalizeString(DEVICE_ID || cfg?.host_id || cfg?.device_id) || null,
+      soundEnabled: cloudNotificationSoundEnabled(cfg),
+    };
+  },
+  logger: console,
+});
 const apnsCompleteMessageDispatcher = new ApnsCompleteMessageDispatcher({
   configDir: getConfigDir(),
   getSession: (sessionId) => sessionManager.getSession(sessionId),
@@ -6136,10 +6148,12 @@ const apnsCompleteMessageDispatcher = new ApnsCompleteMessageDispatcher({
       session_id,
       matrix_room_id
     ),
+  pushTargetManager: hostPushTargetManager,
 });
 const apnsMailNotificationDispatcher = new ApnsMailNotificationDispatcher({
   configDir: getConfigDir(),
   getHostConfig: readConfig,
+  pushTargetManager: hostPushTargetManager,
 });
 const mailStore = new MailStore({ configDir: getConfigDir() });
 const notificationHistoryStore = new NotificationHistoryStore({ configDir: getConfigDir() });
@@ -15526,53 +15540,40 @@ function buildApnsPushStatusPayload(userId = "dashboard-admin") {
   return status;
 }
 
-async function sendApnsTestNotification() {
-  // Cloud holds the APNs p8 and signs; the Host only posts a test candidate.
-  const backendUrl = normalizeString(BACKEND_URL).replace(/\/+$/, "");
-  const deviceToken = normalizeString(DEVICE_TOKEN);
-  if (!backendUrl || !deviceToken) {
-    throw new Error(
-      "Cloud push is not configured (missing Host Cloud identity). Run `oysterun setup` to register this Host."
-    );
-  }
-  const response = await fetch(buildCloudApiUrl(backendUrl, "/api/notifications/candidates", BACKEND_STAGE), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${deviceToken}`,
-    },
-    body: JSON.stringify({
-      dedupe_key: `apns-test-${Date.now()}`,
-      session_id: "apns-test",
-      semantic_type: "test",
-      title: "Oysterun",
-      body: "This device can receive Oysterun notifications from this Host.",
-      route: "/app",
-      sound_enabled: cloudNotificationSoundEnabled(readConfig()),
-    }),
-  });
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-  const ok = response.ok && data?.accepted !== false;
-  if (!ok) {
+async function sendApnsTestNotification({ installationId = "" } = {}) {
+  const normalizedInstallationId = normalizeString(installationId);
+  if (!normalizedInstallationId) {
     const err = new Error(
-      data?.detail || data?.reason || `Cloud rejected the test candidate (HTTP ${response.status})`
+      "installation_id is required to send a self-test push notification."
     );
-    err.statusCode = response.status;
-    const retryAfterHeader = response.headers.get("retry-after");
-    if (retryAfterHeader) {
-      const parsedRetryAfter = Number.parseInt(retryAfterHeader, 10);
-      if (Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0) {
-        err.retryAfterSeconds = parsedRetryAfter;
-      }
+    err.statusCode = 400;
+    err.errorCode = "test_installation_id_required";
+    throw err;
+  }
+  const result = await hostPushTargetManager.dispatchV2Candidate({
+    dedupeKey: `apns-test-${randomUUID()}`,
+    sessionId: "apns-test",
+    semanticType: "test",
+    title: "Oysterun",
+    body: "This device can receive Oysterun notifications from this Host.",
+    route: "/app",
+    soundEnabled: cloudNotificationSoundEnabled(readConfig()),
+    testSelfInstallationId: normalizedInstallationId,
+  });
+  if (!result.ok) {
+    const err = new Error(
+      result.error ||
+        result.reason ||
+        `Cloud rejected the test candidate (HTTP ${result.status_code || 400})`
+    );
+    err.statusCode = result.status_code || 400;
+    if (Number.isFinite(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
+      err.retryAfterSeconds = result.retryAfterSeconds;
     }
-    const cloudErrorCode = response.headers.get("x-oysterun-error-code");
-    if (cloudErrorCode) {
-      err.errorCode = cloudErrorCode;
+    if (result.errorCode) {
+      err.errorCode = result.errorCode;
+    } else if (result.update_required) {
+      err.errorCode = "update_required";
     }
     throw err;
   }
@@ -15580,8 +15581,8 @@ async function sendApnsTestNotification() {
     {
       ok: true,
       delivery: "cloud",
-      status_code: response.status,
-      selected_token_count: data?.selected_token_count ?? null,
+      status_code: result.status_code,
+      selected_token_count: result.selected_token_count ?? null,
     },
   ];
 }
@@ -20644,7 +20645,10 @@ const server = createServer(async (req, res) => {
           `[setup] Could not align stack PID/origin files during /setup/complete: ${pidErr?.message || pidErr}`
         );
       }
-      issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
+      issueDashboardLoginSession(res, {
+        source: "initial_setup",
+        secure: isHttpsRequest(req),
+      });
       console.log(`[setup] Local-first setup completed via /app/setup for "${displayName}"`);
       return;
     }
@@ -20981,7 +20985,11 @@ const server = createServer(async (req, res) => {
       );
       let authenticatedByHost = false;
       if (!hasEnrollmentProof) {
-        if (dashboardAuthenticate(req)?._dashboardAuth === true) {
+        const enrollDashClaims = dashboardAuthenticate(req);
+        if (
+          enrollDashClaims?._dashboardAuth === true &&
+          isQualifiedPersistentAuthSource(enrollDashClaims.auth_source)
+        ) {
           authenticatedByHost = true;
         } else if (typeof body?.password === "string" && body.password.trim()) {
           const throttle = zeroTrustAuth.checkPasswordThrottle(clientKey);
@@ -21013,6 +21021,12 @@ const server = createServer(async (req, res) => {
               code: nextThrottle.throttled ? "password_rate_limited" : "invalid_credentials",
             });
           }
+        } else if (enrollDashClaims?._dashboardAuth === true) {
+          return respond(res, 403, {
+            error:
+              "One-time sign-in sessions cannot enroll a device key. Sign in with a Host password or Pairing QR instead.",
+            code: "one_time_session_forbidden",
+          });
         }
       }
 
@@ -21036,6 +21050,19 @@ const server = createServer(async (req, res) => {
           error: enrolled.error,
           code: enrolled.code,
         });
+      }
+      const enrollInstallationId = normalizeString(body?.installation_id);
+      if (enrollInstallationId) {
+        await hostPushTargetManager
+          .recordCredentialInstallationMapping({
+            credentialId: enrolled.credential_id,
+            installationId: enrollInstallationId,
+          })
+          .catch((err) => {
+            console.warn(
+              `[push-targets] failed to record credential mapping on enroll: ${err?.message || err}`
+            );
+          });
       }
       issueDashboardLoginSession(res, {
         source: "native_hardware_key",
@@ -21104,6 +21131,19 @@ const server = createServer(async (req, res) => {
       });
       if (!verified.ok) {
         return respond(res, verified.status, { error: verified.error, code: verified.code });
+      }
+      const verifyInstallationId = normalizeString(body?.installation_id);
+      if (verifyInstallationId) {
+        await hostPushTargetManager
+          .recordCredentialInstallationMapping({
+            credentialId: verified.credential_id,
+            installationId: verifyInstallationId,
+          })
+          .catch((err) => {
+            console.warn(
+              `[push-targets] failed to record credential mapping on verify-key: ${err?.message || err}`
+            );
+          });
       }
       issueDashboardLoginSession(res, {
         source: "native_hardware_key",
@@ -21401,7 +21441,10 @@ const server = createServer(async (req, res) => {
       if (bootstrapToken.trim()) {
         const consumed = consumeHostLoginBootstrapToken(bootstrapToken);
         if (consumed.ok) {
-          issueDashboardLoginSession(res, { secure: isHttpsRequest(req) });
+          issueDashboardLoginSession(res, {
+            source: "one_time_qr",
+            secure: isHttpsRequest(req),
+          });
           console.log(
             `[dashboard] Login successful with one-time bootstrap token ${consumed.token_id}`
           );
@@ -22999,6 +23042,17 @@ const server = createServer(async (req, res) => {
           revokedSessions.revokedHashes,
           "credential_revoked"
         )) || 0;
+      let pushRevoke = null;
+      if (revokedDevice.device?.type === "native_hardware_key") {
+        pushRevoke = await hostPushTargetManager
+          .revokeCredentialPushTargets({ credentialId: targetCredentialId })
+          .catch((err) => ({
+            mapped: false,
+            synced: false,
+            code: "push_revoke_error",
+            error: err?.message || String(err),
+          }));
+      }
       return respond(res, 200, {
         status: "revoked",
         credential_id: targetCredentialId,
@@ -23009,12 +23063,20 @@ const server = createServer(async (req, res) => {
         cancelled_challenges: revokedDevice.cancelled_challenges,
         cancelled_approvals: revokedDevice.cancelled_approvals,
         cancelled_handoffs: revokedDevice.cancelled_handoffs,
+        ...(pushRevoke ? { push_revoke: pushRevoke } : {}),
       });
     }
 
-    // ── POST /cloud/notification-bootstrap (P206 app-to-cloud pairing) ──
+    // ── POST /cloud/notification-bootstrap (P206 app-to-cloud pairing; P903 qualified session gate) ──
     if (req.method === "POST" && path === "/cloud/notification-bootstrap") {
       if (!requireDashboardMode(claims, res)) return;
+      if (!isQualifiedPersistentAuthSource(claims?.auth_source)) {
+        return respond(res, 403, {
+          error:
+            "One-time sign-in sessions cannot register push notifications. Sign in with a Host password or device key instead.",
+          code: "one_time_session_forbidden",
+        });
+      }
       try {
         const payload = await createCloudNotificationBootstrap();
         recordTelemetryCounter("notification_bootstrap_created_count");
@@ -24374,6 +24436,73 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // ── P903 Per-Device Cloud Push Targets (Dashboard-only; NEVER CLI notifications:send) ──
+    if (req.method === "GET" && path === "/devices/push/targets") {
+      if (!requireDashboardMode(claims, res)) return;
+      try {
+        const snapshot = await hostPushTargetManager.getTargetsForDashboard();
+        return respond(res, 200, snapshot);
+      } catch (err) {
+        return respond(res, 503, {
+          contract_version: "v2",
+          status: "unavailable",
+          cloud_reachable: false,
+          update_required: false,
+          sync_error: true,
+          error: err?.message || "Could not load push devices.",
+          targets: [],
+        });
+      }
+    }
+
+    if (req.method === "PATCH" && path === "/devices/push/targets") {
+      if (!requireDashboardMode(claims, res)) return;
+      let rawText = "";
+      let body;
+      try {
+        const rawBuf = await readRawBody(req);
+        rawText = rawBuf.toString("utf8");
+        body = JSON.parse(rawText);
+      } catch {
+        return respond(res, 400, {
+          error: "Invalid JSON body",
+          code: "invalid_json",
+        });
+      }
+      // Reject duplicate top-level JSON keys defensively.
+      const seenTopKeys = new Set();
+      let hasDuplicateKey = false;
+      const topKeyPattern = /"((?:\\.|[^"\\])*)"\s*:/g;
+      let keyMatch;
+      while ((keyMatch = topKeyPattern.exec(rawText)) !== null) {
+        if (seenTopKeys.has(keyMatch[1])) {
+          hasDuplicateKey = true;
+          break;
+        }
+        seenTopKeys.add(keyMatch[1]);
+      }
+      if (hasDuplicateKey) {
+        return respond(res, 400, {
+          error: "Duplicate JSON keys are not allowed.",
+          code: "duplicate_json_key",
+        });
+      }
+      const patched = await hostPushTargetManager.patchTarget(body);
+      if (!patched.ok) {
+        return respond(res, patched.status || 400, {
+          error: patched.error || "Could not update push device.",
+          code: patched.code || "patch_failed",
+          ...(patched.update_required ? { update_required: true } : {}),
+          ...(patched.uncertain ? { uncertain: true } : {}),
+          ...(patched.installation_id ? { installation_id: patched.installation_id } : {}),
+          ...(patched.conflict ? { conflict: patched.conflict } : {}),
+          ...(patched.refreshed ? { refreshed: patched.refreshed } : {}),
+        });
+      }
+      notifyHostSettingsChanged("host_preferences");
+      return respond(res, 200, patched.data);
+    }
+
     if (req.method === "POST" && path === "/devices/push/test") {
       if (!requireDashboardMode(claims, res)) return;
       try {
@@ -24381,7 +24510,11 @@ const server = createServer(async (req, res) => {
         const results = await sendApnsTestNotification({
           userId: claims.user_id || "dashboard-admin",
           installationId:
-            typeof body.installation_id === "string" ? body.installation_id : "",
+            typeof body.installation_id === "string"
+              ? body.installation_id
+              : typeof body.test_self_installation_id === "string"
+                ? body.test_self_installation_id
+                : "",
         });
         return respond(res, 200, {
           status: "sent",
@@ -24389,13 +24522,16 @@ const server = createServer(async (req, res) => {
           push: buildApnsPushStatusPayload(claims.user_id || "dashboard-admin"),
         });
       } catch (err) {
-        const statusCode = err?.statusCode === 429 ? 429 : 400;
+        const statusCode =
+          Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 400;
         if (statusCode === 429 && Number.isFinite(err?.retryAfterSeconds) && err.retryAfterSeconds > 0) {
           res.setHeader("Retry-After", String(err.retryAfterSeconds));
         }
         return respond(res, statusCode, {
           error: err.message,
-          ...(err?.errorCode ? { error_code: err.errorCode } : {}),
+          ...(err?.errorCode ? { error_code: err.errorCode, code: err.errorCode } : {}),
           ...(Number.isFinite(err?.retryAfterSeconds) && err.retryAfterSeconds > 0
             ? { retry_after_seconds: err.retryAfterSeconds }
             : {}),
@@ -24428,6 +24564,29 @@ const server = createServer(async (req, res) => {
         });
         if (!auth) return;
         const actorId = getRuntimeCapabilityAuditActorId(auth, claims);
+        for (const forbidden of [
+          "target",
+          "targets",
+          "target_installation_ids",
+          "target_versions",
+          "installation_id",
+          "installation_ids",
+          "device_id",
+          "device_ids",
+          "recipients",
+          "push_targets",
+          "test_self_installation_id",
+        ]) {
+          if (body && Object.prototype.hasOwnProperty.call(body, forbidden)) {
+            return respond(res, 400, {
+              error:
+                "CLI notifications cannot override Host Push Devices targets.",
+              code: "cli_target_override_forbidden",
+              contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
+              token_redacted: true,
+            });
+          }
+        }
         const title = normalizeString(body.title) || "Oysterun";
         const message = normalizeString(body.body || body.text);
         const route = normalizeString(body.url || body.route) || "/app";
@@ -24437,7 +24596,7 @@ const server = createServer(async (req, res) => {
         const payload = {
           dedupe_key:
             normalizeString(body.dedupe_key || body.dedupeKey) ||
-            `cli-notification-${Date.now()}`,
+            `cli-notification-${randomUUID()}`,
           session_id: "cli-notification",
           semantic_type: "cli_notification",
           title,
@@ -24475,33 +24634,53 @@ const server = createServer(async (req, res) => {
             token_redacted: true,
           });
         }
-        const response = await fetch(
-          buildCloudApiUrl(
-            backendUrl,
-            "/api/notifications/candidates",
-            BACKEND_STAGE
-          ),
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${deviceToken}`,
-            },
-            body: JSON.stringify(payload),
-          }
-        );
-        let data = null;
-        try {
-          data = await response.json();
-        } catch {
-          data = null;
+        const dispatchResult = await hostPushTargetManager.dispatchV2Candidate({
+          dedupeKey: payload.dedupe_key,
+          sessionId: payload.session_id,
+          semanticType: payload.semantic_type,
+          title: payload.title,
+          body: payload.body,
+          route: payload.route,
+          soundEnabled: payload.sound_enabled,
+        });
+        if (dispatchResult.skipped_no_targets) {
+          return respond(res, 200, {
+            status: "notification_skipped",
+            reason: "no_targets",
+            push_targets: "none",
+            contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
+            delivery: "cloud",
+            selected_token_count: 0,
+            token_redacted: true,
+          });
         }
-        if (!response.ok || data?.accepted !== true) {
+        if (dispatchResult.status_code === 429) {
           recordTelemetryCounter("notification_send_failed_count");
-          return respond(res, response.ok ? 502 : response.status, {
+          if (
+            Number.isFinite(dispatchResult.retryAfterSeconds) &&
+            dispatchResult.retryAfterSeconds > 0
+          ) {
+            res.setHeader("Retry-After", String(dispatchResult.retryAfterSeconds));
+          }
+          return respond(res, 429, {
+            error: dispatchResult.error || dispatchResult.reason || "rate_limited",
+            ...(dispatchResult.errorCode ? { error_code: dispatchResult.errorCode } : {}),
+            ...(Number.isFinite(dispatchResult.retryAfterSeconds) &&
+            dispatchResult.retryAfterSeconds > 0
+              ? { retry_after_seconds: dispatchResult.retryAfterSeconds }
+              : {}),
+            contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
+            token_redacted: true,
+          });
+        }
+        if (!dispatchResult.ok) {
+          recordTelemetryCounter("notification_send_failed_count");
+          return respond(res, dispatchResult.status_code || 502, {
             error:
-              data?.reason ||
-              `Cloud notification candidate failed (HTTP ${response.status})`,
+              dispatchResult.error ||
+              dispatchResult.reason ||
+              `Cloud notification candidate failed (HTTP ${dispatchResult.status_code || 502})`,
+            ...(dispatchResult.update_required ? { update_required: true, code: "update_required" } : {}),
             contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
             token_redacted: true,
           });
@@ -24511,8 +24690,8 @@ const server = createServer(async (req, res) => {
           status: "notification_sent",
           contract: P86_PRODUCT_CLI_ENDPOINT_CONTRACT,
           delivery: "cloud",
-          status_code: response.status,
-          selected_token_count: data?.selected_token_count ?? null,
+          status_code: dispatchResult.status_code,
+          selected_token_count: dispatchResult.selected_token_count ?? null,
           token_redacted: true,
         });
       } catch (err) {
@@ -34875,6 +35054,10 @@ server.listen(PORT, async () => {
     });
   }
   sweepUnsentMatrixMedia();
+  // P903: best-effort background push-target reconciliation & pending-revoke replay on startup.
+  if (BACKEND_URL && DEVICE_TOKEN) {
+    void hostPushTargetManager.reconcileWithCloud().catch(() => {});
+  }
   // P531: start every provider's version check now, so a slow cold check has
   // finished, or is joined, when the first page asks GET /providers.
   detectProviderInstallations(readConfig()).catch((err) => {

@@ -1,8 +1,9 @@
 import { hostStoragePath } from "./storage-layout.mjs";
 import { appendFileSync, mkdirSync } from "fs";
-import { dirname, join } from "path";
-import { buildCloudApiUrl, readConfig, resolveCloudBackendStage } from "./config.mjs";
+import { dirname } from "path";
+import { readConfig, resolveCloudBackendStage } from "./config.mjs";
 import { cloudNotificationSoundEnabled } from "./notification-sound.mjs";
+import { createHostPushTargetManager } from "./push-targets.mjs";
 import { isApnsRuntimeObservabilityEnabled } from "./apns-complete-message-dispatcher.mjs";
 
 const APNS_RUNTIME_OBSERVABILITY_FILE = "apns-runtime-observability.jsonl";
@@ -123,33 +124,28 @@ export function buildCommittedMailNotificationCandidate(mail) {
 }
 
 export class ApnsMailNotificationDispatcher {
-  constructor({ configDir, getHostConfig = readConfig, logger = console }) {
+  constructor({
+    configDir,
+    getHostConfig = readConfig,
+    pushTargetManager = null,
+    logger = console,
+  }) {
     this.configDir = configDir;
     this.getHostConfig = getHostConfig;
+    this.pushTargetManager =
+      pushTargetManager ||
+      createHostPushTargetManager({
+        configDir,
+        getHostConfig,
+        logger,
+      });
     this.logger = logger;
   }
 
   // Cloud holds the APNs p8 and does the signing. The Host only posts a
   // notification candidate (Cloud selects tokens, signs, and sends).
   resolveCloudDelivery() {
-    let hostConfig;
-    try {
-      hostConfig = this.getHostConfig();
-    } catch (err) {
-      this.logger.warn?.("[apns] mail cloud delivery config read failed", {
-        error: err.message || String(err),
-      });
-      return null;
-    }
-    const backendUrl = normalizeString(hostConfig?.backend_url);
-    const deviceToken = normalizeString(hostConfig?.device_token);
-    if (!backendUrl || !deviceToken) return null;
-    return {
-      backendUrl: backendUrl.replace(/\/+$/, ""),
-      backendStage: resolveCloudBackendStage(hostConfig),
-      deviceToken,
-      soundEnabled: cloudNotificationSoundEnabled(hostConfig),
-    };
+    return this.pushTargetManager.resolveCloudDelivery();
   }
 
   recordApnsRuntime(record) {
@@ -207,85 +203,65 @@ export class ApnsMailNotificationDispatcher {
       };
     }
 
-    const requestBody = {
-      dedupe_key: candidate.dedupeKey,
+    const result = await this.pushTargetManager.dispatchV2Candidate({
+      dedupeKey: candidate.dedupeKey,
       // Mail items have no chat session; use the mail id as the candidate's
       // session identifier (the schema only requires a non-empty string).
-      session_id: candidate.mailId,
-      matrix_event_id: candidate.dedupeKey,
-      semantic_type: "mail",
+      sessionId: candidate.mailId,
+      matrixEventId: candidate.dedupeKey,
+      semanticType: "mail",
       title: candidate.title,
       body: candidate.body,
       route: candidate.url,
-      sound_enabled: cloud.soundEnabled,
-    };
-    try {
-      const response = await fetch(
-        buildCloudApiUrl(
-          cloud.backendUrl,
-          "/api/notifications/candidates",
-          cloud.backendStage
-        ),
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${cloud.deviceToken}`,
-          },
-          body: JSON.stringify(requestBody),
-        }
-      );
-      let data = null;
-      try {
-        data = await response.json();
-      } catch {
-        data = null;
-      }
-      const ok = response.ok && data?.accepted !== false;
+      soundEnabled: cloud.soundEnabled,
+    });
+    if (result.skipped_no_targets) {
       this.recordApnsRuntime(
         buildMailApnsRuntimeRecord({
-          stage: "cloud_candidate_sent",
+          stage: "dispatch_skipped",
           mailId: candidate.mailId,
           recipientUserId: candidate.recipientUserId,
           candidateCreated: true,
-          selectedDeviceCount: data?.selected_token_count ?? null,
-          apnsStatusCode: response.status,
-          apnsReason: ok ? null : data?.reason || `http_${response.status}`,
-          ok,
+          selectedDeviceCount: 0,
+          apnsStatusCode: 200,
+          apnsReason: "no_targets",
+          ok: true,
         })
       );
       return {
-        attempted: true,
+        attempted: false,
+        skipped_no_targets: true,
         delivery: "cloud",
         candidate,
-        ok,
-        status_code: response.status,
-        selected_token_count: data?.selected_token_count ?? null,
-        reason: ok ? null : data?.reason || `http_${response.status}`,
-      };
-    } catch (err) {
-      this.logger.warn?.("[apns] mail cloud candidate post failed", {
-        mail_id: candidate.mailId,
-        error: err.message || String(err),
-      });
-      this.recordApnsRuntime(
-        buildMailApnsRuntimeRecord({
-          stage: "cloud_candidate_sent",
-          mailId: candidate.mailId,
-          recipientUserId: candidate.recipientUserId,
-          candidateCreated: true,
-          selectedDeviceCount: null,
-          apnsReason: err.message || "cloud_post_failed",
-          ok: false,
-        })
-      );
-      return {
-        attempted: true,
-        delivery: "cloud",
-        candidate,
-        ok: false,
-        reason: err.message || "cloud_post_failed",
+        ok: true,
+        status_code: 200,
+        selected_token_count: 0,
+        reason: "no_targets",
       };
     }
+    this.recordApnsRuntime(
+      buildMailApnsRuntimeRecord({
+        stage: result.attempted ? "cloud_candidate_sent" : "dispatch_skipped",
+        mailId: candidate.mailId,
+        recipientUserId: candidate.recipientUserId,
+        candidateCreated: true,
+        selectedDeviceCount: result.selected_token_count ?? null,
+        apnsStatusCode: result.status_code ?? null,
+        apnsReason: result.ok ? null : result.reason || "cloud_post_failed",
+        ok: result.ok === true,
+      })
+    );
+    return {
+      attempted: result.attempted === true,
+      delivery: "cloud",
+      candidate,
+      ok: result.ok === true,
+      status_code: result.status_code ?? null,
+      selected_token_count: result.selected_token_count ?? null,
+      update_required: result.update_required === true,
+      rate_limited: result.rate_limited === true,
+      retry_after_seconds: result.retryAfterSeconds ?? null,
+      reason: result.ok ? null : result.reason || "cloud_post_failed",
+    };
   }
 }

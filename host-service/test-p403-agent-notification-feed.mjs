@@ -26,10 +26,38 @@ const cloud = createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => (raw += chunk));
   req.on("end", () => {
-    if (req.method === "POST" && req.url.startsWith("/api/notifications/candidates")) {
+    if (req.method === "GET" && req.url.startsWith("/api/v2/notifications/targets")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          contract_version: "v2",
+          cloud_stage: "prod",
+          host_id: "host-p403",
+          registration_epoch: "ep_p403_1",
+          policy_revision: 1,
+          rollout_mode: "switched_to_v2",
+          targets: [
+            {
+              installation_id: "inst-p403-phone",
+              platform: "ios",
+              display_label: "iPhone · P403",
+              short_code: "P403",
+              enabled: true,
+              target_policy_version: 1,
+              registered: true,
+              permission_state: "authorized",
+              active_grant_sources: ["paired_qr"],
+              updated_at: "2027-01-01T00:00:00Z",
+            },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/api/v2/notifications/candidates")) {
       candidates.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ accepted: true, candidate_id: `cand-${candidates.length}`, selected_token_count: 1 }));
+      res.end(JSON.stringify({ contract_version: "v2", accepted: true, disposition: "accepted", candidate_id: `cand-${candidates.length}`, selected_token_count: 1, submitted_provider_count: 1, skipped_count: 0 }));
       return;
     }
     res.writeHead(404, { "Content-Type": "application/json" });
@@ -190,7 +218,11 @@ try {
   const defaultFrame = agentFrames(agentFeed)[1]?.candidate;
   check(
     "default title Oysterun, route /app and a generated key",
-    defaultFrame?.title === "Oysterun" && defaultFrame?.url === "/app" && /^cli-notification-\d+$/.test(defaultFrame?.key || ""),
+    defaultFrame?.title === "Oysterun" &&
+      defaultFrame?.url === "/app" &&
+      /^cli-notification-(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(
+        defaultFrame?.key || ""
+      ),
     defaultFrame
   );
 

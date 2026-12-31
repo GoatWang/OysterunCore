@@ -453,6 +453,18 @@ try {
       if (req.pathname === '/providers') return jsonResponse({ providers: [] });
       if (req.pathname === '/sessions/provider-updates') return jsonResponse({ report: null });
       if (req.pathname === '/auth/devices') return jsonResponse({ devices: [] });
+      if (req.pathname === '/devices/push/targets') {
+        return jsonResponse({
+          contract_version: 'v2',
+          status: 'ready',
+          cloud_configured: true,
+          cloud_reachable: true,
+          registration_epoch: 'ep_p901_test',
+          policy_revision: 0,
+          rollout_mode: 'switched_to_v2',
+          targets: [],
+        });
+      }
       if (req.pathname === '/skills/status') {
         return jsonResponse({
           browse_root: '/tmp/projects',
@@ -510,13 +522,17 @@ try {
     );
     // macOS Folder Permissions hidden by default
     assert.ok(document.getElementById('host-folder-access-card')?.classList.contains('hidden'));
-    // Notification Blocked pill removed, NO mock Push Devices
+    // Notification Blocked pill removed; real P903 Push Devices renders from /devices/push/targets (empty -> No push devices, zero mock rows)
     assert.equal(
       document.getElementById('host-notification-state-pill')?.textContent ?? null,
       null,
       'U3: Blocked pill must be removed'
     );
-    assert.equal(document.body.textContent?.includes('Push Devices'), false, 'U3: No mock Push Devices UI in P901');
+    assert.equal(
+      document.getElementById('host-push-devices-empty')?.textContent?.trim(),
+      'No push devices',
+      'U3: Real Push Devices renders empty state from /devices/push/targets'
+    );
     // Skills missing-skills hint uses Install/Overwrite Oysterun Skills
     assert.match(
       document.getElementById('host-oysterun-skills-hint')?.textContent || '',

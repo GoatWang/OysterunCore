@@ -12,7 +12,7 @@ sources:
 screens:
   - { screen: "Host Preferences", section: "Connection & QR", heading: "configure-in-oysterun", order: 13 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-27
+updated: 2027-01-01
 ---
 
 **給多數使用者的建議：** 一般情況請優先使用預設推薦的 **Oysterun Managed Tunnel**（免 DNS、免開防火牆、免設反向代理、自動 HTTPS）。本指南僅供**已經擁有自有網域或內網固定 IP**、希望完全透過自己的反向代理存取主機的使用者參考（不需綁定 Oysterun 帳號或開啟 Managed Tunnel）。
@@ -87,7 +87,7 @@ oysterun show-qr
 
 ## 5. 雲端專屬功能範圍與 Managed Tunnel 共存 {#dual-mode}
 
-- **免帳號接收手機推播通知：** 使用 Oysterun 手機 App 掃描自架網址 Pairing QR 後，會自動透過 Oysterun 雲端推播服務註冊手機推播，無須開啟 Managed Tunnel 或綁定帳號。隨時可在自架區塊的 **Phone Notifications** 列查看註冊狀態。
+- **免帳號接收手機推播通知：** 在 Oysterun 手機 App 以主機密碼或裝置金鑰登入，或勾選 **Use phone unlock for future sign-ins** 掃描自架網址 Pairing QR 完成配對與登入後，該手機即可透過 Oysterun 雲端推播服務接收這台主機的通知，無須開啟 Managed Tunnel 或綁定帳號。未勾選該選項的一次性登入 QR 不會更動這台主機的推播裝置名單。可在 **Host Preferences → Notification → Push Devices** 逐機開關收件，並於自架區塊的 **Phone Notifications** 查看各平台註冊狀態。
 - **需綁定 Oysterun 帳號之雲端專屬功能：** 跨裝置同步的 **My Hosts 清單**、Managed **Custom Address**（`*.tunnel.oysterun.com`）與 Managed 中繼流量額度統計皆屬於帳號／雲端專屬功能（與自架網域共存時照常運作）。
 - **與 Managed Tunnel 同時使用：** 自架遠端連線與 Managed Tunnel 彼此獨立：
   - 關閉 **Self-Hosted Access** 或點擊 **Clear** 會立即拒絕該自架網域的新連線與既有連線，不影響本機連線與 Managed Tunnel。

@@ -188,7 +188,63 @@ type SelfHostedPhoneNotifications = {
   ios_count?: number;
   android_count?: number;
   cloud_available?: boolean;
+  cloud_reachable?: boolean;
+  update_required?: boolean;
+  sync_error?: boolean;
 };
+type PushTargetItem = {
+  installation_id: string;
+  platform: string;
+  display_label: string;
+  short_code?: string | null;
+  enabled: boolean;
+  target_policy_version: number;
+  registered: boolean;
+  permission_state?: string | null;
+  active_grant_sources?: string[];
+  updated_at?: string | null;
+};
+type PushTargetsApiResponse = {
+  contract_version?: string;
+  status?: 'ready' | 'update_required' | 'unavailable' | 'unconfigured' | string;
+  cloud_configured?: boolean;
+  cloud_reachable?: boolean;
+  update_required?: boolean;
+  sync_error?: boolean;
+  registration_epoch?: string | null;
+  policy_revision?: number | null;
+  rollout_mode?: string | null;
+  targets?: PushTargetItem[];
+  pending_patch_ids?: string[];
+  uncertain_ids?: string[];
+  pending_revoke_ids?: string[];
+  reason?: string | null;
+  error?: string | null;
+};
+type PushTargetPatchResponse = {
+  contract_version?: string;
+  registration_epoch?: string;
+  policy_revision?: number;
+  rollout_mode?: string;
+  target?: PushTargetItem;
+};
+type PushTargetMode = 'loading' | 'ready' | 'update_required' | 'unavailable';
+
+function createPushOperationUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 type SelfHostedPreferencesState = {
   self_hosted_enabled?: boolean;
   self_hosted_configured?: boolean;
@@ -1099,6 +1155,168 @@ export function HostPreferencesSurface() {
     }
   }, []);
   const [notificationVersion, setNotificationVersion] = useState(0);
+  // P903: Per-device Cloud push targets (independent from /dev/preferences PUT).
+  const [pushTargetsMode, setPushTargetsMode] = useState<PushTargetMode>('loading');
+  const [pushTargetsEpoch, setPushTargetsEpoch] = useState<string | null>(null);
+  const [pushTargets, setPushTargets] = useState<PushTargetItem[]>([]);
+  const [pushDraftOverrides, setPushDraftOverrides] = useState<Record<string, boolean>>({});
+  const [pushSavingIds, setPushSavingIds] = useState<Record<string, boolean>>({});
+  const [pushUncertainIds, setPushUncertainIds] = useState<Record<string, boolean>>({});
+  const pushDraftOpIdsRef = useRef<
+    Record<string, { desired: boolean; version: number; operationId: string }>
+  >({});
+  const pushTargetsLoadSeqRef = useRef(0);
+  const applyPushTargetsResponse = useCallback(
+    (
+      payload: PushTargetsApiResponse | null | undefined,
+      options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}
+    ) => {
+      const preserveDrafts = options.preserveDrafts === true;
+      const suppressErrorNotice = options.suppressErrorNotice === true;
+      if (
+        payload?.update_required === true ||
+        payload?.status === 'update_required'
+      ) {
+        setPushTargetsMode('update_required');
+        setPushTargets([]);
+        setPushTargetsEpoch(null);
+        setPushDraftOverrides({});
+        setPushUncertainIds({});
+        pushDraftOpIdsRef.current = {};
+        return;
+      }
+      if (
+        !payload ||
+        payload.status === 'unavailable' ||
+        payload.sync_error === true ||
+        (payload.cloud_configured !== false && payload.cloud_reachable === false)
+      ) {
+        setPushTargetsMode('unavailable');
+        setPushTargets([]);
+        setPushTargetsEpoch(null);
+        if (!preserveDrafts) {
+          setPushDraftOverrides({});
+          pushDraftOpIdsRef.current = {};
+        }
+        if (!suppressErrorNotice) {
+          showOysterunShellNotice(
+            'Could not load push devices. Reopen Host Preferences to try again.',
+            { error: true }
+          );
+        }
+        return;
+      }
+      const nextTargets = Array.isArray(payload.targets) ? payload.targets : [];
+      const serverUncertain = new Set(
+        Array.isArray(payload.uncertain_ids) ? payload.uncertain_ids : []
+      );
+      const serverPendingRevoke = new Set(
+        Array.isArray(payload.pending_revoke_ids) ? payload.pending_revoke_ids : []
+      );
+      setPushTargetsMode('ready');
+      setPushTargetsEpoch(clean(payload.registration_epoch) || null);
+      setPushTargets(nextTargets);
+      setPushUncertainIds(() => {
+        const map: Record<string, boolean> = {};
+        for (const id of serverUncertain) map[id] = true;
+        return map;
+      });
+      if (!preserveDrafts) {
+        setPushDraftOverrides({});
+        pushDraftOpIdsRef.current = {};
+      } else {
+        const nextById = new Map(nextTargets.map((item) => [item.installation_id, item]));
+        setPushDraftOverrides((current) => {
+          const merged: Record<string, boolean> = {};
+          for (const [id, desired] of Object.entries(current)) {
+            const target = nextById.get(id);
+            if (!target || serverUncertain.has(id) || serverPendingRevoke.has(id)) {
+              delete pushDraftOpIdsRef.current[id];
+              continue;
+            }
+            if (desired !== target.enabled) {
+              merged[id] = desired;
+            } else {
+              delete pushDraftOpIdsRef.current[id];
+            }
+          }
+          return merged;
+        });
+      }
+    },
+    []
+  );
+  const loadPushTargets = useCallback(
+    async (options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}) => {
+      const seq = ++pushTargetsLoadSeqRef.current;
+      if (!options.preserveDrafts) {
+        setPushTargetsMode('loading');
+      }
+      try {
+        const payload = await requestOysterunSessionSurface<PushTargetsApiResponse>(
+          '/devices/push/targets',
+          { method: 'GET' }
+        );
+        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) return;
+        applyPushTargetsResponse(payload, options);
+      } catch (reason) {
+        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) return;
+        const reqErr = reason as { status?: number; code?: string; data?: PushTargetsApiResponse };
+        if (reqErr?.status === 426 || reqErr?.code === 'update_required') {
+          applyPushTargetsResponse({ status: 'update_required', update_required: true }, options);
+          return;
+        }
+        applyPushTargetsResponse(
+          { status: 'unavailable', cloud_configured: true, cloud_reachable: false, sync_error: true },
+          options
+        );
+      }
+    },
+    [applyPushTargetsResponse]
+  );
+  const handlePushTargetDraftToggle = useCallback(
+    (target: PushTargetItem, nextEnabled: boolean) => {
+      setPushDraftOverrides((current) => {
+        const next = { ...current };
+        if (nextEnabled === target.enabled) {
+          delete next[target.installation_id];
+          delete pushDraftOpIdsRef.current[target.installation_id];
+        } else {
+          next[target.installation_id] = nextEnabled;
+          const existingOp = pushDraftOpIdsRef.current[target.installation_id];
+          if (
+            !existingOp ||
+            existingOp.desired !== nextEnabled ||
+            existingOp.version !== target.target_policy_version
+          ) {
+            pushDraftOpIdsRef.current[target.installation_id] = {
+              desired: nextEnabled,
+              version: target.target_policy_version,
+              operationId: createPushOperationUuid(),
+            };
+          }
+        }
+        return next;
+      });
+    },
+    []
+  );
+  const handleAuthorizedDeviceRevoked = useCallback(
+    (result: { push_revoke?: { installation_id?: string | null } | null }) => {
+      const revokedInstId = clean(result?.push_revoke?.installation_id);
+      if (revokedInstId) {
+        setPushDraftOverrides((current) => {
+          if (!(revokedInstId in current)) return current;
+          const next = { ...current };
+          delete next[revokedInstId];
+          return next;
+        });
+        delete pushDraftOpIdsRef.current[revokedInstId];
+      }
+      void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+    },
+    [loadPushTargets]
+  );
   // beta.32 pendingHostPreferencesFolderPickerPath: the picked folder is read once, before
   // applyHostPreferencesFolderPickerHandoff removes folder_picker_path from the URL.
   const folderPickerPathRef = useRef(clean(params.get('folder_picker_path')));
@@ -1111,8 +1329,14 @@ export function HostPreferencesSurface() {
     : {};
   const hasGeneralDraft = Object.keys(generalChangesForDirty).length > 0;
   const hasDebugDraft = Object.keys(effectiveDebugDraft).length > 0;
+  const effectivePushChanges = pushTargets.filter((target) => {
+    if (pushUncertainIds[target.installation_id]) return false;
+    const override = pushDraftOverrides[target.installation_id];
+    return typeof override === 'boolean' && override !== target.enabled;
+  });
+  const pushDirty = pushTargetsMode === 'ready' && effectivePushChanges.length > 0;
   const voiceTokenDirty = Boolean(voiceToken.trim()) || voiceTestRunning || voiceTokenClearing;
-  const dirty = Boolean(baselineRef.current && !loading && !saving && (hasGeneralDraft || hasDebugDraft));
+  const dirty = Boolean(baselineRef.current && !loading && !saving && (hasGeneralDraft || hasDebugDraft || pushDirty));
   const selfHostedServerState = preferences?.self_hosted || null;
   const selfHostedServerUrl = clean(selfHostedServerState?.self_hosted_url);
   const selfHostedServerSitesUrl = clean(selfHostedServerState?.self_hosted_sites_url);
@@ -1133,7 +1357,7 @@ export function HostPreferencesSurface() {
   const hasUnsavedChanges = Boolean(
     baselineRef.current &&
       !loading &&
-      (saving || hasGeneralDraft || hasDebugDraft || voiceTokenDirty || customAddressDirty || selfHostedDirty)
+      (saving || hasGeneralDraft || hasDebugDraft || pushDirty || voiceTokenDirty || customAddressDirty || selfHostedDirty)
   );
   const patch = (next: Partial<Draft>) => setDraft((current) => ({ ...current, ...next }));
   const hostHandoffScopeKey = (data?: Preferences | null) =>
@@ -1598,12 +1822,13 @@ export function HostPreferencesSurface() {
       setLoading(false);
       void loadDiagnostics(data.managed_endpoint || null);
       void loadProviders();
+      void loadPushTargets({ preserveDrafts: false });
       if (data.debug_host_preferences_beta_update_enabled === true) void checkBetaRef.current({ quiet: true, background: true });
     } catch (reason) {
       if (!mountedRef.current) return;
       setTrafficLimited(isOysterunTrafficLimitError(reason)); setError(errorText(reason)); setLoading(false);
     }
-  }, [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders, lifecycleController, reconcilePreferencesFromHost]);
+  }, [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders, loadPushTargets, lifecycleController, reconcilePreferencesFromHost]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadProviderUpdates(); }, [loadProviderUpdates]);
   const anyProviderUpdating = Boolean(providerUpdates?.rows?.some((row) => row.status === 'updating'));
@@ -1626,6 +1851,7 @@ export function HostPreferencesSurface() {
     OysterunNotificationRuntime.invalidateOysterunHostPreferencesSync?.();
     if (savingRef.current) return;
     void loadProviderUpdates();
+    void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
     if (!baselineRef.current) {
       if (!loadingRef.current) void load();
       return;
@@ -1916,6 +2142,10 @@ export function HostPreferencesSurface() {
     const submittedDebug = { ...effectiveDebugDraft };
     const changes = serializeChangedDraft(visible, baselineRef.current);
     const hasGeneralChangesToSend = Object.keys(changes).length > 0;
+    const pushChangesToSend = effectivePushChanges.map((target) => ({
+      target,
+      desired: pushDraftOverrides[target.installation_id],
+    }));
     const saveToken = hasGeneralChangesToSend
       ? OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('write')
       : OysterunNotificationRuntime.beginOysterunHostPreferencesSync?.('read');
@@ -1958,7 +2188,7 @@ export function HostPreferencesSurface() {
           setUpdate(data.update || update);
           discardRememberedDraft();
         }
-      } else {
+      } else if (Object.keys(submittedDebug).length) {
         // Debug-only save already confirmed above; best-effort refresh updates preferences
         // (e.g. policiesEditable) without rolling back or failing confirmed Debug saves.
         try {
@@ -1987,15 +2217,148 @@ export function HostPreferencesSurface() {
         }
         discardRememberedDraft();
       }
-      try {
-        const providers = await requestOysterunSessionSurface<{ providers?: Provider[] }>('/providers');
-        setCatalog({ loaded: true, loading: false, error: '', providers: providers.providers || [] });
-      } catch (providerError) {
-        setCatalog((current) => ({
-          ...current,
-          loading: false,
-          error: errorText(providerError) || 'Could not check providers. Reopen this page to check again.',
-        }));
+
+      // P903 (Q1 B): submit ONLY changed Push Devices rows one-by-one via PATCH /devices/push/targets.
+      // Never mix push targets into /dev/preferences PUT.
+      if (pushChangesToSend.length > 0) {
+        for (const { target, desired } of pushChangesToSend) {
+          if (!mountedRef.current) return;
+          const id = target.installation_id;
+          const existingOp = pushDraftOpIdsRef.current[id];
+          const operationId =
+            existingOp &&
+            existingOp.desired === desired &&
+            existingOp.version === target.target_policy_version
+              ? existingOp.operationId
+              : createPushOperationUuid();
+          pushDraftOpIdsRef.current[id] = {
+            desired,
+            version: target.target_policy_version,
+            operationId,
+          };
+          setPushSavingIds((current) => ({ ...current, [id]: true }));
+          try {
+            const patchRes = await requestOysterunSessionSurface<PushTargetPatchResponse>(
+              '/devices/push/targets',
+              {
+                method: 'PATCH',
+                body: JSON.stringify({
+                  ...(pushTargetsEpoch ? { registration_epoch: pushTargetsEpoch } : {}),
+                  installation_id: id,
+                  enabled: desired,
+                  expected_target_policy_version: target.target_policy_version,
+                  operation_id: operationId,
+                }),
+              }
+            );
+            if (!mountedRef.current) return;
+            if (patchRes?.target && patchRes.target.installation_id === id) {
+              setPushTargets((current) =>
+                current.map((item) => (item.installation_id === id ? patchRes.target! : item))
+              );
+              if (patchRes.registration_epoch) {
+                setPushTargetsEpoch(patchRes.registration_epoch);
+              }
+            }
+            setPushDraftOverrides((current) => {
+              if (!(id in current)) return current;
+              const next = { ...current };
+              delete next[id];
+              return next;
+            });
+            delete pushDraftOpIdsRef.current[id];
+          } catch (patchReason) {
+            if (!mountedRef.current) return;
+            const reqErr = patchReason as {
+              status?: number;
+              code?: string;
+              data?: {
+                code?: string;
+                uncertain?: boolean;
+                update_required?: boolean;
+                refreshed?: PushTargetsApiResponse;
+                error?: string;
+              };
+            };
+            const errCode = clean(reqErr?.data?.code || reqErr?.code);
+            if (
+              reqErr?.status === 426 ||
+              reqErr?.data?.update_required === true ||
+              errCode === 'update_required'
+            ) {
+              applyPushTargetsResponse({ status: 'update_required', update_required: true });
+              break;
+            }
+            if (
+              reqErr?.status === 504 ||
+              reqErr?.data?.uncertain === true ||
+              errCode === 'sync_unavailable'
+            ) {
+              setPushUncertainIds((current) => ({ ...current, [id]: true }));
+              setPushDraftOverrides((current) => {
+                if (!(id in current)) return current;
+                const next = { ...current };
+                delete next[id];
+                return next;
+              });
+              delete pushDraftOpIdsRef.current[id];
+              showOysterunShellNotice(
+                'Could not confirm the change. Reopen Host Preferences to check.',
+                { error: true }
+              );
+            } else if (reqErr?.status === 409) {
+              if (reqErr?.data?.refreshed) {
+                applyPushTargetsResponse(reqErr.data.refreshed, {
+                  preserveDrafts: true,
+                  suppressErrorNotice: true,
+                });
+              } else {
+                void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+              }
+              setPushDraftOverrides((current) => {
+                if (!(id in current)) return current;
+                const next = { ...current };
+                delete next[id];
+                return next;
+              });
+              delete pushDraftOpIdsRef.current[id];
+              showOysterunShellNotice(
+                errorText(patchReason) ||
+                  `Could not save "${target.display_label}" because its status changed. Review the latest list and try again.`,
+                { error: true }
+              );
+            } else {
+              // Keep draft & stable operation_id for this failed row so retry does not re-send succeeded rows.
+              showOysterunShellNotice(
+                errorText(patchReason) ||
+                  `Could not save push setting for "${target.display_label}". Select Save to retry.`,
+                { error: true }
+              );
+            }
+          } finally {
+            if (mountedRef.current) {
+              setPushSavingIds((current) => {
+                if (!(id in current)) return current;
+                const next = { ...current };
+                delete next[id];
+                return next;
+              });
+            }
+          }
+        }
+      }
+
+      if (hasGeneralChangesToSend || Object.keys(submittedDebug).length) {
+        try {
+          const providers = await requestOysterunSessionSurface<{ providers?: Provider[] }>('/providers');
+          setCatalog({ loaded: true, loading: false, error: '', providers: providers.providers || [] });
+        } catch (providerError) {
+          setCatalog((current) => ({
+            ...current,
+            loading: false,
+            error: errorText(providerError) || 'Could not check providers. Reopen this page to check again.',
+          }));
+        }
       }
     } catch (reason) { setError(errorText(reason)); } finally { setSaving(false); }
   };
@@ -3521,6 +3884,7 @@ export function HostPreferencesSurface() {
           <p id="host-preferences-connection-section" className="hp-section-group-heading">Connection</p>
           <AuthorizedDevicesSection
             disabled={disabled}
+            onDeviceRevoked={handleAuthorizedDeviceRevoked}
             info={renderInfo(
               HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
               'Authorized Devices',
@@ -3790,34 +4154,67 @@ export function HostPreferencesSurface() {
                           'host-self-hosted-phone-notifications-info',
                           'Phone Notifications',
                           <p>
-                            iOS and Android push alerts are relayed through Oysterun Cloud with no Oysterun account required when you pair your phone via QR.
+                            iOS and Android push alerts are relayed through Oysterun Cloud with no Oysterun account required. Sign in with your Host password or device key, or pair with a new key to register a phone. A one-time sign-in leaves push devices unchanged.
                           </p>
                         )}
                       </span>
-                      <div className="hp-self-hosted-pills">
-                        <span
-                          className="hp-self-hosted-pill"
-                          id="host-self-hosted-ios-pill"
-                          data-registered={String(
-                            selfHostedServerState?.phone_notifications?.ios_registered === true
-                          )}
-                        >
-                          {selfHostedServerState?.phone_notifications?.ios_registered === true
-                            ? '✓ iPhone: Registered'
-                            : 'iPhone: Not registered'}
-                        </span>
-                        <span
-                          className="hp-self-hosted-pill"
-                          id="host-self-hosted-android-pill"
-                          data-registered={String(
-                            selfHostedServerState?.phone_notifications?.android_registered === true
-                          )}
-                        >
-                          {selfHostedServerState?.phone_notifications?.android_registered === true
-                            ? '✓ Android: Registered'
-                            : 'Android: Not registered'}
-                        </span>
-                      </div>
+                      {(() => {
+                        const phoneMeta = selfHostedServerState?.phone_notifications;
+                        const isUpdateRequired =
+                          pushTargetsMode === 'update_required' ||
+                          phoneMeta?.update_required === true;
+                        const isUnavailable =
+                          pushTargetsMode === 'unavailable' ||
+                          (pushTargetsMode !== 'ready' &&
+                            (phoneMeta?.cloud_reachable === false ||
+                              phoneMeta?.cloud_available === false));
+                        if (isUpdateRequired) {
+                          return (
+                            <div className="field-hint" id="host-self-hosted-phone-notifications-status">
+                              Update required
+                            </div>
+                          );
+                        }
+                        if (isUnavailable) {
+                          return (
+                            <div className="field-hint" id="host-self-hosted-phone-notifications-status">
+                              Unavailable
+                            </div>
+                          );
+                        }
+                        const iosRegistered =
+                          pushTargetsMode === 'ready'
+                            ? pushTargets.some(
+                                (item) => item.platform === 'ios' && item.registered === true
+                              )
+                            : phoneMeta?.ios_registered === true;
+                        const androidRegistered =
+                          pushTargetsMode === 'ready'
+                            ? pushTargets.some(
+                                (item) => item.platform === 'android' && item.registered === true
+                              )
+                            : phoneMeta?.android_registered === true;
+                        return (
+                          <div className="hp-self-hosted-pills">
+                            <span
+                              className="hp-self-hosted-pill"
+                              id="host-self-hosted-ios-pill"
+                              data-registered={String(iosRegistered)}
+                            >
+                              {iosRegistered ? '✓ iPhone: Registered' : 'iPhone: Not registered'}
+                            </span>
+                            <span
+                              className="hp-self-hosted-pill"
+                              id="host-self-hosted-android-pill"
+                              data-registered={String(androidRegistered)}
+                            >
+                              {androidRegistered
+                                ? '✓ Android: Registered'
+                                : 'Android: Not registered'}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     {!selfHostedValidation.valid ? (
                       <div className="field-hint field-warning" id="host-self-hosted-validation-error">
@@ -4138,6 +4535,76 @@ export function HostPreferencesSurface() {
               ) : null}
             </div>
             <div className="kv-table">
+              <div className="kv-label">
+                <span className="hp-title-with-info">
+                  <span>Push Devices</span>
+                  {renderInfo(
+                    'push-info',
+                    'Push Devices',
+                    <>
+                      <p>Choose which phones receive notifications from this Host. Select Save at the bottom of the page to apply changes. Reset discards unsaved changes.</p>
+                      <p>Sign in with a Host password or device key, or pair with a new key to add a phone. A one-time sign-in leaves this list unchanged.</p>
+                      <p>Signing in again won’t turn notifications back on. Phone permissions still apply. These switches don’t affect sign-in or sound.</p>
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="kv-value" id="host-notification-push-devices" data-testid="host-notification-push-devices">
+                <div className="value-stack">
+                  {pushTargetsMode === 'loading' ? (
+                    <span id="host-push-devices-loading">Loading…</span>
+                  ) : pushTargetsMode === 'update_required' ? (
+                    <span id="host-push-devices-update-required">Update required</span>
+                  ) : pushTargetsMode === 'unavailable' ? (
+                    <span id="host-push-devices-unavailable">Unavailable</span>
+                  ) : pushTargets.length === 0 ? (
+                    <span id="host-push-devices-empty">No push devices</span>
+                  ) : (
+                    pushTargets.map((target) => {
+                      const isSavingRow = pushSavingIds[target.installation_id] === true;
+                      const isUncertainRow = pushUncertainIds[target.installation_id] === true;
+                      const rowStatus = isSavingRow
+                        ? 'Saving…'
+                        : isUncertainRow
+                          ? 'Sync unavailable'
+                          : target.registered === false
+                            ? 'Not registered'
+                            : '';
+                      const override = pushDraftOverrides[target.installation_id];
+                      const checked =
+                        isSavingRow || isUncertainRow
+                          ? target.enabled
+                          : typeof override === 'boolean'
+                            ? override
+                            : target.enabled;
+                      const switchDisabled = disabled || isSavingRow || isUncertainRow;
+                      const switchId = `host-push-device-toggle-${target.installation_id}`;
+                      return (
+                        <label
+                          className="toggle-row browser-notification-sound-row"
+                          key={target.installation_id}
+                          data-testid={`push-device-row-${target.installation_id}`}
+                          style={{ minHeight: 44 }}
+                        >
+                          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                            <strong>{target.display_label}</strong>
+                            {rowStatus ? <div className="field-hint">{rowStatus}</div> : null}
+                          </span>
+                          <OysterunSwitch
+                            id={switchId}
+                            aria-label={target.display_label}
+                            checked={checked}
+                            disabled={switchDisabled}
+                            onChange={(event) =>
+                              handlePushTargetDraftToggle(target, event.target.checked)
+                            }
+                          />
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
               {([
                 ['Origin', <div className="mono-path" id="host-notification-origin">{notification.origin || '--'}</div>],
                 ['Secure Context', <div className="value-stack"><div className="field-hint" id="host-notification-secure">{notification.nativeIOS ? 'Native app' : notification.secure ? 'Secure' : 'Not secure'}</div><div className={`field-hint notification-inline-notice${secureNotice ? '' : ' hidden'}`} id="host-notification-secure-notice">{secureNotice}</div></div>],
@@ -4361,8 +4828,8 @@ export function HostPreferencesSurface() {
         </section>
         <div className="toolbar setup-actions host-preferences-table-actions">
           <button className="btn-primary" type="button" id="host-preferences-save-btn" disabled={loading || saving || !dirty} aria-disabled={loading || saving || !dirty ? 'true' : 'false'} onClick={() => void save()}>{saving ? 'Saving...' : 'Save'}</button>
-          <button className="btn-primary" type="button" id="host-preferences-clear-btn" disabled={disabled} onClick={() => { if (baselineRef.current) setDraft(baselineRef.current); setDebugDraft({}); discardRememberedDraft(); setError(''); }}>Reset</button>
-          <button className="btn-primary" type="button" id="host-preferences-reload-btn" disabled={loading || saving} onClick={() => { discardRememberedDraft(); void load(); }}>{loading ? 'Loading...' : basicUnavailable ? 'Retry' : 'Reload'}</button>
+          <button className="btn-primary" type="button" id="host-preferences-clear-btn" disabled={disabled} onClick={() => { if (baselineRef.current) setDraft(baselineRef.current); setDebugDraft({}); setPushDraftOverrides({}); pushDraftOpIdsRef.current = {}; discardRememberedDraft(); setError(''); }}>Reset</button>
+          <button className="btn-primary" type="button" id="host-preferences-reload-btn" disabled={loading || saving} onClick={() => { setPushDraftOverrides({}); setPushUncertainIds({}); pushDraftOpIdsRef.current = {}; discardRememberedDraft(); void load(); }}>{loading ? 'Loading...' : basicUnavailable ? 'Retry' : 'Reload'}</button>
         </div>
         </div>
       </section></div>

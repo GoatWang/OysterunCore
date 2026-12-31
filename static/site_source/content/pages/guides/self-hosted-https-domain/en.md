@@ -12,7 +12,7 @@ sources:
 screens:
   - { screen: "Host Preferences", section: "Connection & QR", heading: "configure-in-oysterun", order: 13 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-27
+updated: 2027-01-01
 ---
 
 **Recommended for most users:** Use **Oysterun Managed Tunnel** (zero DNS, firewall, reverse-proxy, or TLS setup). Follow this guide only if you already own a domain or private fixed IP and want to expose your Host directly through your own reverse proxy without using Managed Tunnel or an Oysterun account.
@@ -87,7 +87,7 @@ On private networks (such as a LAN or Tailscale IP), you can also enter a fixed-
 
 ## 5. Cloud-Only Scope & Coexistence with Managed Tunnel {#dual-mode}
 
-- **Phone push notifications without an account:** Scanning your self-hosted Pairing QR in the Oysterun mobile App registers phone push notifications automatically via Oysterun Cloud push delivery—no Managed Tunnel or Oysterun account required. Check registration status anytime under **Phone Notifications** inside the self-hosted block.
+- **Phone push notifications without an account:** Signing in on the Oysterun mobile App with your Host password or device key, or scanning a Pairing QR with **Use phone unlock for future sign-ins** checked, registers that phone for Oysterun Cloud push delivery—no Managed Tunnel or Oysterun account required. A one-time sign-in QR (with that option left unchecked) leaves the Host's push device list unchanged. Choose which phones receive alerts under **Host Preferences → Notification → Push Devices**, and check platform status under **Phone Notifications** inside the self-hosted block.
 - **Cloud / Account-only features:** Cross-device Cloud **My Hosts** sync, Managed **Custom Address** (`*.tunnel.oysterun.com`), and Managed Relay traffic/quota tracking require an Oysterun account and Managed Tunnel.
 - **Running alongside Managed Tunnel:** Self-Hosted Access and Managed Tunnel work independently:
   - Turning off **Self-Hosted Access** or clicking **Clear** immediately rejects new and active requests on that self-hosted origin while leaving local access and Managed Tunnel untouched.

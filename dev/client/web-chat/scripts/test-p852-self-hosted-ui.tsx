@@ -344,6 +344,31 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
     if (req.pathname === '/auth/devices') return jsonResponse({ devices: [] });
     if (req.pathname === '/dev/skills') return jsonResponse({ skills: [] });
     if (req.pathname === '/dev/preferences/account') return jsonResponse({ account: httpPrefs.account });
+    if (req.pathname === '/devices/push/targets') {
+      return jsonResponse({
+        contract_version: 'v2',
+        status: 'ready',
+        cloud_configured: true,
+        cloud_reachable: true,
+        registration_epoch: 'ep_p852_ui',
+        policy_revision: 1,
+        rollout_mode: 'switched_to_v2',
+        targets: [
+          {
+            installation_id: 'inst-p852-ios-1',
+            platform: 'ios',
+            display_label: 'iPhone · P852',
+            short_code: 'P852',
+            enabled: true,
+            target_policy_version: 1,
+            registered: true,
+            permission_state: 'authorized',
+            active_grant_sources: ['self_hosted_paired_qr'],
+            updated_at: '2027-01-01T00:00:00Z',
+          },
+        ],
+      });
+    }
     if (req.pathname === '/auth/pairing-qr' && req.method === 'POST') {
       return jsonResponse(
         {

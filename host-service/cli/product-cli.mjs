@@ -2579,6 +2579,22 @@ async function runNotifications({ action, options, env, fetchFn }) {
     return (await apiRequest({ method: "GET", path: "/notifications/status", options, env, fetchFn })).data;
   }
   if (action === "send") {
+    for (const forbidden of [
+      "target",
+      "targets",
+      "targetInstallationIds",
+      "targetVersions",
+      "installationId",
+      "installationIds",
+      "deviceId",
+      "deviceIds",
+      "recipients",
+      "pushTargets",
+    ]) {
+      if (options[forbidden] !== undefined) {
+        fail("CLI notifications send does not accept recipient or device overrides; manage recipients in Host Preferences -> Notification -> Push Devices.");
+      }
+    }
     const body = {
       title: optionalOption(options, "title") || "Oysterun",
       body: readTextInput(options, env),

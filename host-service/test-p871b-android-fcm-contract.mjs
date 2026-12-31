@@ -27,8 +27,8 @@ function readRepoFile(relPath) {
   );
   assert.match(
     serverSource,
-    /const statusCode = err\?\.statusCode === 429 \? 429 : 400;/,
-    "POST /devices/push/test must preserve Cloud HTTP 429 instead of flattening to 400"
+    /Number\.isInteger\(err\?\.statusCode\) && err\.statusCode >= 400 && err\.statusCode <= 599/,
+    "POST /devices/push/test must preserve Cloud HTTP 429 and 4xx/5xx status codes instead of flattening to 400"
   );
   assert.match(
     serverSource,

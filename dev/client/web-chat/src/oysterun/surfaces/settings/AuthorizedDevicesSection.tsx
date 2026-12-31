@@ -46,12 +46,26 @@ function formatAuthorizedDeviceLabel(device: AuthorizedDeviceItem): string {
   return String(device.label || 'Mobile App');
 }
 
+export type AuthorizedDeviceRevokeResult = {
+  credential_id: string;
+  push_revoke?: {
+    mapped?: boolean;
+    synced?: boolean;
+    pending_sync?: boolean;
+    installation_id?: string | null;
+    code?: string;
+    message?: string;
+  } | null;
+};
+
 export function AuthorizedDevicesSection({
   disabled,
   info,
+  onDeviceRevoked,
 }: {
   disabled: boolean;
   info?: React.ReactNode;
+  onDeviceRevoked?: (result: AuthorizedDeviceRevokeResult) => void;
 }) {
   const [devices, setDevices] = useState<AuthorizedDeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -94,17 +108,32 @@ export function AuthorizedDevicesSection({
     try {
       const result = await requestOysterunSessionSurface<{
         revoked_session_count?: number;
+        push_revoke?: AuthorizedDeviceRevokeResult['push_revoke'];
       }>(`/auth/devices/${encodeURIComponent(target.credential_id)}/revoke`, {
         method: 'POST',
         body: '{}',
       });
       await loadDevices();
+      onDeviceRevoked?.({
+        credential_id: target.credential_id,
+        push_revoke: result?.push_revoke ?? null,
+      });
       const revokedSessions = Number(result?.revoked_session_count || 0);
-      showOysterunShellNotice(
-        revokedSessions > 0
-          ? `Revoked "${target.label}" and signed out ${revokedSessions} active session${revokedSessions === 1 ? '' : 's'}.`
-          : `Revoked "${target.label}".`
-      );
+      if (
+        result?.push_revoke?.code === 'legacy_key_unmapped_installation' ||
+        result?.push_revoke?.code === 'stale_epoch_mapping'
+      ) {
+        showOysterunShellNotice(
+          `Revoked "${target.label}". This older device key cannot be matched to push notifications automatically. Turn the phone off in Push Devices and select Save.`,
+          { error: true }
+        );
+      } else {
+        showOysterunShellNotice(
+          revokedSessions > 0
+            ? `Revoked "${target.label}" and signed out ${revokedSessions} active session${revokedSessions === 1 ? '' : 's'}.`
+            : `Revoked "${target.label}".`
+        );
+      }
     } catch (reason) {
       showOysterunShellNotice(
         oysterunHostActionErrorText(reason, `Could not revoke "${target.label}".`),

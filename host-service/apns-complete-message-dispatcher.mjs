@@ -1,8 +1,9 @@
 import { hostStoragePath } from "./storage-layout.mjs";
 import { cloudNotificationSoundEnabled } from "./notification-sound.mjs";
 import { appendFileSync, mkdirSync } from "fs";
-import { dirname, join } from "path";
-import { buildCloudApiUrl, readConfig, resolveCloudBackendStage } from "./config.mjs";
+import { dirname } from "path";
+import { readConfig, resolveCloudBackendStage } from "./config.mjs";
+import { createHostPushTargetManager } from "./push-targets.mjs";
 import { OYSTERUN_SEMANTIC_NAMESPACE } from "./matrix-event-writer.mjs";
 import {
   normalizeCommittedProviderOutputMatrixNotificationCandidate,
@@ -151,12 +152,20 @@ export class ApnsCompleteMessageDispatcher {
     getSession = () => null,
     getHostConfig = readConfig,
     isSessionNotificationEnabled = () => true,
+    pushTargetManager = null,
     logger = console,
   }) {
     this.configDir = configDir;
     this.getSession = getSession;
     this.getHostConfig = getHostConfig;
     this.isSessionNotificationEnabled = isSessionNotificationEnabled;
+    this.pushTargetManager =
+      pushTargetManager ||
+      createHostPushTargetManager({
+        configDir,
+        getHostConfig,
+        logger,
+      });
     this.logger = logger;
     this.handledKeys = new Set();
     this.pendingNotifiableOutputCandidatesByProviderTurnId = new Map();
@@ -230,126 +239,87 @@ export class ApnsCompleteMessageDispatcher {
   // If Cloud delivery is not configured, the product path fails visibly instead
   // of silently falling back to Host-local p8 signing.
   resolveCloudDelivery() {
-    let hostConfig;
-    try {
-      hostConfig = this.getHostConfig();
-    } catch (err) {
-      this.logger.warn?.("[apns] cloud delivery config read failed", {
-        error: err.message || String(err),
-      });
-      return null;
-    }
-    const backendUrl = normalizeString(hostConfig?.backend_url);
-    const deviceToken = normalizeString(hostConfig?.device_token);
-    if (!backendUrl || !deviceToken) return null;
-    return {
-      backendUrl: backendUrl.replace(/\/+$/, ""),
-      backendStage: resolveCloudBackendStage(hostConfig),
-      deviceToken,
-      soundEnabled: cloudNotificationSoundEnabled(hostConfig),
-    };
+    return this.pushTargetManager.resolveCloudDelivery();
   }
 
   async dispatchCandidateViaCloud(
     candidate,
     semanticType,
     {
-      backendUrl,
-      backendStage = "prod",
-      deviceToken,
       releaseReason = null,
       soundEnabled = true,
     }
   ) {
-    const requestBody = {
-      dedupe_key: candidate.matrixEventId,
-      session_id: candidate.sessionId,
-      matrix_event_id: candidate.matrixEventId,
-      focus_event_id: candidate.matrixEventId,
-      semantic_type:
-        semanticType ||
-        candidate.semanticType ||
-        candidate.semantic_type ||
-        candidate.notifiableOutputType ||
-        candidate.notifiable_output_type ||
-        "message.assistant",
+    const resolvedSemanticType =
+      semanticType ||
+      candidate.semanticType ||
+      candidate.semantic_type ||
+      candidate.notifiableOutputType ||
+      candidate.notifiable_output_type ||
+      "message.assistant";
+    const result = await this.pushTargetManager.dispatchV2Candidate({
+      dedupeKey: candidate.matrixEventId,
+      sessionId: candidate.sessionId,
+      matrixEventId: candidate.matrixEventId,
+      focusEventId: candidate.matrixEventId,
+      semanticType: resolvedSemanticType,
       title: candidate.title,
       body: candidate.body,
       route: candidate.url,
-      sound_enabled: soundEnabled,
-    };
-    try {
-      const response = await fetch(
-        buildCloudApiUrl(
-          backendUrl,
-          "/api/notifications/candidates",
-          backendStage
-        ),
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${deviceToken}`,
-          },
-          body: JSON.stringify(requestBody),
-        }
-      );
-      let data = null;
-      try {
-        data = await response.json();
-      } catch {
-        data = null;
-      }
-      const ok = response.ok && data?.accepted !== false;
+      soundEnabled,
+    });
+    if (result.skipped_no_targets) {
       this.recordApnsRuntime(
         buildApnsRuntimeRecord({
-          stage: "cloud_candidate_sent",
+          stage: "dispatch_skipped",
           matrixEventId: candidate.matrixEventId,
-          semanticType,
+          semanticType: resolvedSemanticType,
           candidateCreated: true,
-          selectedDeviceCount: data?.selected_token_count ?? null,
-          apnsStatusCode: response.status,
-          apnsReason: ok ? null : data?.reason || `http_${response.status}`,
-          ok,
+          selectedDeviceCount: 0,
+          apnsStatusCode: 200,
+          apnsReason: "no_targets",
+          ok: true,
         })
       );
       return {
-        attempted: true,
+        attempted: false,
+        skipped_no_targets: true,
         delivery: "cloud",
         candidate,
-        ok,
-        status_code: response.status,
-        selected_token_count: data?.selected_token_count ?? null,
-        reason: ok ? null : data?.reason || `http_${response.status}`,
-        notificationReleased: true,
-        releaseReason,
-      };
-    } catch (err) {
-      this.logger.warn?.("[apns] cloud candidate post failed", {
-        matrix_event_id: candidate.matrixEventId,
-        error: err.message || String(err),
-      });
-      this.recordApnsRuntime(
-        buildApnsRuntimeRecord({
-          stage: "cloud_candidate_sent",
-          matrixEventId: candidate.matrixEventId,
-          semanticType,
-          candidateCreated: true,
-          selectedDeviceCount: null,
-          apnsReason: err.message || "cloud_post_failed",
-          ok: false,
-        })
-      );
-      return {
-        attempted: true,
-        delivery: "cloud",
-        candidate,
-        ok: false,
-        reason: err.message || "cloud_post_failed",
+        ok: true,
+        status_code: 200,
+        selected_token_count: 0,
+        reason: "no_targets",
         notificationReleased: true,
         releaseReason,
       };
     }
+    this.recordApnsRuntime(
+      buildApnsRuntimeRecord({
+        stage: result.attempted ? "cloud_candidate_sent" : "dispatch_skipped",
+        matrixEventId: candidate.matrixEventId,
+        semanticType: resolvedSemanticType,
+        candidateCreated: true,
+        selectedDeviceCount: result.selected_token_count ?? null,
+        apnsStatusCode: result.status_code ?? null,
+        apnsReason: result.ok ? null : result.reason || "cloud_post_failed",
+        ok: result.ok === true,
+      })
+    );
+    return {
+      attempted: result.attempted === true,
+      delivery: "cloud",
+      candidate,
+      ok: result.ok === true,
+      status_code: result.status_code ?? null,
+      selected_token_count: result.selected_token_count ?? null,
+      update_required: result.update_required === true,
+      rate_limited: result.rate_limited === true,
+      retry_after_seconds: result.retryAfterSeconds ?? null,
+      reason: result.ok ? null : result.reason || "cloud_post_failed",
+      notificationReleased: true,
+      releaseReason,
+    };
   }
 
   buildProviderCompletionReleaseMarker(matrixEvent) {

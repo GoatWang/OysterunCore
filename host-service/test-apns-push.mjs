@@ -123,16 +123,64 @@ function cloudHostConfigWithObservability(overrides = {}) {
 function installCloudFetchMock({
   ok = true,
   status = 200,
-  responseBody = { accepted: true, candidate_id: "cand-1", selected_token_count: 1 },
+  responseBody = {
+    contract_version: "v2",
+    accepted: true,
+    disposition: "accepted",
+    candidate_id: "cand-1",
+    selected_token_count: 1,
+    submitted_provider_count: 1,
+    skipped_count: 0,
+  },
+  targets = [
+    {
+      installation_id: "inst-apns-test-1",
+      platform: "ios",
+      display_label: "iPhone · T001",
+      short_code: "T001",
+      enabled: true,
+      target_policy_version: 2,
+      registered: true,
+      permission_state: "authorized",
+      active_grant_sources: ["paired_qr"],
+      updated_at: "2027-01-01T00:00:00Z",
+    },
+  ],
 } = {}) {
   const calls = [];
+  const targetCalls = [];
   const original = globalThis.fetch;
-  globalThis.fetch = async (url, opts) => {
-    calls.push({ url, body: JSON.parse(opts.body), headers: opts.headers });
-    return { ok, status, json: async () => responseBody };
+  globalThis.fetch = async (url, opts = {}) => {
+    const urlStr = String(url);
+    const method = String(opts.method || "GET").toUpperCase();
+    if (method === "GET" && urlStr.includes("/api/v2/notifications/targets")) {
+      targetCalls.push({ url: urlStr, headers: opts.headers });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({
+          contract_version: "v2",
+          cloud_stage: "prod",
+          host_id: "host-apns-test",
+          registration_epoch: "ep_apns_test_1",
+          policy_revision: 1,
+          rollout_mode: "switched_to_v2",
+          targets,
+        }),
+      };
+    }
+    calls.push({ url: urlStr, body: JSON.parse(opts.body), headers: opts.headers });
+    return {
+      ok,
+      status,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => responseBody,
+    };
   };
   return {
     calls,
+    targetCalls,
     restore() {
       globalThis.fetch = original;
     },
@@ -598,7 +646,7 @@ await test("ApnsCompleteMessageDispatcher releases committed provider output aft
     assert(result.delivery === "cloud" && result.ok === true, "release should post to Cloud");
     assert(fetchMock.calls.length === 1, "release should POST one candidate to Cloud");
     assert(
-      fetchMock.calls[0].url === "http://127.0.0.1:8000/api/notifications/candidates",
+      fetchMock.calls[0].url === "http://127.0.0.1:8000/api/v2/notifications/candidates",
       "cloud candidate URL mismatch"
     );
     assert(
@@ -1253,8 +1301,8 @@ await test("ApnsMailNotificationDispatcher posts committed Mail candidates to Cl
     assert(fetchMock.calls.length === 1, "Mail should post exactly one Cloud candidate");
     const call = fetchMock.calls[0];
     assert(
-      String(call.url).endsWith("/api/notifications/candidates"),
-      "Mail should post to the Cloud candidate endpoint"
+      String(call.url).endsWith("/api/v2/notifications/candidates"),
+      "Mail should post to the Cloud v2 candidate endpoint"
     );
     assert(
       call.headers.Authorization === `Bearer ${CLOUD_HOST_CONFIG.device_token}`,
