@@ -1023,6 +1023,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p902-p903-app-login-and-push-isolation.tsx",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p903-i5-push-devices-ui.tsx",
       "tier": "landing"
     },

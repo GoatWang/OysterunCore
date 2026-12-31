@@ -16,7 +16,7 @@ const navigation = readFileSync(join(chat, 'capacitor-bootstrap/oysterun-capacit
 const HOST = 'https://h-task.tunnel.oysterun.com';
 const ROUTE = '/app/sessions/s-1';
 
-function start({ failingChecks = 1, route = ROUTE } = {}) {
+function start({ failingChecks = 1, route = ROUTE, hostId = 'fixture-host', cloudStage = 'prod' } = {}) {
   const d = new JSDOM(html, { url: 'https://bootstrap.invalid/index.html', runScripts: 'outside-only' });
   const w = d.window;
   const timers = [];
@@ -39,7 +39,17 @@ function start({ failingChecks = 1, route = ROUTE } = {}) {
       PushNotifications: {
         addListener: (name, listener) => {
           if (name === 'pushNotificationActionPerformed') {
-            Promise.resolve().then(() => listener({ notification: { data: { url: route } } }));
+            Promise.resolve().then(() =>
+              listener({
+                notification: {
+                  data: {
+                    url: route,
+                    oysterun_host_id: hostId,
+                    cloud_stage: cloudStage,
+                  },
+                },
+              })
+            );
           }
           return Promise.resolve({ remove: () => undefined });
         },
@@ -87,7 +97,7 @@ function start({ failingChecks = 1, route = ROUTE } = {}) {
     message: el('restore-check-message').textContent,
     status: el('status').textContent,
     escape: !el('restore-logout-button').hidden,
-    connect: !el('connect-form').hidden,
+    connect: !el('connect-form').hidden || !el('saved-hosts-section').hidden,
   });
   return { d, w, fetches, stages, settle, runRetry, retryTimer, view };
 }
@@ -127,7 +137,11 @@ test('notification tap, Host keeps failing: after 3 failures "Log out and open l
 });
 
 test('a push naming a different Managed Host stays on the start screen', async () => {
-  const s = start({route: 'https://unpaired.tunnel.oysterun.com/app/sessions/s-1'});
+  const s = start({
+    route: 'https://unpaired.tunnel.oysterun.com/app/sessions/s-1',
+    hostId: 'unpaired-host',
+    cloudStage: 'prod',
+  });
   try {
     await s.settle();
     assert.deepEqual(s.fetches, []);

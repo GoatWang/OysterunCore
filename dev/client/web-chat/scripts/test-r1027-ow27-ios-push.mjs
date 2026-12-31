@@ -185,15 +185,29 @@ function loadRuntime({
 }
 
 test('authenticated Host bootstrap is single-flight and records its process registration', async () => {
-  const h = loadRuntime();
+  // P903-I4: Passive boot (ensureOysterunIOSPushRegistered) binds lifecycle listeners WITHOUT
+  // prompting for OS notification permission or auto-pairing.
+  const passive = loadRuntime({ permissionState: 'prompt' });
+  await Promise.all([
+    passive.runtime.ensureOysterunIOSPushRegistered(),
+    passive.runtime.ensureOysterunIOSPushRegistered(),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(passive.calls.permissionRequests, 0, 'passive boot must not prompt permission');
+  assert.equal(passive.calls.nativeRegisters, 0, 'passive boot must not register before permission granted');
+  assert.equal(
+    passive.calls.appListeners.filter((entry) => entry.name === 'appStateChange').length,
+    1,
+    'one process-scoped foreground listener is bound'
+  );
+
+  // Explicit user-triggered registration requests permission once, registers once, and records process marker.
+  const h = loadRuntime({ permissionState: 'prompt' });
   let snapshotChanges = 0;
   const unsubscribe = h.runtime.subscribeOysterunPushReconciliation(() => {
     snapshotChanges += 1;
   });
-  await Promise.all([
-    h.runtime.ensureOysterunIOSPushRegistered(),
-    h.runtime.ensureOysterunIOSPushRegistered(),
-  ]);
+  await h.runtime.requestOysterunIOSRemotePushRegistrationFromUser();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.calls.permissionRequests, 1);
   assert.equal(h.calls.nativeRegisters, 1);
@@ -203,11 +217,6 @@ test('authenticated Host bootstrap is single-flight and records its process regi
   assert.equal(h.runtime.isOysterunIOSRemoteAPNsRegistered(), true);
   assert.equal(h.runtime.getOysterunPushReconciliationSnapshot().state, 'registered');
   assert.ok(snapshotChanges >= 2, 'Host Preferences subscribers see checking and registered');
-  assert.equal(
-    h.calls.appListeners.filter((entry) => entry.name === 'appStateChange').length,
-    1,
-    'one process-scoped foreground listener is bound'
-  );
   assert.ok(
     h.sessionStorage.values.has('oysterun-ios-apns-process-registration-v1'),
     'successful native registration records the process identity tuple'
@@ -336,7 +345,7 @@ test('user registration and test push preserve beta.32 success and no-token beha
 test('Host Preferences wires native test delivery before the browser-only enabled guard', () => {
   const nativeBranch = hostPreferencesSource.indexOf('if (notification.nativeIOS)');
   const send = hostPreferencesSource.indexOf(
-    'await sendOysterunIOSPushTestNotification()',
+    'await sendOysterunNativePushTestNotification()',
     nativeBranch
   );
   const browserGuard = hostPreferencesSource.indexOf("if (notification.state !== 'enabled')", send);
@@ -398,12 +407,35 @@ function loadStatusSurface({
       }
       if (id === '../OysterunNotificationRuntime') {
         return {
+          getOysterunNativePushAdapter: () => ({
+            platform: 'ios',
+            deviceLabel: 'iPhone',
+            settingsLabel: 'iOS Settings',
+            isRegistered: () => registered,
+            requestUserRegistration: async () => {
+              registrationRequests += 1;
+              if (registrationError) throw registrationError;
+              registered = registrationResult;
+              reconciliationListeners.forEach((listener) => listener());
+              return registrationResult;
+            },
+          }),
           getOysterunPushReconciliationSnapshot: () => ({
             state: registered ? 'registered' : 'idle',
             cloudStatus,
           }),
           isOysterunCapacitorIOSRuntime: () => true,
           isOysterunIOSRemoteAPNsRegistered: () => registered,
+          isOysterunNativePushRegistered: () => registered,
+          isOysterunNativePushRuntime: () => true,
+          isOysterunNativePushEligibleForCurrentHost: () => true,
+          requestOysterunNativePushRegistrationFromUser: async () => {
+            registrationRequests += 1;
+            if (registrationError) throw registrationError;
+            registered = registrationResult;
+            reconciliationListeners.forEach((listener) => listener());
+            return registrationResult;
+          },
           requestOysterunIOSRemotePushRegistrationFromUser: async () => {
             registrationRequests += 1;
             if (registrationError) throw registrationError;

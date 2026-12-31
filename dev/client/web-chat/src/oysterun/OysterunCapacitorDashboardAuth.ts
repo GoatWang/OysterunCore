@@ -11,6 +11,15 @@ type OysterunDashboardAuthPlugin = {
   load: (options: { origin: string }) => Promise<unknown>;
   save: (options: { origin: string; token: string }) => Promise<unknown>;
   clear: (options: { origin: string }) => Promise<unknown>;
+  enqueuePendingLogout?: (options: {
+    origin: string;
+    token: string;
+    hostId?: string;
+  }) => Promise<unknown>;
+  listPendingLogouts?: (options?: { origin?: string }) => Promise<{
+    entries?: Array<{ id: string; origin: string; token: string; hostId?: string; queuedAt?: number }>;
+  }>;
+  removePendingLogout?: (options: { id: string; origin?: string }) => Promise<unknown>;
 };
 
 type OysterunCapacitorWindow = Window & {
@@ -70,6 +79,61 @@ export function saveOysterunCapacitorDashboardToken(dashboardToken: string): voi
     void plugin.save({ origin: window.location.origin, token: dashboardToken }).catch(() => undefined);
   } catch {
     // Native token saving is best-effort; localStorage remains authoritative in-page.
+  }
+}
+
+/**
+ * P902 FIX-11.logout: persist an offline logout record keyed by (origin, token)
+ * inside the native encrypted store so it survives bootstrap navigation and
+ * flushes ONLY that original session on reconnect without harming newer logins.
+ */
+export async function enqueueOysterunCapacitorPendingLogout(
+  dashboardToken: string,
+  origin?: string
+): Promise<boolean> {
+  if (!isOysterunCapacitorAppRuntime()) return false;
+  const plugin = getOysterunDashboardAuthPlugin();
+  if (!plugin || typeof plugin.enqueuePendingLogout !== 'function') return false;
+  const targetOrigin = origin || window.location.origin;
+  try {
+    await plugin.enqueuePendingLogout({
+      origin: targetOrigin,
+      token: dashboardToken,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function flushOysterunCapacitorPendingLogoutsForOrigin(
+  sendLogoutForToken: (token: string) => Promise<boolean>,
+  origin?: string
+): Promise<void> {
+  if (!isOysterunCapacitorAppRuntime()) return;
+  const plugin = getOysterunDashboardAuthPlugin();
+  if (
+    !plugin ||
+    typeof plugin.listPendingLogouts !== 'function' ||
+    typeof plugin.removePendingLogout !== 'function'
+  ) {
+    return;
+  }
+  const targetOrigin = origin || window.location.origin;
+  try {
+    const result = await plugin.listPendingLogouts({ origin: targetOrigin });
+    const entries = Array.isArray(result?.entries) ? result.entries : [];
+    for (const entry of entries) {
+      if (!entry?.id || entry.origin !== targetOrigin) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const ended = await sendLogoutForToken(entry.token || '');
+      if (ended) {
+        // eslint-disable-next-line no-await-in-loop
+        await plugin.removePendingLogout({ id: entry.id, origin: targetOrigin }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Retry on next reconnect.
   }
 }
 

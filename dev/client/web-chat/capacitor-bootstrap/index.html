@@ -1169,6 +1169,154 @@
         border-radius: 999px;
         animation: restore-check-spin 900ms linear infinite;
       }
+
+      /* P902: Locked 3-state Host selector geometry (Find a Host y=200, Saved/My Hosts y=134, 217px list window) */
+      body[data-oysterun-p805-state='welcome'] .shell {
+        align-items: flex-start;
+        padding-top: calc(env(safe-area-inset-top) + 28px);
+      }
+
+      body[data-oysterun-p805-state='welcome'] .selector-heading-find {
+        margin: 120px 0 14px;
+        font-size: 24px;
+        font-weight: 760;
+        color: #1d2428;
+      }
+
+      body[data-oysterun-p805-state='saved-hosts'] .shell,
+      body[data-oysterun-p805-state='my-hosts'] .shell,
+      body[data-oysterun-p805-state='my-hosts-empty'] .shell,
+      body[data-oysterun-p805-state='sign-in'] .shell,
+      body[data-oysterun-p805-state='manual'] .shell {
+        align-items: flex-start;
+        padding-top: calc(env(safe-area-inset-top) + 28px);
+      }
+
+      .selector-list-header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+        margin-top: 54px;
+        margin-bottom: 10px;
+      }
+
+      .selector-list-header h2 {
+        margin: 0;
+        font-size: 23px;
+        font-weight: 760;
+        color: #1d2428;
+      }
+
+      .selector-count-pill {
+        font-size: 12.5px;
+        font-weight: 680;
+        color: #6c5d4e;
+        white-space: nowrap;
+      }
+
+      @media (max-height: 720px), (max-width: 350px) {
+        body[data-oysterun-p805-state='welcome'] .selector-heading-find {
+          margin-top: 44px;
+        }
+        .selector-list-header {
+          margin-top: 18px;
+        }
+      }
+
+      .host-list-scroll-box {
+        display: grid;
+        gap: 8px;
+        border-radius: 14px;
+      }
+
+      .host-list-scroll-box.is-scrollable {
+        max-height: 217px;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 4px;
+        border: 1px solid rgba(39, 28, 18, 0.12);
+        background: #ffffff;
+      }
+
+      .host-source-badge {
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: rgba(39, 28, 18, 0.07);
+        color: #5a4c3e;
+        flex: 0 0 auto;
+      }
+
+      .host-status-dot.is-key-saved {
+        color: #226b48;
+        background: #e6f4ec;
+      }
+
+      .host-status-dot.is-signin-required {
+        color: #8a4b1f;
+        background: #f9ecdf;
+      }
+
+      .sign-in-host-card {
+        display: grid;
+        gap: 3px;
+        padding: 13px 14px;
+        border-radius: 14px;
+        border: 1px solid rgba(39, 28, 18, 0.14);
+        background: #fffdf8;
+      }
+
+      .sign-in-host-name {
+        font-size: 16px;
+        font-weight: 760;
+        color: #271c12;
+      }
+
+      .sign-in-host-url {
+        font-size: 12.5px;
+        color: #6c5d4e;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+        overflow-wrap: anywhere;
+      }
+
+      .sign-in-device-key-btn {
+        width: 100%;
+        min-height: 48px;
+        border-radius: 12px;
+        border: 1px solid #1f2d34;
+        background: #1f2d34;
+        color: #fff;
+        font-weight: 720;
+        cursor: pointer;
+      }
+
+      .manual-verify-card {
+        display: grid;
+        gap: 4px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        border: 1px solid rgba(34, 107, 72, 0.25);
+        background: #f4faf6;
+      }
+
+      .manual-verify-card[hidden] {
+        display: none;
+      }
+
+      .manual-verify-name {
+        font-size: 15px;
+        font-weight: 740;
+        color: #173d2c;
+      }
+
+      .manual-verify-url {
+        font-size: 12px;
+        color: #416254;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+        overflow-wrap: anywhere;
+      }
     </style>
   </head>
   <body data-oysterun-bootstrap-surface="restore-check">
@@ -1200,12 +1348,25 @@
             class="app-back-group"
             type="button"
             data-oysterun-back-action="primary"
-            aria-label="Back to Sign In"
+            aria-label="Back to Find a Host"
           >
             <span class="oysterun-arrow-box" aria-hidden="true">←</span>
-            <span id="manual-back-label" class="app-back-label">Back to Sign In</span>
+            <span id="manual-back-label" class="app-back-label">Find a Host</span>
           </button>
           <span id="manual-signed-in-badge" class="signed-in-chip" hidden>● Signed in</span>
+        </div>
+
+        <div id="sign-in-nav-bar" class="app-nav-bar" hidden inert aria-hidden="true">
+          <button
+            id="sign-in-back-btn"
+            class="app-back-group"
+            type="button"
+            data-oysterun-back-action="primary"
+            aria-label="Back"
+          >
+            <span class="oysterun-arrow-box" aria-hidden="true">←</span>
+            <span id="sign-in-back-label" class="app-back-label">Saved Hosts</span>
+          </button>
         </div>
 
         <div class="cb-brand-row" id="brand-header-row">
@@ -1231,7 +1392,7 @@
             Loading sessions...
           </p>
           <button id="restore-logout-button" class="secondary restore-logout-button" type="button" hidden>
-            Log out and open login
+            Switch Host
           </button>
         </div>
 
@@ -1291,9 +1452,7 @@
           inert
           aria-hidden="true"
         >
-          <p class="cb-subhead">
-            Scan the QR code on your computer to pair and enable Remote Access, or sign in to open your bound Hosts.
-          </p>
+          <h2 id="find-host-heading" class="selector-heading-find">Find a Host</h2>
           <button
             id="welcome-scan-qr-btn"
             class="primary-scan-qr-btn"
@@ -1309,6 +1468,7 @@
             </svg>
             <span>Scan QR Code</span>
           </button>
+          <div id="account-entry-divider" class="divider">or sign in to find hosts</div>
           <div class="account-card">
             <div class="oauth-stack">
               <button id="signin-apple-btn" class="oauth-btn btn-apple" type="button" data-oauth-provider="apple">
@@ -1331,18 +1491,45 @@
               Oysterun never stores your Host password, chats, or local files in the cloud.
             </p>
           </div>
-          <div id="account-entry-divider" class="divider">or connect directly</div>
           <button id="welcome-use-password-btn" class="secondary" type="button">
-            Use URL &amp; Password instead
+            Enter Host URL manually ›
           </button>
-          <p class="welcome-manual-hint">
-            Connect directly to a LAN/local Host URL, password, or saved Host.
-          </p>
           <div class="welcome-install-wrap">
             <button id="welcome-install-host-button" class="ghost-link" type="button">
-              Need a Host? Install Oysterun Host ↗
+              Don’t have a Host yet? Install Host ↗
             </button>
           </div>
+        </section>
+
+        <section
+          id="saved-hosts-section"
+          class="section"
+          data-oysterun-saved-hosts="true"
+          hidden
+          inert
+          aria-hidden="true"
+        >
+          <div class="selector-list-header">
+            <h2 id="saved-hosts-heading">Saved Hosts</h2>
+            <span id="saved-hosts-count-pill" class="selector-count-pill">0 of 10</span>
+          </div>
+          <div id="saved-hosts-list" class="host-list-scroll-box"></div>
+          <button id="saved-hosts-scan-qr-btn" class="primary-scan-qr-btn" type="button">
+            Scan QR Code
+          </button>
+          <div class="account-card">
+            <div class="oauth-stack">
+              <button id="saved-hosts-apple-btn" class="oauth-btn btn-apple" type="button" data-oauth-provider="apple">
+                <span>Sign in with Apple</span>
+              </button>
+              <button id="saved-hosts-google-btn" class="oauth-btn btn-google" type="button" data-oauth-provider="google">
+                <span>Continue with Google</span>
+              </button>
+            </div>
+          </div>
+          <button id="saved-hosts-enter-url-btn" class="secondary" type="button">
+            Enter Host URL manually ›
+          </button>
         </section>
 
         <section
@@ -1353,6 +1540,10 @@
           inert
           aria-hidden="true"
         >
+          <div class="selector-list-header">
+            <h2 id="my-hosts-heading">My Hosts</h2>
+            <span id="my-hosts-bound-pill" class="selector-count-pill">0 of 5 bound</span>
+          </div>
           <div class="account-strip">
             <div class="account-strip-info">
               <span id="my-hosts-account-email" class="account-strip-email">Signed in</span>
@@ -1365,7 +1556,7 @@
             </button>
           </div>
 
-          <div id="my-hosts-list" class="my-hosts-list"></div>
+          <div id="my-hosts-list" class="my-hosts-list host-list-scroll-box"></div>
 
           <div id="my-hosts-empty" class="my-hosts-empty" hidden>
             <div class="empty-head">
@@ -1394,7 +1585,7 @@
               <li>
                 <span class="empty-step-num">2</span>
                 <span>
-                  On your computer, open <strong>Enable Remote Access</strong> (or <strong>Host Preferences → Account &amp; Remote</strong>) to show the pairing QR code, or bind with this same <strong id="empty-provider-name">Account</strong> account.
+                  On your computer, open <strong>Enable Remote Access</strong> (or <strong>Host Preferences → Connection</strong>) to show the pairing QR code, or bind with this same <strong id="empty-provider-name">Account</strong> account.
                 </span>
               </li>
               <li>
@@ -1406,12 +1597,12 @@
             <button id="empty-refresh-hosts-btn" class="secondary" type="button">Refresh Hosts</button>
             <div class="divider">or</div>
             <p class="empty-manual-hint">Already have a Host URL or setup QR code?</p>
-            <button id="empty-use-password-btn" class="secondary" type="button">Use URL &amp; Password instead</button>
+            <button id="empty-use-password-btn" class="secondary" type="button">Enter Host URL manually ›</button>
           </div>
 
           <div class="account-actions">
-            <button id="my-hosts-scan-qr-btn" class="primary-scan-qr-btn" type="button">Scan QR Code to Pair a Host</button>
-            <button id="my-hosts-use-password-btn" class="secondary" type="button">Use URL &amp; Password instead</button>
+            <button id="my-hosts-scan-qr-btn" class="primary-scan-qr-btn" type="button">Scan QR Code</button>
+            <button id="my-hosts-use-password-btn" class="secondary" type="button">Enter Host URL manually ›</button>
             <div class="account-bottom-row">
               <button id="my-hosts-sign-out-btn" class="warm-secondary" type="button">Sign out</button>
               <button id="my-hosts-delete-account-btn" class="danger-outline" type="button">Delete account</button>
@@ -1419,19 +1610,59 @@
           </div>
         </section>
 
+        <section
+          id="sign-in-host-section"
+          class="section"
+          data-oysterun-sign-in-host="true"
+          hidden
+          inert
+          aria-hidden="true"
+        >
+          <div class="sign-in-host-card">
+            <strong id="sign-in-host-name" class="sign-in-host-name">Host</strong>
+            <span id="sign-in-host-url" class="sign-in-host-url"></span>
+          </div>
+          <div id="sign-in-device-key-block" class="section" hidden>
+            <button id="sign-in-use-device-key-btn" class="sign-in-device-key-btn" type="button">
+              Use device key
+            </button>
+            <div class="divider" style="margin: 4px 0;">or</div>
+          </div>
+          <form id="sign-in-password-form" class="section">
+            <label>
+              Host password
+              <input
+                id="sign-in-password-input"
+                name="sign-in-password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Host password"
+              />
+            </label>
+            <button id="sign-in-open-btn" type="submit" disabled>Open Oysterun</button>
+          </form>
+          <div class="divider" style="margin: 6px 0;">or</div>
+          <button id="sign-in-scan-qr-btn" class="primary-scan-qr-btn" type="button">
+            Scan QR Code
+          </button>
+        </section>
+
         <form id="connect-form" class="section" hidden inert aria-hidden="true">
-          <p>Oysterun connects to your own Host. Install a Host first, then connect with its URL and password or setup QR.</p>
-          <button id="install-host-button" class="secondary" type="button">Install Oysterun Host</button>
+          <p>Enter your Host’s address to verify it before signing in. Entering a URL does not save the Host.</p>
           <label>
             Host URL or IP:port
             <input
               id="host-url"
               name="host-url"
               autocomplete="url"
-              placeholder="Host URL from setup"
+              placeholder="https://my-host.example or 192.168.1.42:8802"
               inputmode="url"
             />
           </label>
+          <div id="manual-host-preview" class="manual-verify-card" hidden>
+            <strong id="manual-host-preview-name" class="manual-verify-name"></strong>
+            <span id="manual-host-preview-url" class="manual-verify-url"></span>
+          </div>
           <div id="host-guidance" class="host-guidance" aria-live="polite">
             <p id="host-helper" class="hint">
               Use the Host URL shown by oysterun setup, or paste your Host IP / IP:port. Bare IPs use port 8802.
@@ -1449,19 +1680,23 @@
             </div>
             <p id="host-validation-message" class="host-validation-message" hidden></p>
           </div>
-          <label>
-            Host password
-            <input
-              id="host-password"
-              name="host-password"
-              type="password"
-              autocomplete="current-password"
-              placeholder="Host password"
-            />
-          </label>
-          <div class="row">
-            <button id="connect-button" type="submit">Connect</button>
-            <button id="open-saved-button" class="secondary" type="button">Open Saved</button>
+          <button id="manual-continue-btn" type="button" disabled>Continue to sign in →</button>
+          <div id="legacy-connect-controls" hidden>
+            <button id="install-host-button" class="secondary" type="button">Install Oysterun Host</button>
+            <label>
+              Host password
+              <input
+                id="host-password"
+                name="host-password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Host password"
+              />
+            </label>
+            <div class="row">
+              <button id="connect-button" type="submit">Connect</button>
+              <button id="open-saved-button" class="secondary" type="button">Open Saved</button>
+            </div>
           </div>
         </form>
 
@@ -1470,7 +1705,7 @@
         <div id="login-divider" class="divider" hidden>or</div>
 
         <section id="qr-section" class="section" hidden inert aria-hidden="true">
-          <button id="scan-qr-button" class="secondary" type="button">Scan QR code</button>
+          <button id="scan-qr-button" class="primary-scan-qr-btn" type="button">Scan QR Code</button>
         </section>
       </section>
     </main>
@@ -1594,9 +1829,9 @@
       >
         <h2 id="http-password-confirm-title">Sign in over unencrypted HTTP?</h2>
         <p>
-          You are about to send your Host password to
-          <strong id="http-password-confirm-origin"></strong> over an unencrypted HTTP connection.
-          Use HTTPS or localhost whenever possible.
+          Someone monitoring the connection to
+          <strong id="http-password-confirm-origin"></strong> could read your Host password or take
+          over your session. Use HTTPS if available.
         </p>
         <div class="account-overlay-actions">
           <button id="http-password-confirm-cancel-btn" class="secondary" type="button">
@@ -1604,6 +1839,36 @@
           </button>
           <button id="http-password-confirm-continue-btn" class="primary-scan-qr-btn" type="button">
             Continue over HTTP
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div
+      id="one-time-qr-fallback-overlay"
+      class="account-overlay-backdrop"
+      data-testid="app-one-time-qr-fallback-backdrop"
+      hidden
+    >
+      <section
+        class="account-overlay-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="one-time-qr-fallback-title"
+        data-testid="app-one-time-qr-fallback-overlay"
+      >
+        <h2 id="one-time-qr-fallback-title">Hardware key unavailable on this phone</h2>
+        <p id="one-time-qr-fallback-copy">
+          This phone cannot securely store a device key, so this scan cannot set up future unlock
+          sign-in or change push notifications. You can sign in for this session only using the same
+          QR code, or cancel.
+        </p>
+        <div class="account-overlay-actions">
+          <button id="one-time-qr-fallback-cancel-btn" class="secondary" type="button">
+            Cancel
+          </button>
+          <button id="one-time-qr-fallback-continue-btn" class="primary-scan-qr-btn" type="button">
+            Sign in this time only
           </button>
         </div>
       </section>
@@ -1679,10 +1944,37 @@
         const welcomeInstallHostBtn = document.getElementById('welcome-install-host-button');
         const myHostsSection = document.getElementById('my-hosts-section');
         const myHostsProviderPill = document.getElementById('my-hosts-provider-pill');
+        const myHostsBoundPill = document.getElementById('my-hosts-bound-pill');
         const myHostsAccountEmail = document.getElementById('my-hosts-account-email');
         const myHostsAccountMeta = document.getElementById('my-hosts-account-meta');
         const myHostsList = document.getElementById('my-hosts-list');
         const myHostsEmpty = document.getElementById('my-hosts-empty');
+        const savedHostsSection = document.getElementById('saved-hosts-section');
+        const savedHostsCountPill = document.getElementById('saved-hosts-count-pill');
+        const savedHostsList = document.getElementById('saved-hosts-list');
+        const savedHostsScanQrBtn = document.getElementById('saved-hosts-scan-qr-btn');
+        const savedHostsAppleBtn = document.getElementById('saved-hosts-apple-btn');
+        const savedHostsGoogleBtn = document.getElementById('saved-hosts-google-btn');
+        const savedHostsEnterUrlBtn = document.getElementById('saved-hosts-enter-url-btn');
+        const signInNavBar = document.getElementById('sign-in-nav-bar');
+        const signInBackBtn = document.getElementById('sign-in-back-btn');
+        const signInBackLabel = document.getElementById('sign-in-back-label');
+        const signInHostSection = document.getElementById('sign-in-host-section');
+        const signInHostNameEl = document.getElementById('sign-in-host-name');
+        const signInHostUrlEl = document.getElementById('sign-in-host-url');
+        const signInDeviceKeyBlock = document.getElementById('sign-in-device-key-block');
+        const signInUseDeviceKeyBtn = document.getElementById('sign-in-use-device-key-btn');
+        const signInPasswordForm = document.getElementById('sign-in-password-form');
+        const signInPasswordInput = document.getElementById('sign-in-password-input');
+        const signInOpenBtn = document.getElementById('sign-in-open-btn');
+        const signInScanQrBtn = document.getElementById('sign-in-scan-qr-btn');
+        const manualHostPreview = document.getElementById('manual-host-preview');
+        const manualHostPreviewName = document.getElementById('manual-host-preview-name');
+        const manualHostPreviewUrl = document.getElementById('manual-host-preview-url');
+        const manualContinueBtn = document.getElementById('manual-continue-btn');
+        const oneTimeQrFallbackOverlay = document.getElementById('one-time-qr-fallback-overlay');
+        const oneTimeQrFallbackCancelBtn = document.getElementById('one-time-qr-fallback-cancel-btn');
+        const oneTimeQrFallbackContinueBtn = document.getElementById('one-time-qr-fallback-continue-btn');
         const emptyProviderName = document.getElementById('empty-provider-name');
         const emptyInstallHostBtn = document.getElementById('empty-install-host-btn');
         const emptyScanQrBtn = document.getElementById('empty-scan-qr-btn');
@@ -1727,6 +2019,36 @@
         const httpPasswordConfirmContinueBtn = document.getElementById('http-password-confirm-continue-btn');
         let activeBrowserApprovalContext = null;
         let httpPasswordConfirmResolver = null;
+        let oneTimeQrFallbackResolver = null;
+        // P902: Shared Sign in to Host context + Q8 cross-Host notification switch state.
+        // activeSignInTarget: { hostId, displayName, origin, savedOrigin, returnTo, notificationSwitch? }
+        let activeSignInTarget = null;
+        let activeNotificationSwitch = null;
+        let activeNotificationSwitchGen = 0;
+        let verifiedManualHostCandidate = null;
+        let manualVerifySeq = 0;
+        const PENDING_LOGOUTS_LOCAL_KEY = 'oysterun.p902.pending_logouts.v1';
+
+        function confirmOneTimeQrFallbackWithoutSecureStorage() {
+          if (!oneTimeQrFallbackOverlay) return Promise.resolve(false);
+          return new Promise((resolveConfirm) => {
+            oneTimeQrFallbackResolver = resolveConfirm;
+            oneTimeQrFallbackOverlay.hidden = false;
+            window.setTimeout(() => {
+              oneTimeQrFallbackCancelBtn?.focus?.();
+            }, 0);
+          });
+        }
+
+        function finishOneTimeQrFallbackConfirm(allowed) {
+          if (oneTimeQrFallbackOverlay) oneTimeQrFallbackOverlay.hidden = true;
+          const resolver = oneTimeQrFallbackResolver;
+          oneTimeQrFallbackResolver = null;
+          if (resolver) resolver(Boolean(allowed));
+        }
+
+        oneTimeQrFallbackCancelBtn?.addEventListener('click', () => finishOneTimeQrFallbackConfirm(false));
+        oneTimeQrFallbackContinueBtn?.addEventListener('click', () => finishOneTimeQrFallbackConfirm(true));
 
         function isLoopbackHostForHttpWarning(rawHost) {
           const h = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -1792,9 +2114,10 @@
 
         function saveNativeDeviceCredential(hostId, entry) {
           if (!hostId || !entry?.credential_id) return;
+          const credId = String(entry.credential_id).trim();
           const map = readNativeDeviceCredentialsMap();
           map[hostId] = {
-            credential_id: String(entry.credential_id).trim(),
+            credential_id: credId,
             host_fingerprint: entry.host_fingerprint || null,
             backing: entry.backing || null,
             enrolled_at: new Date().toISOString(),
@@ -1803,6 +2126,16 @@
             localStorage.setItem(P851_NATIVE_DEVICE_CREDS_KEY, JSON.stringify(map));
           } catch {
             // Best-effort local index; private key itself lives in hardware keystore.
+          }
+          // P902: mirror credentialId into native OysterunDeviceKeyPlugin so workspace
+          // same-Host QR approval can read it without accessing bootstrap localStorage.
+          try {
+            const dk = getDeviceKeyPlugin();
+            if (dk && typeof dk.setHostCredentialId === 'function') {
+              void dk.setHostCredentialId({ hostId, credentialId: credId }).catch(() => undefined);
+            }
+          } catch {
+            // Best-effort native metadata mirror.
           }
         }
 
@@ -1931,6 +2264,79 @@
           return expected;
         }
 
+        // P903-I3/I4 Seam #2: Best-effort local installation_id resolver for /auth/devices/enroll
+        // and /auth/verify-key so the Host can record credential_id -> installation_id for
+        // synchronized device-key + push revocation (Q3(b) B / FIX-12.revoke).
+        // Never throws, never blocks login, and never triggers Host pairing.
+        async function resolveBootstrapLocalInstallationId(preferredStage) {
+          try {
+            const rawStage = String(preferredStage || '').trim().toLowerCase();
+            const cloudStage =
+              rawStage === 'prod' || rawStage === 'beta' || rawStage === 'dev'
+                ? rawStage
+                : 'prod';
+            const sanitizeId = (val) => {
+              const s = typeof val === 'string' ? val.trim() : '';
+              return s && s.length <= 128 ? s : null;
+            };
+            const cap = window.Capacitor;
+            const platform = cap?.getPlatform?.();
+            const pushPlugin =
+              platform === 'android'
+                ? cap?.Plugins?.OysterunAndroidPush
+                : cap?.Plugins?.OysterunAppAttest;
+            if (pushPlugin && typeof pushPlugin.ensureInstallation === 'function') {
+              const ensured = await pushPlugin
+                .ensureInstallation({ cloudStage })
+                .catch(() => null);
+              const ensuredId = sanitizeId(ensured?.installation_id);
+              if (ensuredId) return ensuredId;
+            }
+            const cloudOrigin = String(ACCOUNT_CLOUD_ORIGIN || 'https://api.oysterun.com').replace(
+              /\/+$/,
+              ''
+            );
+            const identityKey = `oysterun-cloud-installation-identity-v1:${cloudStage}:${cloudOrigin}`;
+            const extractIdFromRaw = (raw) => {
+              if (!raw || typeof raw !== 'string') return null;
+              try {
+                return sanitizeId(JSON.parse(raw)?.installation_id);
+              } catch {
+                return null;
+              }
+            };
+            if (pushPlugin && typeof pushPlugin.loadIdentity === 'function') {
+              const loaded = await pushPlugin
+                .loadIdentity({ key: identityKey })
+                .catch(() => null);
+              const loadedId = extractIdFromRaw(loaded?.identity);
+              if (loadedId) return loadedId;
+            }
+            if (
+              cap &&
+              typeof cap.isPluginAvailable === 'function' &&
+              typeof cap.nativePromise === 'function'
+            ) {
+              const pluginName =
+                platform === 'android' ? 'OysterunAndroidPush' : 'OysterunAppAttest';
+              if (cap.isPluginAvailable(pluginName)) {
+                const loaded = await cap
+                  .nativePromise(pluginName, 'loadIdentity', { key: identityKey })
+                  .catch(() => null);
+                const loadedId = extractIdFromRaw(loaded?.identity);
+                if (loadedId) return loadedId;
+              }
+            }
+            try {
+              const localId = extractIdFromRaw(window.localStorage?.getItem(identityKey));
+              if (localId) return localId;
+            } catch {}
+            return null;
+          } catch {
+            return null;
+          }
+        }
+
         async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
           const plugin = getDeviceKeyPlugin();
           if (!plugin) {
@@ -1964,6 +2370,9 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
+          const installationId = await resolveBootstrapLocalInstallationId(
+            enrollment?.cloud_api_stage || enrollment?.cloud_stage
+          );
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -1981,6 +2390,7 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2046,6 +2456,7 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
+          const installationId = await resolveBootstrapLocalInstallationId();
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -2065,6 +2476,7 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2154,6 +2566,9 @@
             err.code = 'hardware_key_unavailable';
             throw err;
           }
+          const installationId = await resolveBootstrapLocalInstallationId(
+            challengeData?.cloud_api_stage || challengeData?.cloud_stage
+          );
           const verifyRes = await fetch(`${base}/auth/verify-key`, {
             method: 'POST',
             signal,
@@ -2164,6 +2579,7 @@
               host_id: challengeData.host_id || hostId,
               host_fingerprint: challengeData.host_fingerprint || '',
               signature_b64: signRes.signatureBase64Url,
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const verifyData = await readJson(verifyRes);
@@ -2766,20 +3182,112 @@
 
         function syncManualNavBar(accountSession) {
           if (!manualNavBar || !manualBackButton || !manualBackLabel) return;
-          const isManual = manualEntryOrigin !== 'none';
+          const isManual = manualEntryOrigin !== 'none' && !activeSignInTarget;
           setInteractiveHidden(manualNavBar, !isManual);
           if (!isManual) return;
           const label =
             manualEntryOrigin === 'offline'
               ? 'Retry My Hosts'
               : manualEntryOrigin === 'myhosts' || accountSession
-              ? 'Back to My Hosts'
-              : 'Back to Sign In';
+              ? 'My Hosts'
+              : manualEntryOrigin === 'saved' || loadSavedTargets().length > 0
+              ? 'Saved Hosts'
+              : 'Find a Host';
           manualBackLabel.textContent = label;
-          manualBackButton.setAttribute('aria-label', label);
+          manualBackButton.setAttribute('aria-label', `Back to ${label}`);
           if (manualSignedInBadge) {
             manualSignedInBadge.hidden = !accountSession;
           }
+        }
+
+        function syncSignInScreen() {
+          const showing = Boolean(activeSignInTarget);
+          setInteractiveHidden(signInNavBar, !showing);
+          setInteractiveHidden(signInHostSection, !showing);
+          if (!showing) return;
+          const target = activeSignInTarget;
+          if (signInHostNameEl) signInHostNameEl.textContent = target.displayName || target.origin;
+          if (signInHostUrlEl) signInHostUrlEl.textContent = target.origin || '';
+          const backLabel = target.notificationSwitch?.originHostName
+            ? target.notificationSwitch.originHostName
+            : target.returnTo === 'myhosts'
+              ? 'My Hosts'
+              : target.returnTo === 'manual'
+                ? 'Enter Host URL'
+                : target.returnTo === 'saved'
+                  ? 'Saved Hosts'
+                  : 'Find a Host';
+          if (signInBackLabel) signInBackLabel.textContent = backLabel;
+          if (signInBackBtn) signInBackBtn.setAttribute('aria-label', `Back to ${backLabel}`);
+          const hasDeviceKey = Boolean(target.hostId && readNativeDeviceCredential(target.hostId));
+          if (signInDeviceKeyBlock) signInDeviceKeyBlock.hidden = !hasDeviceKey;
+          if (signInOpenBtn && signInPasswordInput) {
+            signInOpenBtn.disabled = !signInPasswordInput.value;
+          }
+        }
+
+        function openSignInToHostScreen({
+          hostId = '',
+          displayName = '',
+          origin = '',
+          savedOrigin = '',
+          returnTo = 'saved',
+          notificationSwitch = null,
+          notice = '',
+          noticeKind = '',
+        } = {}) {
+          activeSignInTarget = {
+            hostId: String(hostId || '').trim(),
+            displayName: String(displayName || origin || 'Host').trim(),
+            origin: String(origin || '').trim(),
+            savedOrigin: String(savedOrigin || origin || '').trim(),
+            returnTo,
+            notificationSwitch,
+          };
+          if (signInPasswordInput) signInPasswordInput.value = '';
+          if (signInOpenBtn) signInOpenBtn.disabled = true;
+          if (origin && hostInput) {
+            hostInput.value = origin;
+            updateHostGuidance();
+          }
+          setConnectSurfaceVisible(true);
+          if (notice) {
+            showNotice(notice, {
+              error: noticeKind === 'error',
+              ok: noticeKind === 'ok',
+              autoHide: noticeKind === 'ok',
+            });
+          }
+        }
+
+        // P902: Fix undefined setManualEntryVisible(true) crash (:5135, :5187, :5200).
+        function setManualEntryVisible(visible) {
+          if (visible) {
+            const origin = String(hostInput?.value || '').trim();
+            const saved = origin
+              ? loadSavedTargets().find(
+                  (t) => t.direct_host_url === origin || t.custom_host_url === origin
+                )
+              : null;
+            const acct = readAccountSession();
+            if (origin) {
+              openSignInToHostScreen({
+                hostId: saved?.host_id || '',
+                displayName: saved?.display_name || origin,
+                origin,
+                savedOrigin: saved?.direct_host_url || origin,
+                returnTo: acct ? 'myhosts' : loadSavedTargets().length ? 'saved' : 'welcome',
+              });
+              return;
+            }
+            manualEntryOrigin = acct ? 'myhosts' : loadSavedTargets().length ? 'saved' : 'welcome';
+            activeSignInTarget = null;
+            setConnectSurfaceVisible(true);
+            return;
+          }
+          activeSignInTarget = null;
+          manualEntryOrigin = 'none';
+          setConnectSurfaceVisible(true);
         }
 
         function setConnectSurfaceVisible(isVisible) {
@@ -2788,25 +3296,36 @@
           if (!accountSession && (manualEntryOrigin === 'myhosts' || manualEntryOrigin === 'offline')) {
             manualEntryOrigin = 'none';
           }
-          const showManual = Boolean(isVisible && manualEntryOrigin !== 'none');
-          const showMyHosts = Boolean(isVisible && accountSession && !showManual);
-          const pendingBind = isVisible && !accountSession && !showManual ? readPendingBindQr() : null;
-          const showPairSignin = Boolean(isVisible && !accountSession && !showManual && pendingBind);
-          const showWelcome = Boolean(isVisible && !accountSession && !showManual && !showPairSignin);
+          const showSignIn = Boolean(isVisible && activeSignInTarget);
+          const showManual = Boolean(isVisible && !showSignIn && manualEntryOrigin !== 'none');
+          const showMyHosts = Boolean(isVisible && !showSignIn && accountSession && !showManual);
+          const pendingBind = isVisible && !showSignIn && !accountSession && !showManual ? readPendingBindQr() : null;
+          const showPairSignin = Boolean(isVisible && !showSignIn && !accountSession && !showManual && pendingBind);
+          const savedTargetsCount = isVisible ? loadSavedTargets().length : 0;
+          const showSavedHosts = Boolean(
+            isVisible && !showSignIn && !accountSession && !showManual && !showPairSignin && savedTargetsCount > 0
+          );
+          const showWelcome = Boolean(
+            isVisible && !showSignIn && !accountSession && !showManual && !showPairSignin && !showSavedHosts
+          );
           document.body.dataset.oysterunP805State = !isVisible
             ? 'restore-check'
+            : showSignIn
+            ? 'sign-in'
             : showManual
             ? 'manual'
             : showMyHosts
-            ? (currentMyHosts.length ? 'my-hosts' : 'my-hosts-empty')
+            ? (currentMyHosts.length || savedTargetsCount ? 'my-hosts' : 'my-hosts-empty')
             : showPairSignin
             ? 'pair-signin'
+            : showSavedHosts
+            ? 'saved-hosts'
             : 'welcome';
           if (brandTitle) {
-            brandTitle.textContent = showMyHosts
-              ? 'My Hosts'
+            brandTitle.textContent = showSignIn
+              ? 'Sign in to Host'
               : showManual
-              ? 'Connect to Host'
+              ? 'Enter Host URL'
               : showPairSignin
               ? 'Pair your Host'
               : 'Oysterun';
@@ -2816,13 +3335,15 @@
           }
           setInteractiveHidden(pairSigninNavBar, !showPairSignin);
           syncManualNavBar(showManual ? accountSession : null);
+          syncSignInScreen();
           setInteractiveHidden(myHostsSection, !showMyHosts);
+          setInteractiveHidden(savedHostsSection, !showSavedHosts);
           setInteractiveHidden(pairSigninSection, !showPairSignin);
           syncPairSigninView(showPairSignin ? pendingBind : null);
           setInteractiveHidden(accountEntryCard, !showWelcome);
           if (accountEntryDivider) accountEntryDivider.hidden = !showWelcome;
           setInteractiveHidden(connectForm, !showManual);
-          setInteractiveHidden(savedPanel, !showManual);
+          setInteractiveHidden(savedPanel, true);
           setInteractiveHidden(qrSection, !showManual);
           if (loginDivider) loginDivider.hidden = !showManual;
           if (!showManual) savedPanel.classList.remove('open');
@@ -2832,7 +3353,15 @@
           }
           if (isVisible) {
             setBusy(false);
+            if (showSavedHosts) {
+              renderSavedHosts();
+            }
             if (showMyHosts) {
+              if (currentMyHosts.length > 0) {
+                renderMyHostsList(currentMyHosts, accountSession, currentMaxHostsPerAccount);
+              } else if (myHostsEmpty) {
+                myHostsEmpty.hidden = true;
+              }
               void loadMyHosts(accountSession);
             }
           }
@@ -2870,17 +3399,8 @@
           clearSavedDashboardRestoreRetryTimer();
           resetSavedRestoreConnectivityRetryState();
           savedRestoreDecisionSurfaceOpen = true;
-          const accountSession = readAccountSession();
-          // Keep manual connect directly open when the user explicitly escaped a saved-Host restore
-          // or already has a saved password/QR Host without an account session; ← Back to Sign In
-          // still lets them switch to Apple/Google sign-in.
-          if (
-            !accountSession &&
-            loadSavedTargets().length > 0 &&
-            ['user_logout_escape', 'confirmed_invalid_auth', 'inactivity_expired', 'explicit_logout', 'no_saved_candidate'].includes(reason)
-          ) {
-            manualEntryOrigin = 'welcome';
-          }
+          activeSignInTarget = null;
+          manualEntryOrigin = 'none';
           setConnectSurfaceVisible(true);
           document.body.dataset.oysterunBootstrapRestoreDecision = reason;
           if (message !== undefined) {
@@ -2939,6 +3459,100 @@
           if (navigationClaim) return handlePushTapRoute(event, navigationClaim);
         }
 
+        // P902 FIX-11.logout: Persistent offline logout queue keyed by (origin, token)
+        // in native OysterunDashboardAuth (with localStorage fallback), flushed on reconnect
+        // using credentials:'omit' so only the original ended session is revoked without
+        // disturbing any newer login on the same origin.
+        async function enqueueBootstrapPendingLogout(origin, token, hostId = '') {
+          let normalizedOrigin = '';
+          try { normalizedOrigin = normalizeHostOrigin(origin); } catch { return; }
+          const normalizedToken = String(token || '').trim();
+          if (!normalizedOrigin || !normalizedToken) return;
+          const store = getDashboardAuthStore();
+          if (store && typeof store.enqueuePendingLogout === 'function') {
+            try {
+              await store.enqueuePendingLogout({
+                origin: normalizedOrigin,
+                token: normalizedToken,
+                ...(hostId ? { hostId } : {}),
+              });
+              return;
+            } catch {}
+          }
+          try {
+            const raw = localStorage.getItem(PENDING_LOGOUTS_LOCAL_KEY);
+            const list = raw ? JSON.parse(raw) : [];
+            const next = Array.isArray(list) ? list.slice(-19) : [];
+            next.push({
+              id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              origin: normalizedOrigin,
+              token: normalizedToken,
+              hostId: hostId || '',
+              queuedAt: Date.now(),
+            });
+            localStorage.setItem(PENDING_LOGOUTS_LOCAL_KEY, JSON.stringify(next));
+          } catch {}
+        }
+
+        async function flushBootstrapPendingLogouts(filterOrigin = '') {
+          let normalizedFilter = '';
+          if (filterOrigin) {
+            try { normalizedFilter = normalizeHostOrigin(filterOrigin); } catch {}
+          }
+          const sendSingleLogout = async (targetOrigin, oldToken) => {
+            try {
+              const resp = await fetch(`${targetOrigin.replace(/\/+$/, '')}/auth/logout`, {
+                method: 'POST',
+                credentials: 'omit',
+                headers: oldToken ? { Authorization: `Bearer ${oldToken}` } : {},
+              });
+              return resp.ok || resp.status === 401 || resp.status === 403;
+            } catch {
+              return false;
+            }
+          };
+          const store = getDashboardAuthStore();
+          if (
+            store &&
+            typeof store.listPendingLogouts === 'function' &&
+            typeof store.removePendingLogout === 'function'
+          ) {
+            try {
+              const res = await store.listPendingLogouts(
+                normalizedFilter ? { origin: normalizedFilter } : {}
+              );
+              const entries = Array.isArray(res?.entries) ? res.entries : [];
+              for (const entry of entries) {
+                if (!entry?.id || !entry?.origin) continue;
+                if (normalizedFilter && entry.origin !== normalizedFilter) continue;
+                const ended = await sendSingleLogout(entry.origin, entry.token || '');
+                if (ended) {
+                  await store.removePendingLogout({ id: entry.id, origin: entry.origin }).catch(() => undefined);
+                }
+              }
+            } catch {}
+          }
+          try {
+            const raw = localStorage.getItem(PENDING_LOGOUTS_LOCAL_KEY);
+            const list = raw ? JSON.parse(raw) : [];
+            if (!Array.isArray(list) || !list.length) return;
+            const remaining = [];
+            for (const entry of list) {
+              if (!entry?.origin || (normalizedFilter && entry.origin !== normalizedFilter)) {
+                remaining.push(entry);
+                continue;
+              }
+              const ended = await sendSingleLogout(entry.origin, entry.token || '');
+              if (!ended) remaining.push(entry);
+            }
+            if (remaining.length) {
+              localStorage.setItem(PENDING_LOGOUTS_LOCAL_KEY, JSON.stringify(remaining));
+            } else {
+              localStorage.removeItem(PENDING_LOGOUTS_LOCAL_KEY);
+            }
+          } catch {}
+        }
+
         async function logOutFromSavedRestoreCheck() {
           if (savedRestoreDecisionSurfaceOpen) return;
           clearSavedDashboardRestoreRetryTimer();
@@ -2946,7 +3560,12 @@
           let origin = '';
           try {
             origin = normalizeHostOrigin(hostInput.value || getInitialHostOrigin());
+            const loaded = await loadDashboardToken(origin);
             await clearDashboardToken(origin);
+            if (loaded?.token) {
+              const saved = loadSavedTargets().find((t) => t.direct_host_url === origin);
+              await enqueueBootstrapPendingLogout(origin, loaded.token, saved?.host_id || '');
+            }
             recordCapacitorBootstrapDiagnostic(origin, 'dashboard_token_restore_user_logout_escape', {
               retry_count: savedRestoreConnectivityRetryCount,
               retry_max: SAVED_RESTORE_CONNECTIVITY_MAX_RETRIES,
@@ -2961,7 +3580,7 @@
           passwordInput.value = '';
           showConnectSurfaceForSavedRestoreDecision(
             'user_logout_escape',
-            'Login again to continue.',
+            'Switched back to Host list. Old session will be closed when that Host is reachable.',
             'ok'
           );
         }
@@ -3427,8 +4046,21 @@
           } catch {
             try { localStorage.removeItem(ACCOUNT_ACTIVE_HOST_KEY); } catch {}
           }
-          // Best-effort clear stale push registration when no paired Hosts remain.
-          if (loadSavedTargets().length === 0) {
+          // P903-I4: Check BOTH Saved Hosts AND remaining My Hosts before ever unregistering
+          // global PushNotifications (removing the last local Saved Host must NOT wipe push for My Hosts).
+          const remainingAccountHosts = (Array.isArray(currentMyHosts) ? currentMyHosts : []).filter(
+            (item) => {
+              if (!item || item.bound === false || item.remote_eligible === false) return false;
+              const matchesId = Boolean(hostId && item.host_id === hostId);
+              const matchesOrigin = Boolean(
+                normalizedOrigin &&
+                  (item.permanent_url === normalizedOrigin || item.custom_url === normalizedOrigin)
+              );
+              return !matchesId && !matchesOrigin;
+            }
+          );
+          const hasActiveAccountSession = Boolean(readAccountSession()?.session_token);
+          if (loadSavedTargets().length === 0 && remainingAccountHosts.length === 0 && !hasActiveAccountSession) {
             try {
               const push = window.Capacitor?.Plugins?.PushNotifications;
               if (typeof push?.unregister === 'function') {
@@ -3595,8 +4227,158 @@
           return true;
         }
 
+        function resolveHostListStatus(hostId, online) {
+          if (online === false) {
+            return { label: 'Offline', cssClass: 'is-offline', key: 'offline' };
+          }
+          if (hostId && readNativeDeviceCredential(hostId)) {
+            return { label: 'Device key saved', cssClass: 'is-key-saved', key: 'device_key_saved' };
+          }
+          return { label: 'Sign-in required', cssClass: 'is-signin-required', key: 'sign_in_required' };
+        }
+
+        async function openSelectedHostTarget({
+          hostId = '',
+          displayName = '',
+          origin = '',
+          savedOrigin = '',
+          returnTo = 'saved',
+          online = true,
+        }) {
+          const normalizedTarget = String(origin || '').trim();
+          if (!normalizedTarget || online === false) return;
+          const resolvedSavedOrigin = String(savedOrigin || normalizedTarget).trim();
+          const hasKey = Boolean(hostId && readNativeDeviceCredential(hostId));
+          if (hasKey) {
+            // Q07: Selected a Host with a saved device key -> prompt unlock directly.
+            // Cancel/timeout keeps the key and lands on Sign in to Host; ONLY Host-confirmed
+            // revocation clears the local key record (Q09A).
+            const cred = readNativeDeviceCredential(hostId);
+            setBusy(true);
+            try {
+              await flushBootstrapPendingLogouts(normalizedTarget);
+              const dashToken = await loginWithNativeHardwareKey(
+                normalizedTarget,
+                hostId,
+                cred.credential_id
+              );
+              const resolvedName =
+                displayName || (await fetchHostDisplayName(normalizedTarget, dashToken, hostId));
+              await persistDashboardTokenForLogin(resolvedSavedOrigin, dashToken, 'device_key');
+              await saveTarget(
+                resolvedSavedOrigin,
+                resolvedName,
+                normalizedTarget !== resolvedSavedOrigin
+                  ? { host_id: hostId, custom_host_url: normalizedTarget }
+                  : { host_id: hostId },
+                hostId
+              );
+              const handoff = await requestAppDashboardHandoff(normalizedTarget, dashToken, hostId);
+              await allowAppHostOrigin(normalizedTarget, hostId);
+              setStatus('Opening Oysterun...', 'ok');
+              window.location.assign(buildAppUrl(normalizedTarget, handoff.code, handoff.target_path));
+              return;
+            } catch (err) {
+              const code = classifyNativeKeyErrorCode(err);
+              if (err?.revokedCode) {
+                await handleRevokedHostError({
+                  origin: resolvedSavedOrigin,
+                  hostId,
+                  code: err.revokedCode,
+                  message: err.message,
+                });
+                return;
+              }
+              openSignInToHostScreen({
+                hostId,
+                displayName: displayName || normalizedTarget,
+                origin: normalizedTarget,
+                savedOrigin: resolvedSavedOrigin,
+                returnTo,
+                notice:
+                  code === 'user_cancelled'
+                    ? 'Unlock was cancelled. Try Use device key again, or sign in with your Host password.'
+                    : err?.message || 'Sign in with your Host password or scan a QR code.',
+                noticeKind: 'error',
+              });
+              return;
+            } finally {
+              setBusy(false);
+            }
+          }
+          // Q08: No saved device key -> open shared Sign in to Host (password + Scan QR Code).
+          openSignInToHostScreen({
+            hostId,
+            displayName: displayName || normalizedTarget,
+            origin: normalizedTarget,
+            savedOrigin: resolvedSavedOrigin,
+            returnTo,
+          });
+        }
+
         function renderSavedHosts() {
-          const targets = loadSavedTargets();
+          const targets = loadSavedTargets().slice(0, 10);
+          if (savedHostsCountPill) {
+            savedHostsCountPill.textContent = `${targets.length} of 10`;
+          }
+          if (savedHostsList) {
+            savedHostsList.replaceChildren();
+            savedHostsList.classList.toggle('is-scrollable', targets.length >= 4);
+            for (const target of targets) {
+              const primaryUrl = String(target.custom_host_url || target.direct_host_url || '').trim();
+              const statusInfo = resolveHostListStatus(target.host_id || '', true);
+              const canOpen = Boolean(primaryUrl);
+              const card = document.createElement('div');
+              card.className = 'my-host-card';
+              card.dataset.hostUrl = target.direct_host_url;
+              if (target.host_id) card.dataset.hostId = target.host_id;
+              card.dataset.hostStatus = statusInfo.key;
+
+              const openBtn = document.createElement('button');
+              openBtn.type = 'button';
+              openBtn.className = 'my-host-open-area';
+              openBtn.dataset.hostAction = 'open';
+              openBtn.disabled = !canOpen;
+
+              const meta = document.createElement('span');
+              meta.className = 'my-host-meta';
+
+              const nameRow = document.createElement('span');
+              nameRow.className = 'my-host-name-row';
+              const nameEl = document.createElement('span');
+              nameEl.className = 'my-host-name';
+              nameEl.textContent = target.display_name || primaryUrl;
+              const statusDot = document.createElement('span');
+              statusDot.className = `host-status-dot ${statusInfo.cssClass}`;
+              statusDot.textContent = statusInfo.label;
+              nameRow.append(nameEl, statusDot);
+
+              const urlEl = document.createElement('span');
+              urlEl.className = 'my-host-url';
+              urlEl.textContent = primaryUrl.replace(/^https?:\/\//, '');
+              meta.append(nameRow, urlEl);
+
+              const goEl = document.createElement('span');
+              goEl.className = 'my-host-go';
+              goEl.textContent = 'Open →';
+              goEl.hidden = !canOpen;
+
+              openBtn.append(meta, goEl);
+              openBtn.addEventListener('click', () => {
+                if (!canOpen) return;
+                void openSelectedHostTarget({
+                  hostId: target.host_id || '',
+                  displayName: target.display_name || primaryUrl,
+                  origin: primaryUrl,
+                  savedOrigin: target.direct_host_url,
+                  returnTo: 'saved',
+                  online: true,
+                });
+              });
+              card.append(openBtn);
+              savedHostsList.append(card);
+            }
+          }
           savedPanel.replaceChildren();
           if (!targets.length) {
             savedPanel.classList.remove('open');
@@ -3618,7 +4400,7 @@
               hostInput.value = target.direct_host_url;
               updateHostGuidance();
               savedPanel.classList.remove('open');
-              setStatus('Saved Host selected. Enter the Host password or use a setup QR.', 'ok');
+              setStatus('Saved Host selected. Verify address or sign in.', 'ok');
             });
             savedPanel.append(button);
           }
@@ -3849,12 +4631,15 @@
           return payload;
         }
 
-        // P598, P620: the App gives its native features only to the start screen and the Hosts opened from it
-        // (Android MainActivity.limitBridgeToAppAndConnectedHosts, iOS OysterunBridgeGate); name the Host before opening it.
-        async function allowAppHostOrigin(origin) {
+        // P598, P620, P902/P903-I4: the App gives its native features only to the start screen and the Hosts opened
+        // from it (Android MainActivity.limitBridgeToAppAndConnectedHosts, iOS OysterunBridgeGate); name the Host and
+        // its verified hostId before opening it so native binds origin <-> hostId for device keys and push isolation.
+        async function allowAppHostOrigin(origin, hostId = '') {
           const plugin = window.Capacitor?.Plugins?.OysterunAppHosts;
           if (!plugin) throw new Error('This Oysterun app build cannot open a Host (OysterunAppHosts is missing).');
-          await plugin.allow({ origin: normalizeHostOrigin(origin) });
+          const normalized = normalizeHostOrigin(origin);
+          const cleanHostId = typeof hostId === 'string' ? hostId.trim() : '';
+          await plugin.allow(cleanHostId ? { origin: normalized, hostId: cleanHostId } : { origin: normalized });
         }
 
         function buildAppUrl(origin, handoffCode, route, restoring = false) {
@@ -5307,7 +6092,7 @@
                 await rollbackPostBindWrites();
                 return { status: 'cancelled' };
               }
-              await allowAppHostOrigin(targetOrigin);
+              await allowAppHostOrigin(targetOrigin, pin);
               if (isCancelled()) {
                 await rollbackPostBindWrites();
                 return { status: 'cancelled' };
@@ -5320,7 +6105,7 @@
                 targetOrigin !== savedOrigin ? { host_id: pin, custom_host_url: targetOrigin } : { host_id: pin },
                 pin
               );
-              await allowAppHostOrigin(targetOrigin);
+              await allowAppHostOrigin(targetOrigin, pin);
             }
             localStorage.setItem(
               ACCOUNT_ACTIVE_HOST_KEY,
@@ -5388,20 +6173,77 @@
           return 'Account';
         }
 
+        function mergeMyHostsAndLocalTargets(accountHosts, localTargets) {
+          const merged = [];
+          const seenHostIds = new Set();
+          const seenOrigins = new Set();
+          const normalizedLocal = (Array.isArray(localTargets) ? localTargets : []).slice(0, 10);
+          const normalizedAccount = (Array.isArray(accountHosts) ? accountHosts : []).slice(0, 5);
+
+          for (const host of normalizedAccount) {
+            if (!host || !host.host_id) continue;
+            const permOrigin = String(host.permanent_url || '').trim();
+            const customOrigin = String(host.custom_url || '').trim();
+            const localMatch = normalizedLocal.find(
+              (t) =>
+                (t.host_id && t.host_id === host.host_id) ||
+                (permOrigin && (t.direct_host_url === permOrigin || t.custom_host_url === permOrigin)) ||
+                (customOrigin && (t.direct_host_url === customOrigin || t.custom_host_url === customOrigin))
+            );
+            seenHostIds.add(host.host_id);
+            if (permOrigin) seenOrigins.add(permOrigin);
+            if (customOrigin) seenOrigins.add(customOrigin);
+            if (localMatch?.direct_host_url) seenOrigins.add(localMatch.direct_host_url);
+            if (localMatch?.custom_host_url) seenOrigins.add(localMatch.custom_host_url);
+            merged.push({
+              kind: 'account',
+              sourceLabel: localMatch ? 'Account + Local' : 'Account',
+              host,
+              localTarget: localMatch || null,
+            });
+          }
+
+          for (const target of normalizedLocal) {
+            if (!target?.direct_host_url) continue;
+            if (target.host_id && seenHostIds.has(target.host_id)) continue;
+            if (
+              seenOrigins.has(target.direct_host_url) ||
+              (target.custom_host_url && seenOrigins.has(target.custom_host_url))
+            ) {
+              continue;
+            }
+            if (target.host_id) seenHostIds.add(target.host_id);
+            seenOrigins.add(target.direct_host_url);
+            merged.push({
+              kind: 'local',
+              sourceLabel: 'Local',
+              host: null,
+              localTarget: target,
+            });
+          }
+
+          return merged.slice(0, 15);
+        }
+
         function renderMyHostsList(hosts, accountSession, maxHosts = currentMaxHostsPerAccount) {
-          currentMyHosts = Array.isArray(hosts) ? hosts : [];
+          currentMyHosts = (Array.isArray(hosts) ? hosts : []).slice(0, 5);
           currentMaxHostsPerAccount = Number(maxHosts) > 0 ? Number(maxHosts) : 5;
           const providerLabel = providerDisplayLabel(accountSession?.provider);
           if (myHostsProviderPill) myHostsProviderPill.textContent = providerLabel;
+          if (myHostsBoundPill) {
+            myHostsBoundPill.textContent = `${currentMyHosts.length} of ${currentMaxHostsPerAccount} bound`;
+          }
           if (emptyProviderName) emptyProviderName.textContent = providerLabel;
           if (myHostsAccountEmail) {
             myHostsAccountEmail.textContent = accountSession?.email_display || 'Signed in';
           }
           if (myHostsAccountMeta) {
-            myHostsAccountMeta.textContent = `Signed in with ${providerLabel} · ${currentMyHosts.length} of ${currentMaxHostsPerAccount} Hosts`;
+            myHostsAccountMeta.textContent = `Signed in with ${providerLabel} · ${currentMyHosts.length} of ${currentMaxHostsPerAccount} bound`;
           }
+          const mergedEntries = mergeMyHostsAndLocalTargets(currentMyHosts, loadSavedTargets());
           myHostsList.replaceChildren();
-          const isEmpty = currentMyHosts.length === 0;
+          const isEmpty = mergedEntries.length === 0;
+          myHostsList.classList.toggle('is-scrollable', mergedEntries.length >= 4);
           myHostsEmpty.hidden = !isEmpty;
           if (myHostsRefreshBtn) {
             myHostsRefreshBtn.hidden = isEmpty;
@@ -5412,14 +6254,76 @@
           if (myHostsUsePasswordBtn) {
             myHostsUsePasswordBtn.hidden = isEmpty;
           }
-          if (document.body.dataset.oysterunBootstrapSurface === 'connect' && manualEntryOrigin === 'none' && accountSession) {
+          if (document.body.dataset.oysterunBootstrapSurface === 'connect' && manualEntryOrigin === 'none' && !activeSignInTarget && accountSession) {
             document.body.dataset.oysterunP805State = isEmpty ? 'my-hosts-empty' : 'my-hosts';
           }
           if (isEmpty) return;
 
-          for (const host of currentMyHosts) {
+          for (const entry of mergedEntries) {
             const card = document.createElement('div');
             card.className = 'my-host-card';
+            card.dataset.hostSource = entry.sourceLabel;
+
+            if (entry.kind === 'local' && entry.localTarget) {
+              const localTarget = entry.localTarget;
+              const primaryUrl = String(localTarget.custom_host_url || localTarget.direct_host_url || '').trim();
+              const statusInfo = resolveHostListStatus(localTarget.host_id || '', true);
+              const canOpen = Boolean(primaryUrl);
+              if (localTarget.host_id) card.dataset.hostId = localTarget.host_id;
+              card.dataset.hostState = canOpen ? 'online' : 'unavailable';
+              card.dataset.hostStatus = statusInfo.key;
+              if (!canOpen) card.classList.add('is-disabled');
+
+              const openBtn = document.createElement('button');
+              openBtn.type = 'button';
+              openBtn.className = 'my-host-open-area';
+              openBtn.dataset.hostAction = 'open';
+              if (localTarget.host_id) openBtn.dataset.hostId = localTarget.host_id;
+              openBtn.disabled = !canOpen;
+
+              const meta = document.createElement('span');
+              meta.className = 'my-host-meta';
+              const nameRow = document.createElement('span');
+              nameRow.className = 'my-host-name-row';
+              const nameEl = document.createElement('span');
+              nameEl.className = 'my-host-name';
+              nameEl.textContent = localTarget.display_name || primaryUrl;
+              const srcBadge = document.createElement('span');
+              srcBadge.className = 'host-source-badge';
+              srcBadge.textContent = entry.sourceLabel;
+              const statusDot = document.createElement('span');
+              statusDot.className = `host-status-dot ${statusInfo.cssClass}`;
+              statusDot.textContent = statusInfo.label;
+              nameRow.append(nameEl, srcBadge, statusDot);
+
+              const urlEl = document.createElement('span');
+              urlEl.className = 'my-host-url';
+              urlEl.textContent = primaryUrl.replace(/^https?:\/\//, '');
+              meta.append(nameRow, urlEl);
+
+              const goEl = document.createElement('span');
+              goEl.className = 'my-host-go';
+              goEl.textContent = 'Open →';
+              goEl.hidden = !canOpen;
+
+              openBtn.append(meta, goEl);
+              openBtn.addEventListener('click', () => {
+                if (!canOpen) return;
+                void openSelectedHostTarget({
+                  hostId: localTarget.host_id || '',
+                  displayName: localTarget.display_name || primaryUrl,
+                  origin: primaryUrl,
+                  savedOrigin: localTarget.direct_host_url,
+                  returnTo: 'myhosts',
+                  online: true,
+                });
+              });
+              card.append(openBtn);
+              myHostsList.append(card);
+              continue;
+            }
+
+            const host = entry.host;
             card.dataset.hostId = host.host_id;
 
             const suspended =
@@ -5439,7 +6343,9 @@
                   : !online
                     ? 'offline'
                     : 'unavailable';
+            const statusInfo = resolveHostListStatus(host.host_id, canOpen);
             card.dataset.hostState = hostState;
+            card.dataset.hostStatus = statusInfo.key;
             if (!canOpen) {
               card.classList.add('is-disabled');
             }
@@ -5459,12 +6365,13 @@
             const nameEl = document.createElement('span');
             nameEl.className = 'my-host-name';
             nameEl.textContent = host.display_name || host.host_id;
+            const srcBadge = document.createElement('span');
+            srcBadge.className = 'host-source-badge';
+            srcBadge.textContent = entry.sourceLabel;
             const statusDot = document.createElement('span');
-            statusDot.className = `host-status-dot${
-              suspended ? ' is-suspended' : online ? '' : ' is-offline'
-            }`;
-            statusDot.textContent = suspended ? 'Suspended' : online ? 'Online' : 'Offline';
-            nameRow.append(nameEl, statusDot);
+            statusDot.className = `host-status-dot ${statusInfo.cssClass}`;
+            statusDot.textContent = statusInfo.label;
+            nameRow.append(nameEl, srcBadge, statusDot);
 
             const urlEl = document.createElement('span');
             urlEl.className = 'my-host-url';
@@ -5472,10 +6379,7 @@
             meta.append(nameRow, urlEl);
 
             const goEl = document.createElement('span');
-            if (suspended) {
-              goEl.className = 'my-host-go is-muted';
-              goEl.textContent = 'Suspended';
-            } else if (canOpen) {
+            if (canOpen) {
               goEl.className = 'my-host-go';
               goEl.textContent = 'Open →';
             } else {
@@ -5494,12 +6398,12 @@
               const noteEl = document.createElement('div');
               noteEl.className = 'my-host-offline-note';
               noteEl.textContent = suspended
-                ? 'This Host is suspended and cannot accept passwordless account sign-in.'
+                ? 'This Host is suspended and unavailable.'
                 : unboundOrIneligible
                   ? 'Remote access is disabled for this Host (Local only). Pair it again from your computer.'
                   : !online
-                    ? 'Host is currently offline. Start Oysterun on this computer, or use URL & Password below.'
-                    : 'Host address is not available yet. Refresh or use URL & Password below.';
+                    ? 'Host is currently offline. Start Oysterun on this computer, or enter a URL manually below.'
+                    : 'Host address is not available yet. Refresh or enter a URL manually below.';
               card.append(noteEl);
             }
             myHostsList.append(card);
@@ -5552,6 +6456,7 @@
               throw new Error(data?.detail?.message || data?.detail || 'Could not load bound Hosts.');
             }
             if (!data || !Array.isArray(data.hosts)) {
+              if (myHostsEmpty) myHostsEmpty.hidden = true;
               if (myHostsAccountMeta) {
                 myHostsAccountMeta.textContent = `Signed in with ${providerLabel} · Could not load Hosts`;
               }
@@ -5899,6 +6804,7 @@
               hostId: String(pairHostId).trim(),
               enrollmentId: String(enrollmentId).trim(),
               enrollmentSecret: String(enrollmentSecret).trim(),
+              allowDeviceKey: payload.allow_device_key === true,
               expiresAt:
                 typeof payload.expires_at === 'string' && payload.expires_at.trim()
                   ? payload.expires_at.trim()
@@ -6093,7 +6999,7 @@
             pin
           );
           const handoff = validation.handoff;
-          await allowAppHostOrigin(destination);
+          await allowAppHostOrigin(destination, pin || '');
           const appUrl = buildAppUrl(destination, handoff.code, handoff.target_path, true);
           recordCapacitorBootstrapDiagnostic(
             normalizedOrigin,
@@ -6343,7 +7249,7 @@
             await saveTarget(savedOrigin, displayName, pairing, pin);
             setStatus('Opening Oysterun...', 'ok');
             const handoff = await requestAppDashboardHandoff(origin, token, pin);
-            await allowAppHostOrigin(origin);
+            await allowAppHostOrigin(origin, pin || '');
             const appUrl = buildAppUrl(origin, handoff.code, handoff.target_path);
             recordCapacitorBootstrapDiagnostic(
               origin,
@@ -6374,6 +7280,112 @@
           }
         }
 
+        async function redeemOneTimeQrOnHost(origin, payload) {
+          const redeemRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/qr/redeem-one-time`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              enrollment_id: payload.enrollmentId,
+              enrollment_secret: payload.enrollmentSecret,
+              host_id: payload.hostId,
+              ...(payload.hostFingerprint ? { host_fingerprint: payload.hostFingerprint } : {}),
+            }),
+          });
+          const redeemData = await readJson(redeemRes);
+          if (!redeemRes.ok || !redeemData?.token) {
+            throw new Error(redeemData?.error || `One-time QR sign-in failed (HTTP ${redeemRes.status}).`);
+          }
+          assertEnrollmentHostIdentityMatches(redeemData, payload.hostId);
+          return redeemData;
+        }
+
+        function resolveVerifiedStoredOriginForHostId(hostId, fallbackOrigin) {
+          const saved = loadSavedTargets().find((t) => t.host_id === hostId);
+          if (saved?.custom_host_url || saved?.direct_host_url) {
+            return saved.custom_host_url || saved.direct_host_url;
+          }
+          const acctHost = (Array.isArray(currentMyHosts) ? currentMyHosts : []).find(
+            (h) => h?.host_id === hostId
+          );
+          if (acctHost?.custom_url || acctHost?.permanent_url) {
+            return acctHost.custom_url || acctHost.permanent_url;
+          }
+          return fallbackOrigin;
+        }
+
+        async function finalizeSignInAndNavigate({
+          origin,
+          savedOrigin,
+          token,
+          hostId,
+          displayName,
+          pairing,
+          stage,
+          routeOverride,
+          switchContext,
+          switchGen,
+        }) {
+          // Owner 1060019 A (Q8): If this sign-in belongs to a cross-Host notification switch,
+          // re-verify the switch is STILL active (was NOT cancelled via ← Work Mac) and target matches.
+          if (switchContext) {
+            if (
+              !activeNotificationSwitch ||
+              activeNotificationSwitch.switchId !== switchContext.switchId ||
+              activeNotificationSwitchGen !== switchGen
+            ) {
+              return false;
+            }
+            if (switchContext.targetHostId && hostId && switchContext.targetHostId !== hostId) {
+              throw new Error('Signed-in Host identity does not match the notification target.');
+            }
+            // ONLY AFTER Home Mac auth succeeded: end Work Mac's old login (or queue offline logout).
+            const oldOrigin = switchContext.originOrigin || '';
+            if (oldOrigin && oldOrigin !== savedOrigin && oldOrigin !== origin) {
+              try {
+                const loadedOld = await loadDashboardToken(oldOrigin);
+                await clearDashboardToken(oldOrigin);
+                const oldTok = loadedOld?.token || switchContext.originToken || '';
+                if (oldTok) {
+                  let ended = false;
+                  try {
+                    const outResp = await fetch(`${oldOrigin.replace(/\/+$/, '')}/auth/logout`, {
+                      method: 'POST',
+                      credentials: 'omit',
+                      headers: { Authorization: `Bearer ${oldTok}` },
+                    });
+                    ended = outResp.ok || outResp.status === 401 || outResp.status === 403;
+                  } catch {
+                    ended = false;
+                  }
+                  if (!ended) {
+                    await enqueueBootstrapPendingLogout(
+                      oldOrigin,
+                      oldTok,
+                      switchContext.originHostId || ''
+                    );
+                  }
+                }
+              } catch {}
+            }
+            activeNotificationSwitch = null;
+            activeSignInTarget = null;
+            await clearNativePendingNotificationSwitch();
+          }
+          await persistDashboardTokenForLogin(savedOrigin || origin, token, stage || 'login');
+          await saveTarget(savedOrigin || origin, displayName, pairing || (hostId ? { host_id: hostId } : null), hostId || null);
+          const targetRoute = switchContext?.targetRoute || routeOverride || '/app/sessions';
+          const handoff = await requestAppDashboardHandoff(origin, token, hostId || null, targetRoute);
+          await allowAppHostOrigin(origin, hostId || '');
+          const appUrl = buildAppUrl(origin, handoff.code, handoff.target_path || targetRoute);
+          setStatus('Opening Oysterun...', 'ok');
+          if (switchContext) {
+            window.location.replace(appUrl);
+          } else {
+            window.location.assign(appUrl);
+          }
+          return true;
+        }
+
         async function connectWithQrPayload(value) {
           setBusy(true);
           let origin = '';
@@ -6385,21 +7397,35 @@
                 throw new Error('This phone is not paired to that Host yet. Pair the Host first.');
               }
               setStatus('Loading browser sign-in request...');
+              // P902: Fetch summary via verified stored Host origin (never blindly trusting payload.origin)
+              // and display Host-verified summary.origin + 4-digit code.
+              const verifiedHostOrigin = resolveVerifiedStoredOriginForHostId(
+                payload.hostId,
+                payload.origin
+              );
               const summaryRes = await fetch(
-                `${payload.origin.replace(/\/+$/, '')}/auth/browser-approval/summary?transaction_id=${encodeURIComponent(payload.transactionId)}`,
+                `${verifiedHostOrigin.replace(/\/+$/, '')}/auth/browser-approval/summary?transaction_id=${encodeURIComponent(payload.transactionId)}`,
                 { headers: { Accept: 'application/json' } }
               );
               const summary = await readJson(summaryRes);
               if (!summaryRes.ok || !summary?.transaction_id || !summary?.nonce) {
                 throw new Error(summary?.error || 'Browser approval request expired or is invalid.');
               }
+              if (summary.host_id && summary.host_id !== payload.hostId) {
+                throw new Error('Browser approval Host identity mismatch.');
+              }
+              const verifiedBrowserOrigin = String(summary.origin || '').trim();
+              const verifiedCode = String(summary.verification_code || '').trim();
+              if (!verifiedBrowserOrigin || !verifiedCode) {
+                throw new Error('Host did not return a verified browser origin and 4-digit code.');
+              }
               activeBrowserApprovalContext = {
-                origin: payload.origin,
+                origin: verifiedHostOrigin,
                 host_id: summary.host_id || payload.hostId,
                 host_fingerprint: summary.host_fingerprint || '',
                 transaction_id: summary.transaction_id,
-                verification_code: summary.verification_code || payload.verificationCode || '',
-                browser_origin: summary.origin || '',
+                verification_code: verifiedCode,
+                browser_origin: verifiedBrowserOrigin,
                 nonce: summary.nonce,
                 expires_at_ms: summary.expires_at_ms,
                 credential_id: savedCred.credential_id,
@@ -6408,24 +7434,23 @@
                 browserApprovalHostName.textContent = summary.host_display_name || payload.hostId;
               }
               if (browserApprovalHostUrl) {
-                browserApprovalHostUrl.textContent = payload.origin;
+                browserApprovalHostUrl.textContent = verifiedBrowserOrigin;
               }
               if (browserApprovalBrowserLabel) {
                 browserApprovalBrowserLabel.textContent = summary.browser_label || 'Web browser';
               }
               if (browserApprovalCodeEl) {
-                browserApprovalCodeEl.textContent = summary.verification_code || payload.verificationCode || '----';
+                browserApprovalCodeEl.textContent = verifiedCode;
               }
               if (browserApprovalOverlay) browserApprovalOverlay.hidden = false;
               setStatus('');
               return;
             }
             if (payload.kind === 'device_pair') {
-              setStatus('Pairing phone hardware key with Host...');
               origin = payload.origin;
               hostInput.value = payload.origin;
               updateHostGuidance();
-              // P852: Reject Websites origins as Dashboard targets before enrolling.
+              // P852: Reject Websites origins as Dashboard targets before enrolling or redeeming.
               try {
                 const probeRes = await fetch(`${origin.replace(/\/+$/, '')}/health`, {
                   headers: { Accept: 'application/json' },
@@ -6439,12 +7464,83 @@
                   throw probeErr;
                 }
               }
-              const enrollData = await enrollNativeHardwareKeyOnHost(origin, payload.hostId, {
-                enrollment_id: payload.enrollmentId,
-                enrollment_secret: payload.enrollmentSecret,
-                host_fingerprint: payload.hostFingerprint,
-                expires_at: payload.expiresAt,
-              });
+              const capturedSwitch = activeNotificationSwitch;
+              const capturedSwitchGen = activeNotificationSwitchGen;
+
+              // P902 (Owner 1059666 A / 1059682 A): Unchecked / one-time QR (allowDeviceKey=false)
+              // redeems directly via POST /auth/qr/redeem-one-time with ZERO device key enrollment
+              // and ZERO push grant/changes.
+              if (!payload.allowDeviceKey) {
+                setStatus('Signing in for this session...');
+                const redeemed = await redeemOneTimeQrOnHost(origin, payload);
+                const displayName = await fetchHostDisplayName(origin, redeemed.token, payload.hostId);
+                await finalizeSignInAndNavigate({
+                  origin,
+                  savedOrigin: origin,
+                  token: redeemed.token,
+                  hostId: payload.hostId,
+                  displayName,
+                  pairing: {
+                    ...(payload.pairing || {}),
+                    ...(redeemed?.host_identity?.host_fingerprint
+                      ? { host_fingerprint: redeemed.host_identity.host_fingerprint }
+                      : {}),
+                  },
+                  stage: 'one_time_qr',
+                  switchContext: capturedSwitch,
+                  switchGen: capturedSwitchGen,
+                });
+                return;
+              }
+
+              setStatus('Pairing phone hardware key with Host...');
+              let enrollData = null;
+              try {
+                enrollData = await enrollNativeHardwareKeyOnHost(origin, payload.hostId, {
+                  enrollment_id: payload.enrollmentId,
+                  enrollment_secret: payload.enrollmentSecret,
+                  host_fingerprint: payload.hostFingerprint,
+                  expires_at: payload.expiresAt,
+                });
+              } catch (enrollErr) {
+                const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
+                // P902 (Owner 1059675 A): ONLY when secure hardware key storage / OS lock-screen
+                // authentication is genuinely unavailable, ask explicit confirmation to sign in
+                // this time only with the SAME valid QR (never misclassifying cancel/timeout/offline/invalid QR).
+                if (
+                  enrollErrCode === 'hardware_key_unavailable' ||
+                  enrollErrCode === 'user_authentication_unavailable'
+                ) {
+                  setStatus('');
+                  const allowOneTime = await confirmOneTimeQrFallbackWithoutSecureStorage();
+                  if (!allowOneTime) {
+                    setStatus('Sign-in cancelled.');
+                    return;
+                  }
+                  setStatus('Signing in for this session...');
+                  const redeemed = await redeemOneTimeQrOnHost(origin, payload);
+                  const displayName = await fetchHostDisplayName(origin, redeemed.token, payload.hostId);
+                  await finalizeSignInAndNavigate({
+                    origin,
+                    savedOrigin: origin,
+                    token: redeemed.token,
+                    hostId: payload.hostId,
+                    displayName,
+                    pairing: {
+                      ...(payload.pairing || {}),
+                      ...(redeemed?.host_identity?.host_fingerprint
+                        ? { host_fingerprint: redeemed.host_identity.host_fingerprint }
+                        : {}),
+                    },
+                    stage: 'one_time_qr_fallback',
+                    switchContext: capturedSwitch,
+                    switchGen: capturedSwitchGen,
+                  });
+                  return;
+                }
+                throw enrollErr;
+              }
+
               const token = await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id);
               const displayName = await fetchHostDisplayName(origin, token, payload.hostId);
               await persistDashboardTokenForLogin(origin, token, 'qr');
@@ -6457,8 +7553,9 @@
                 },
                 payload.hostId
               );
-              // P852: Best-effort optional anonymous push-only pairing (never blocks offline local pairing),
+              // P852 / P903-I4: Best-effort optional anonymous push-only pairing (never blocks offline local pairing),
               // AND explicit user-initiated same-phone Managed upgrade when scanning a Managed Tunnel QR.
+              // Prefer native isolated pairHostPush() so installation_credential never enters JS.
               function normalizeBootstrapCloudStage(cloudStage) {
                 const stage = String(cloudStage || '')
                   .trim()
@@ -6481,6 +7578,15 @@
                   ':' +
                   normalizeBootstrapCloudOrigin(trustedCloudOrigin)
                 );
+              }
+              function getBootstrapNativePushPairPlugin() {
+                const cap = window.Capacitor;
+                const platform = cap?.getPlatform?.();
+                const plugin =
+                  platform === 'android'
+                    ? cap?.Plugins?.OysterunAndroidPush
+                    : cap?.Plugins?.OysterunAppAttest;
+                return plugin && typeof plugin.pairHostPush === 'function' ? plugin : null;
               }
               async function loadBootstrapCloudInstallationIdentity(trustedCloudOrigin, cloudStage) {
                 const identityKey = getBootstrapCloudInstallationIdentityKey(
@@ -6552,32 +7658,44 @@
                     const cloudStage = normalizeBootstrapCloudStage(
                       payload.cloudPush.cloud_api_stage
                     );
-                    const identity = await loadBootstrapCloudInstallationIdentity(
-                      trustedCloudOrigin,
-                      cloudStage
-                    );
-                    if (identity?.installation_credential) {
-                      const pairResp = await fetch(
-                        buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
-                        {
-                          method: 'POST',
-                          headers: {
-                            'Content-Type': 'application/json',
-                            Accept: 'application/json',
-                            Authorization: `Bearer ${identity.installation_credential}`,
-                          },
-                          body: JSON.stringify({
-                            host_id: payload.cloudPush.host_id,
-                            notification_registration_token:
-                              payload.cloudPush.notification_registration_token,
-                            purpose: 'push_only',
-                          }),
-                        }
+                    const nativePairPlugin = getBootstrapNativePushPairPlugin();
+                    if (nativePairPlugin) {
+                      await nativePairPlugin.pairHostPush({
+                        hostId: payload.cloudPush.host_id,
+                        cloudStage,
+                        notificationRegistrationToken:
+                          payload.cloudPush.notification_registration_token,
+                        purpose: 'push_only',
+                        allowUpgradeFromPushOnly: false,
+                      });
+                    } else {
+                      const identity = await loadBootstrapCloudInstallationIdentity(
+                        trustedCloudOrigin,
+                        cloudStage
                       );
-                      if (!pairResp || !pairResp.ok) {
-                        recordCapacitorBootstrapDiagnostic(origin, 'self_hosted_push_pair_failed', {
-                          status: pairResp?.status || 0,
-                        });
+                      if (identity?.installation_credential) {
+                        const pairResp = await fetch(
+                          buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
+                          {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Accept: 'application/json',
+                              Authorization: `Bearer ${identity.installation_credential}`,
+                            },
+                            body: JSON.stringify({
+                              host_id: payload.cloudPush.host_id,
+                              notification_registration_token:
+                                payload.cloudPush.notification_registration_token,
+                              purpose: 'push_only',
+                            }),
+                          }
+                        );
+                        if (!pairResp || !pairResp.ok) {
+                          recordCapacitorBootstrapDiagnostic(origin, 'self_hosted_push_pair_failed', {
+                            status: pairResp?.status || 0,
+                          });
+                        }
                       }
                     }
                   }
@@ -6601,59 +7719,74 @@
                     const bootData = await bootResp.json().catch(() => null);
                     const trustedCloudOrigin = normalizeBootstrapCloudOrigin(ACCOUNT_CLOUD_ORIGIN);
                     const cloudStage = normalizeBootstrapCloudStage(bootData?.cloud_api_stage);
-                    const identity = await loadBootstrapCloudInstallationIdentity(
-                      trustedCloudOrigin,
-                      cloudStage
-                    );
+                    const nativePairPlugin = getBootstrapNativePushPairPlugin();
                     if (
-                      identity?.installation_credential &&
+                      nativePairPlugin &&
                       bootData?.host_id &&
                       bootData?.notification_registration_token
                     ) {
-                      const listResp = await fetch(
-                        buildTrustedCloudApiUrl('/api/host-installations', cloudStage),
-                        {
-                          method: 'GET',
-                          headers: {
-                            Accept: 'application/json',
-                            Authorization: `Bearer ${identity.installation_credential}`,
-                          },
-                        }
+                      await nativePairPlugin.pairHostPush({
+                        hostId: bootData.host_id,
+                        cloudStage,
+                        notificationRegistrationToken: bootData.notification_registration_token,
+                        purpose: 'managed',
+                        allowUpgradeFromPushOnly: true,
+                      });
+                    } else {
+                      const identity = await loadBootstrapCloudInstallationIdentity(
+                        trustedCloudOrigin,
+                        cloudStage
                       );
-                      const pairs = listResp?.ok ? await listResp.json().catch(() => []) : [];
-                      const hasSamePhonePushOnly =
-                        Array.isArray(pairs) &&
-                        pairs.some(
-                          (pair) =>
-                            pair?.host_id === bootData.host_id &&
-                            pair?.status === 'paired_push_only' &&
-                            pair?.managed_access_authorized !== true
-                        );
-                      if (hasSamePhonePushOnly) {
-                        const upgResp = await fetch(
-                          buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
+                      if (
+                        identity?.installation_credential &&
+                        bootData?.host_id &&
+                        bootData?.notification_registration_token
+                      ) {
+                        const listResp = await fetch(
+                          buildTrustedCloudApiUrl('/api/host-installations', cloudStage),
                           {
-                            method: 'POST',
+                            method: 'GET',
                             headers: {
-                              'Content-Type': 'application/json',
                               Accept: 'application/json',
                               Authorization: `Bearer ${identity.installation_credential}`,
                             },
-                            body: JSON.stringify({
-                              host_id: bootData.host_id,
-                              notification_registration_token:
-                                bootData.notification_registration_token,
-                              purpose: 'managed',
-                              allow_upgrade_from_push_only: true,
-                            }),
                           }
                         );
-                        if (!upgResp || !upgResp.ok) {
-                          recordCapacitorBootstrapDiagnostic(
-                            origin,
-                            'managed_push_upgrade_failed',
-                            { status: upgResp?.status || 0 }
+                        const pairs = listResp?.ok ? await listResp.json().catch(() => []) : [];
+                        const hasSamePhonePushOnly =
+                          Array.isArray(pairs) &&
+                          pairs.some(
+                            (pair) =>
+                              pair?.host_id === bootData.host_id &&
+                              pair?.status === 'paired_push_only' &&
+                              pair?.managed_access_authorized !== true
                           );
+                        if (hasSamePhonePushOnly) {
+                          const upgResp = await fetch(
+                            buildTrustedCloudApiUrl('/api/host-installations/pair', cloudStage),
+                            {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Accept: 'application/json',
+                                Authorization: `Bearer ${identity.installation_credential}`,
+                              },
+                              body: JSON.stringify({
+                                host_id: bootData.host_id,
+                                notification_registration_token:
+                                  bootData.notification_registration_token,
+                                purpose: 'managed',
+                                allow_upgrade_from_push_only: true,
+                              }),
+                            }
+                          );
+                          if (!upgResp || !upgResp.ok) {
+                            recordCapacitorBootstrapDiagnostic(
+                              origin,
+                              'managed_push_upgrade_failed',
+                              { status: upgResp?.status || 0 }
+                            );
+                          }
                         }
                       }
                     }
@@ -6662,9 +7795,26 @@
                   // Never block Managed login on optional push upgrade error.
                 }
               }
+              if (typeof capturedSwitch !== 'undefined' && capturedSwitch) {
+                await finalizeSignInAndNavigate({
+                  origin,
+                  savedOrigin: origin,
+                  token,
+                  hostId: payload.hostId,
+                  displayName,
+                  pairing: {
+                    ...(payload.pairing || {}),
+                    ...(enrollData?.host_fingerprint ? { host_fingerprint: enrollData.host_fingerprint } : {}),
+                  },
+                  stage: 'qr',
+                  switchContext: capturedSwitch,
+                  switchGen: capturedSwitchGen,
+                });
+                return;
+              }
               setStatus('Opening Oysterun...', 'ok');
               const handoff = await requestAppDashboardHandoff(origin, token, payload.hostId);
-              await allowAppHostOrigin(origin);
+              await allowAppHostOrigin(origin, payload.hostId);
               window.location.assign(buildAppUrl(origin, handoff.code, handoff.target_path));
               return;
             }
@@ -6701,7 +7851,7 @@
             await saveTarget(payload.origin, displayName, qrPairing, pin);
             setStatus('Opening Oysterun...', 'ok');
             const handoff = await requestAppDashboardHandoff(origin, token, pin);
-            await allowAppHostOrigin(origin);
+            await allowAppHostOrigin(origin, pin || '');
             const appUrl = buildAppUrl(origin, handoff.code, handoff.target_path);
             recordCapacitorBootstrapDiagnostic(
               origin,
@@ -6896,80 +8046,260 @@
           }
         }
 
+        const P903_NOTIFICATION_ROUTE_RE =
+          /^\/app(?:\/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$/;
+        const P903_HOST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+        function validateBootstrapNotificationTapPayload(rawData) {
+          const data = rawData && typeof rawData === 'object' ? rawData : {};
+          const hostId = String(data.oysterun_host_id || '').trim();
+          if (!hostId || !P903_HOST_ID_RE.test(hostId)) {
+            return { ok: false, reason: 'missing_or_invalid_host_id' };
+          }
+          const cloudStage = String(data.cloud_stage || '').trim().toLowerCase();
+          if (cloudStage !== 'prod' && cloudStage !== 'beta' && cloudStage !== 'dev') {
+            return { ok: false, reason: 'invalid_cloud_stage' };
+          }
+          let registrationEpoch = null;
+          if (
+            data.registration_epoch !== undefined &&
+            data.registration_epoch !== null &&
+            data.registration_epoch !== ''
+          ) {
+            const parsed =
+              typeof data.registration_epoch === 'number'
+                ? data.registration_epoch
+                : Number.parseInt(String(data.registration_epoch), 10);
+            if (!Number.isInteger(parsed) || parsed < 0) {
+              return { ok: false, reason: 'invalid_registration_epoch' };
+            }
+            registrationEpoch = parsed;
+          }
+          const route =
+            typeof data.oysterun_route === 'string' && data.oysterun_route
+              ? data.oysterun_route
+              : typeof data.url === 'string'
+                ? data.url
+                : '';
+          if (
+            !route ||
+            route.includes('://') ||
+            route.startsWith('//') ||
+            route.includes('..') ||
+            route.includes('\\') ||
+            route.includes('\n') ||
+            route.includes('\r') ||
+            !P903_NOTIFICATION_ROUTE_RE.test(route)
+          ) {
+            return { ok: false, reason: 'invalid_route' };
+          }
+          return {
+            ok: true,
+            hostId,
+            cloudStage,
+            registrationEpoch,
+            route,
+          };
+        }
+
+        function resolveTrustedTargetForNotificationHostId(targetHostId) {
+          if (!targetHostId) return null;
+          const saved = loadSavedTargets().find((entry) => entry.host_id === targetHostId);
+          if (saved?.direct_host_url) {
+            return {
+              hostId: targetHostId,
+              displayName: saved.display_name || targetHostId,
+              origin: saved.custom_host_url || saved.direct_host_url,
+              savedOrigin: saved.direct_host_url,
+            };
+          }
+          const acct = (Array.isArray(currentMyHosts) ? currentMyHosts : []).find(
+            (entry) =>
+              entry?.host_id === targetHostId &&
+              entry.bound !== false &&
+              entry.remote_eligible !== false &&
+              entry.suspension !== 'host_abuse_suspended' &&
+              entry.suspension !== 'connectivity_route_suspended'
+          );
+          if (acct && (acct.custom_url || acct.permanent_url)) {
+            return {
+              hostId: targetHostId,
+              displayName: acct.display_name || targetHostId,
+              origin: acct.custom_url || acct.permanent_url,
+              savedOrigin: acct.permanent_url || acct.custom_url,
+            };
+          }
+          return null;
+        }
+
+        async function clearNativePendingNotificationSwitch() {
+          try {
+            if (typeof appHosts?.clearPendingNotificationSwitch === 'function') {
+              await appHosts.clearPendingNotificationSwitch();
+            }
+          } catch {}
+        }
+
+        async function openCrossHostNotificationSwitchUI(switchPayload) {
+          const validated = validateBootstrapNotificationTapPayload({
+            oysterun_host_id: switchPayload?.targetHostId || switchPayload?.oysterun_host_id,
+            cloud_stage: switchPayload?.cloudStage || switchPayload?.cloud_stage,
+            registration_epoch:
+              switchPayload?.registrationEpoch ?? switchPayload?.registration_epoch,
+            oysterun_route: switchPayload?.targetRoute || switchPayload?.oysterun_route,
+          });
+          if (!validated.ok) {
+            await clearNativePendingNotificationSwitch();
+            return false;
+          }
+          const targetHost = resolveTrustedTargetForNotificationHostId(validated.hostId);
+          if (!targetHost) {
+            // N04: Unknown / revoked Host MUST abort without falling back to recent/first/current Host.
+            await clearNativePendingNotificationSwitch();
+            return false;
+          }
+          const originHostId = String(switchPayload?.originHostId || '').trim();
+          const originHostRecord = originHostId
+            ? resolveTrustedTargetForNotificationHostId(originHostId)
+            : null;
+          let originOrigin = String(switchPayload?.originOrigin || '').trim();
+          const originUrl = String(switchPayload?.originUrl || '').trim();
+          if (!originOrigin && originUrl) {
+            try { originOrigin = normalizeHostOrigin(originUrl); } catch {}
+          }
+          const originHostName =
+            String(switchPayload?.originHostName || '').trim() ||
+            originHostRecord?.displayName ||
+            (originOrigin ? originOrigin.replace(/^https?:\/\//, '') : 'Previous Host');
+          const switchContext = {
+            switchId:
+              String(switchPayload?.switchId || '').trim() ||
+              `sw-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            targetHostId: targetHost.hostId,
+            targetHostName: targetHost.displayName,
+            targetOrigin: targetHost.origin,
+            targetSavedOrigin: targetHost.savedOrigin,
+            targetRoute: validated.route,
+            cloudStage: validated.cloudStage,
+            registrationEpoch: validated.registrationEpoch,
+            originHostId,
+            originHostName,
+            originOrigin: originOrigin || originHostRecord?.savedOrigin || '',
+            originUrl,
+          };
+          activeNotificationSwitchGen += 1;
+          activeNotificationSwitch = switchContext;
+          clearSavedDashboardRestoreRetryTimer();
+          resetSavedRestoreConnectivityRetryState();
+          savedRestoreDecisionSurfaceOpen = true;
+          openSignInToHostScreen({
+            hostId: targetHost.hostId,
+            displayName: targetHost.displayName,
+            origin: targetHost.origin,
+            savedOrigin: targetHost.savedOrigin,
+            returnTo: 'notification_switch',
+            notificationSwitch: switchContext,
+          });
+          // Owner 1060019 A: P449 dismissible beige reminder banner naming BOTH target and origin Hosts.
+          showNotice(
+            `Signing in to ${targetHost.displayName} will log you out of ${originHostName}.`,
+            { error: false, autoHide: false }
+          );
+          return true;
+        }
+
+        async function consumeNativePendingNotificationSwitch() {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            const switchParam = params.get('notification_switch') || '';
+            let pending = null;
+            if (typeof appHosts?.consumePendingNotificationSwitch === 'function') {
+              const res = await appHosts.consumePendingNotificationSwitch(
+                switchParam ? { switchId: switchParam } : {}
+              );
+              pending = res?.pending || null;
+            }
+            if (switchParam) {
+              params.delete('notification_switch');
+              const q = params.toString();
+              window.history.replaceState(null, '', `${window.location.pathname}${q ? `?${q}` : ''}`);
+            }
+            if (!pending) return false;
+            return await openCrossHostNotificationSwitchUI(pending);
+          } catch {
+            return false;
+          }
+        }
+
         async function handlePushTapRoute(event, navigationClaim) {
           const data = event?.notification?.data || {};
-          const route =
-            typeof data.url === 'string'
-              ? data.url
-              : typeof data.oysterun_route === 'string'
-              ? data.oysterun_route
-              : '';
-          if (!route || !bootstrapNavigation.isCurrent(navigationClaim)) return;
+          if (!bootstrapNavigation.isCurrent(navigationClaim)) return;
+          // P903-I4 / N04: Strictly validate oysterun_host_id, cloud_stage, registration_epoch,
+          // and relative /app route BEFORE doing anything. NEVER fall back to loadSavedTarget()!
+          const validated = validateBootstrapNotificationTapPayload(data);
+          if (!validated.ok) {
+            recordCapacitorBootstrapDiagnostic('https://invalid.local', 'push_route_rejected_invalid_payload', {
+              reason: validated.reason,
+            });
+            showConnectSurfaceForSavedRestoreDecision('push_route_rejected_invalid_payload', '', '');
+            return;
+          }
           clearSavedDashboardRestoreRetryTimer();
-          const saved = loadSavedTarget();
-          if (!saved?.direct_host_url) {
+          const targetHost = resolveTrustedTargetForNotificationHostId(validated.hostId);
+          if (!targetHost) {
+            // Unknown or revoked Host -> abort immediately (never open recent/first Host!).
             showConnectSurfaceForSavedRestoreDecision(
-              'no_saved_candidate',
-              'Host is not paired on this device.',
+              'unknown_notification_host',
+              'This notification belongs to a Host that is not paired on this phone.',
               'error'
             );
             return;
           }
-          if (route.startsWith('http://') || route.startsWith('https://')) {
-            try {
-              const parsed = new URL(route);
-              const savedOrigin = normalizeHostOrigin(saved.direct_host_url);
-              let pairedOrigin = parsed.origin === savedOrigin;
-              if (!pairedOrigin && saved.host_id && permanentOrigin.test(savedOrigin) &&
-                  parsed.hostname.endsWith(managedSuffix) && !isManagedSiteUrl(parsed)) {
-                pairedOrigin = parsed.origin === saved.custom_host_url ||
-                  parsed.origin === await currentDashboardOrigin(savedOrigin, saved.host_id);
-              }
-              if (pairedOrigin && parsed.pathname.startsWith('/app')) {
-                try {
-                  const result = await openAppWithStoredDashboardToken(
-                    savedOrigin,
-                    `${parsed.pathname}${parsed.search}`,
-                    'push_route',
-                    { replaceHistory: true, navigationClaim }
-                  );
-                  if (result.superseded || result.opened) return;
-                  if (result.tokenPresent && result.connectivityUnknown) {
-                    handleSavedDashboardRestoreConnectivityFailure(savedOrigin, 'push_route_connectivity_unknown',
-                      { validation_status: result.validationStatus || null }, () => retryPushTapRoute(event));
-                    return;
-                  }
-                  if (showConnectSurfaceForPushRouteLoginDecision(result)) return;
-                } catch {
-                  // Fall through to the restore-decision prompt below.
-                }
-                showConnectSurfaceForPushRouteLoginDecision();
-                return;
-              }
-            } catch {
-              // Invalid or unverified notification destinations stay on the start screen.
-            }
-            if (bootstrapNavigation.isCurrent(navigationClaim)) showConnectSurfaceForPushRouteLoginDecision();
-            return;
-          }
-          if (route.startsWith('/app')) {
-            try {
-              const result = await openAppWithStoredDashboardToken(
-                saved.direct_host_url,
-                route,
-                'push_route',
-                { replaceHistory: true, navigationClaim }
+          try {
+            const result = await openAppWithStoredDashboardToken(
+              targetHost.savedOrigin,
+              validated.route,
+              'push_route',
+              { replaceHistory: true, navigationClaim }
+            );
+            if (result.superseded || result.opened) return;
+            if (result.tokenPresent && result.connectivityUnknown) {
+              handleSavedDashboardRestoreConnectivityFailure(
+                targetHost.savedOrigin,
+                'push_route_connectivity_unknown',
+                { validation_status: result.validationStatus || null },
+                () => retryPushTapRoute(event)
               );
-              if (result.superseded || result.opened) return;
-              if (result.tokenPresent && result.connectivityUnknown) {
-                handleSavedDashboardRestoreConnectivityFailure(saved.direct_host_url, 'push_route_connectivity_unknown',
-                  { validation_status: result.validationStatus || null }, () => retryPushTapRoute(event));
-                return;
-              }
-              if (showConnectSurfaceForPushRouteLoginDecision(result)) return;
-            } catch {
-              // Fall through to the restore-decision prompt below.
+              return;
             }
+            // Target Host requires sign-in -> open shared Sign in to Host targeting THIS Host
+            // and carrying the validated destination route.
+            savedRestoreDecisionSurfaceOpen = true;
+            activeNotificationSwitchGen += 1;
+            activeNotificationSwitch = {
+              switchId: `tap-${Date.now()}`,
+              targetHostId: targetHost.hostId,
+              targetHostName: targetHost.displayName,
+              targetOrigin: targetHost.origin,
+              targetSavedOrigin: targetHost.savedOrigin,
+              targetRoute: validated.route,
+              cloudStage: validated.cloudStage,
+              registrationEpoch: validated.registrationEpoch,
+              originHostId: '',
+              originHostName: '',
+              originOrigin: '',
+              originUrl: '',
+            };
+            openSignInToHostScreen({
+              hostId: targetHost.hostId,
+              displayName: targetHost.displayName,
+              origin: targetHost.origin,
+              savedOrigin: targetHost.savedOrigin,
+              returnTo: readAccountSession() ? 'myhosts' : 'saved',
+              notice: 'Sign in to open this notification.',
+              noticeKind: 'error',
+            });
+          } catch {
             showConnectSurfaceForPushRouteLoginDecision();
           }
         }
@@ -7057,10 +8387,292 @@
 
         async function startCapacitorBootstrapNavigation() {
           const hostPageUnavailableReturn = consumeHostPageUnavailableReturn();
+          // P902 Q8: Check native cross-Host notification switch BEFORE ordinary restore so
+          // tapping Home Mac while on Work Mac opens Home Mac Sign in to Host with Work Mac alive.
+          const handledPendingSwitch = await consumeNativePendingNotificationSwitch();
+          if (handledPendingSwitch) return;
           const initialPushActionClaimed = await bindPushTapRouting();
           if (initialPushActionClaimed) return;
           if (!hostPageUnavailableReturn) void restoreSavedDashboardSession();
           else handleHostPageUnavailableReturn();
+        }
+
+        // P902: Enter Host URL live verification (never saves URL before successful Host login).
+        async function verifyManualHostUrlInput() {
+          const seq = ++manualVerifySeq;
+          verifiedManualHostCandidate = null;
+          if (manualHostPreview) manualHostPreview.hidden = true;
+          if (manualContinueBtn) manualContinueBtn.disabled = true;
+          let candidateOrigin = '';
+          try {
+            const raw = String(hostInput?.value || '').trim();
+            if (!raw) return;
+            candidateOrigin = normalizeHostOrigin(raw);
+          } catch {
+            return;
+          }
+          try {
+            const optRes = await fetch(`${candidateOrigin.replace(/\/+$/, '')}/auth/login-options`, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+            });
+            if (seq !== manualVerifySeq) return;
+            const optData = optRes.ok ? await readJson(optRes) : null;
+            if (!optRes.ok || !optData) return;
+            const verifiedName =
+              (typeof optData.host_display_name === 'string' && optData.host_display_name.trim()) ||
+              (typeof optData.host_name === 'string' && optData.host_name.trim()) ||
+              candidateOrigin.replace(/^https?:\/\//, '');
+            const verifiedHostId =
+              typeof optData.host_id === 'string' ? optData.host_id.trim() : '';
+            verifiedManualHostCandidate = {
+              origin: candidateOrigin,
+              hostId: verifiedHostId,
+              displayName: verifiedName,
+            };
+            if (manualHostPreviewName) manualHostPreviewName.textContent = verifiedName;
+            if (manualHostPreviewUrl) manualHostPreviewUrl.textContent = candidateOrigin;
+            if (manualHostPreview) manualHostPreview.hidden = false;
+            if (manualContinueBtn) manualContinueBtn.disabled = false;
+          } catch {
+            // Unreachable or unverified URL keeps Continue disabled; user can still use Scan QR Code.
+          }
+        }
+
+        let manualVerifyDebounce = null;
+        function scheduleManualHostVerification() {
+          if (manualVerifyDebounce) window.clearTimeout(manualVerifyDebounce);
+          verifiedManualHostCandidate = null;
+          if (manualHostPreview) manualHostPreview.hidden = true;
+          if (manualContinueBtn) manualContinueBtn.disabled = true;
+          const raw = String(hostInput?.value || '').trim();
+          if (!raw) return;
+          manualVerifyDebounce = window.setTimeout(() => {
+            manualVerifyDebounce = null;
+            void verifyManualHostUrlInput();
+          }, 260);
+        }
+
+        if (manualContinueBtn) {
+          manualContinueBtn.addEventListener('click', () => {
+            const candidate = verifiedManualHostCandidate;
+            if (!candidate?.origin) return;
+            void openSelectedHostTarget({
+              hostId: candidate.hostId || '',
+              displayName: candidate.displayName || candidate.origin,
+              origin: candidate.origin,
+              savedOrigin: candidate.origin,
+              returnTo: 'manual',
+              online: true,
+            });
+          });
+        }
+
+        // P902: Shared Sign in to Host handlers (device key retry, password login, Q8 back cancel).
+        if (signInPasswordInput) {
+          signInPasswordInput.addEventListener('input', () => {
+            if (signInOpenBtn) signInOpenBtn.disabled = !signInPasswordInput.value;
+          });
+        }
+
+        if (signInUseDeviceKeyBtn) {
+          signInUseDeviceKeyBtn.addEventListener('click', async () => {
+            const target = activeSignInTarget;
+            if (!target?.hostId || !target?.origin) return;
+            const cred = readNativeDeviceCredential(target.hostId);
+            if (!cred) {
+              syncSignInScreen();
+              return;
+            }
+            const capturedSwitch = activeNotificationSwitch;
+            const capturedSwitchGen = activeNotificationSwitchGen;
+            setBusy(true);
+            try {
+              await flushBootstrapPendingLogouts(target.origin);
+              const token = await loginWithNativeHardwareKey(
+                target.origin,
+                target.hostId,
+                cred.credential_id
+              );
+              const displayName =
+                target.displayName ||
+                (await fetchHostDisplayName(target.origin, token, target.hostId));
+              await finalizeSignInAndNavigate({
+                origin: target.origin,
+                savedOrigin: target.savedOrigin || target.origin,
+                token,
+                hostId: target.hostId,
+                displayName,
+                pairing:
+                  target.origin !== target.savedOrigin
+                    ? { host_id: target.hostId, custom_host_url: target.origin }
+                    : { host_id: target.hostId },
+                stage: 'device_key',
+                switchContext: capturedSwitch,
+                switchGen: capturedSwitchGen,
+              });
+            } catch (err) {
+              syncSignInScreen();
+              setStatus(
+                err?.message || 'Device unlock failed. Try again or enter your Host password.',
+                'error'
+              );
+            } finally {
+              setBusy(false);
+            }
+          });
+        }
+
+        if (signInPasswordForm) {
+          signInPasswordForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const target = activeSignInTarget;
+            const password = String(signInPasswordInput?.value || '');
+            if (!target?.origin || !password) return;
+            if (!(await confirmNonLoopbackHttpPasswordLogin(target.origin))) {
+              return;
+            }
+            const capturedSwitch = activeNotificationSwitch;
+            const capturedSwitchGen = activeNotificationSwitchGen;
+            setBusy(true);
+            if (signInOpenBtn) signInOpenBtn.disabled = true;
+            try {
+              await flushBootstrapPendingLogouts(target.origin);
+              let origin = normalizeHostOrigin(target.origin);
+              let savedOrigin = normalizeHostOrigin(target.savedOrigin || origin);
+              let pin = target.hostId || null;
+              let pairing = pin ? { host_id: pin } : null;
+              if (new URL(origin).hostname.endsWith(managedSuffix) && !permanentOrigin.test(origin)) {
+                const owner = await lookupManagedOwner(origin);
+                pin = owner.host_id;
+                savedOrigin = owner.origin;
+                pairing = { host_id: pin, custom_host_url: origin };
+                if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+                  throw new Error('Could not verify the permanent Host address.');
+                }
+              } else if (!pin) {
+                pin = await resolveCredentialPin(origin, null, true);
+              }
+              const token = await loginWithPassword(origin, password, pin);
+              const loginOptions = await fetchHostZeroTrustLoginOptions(origin);
+              const resolvedHostId =
+                (typeof loginOptions?.host_id === 'string' && loginOptions.host_id.trim()) ||
+                pin ||
+                '';
+              if (pin && resolvedHostId && pin !== resolvedHostId) {
+                throw new Error('Host identity mismatch during sign-in.');
+              }
+              const finalHostId = pin || resolvedHostId;
+              const displayName =
+                (typeof loginOptions?.host_display_name === 'string' &&
+                  loginOptions.host_display_name.trim()) ||
+                (await fetchHostDisplayName(origin, token, finalHostId)) ||
+                target.displayName;
+              await finalizeSignInAndNavigate({
+                origin,
+                savedOrigin,
+                token,
+                hostId: finalHostId,
+                displayName,
+                pairing:
+                  origin !== savedOrigin && finalHostId
+                    ? { host_id: finalHostId, custom_host_url: origin }
+                    : finalHostId
+                      ? { host_id: finalHostId }
+                      : pairing,
+                stage: 'password',
+                switchContext: capturedSwitch,
+                switchGen: capturedSwitchGen,
+              });
+            } catch (err) {
+              if (err?.revokedCode) {
+                await handleRevokedHostError({
+                  origin: target.savedOrigin || target.origin,
+                  hostId: target.hostId || '',
+                  code: err.revokedCode,
+                  message: err.message,
+                });
+                return;
+              }
+              setStatus(err?.message || 'Could not sign in to Host.', 'error');
+            } finally {
+              setBusy(false);
+              if (signInOpenBtn && signInPasswordInput) {
+                signInOpenBtn.disabled = !signInPasswordInput.value;
+              }
+            }
+          });
+        }
+
+        if (signInBackBtn) {
+          signInBackBtn.addEventListener('click', async () => {
+            const target = activeSignInTarget;
+            const pendingSwitch = activeNotificationSwitch;
+            // Clear password immediately and invalidate any pending notification switch
+            // so late responses or subsequent unrelated logins NEVER replay the destination.
+            if (signInPasswordInput) signInPasswordInput.value = '';
+            if (signInOpenBtn) signInOpenBtn.disabled = true;
+            activeNotificationSwitchGen += 1;
+            activeNotificationSwitch = null;
+            activeSignInTarget = null;
+            hideNotice();
+            await clearNativePendingNotificationSwitch();
+            // Owner 1060019 A (Q8): Clicking ← Work Mac returns straight to the original
+            // Work Mac conversation with Work Mac's still-alive session!
+            if (pendingSwitch?.originUrl && pendingSwitch?.originOrigin) {
+              try {
+                const originOrigin = normalizeHostOrigin(pendingSwitch.originOrigin);
+                const parsedOriginUrl = new URL(pendingSwitch.originUrl);
+                const returnPath = parsedOriginUrl.pathname.startsWith('/app')
+                  ? `${parsedOriginUrl.pathname}${parsedOriginUrl.search}`
+                  : '/app/sessions';
+                const opened = await openAppWithStoredDashboardToken(
+                  originOrigin,
+                  returnPath,
+                  'notification_switch_return',
+                  { replaceHistory: true }
+                );
+                if (opened?.opened) return;
+              } catch {}
+            }
+            if (target?.returnTo === 'manual') {
+              manualEntryOrigin = readAccountSession()
+                ? 'myhosts'
+                : loadSavedTargets().length > 0
+                  ? 'saved'
+                  : 'welcome';
+            } else {
+              manualEntryOrigin = 'none';
+            }
+            setConnectSurfaceVisible(true);
+          });
+        }
+
+        if (signInScanQrBtn) {
+          signInScanQrBtn.addEventListener('click', startScanner);
+        }
+        if (savedHostsScanQrBtn) {
+          savedHostsScanQrBtn.addEventListener('click', startScanner);
+        }
+        if (savedHostsAppleBtn) {
+          savedHostsAppleBtn.addEventListener('click', () => {
+            void startOAuthProviderFlow('apple').catch((err) => {
+              setStatus(err?.message || 'Could not open Sign in with Apple.', 'error');
+            });
+          });
+        }
+        if (savedHostsGoogleBtn) {
+          savedHostsGoogleBtn.addEventListener('click', () => {
+            void startOAuthProviderFlow('google').catch((err) => {
+              setStatus(err?.message || 'Could not open Continue with Google.', 'error');
+            });
+          });
+        }
+        if (savedHostsEnterUrlBtn) {
+          savedHostsEnterUrlBtn.addEventListener('click', () => {
+            manualEntryOrigin = 'saved';
+            setConnectSurfaceVisible(true);
+          });
         }
 
         document.getElementById('connect-form').addEventListener('submit', (event) => {
@@ -7135,7 +8747,10 @@
         restoreLogoutButton.addEventListener('click', () => {
           void logOutFromSavedRestoreCheck();
         });
-        hostInput.addEventListener('input', updateHostGuidance);
+        hostInput.addEventListener('input', () => {
+          updateHostGuidance();
+          scheduleManualHostVerification();
+        });
         hostHealthLink.addEventListener('click', async (event) => {
           event.preventDefault();
           try {
@@ -7256,6 +8871,14 @@
         });
 
         function handleAndroidBackButton() {
+          if (oneTimeQrFallbackOverlay && !oneTimeQrFallbackOverlay.hidden) {
+            finishOneTimeQrFallbackConfirm(false);
+            return true;
+          }
+          if (httpPasswordConfirmOverlay && !httpPasswordConfirmOverlay.hidden) {
+            finishHttpPasswordConfirm(false);
+            return true;
+          }
           if (accountBindConfirmOverlay && !accountBindConfirmOverlay.hidden) {
             if (accountBindWaitingBox && !accountBindWaitingBox.hidden) {
               closeAccountBindOverlay();
@@ -7323,6 +8946,11 @@
           hostInput.value = getInitialHostOrigin();
           updateHostGuidance();
           renderSavedHosts();
+          // P902 FIX-11.logout: best-effort flush of any queued offline logouts on startup.
+          void flushBootstrapPendingLogouts();
+          window.addEventListener('online', () => {
+            void flushBootstrapPendingLogouts();
+          });
           const handledAuthCallback = await handleAccountCallbackUrl(window.location.href);
           if (handledAuthCallback) {
             stripAccountCallbackQueryParams(window.location.href);

@@ -22,7 +22,26 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "ensureHostKey", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "signPayload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteHostKey", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setHostCredentialId", returnType: CAPPluginReturnPromise),
     ]
+
+    private static let credentialIdDefaultsPrefix = "oysterun_p851_host_cred_id:"
+
+    private static func savedCredentialId(for hostId: String) -> String? {
+        let value = UserDefaults.standard.string(forKey: "\(credentialIdDefaultsPrefix)\(hostId)")
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func saveCredentialId(_ credentialId: String?, for hostId: String) {
+        let key = "\(credentialIdDefaultsPrefix)\(hostId)"
+        let trimmed = credentialId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: key)
+        }
+    }
 
     // ASN.1 DER SubjectPublicKeyInfo (SPKI) header for uncompressed ECDSA P-256 (secp256r1) public key.
     private static let p256SpkiHeader: [UInt8] = [
@@ -225,14 +244,18 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
             ])
             return
         }
-        call.resolve([
+        var payload: [String: Any] = [
             "exists": true,
             "hardwareBacked": true,
             "backing": "secure_enclave",
             "userAuthenticationRequired": true,
             "publicKeyPem": pem,
             "legacyKeyRemoved": legacyRemoved,
-        ])
+        ]
+        if let credId = Self.savedCredentialId(for: hostId) {
+            payload["credentialId"] = credId
+        }
+        call.resolve(payload)
     }
 
     @objc func ensureHostKey(_ call: CAPPluginCall) {
@@ -379,6 +402,16 @@ public class OysterunDeviceKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         Self.deletePrivateKey(tag: Self.keyTagData(for: hostId))
         _ = Self.purgeLegacyUnauthenticatedKey(for: hostId)
+        Self.saveCredentialId(nil, for: hostId)
         call.resolve(["deleted": true, "hostId": hostId])
+    }
+
+    @objc func setHostCredentialId(_ call: CAPPluginCall) {
+        guard let hostId = call.getString("hostId")?.trimmingCharacters(in: .whitespacesAndNewlines), !hostId.isEmpty else {
+            call.reject("hostId is required", "invalid_argument")
+            return
+        }
+        Self.saveCredentialId(call.getString("credentialId"), for: hostId)
+        call.resolve(["saved": true, "hostId": hostId])
     }
 }

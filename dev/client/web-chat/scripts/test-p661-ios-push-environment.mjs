@@ -70,7 +70,7 @@ const nativeStubPlugin = {
         };
       }
       return {
-        contents: 'export const isOysterunIOSApp = () => true;',
+        contents: 'export const isOysterunIOSApp = () => true;\nexport const isOysterunAndroidApp = () => false;',
         loader: 'js',
       };
     });
@@ -166,6 +166,9 @@ const fakeFetch = async (input, init = {}) => {
   if (url.pathname.endsWith('/api/app-installations/register')) {
     installationRegisters.push(JSON.parse(init.body));
     return json({ installation_id: 'inst-p839', installation_credential: 'cred-p839' });
+  }
+  if (url.pathname.endsWith('/api/push/status')) {
+    return json({ status: 'missing', reason: null });
   }
   if (url.pathname.endsWith('/api/push/register')) {
     cloudRegisters.push(JSON.parse(init.body));

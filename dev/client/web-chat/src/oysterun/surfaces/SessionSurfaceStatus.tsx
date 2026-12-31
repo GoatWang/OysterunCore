@@ -14,6 +14,7 @@ import { requestOysterunSessionSurface } from '../OysterunHostClient';
 import {
   getOysterunNativePushAdapter,
   getOysterunPushReconciliationSnapshot,
+  isOysterunNativePushEligibleForCurrentHost,
   isOysterunNativePushRegistered,
   isOysterunNativePushRuntime,
   requestOysterunNativePushRegistrationFromUser,
@@ -66,6 +67,9 @@ export function SessionSurfaceStatus({
   const [nativePushRegistered, setNativePushRegistered] = useState(
     isOysterunNativePushRegistered
   );
+  const [nativePushEligible, setNativePushEligible] = useState(
+    isOysterunNativePushEligibleForCurrentHost
+  );
 
   useEffect(() => {
     const controller = createHostConnectionFeedbackController({ onPresentation: setConnection });
@@ -94,8 +98,10 @@ export function SessionSurfaceStatus({
       if (!active) return;
       const registered = isOysterunNativePushRegistered()
         || getOysterunPushReconciliationSnapshot().state === 'registered';
+      const eligible = isOysterunNativePushEligibleForCurrentHost();
       setNativePushRegistered(registered);
-      if (registered) setNotificationPromptVisible(false);
+      setNativePushEligible(eligible);
+      if (registered || !eligible) setNotificationPromptVisible(false);
     };
     const unsubscribe = subscribeOysterunPushReconciliation(refresh);
     refresh();
@@ -250,7 +256,7 @@ export function SessionSurfaceStatus({
   );
 
   const notificationPromptShown = nativePush
-    ? notificationPromptVisible && nativePushConfigured && !nativePushRegistered
+    ? notificationPromptVisible && nativePushConfigured && nativePushEligible && !nativePushRegistered
     : notificationPromptVisible && notificationPermission === 'default';
 
   return (

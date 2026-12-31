@@ -6,7 +6,9 @@ import classNames from 'classnames';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { OysterunChevron } from './OysterunControls';
 import { buildOysterunMessageSearchPath } from './messageSearchPaths';
+import { isOysterunCapacitorAppRuntime } from './OysterunCapacitorDashboardAuth';
 import { logoutOysterunHost } from './OysterunHostAuthBoundary';
+import { OysterunWorkspaceQrApproval } from './OysterunWorkspaceQrApproval';
 import * as css from './OysterunSidebarFunctionBlock.css';
 import { SHARED_HOST_MENU_ITEMS } from './surfaces/shared/sharedHostMenu';
 import { formatMailUnreadCount, useMailUnreadCount } from './surfaces/mail/useMailUnreadCount';
@@ -284,10 +286,13 @@ export function OysterunSidebarFunctionBlock({
   );
 }
 
-// Owner Q1 "A": the sidebar header's ☰ is the home page ☰ menu with only the
-// account actions; Esc or a click outside closes it.
+// Owner Q1 "A" + P902 (Owner 1059862 A / 1059886 A): the sidebar header's ☰ holds
+// the account actions. In the phone App workspace, "Scan QR Code" is prepended as
+// the first item (approves current Host only); regular Web browser keeps Change Password & Logout.
 export function OysterunSidebarAccountMenu({ onOpen }: { onOpen: (path: string) => void }) {
   const [open, setOpen] = useState(false);
+  const [workspaceQrOpen, setWorkspaceQrOpen] = useState(false);
+  const isPhoneApp = isOysterunCapacitorAppRuntime();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -337,6 +342,22 @@ export function OysterunSidebarAccountMenu({ onOpen }: { onOpen: (path: string) 
           aria-label="Account"
           data-testid="oysterun-sidebar-account-menu"
         >
+          {isPhoneApp ? (
+            <button
+              key="scan-qr-code"
+              type="button"
+              role="menuitem"
+              className={classNames(css.MenuItem)}
+              data-oysterun-keyboard-ring="true"
+              data-testid="oysterun-sidebar-scan-qr-btn"
+              onClick={() => {
+                setOpen(false);
+                setWorkspaceQrOpen(true);
+              }}
+            >
+              Scan QR Code
+            </button>
+          ) : null}
           {SHARED_HOST_MENU_ITEMS.map(([label, path]) => (
             <button
               key={label}
@@ -355,6 +376,12 @@ export function OysterunSidebarAccountMenu({ onOpen }: { onOpen: (path: string) 
           ))}
         </div>
       )}
+      {isPhoneApp ? (
+        <OysterunWorkspaceQrApproval
+          open={workspaceQrOpen}
+          onClose={() => setWorkspaceQrOpen(false)}
+        />
+      ) : null}
     </>
   );
 }

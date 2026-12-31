@@ -48,3 +48,175 @@ enum OysterunForegroundPushPresentation: Equatable {
         return (value as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
     }
 }
+
+/// P903-I4 / N04: Validated notification tap destination matching contract.json.
+struct OysterunValidatedNotificationTap: Equatable {
+    let hostId: String
+    let cloudStage: String
+    let registrationEpoch: Int?
+    let route: String
+}
+
+/// P903-I4 / N04: Strict pure notification tap validator (also unit-tested directly with swiftc).
+enum OysterunNotificationTapValidator {
+    private static let hostIdPattern = #"^[A-Za-z0-9_-]{1,128}$"#
+    private static let routePattern =
+        #"^/app(?:/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$"#
+
+    static func validate(
+        userInfo: [AnyHashable: Any],
+        expectedCloudStage: String? = nil,
+        minKnownEpoch: Int? = nil
+    ) -> OysterunValidatedNotificationTap? {
+        let hostId = stringValue(userInfo["oysterun_host_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostId.isEmpty,
+              hostId.range(of: hostIdPattern, options: .regularExpression) != nil else {
+            return nil
+        }
+
+        let cloudStage = stringValue(userInfo["cloud_stage"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard cloudStage == "prod" || cloudStage == "beta" || cloudStage == "dev" else {
+            return nil
+        }
+        if let expected = expectedCloudStage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !expected.isEmpty,
+           cloudStage != expected {
+            return nil
+        }
+
+        var registrationEpoch: Int? = nil
+        if let rawEpoch = userInfo["registration_epoch"], !(rawEpoch is NSNull) {
+            let parsed: Int?
+            if let intVal = rawEpoch as? Int {
+                parsed = intVal
+            } else if let numVal = rawEpoch as? NSNumber {
+                parsed = numVal.intValue
+            } else if let strVal = rawEpoch as? String {
+                let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                parsed = trimmed.isEmpty ? nil : Int(trimmed)
+            } else {
+                parsed = nil
+            }
+            if let epoch = parsed {
+                guard epoch >= 0 else { return nil }
+                if let known = minKnownEpoch, epoch < known {
+                    return nil
+                }
+                registrationEpoch = epoch
+            } else if !(rawEpoch is String && (rawEpoch as! String).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                return nil
+            }
+        }
+
+        let rawRoute = stringValue(userInfo["oysterun_route"]).isEmpty
+            ? stringValue(userInfo["url"])
+            : stringValue(userInfo["oysterun_route"])
+        guard isValidRelativeAppRoute(rawRoute) else {
+            return nil
+        }
+
+        return OysterunValidatedNotificationTap(
+            hostId: hostId,
+            cloudStage: cloudStage,
+            registrationEpoch: registrationEpoch,
+            route: rawRoute
+        )
+    }
+
+    static func isValidRelativeAppRoute(_ route: String) -> Bool {
+        guard !route.isEmpty,
+              !route.contains("://"),
+              !route.hasPrefix("//"),
+              !route.contains(".."),
+              !route.contains("\\"),
+              !route.contains("\n"),
+              !route.contains("\r") else {
+            return false
+        }
+        return route.range(of: routePattern, options: .regularExpression) != nil
+    }
+
+    private static func stringValue(_ raw: Any?) -> String {
+        if let s = raw as? String { return s }
+        if let n = raw as? NSNumber { return n.stringValue }
+        return ""
+    }
+}
+
+/// P902 / P903-I4: Pure native bridge gate authorization policy enforcing:
+/// 1. Main-frame only, start screen or connected Host origin only.
+/// 2. OysterunAppHosts: start screen only.
+/// 3. OysterunDashboardAuth: Host page may only act on its OWN origin.
+/// 4. OysterunDeviceKey: Host page may only query/sign its OWN bound hostId (no foreign key access/delete).
+/// 5. OysterunAppAttest: Host page is DENIED loadIdentity/saveIdentity/clearIdentity/pairHostPush/attest
+///    (native credential isolation); Host-scoped push calls must match its OWN bound hostId.
+enum OysterunBridgeGatePolicy {
+    static let isolatedCredentialDeniedHostMethods: Set<String> = [
+        "loadIdentity",
+        "saveIdentity",
+        "clearIdentity",
+        "pairHostPush",
+        "attest",
+    ]
+    static let hostScopedPushMethods: Set<String> = [
+        "getPushStatus",
+        "registerPushToken",
+        "issueHostScopedPushProof",
+    ]
+    static let hostAllowedDeviceKeyMethods: Set<String> = [
+        "isHardwareKeySupported",
+        "hasHostKey",
+        "signPayload",
+        "setHostCredentialId",
+    ]
+
+    static func isCallAllowed(
+        origin: String,
+        isMainFrame: Bool,
+        pluginId: String,
+        methodName: String,
+        optionOrigin: String,
+        optionHostId: String,
+        startScreenOrigin: String,
+        connectedOrigins: Set<String>,
+        originHostMap: [String: String]
+    ) -> Bool {
+        guard isMainFrame else { return false }
+        if origin == startScreenOrigin { return true }
+        guard connectedOrigins.contains(origin) else { return false }
+
+        if pluginId == "OysterunAppHosts" {
+            return false
+        }
+        if pluginId == "OysterunDashboardAuth" {
+            return optionOrigin == origin
+        }
+        if pluginId == "OysterunDeviceKey" {
+            guard hostAllowedDeviceKeyMethods.contains(methodName) else {
+                return false
+            }
+            if methodName == "isHardwareKeySupported" {
+                return true
+            }
+            guard let boundHostId = originHostMap[origin], !boundHostId.isEmpty else {
+                return false
+            }
+            return !optionHostId.isEmpty && optionHostId == boundHostId
+        }
+        if pluginId == "OysterunAppAttest" || pluginId == "OysterunAndroidPush" {
+            if isolatedCredentialDeniedHostMethods.contains(methodName) {
+                return false
+            }
+            if hostScopedPushMethods.contains(methodName) {
+                guard let boundHostId = originHostMap[origin], !boundHostId.isEmpty else {
+                    return false
+                }
+                return !optionHostId.isEmpty && optionHostId == boundHostId
+            }
+            return true
+        }
+        return true
+    }
+}

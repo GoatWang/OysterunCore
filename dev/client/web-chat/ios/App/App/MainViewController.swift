@@ -147,7 +147,20 @@ class MainViewController: CAPBridgeViewController {
         }
         let handler = OysterunPushPresentationHandler(
             pluginHandler: pluginHandler,
-            currentURL: { [weak self] in self?.webView?.url }
+            currentURL: { [weak self] in self?.webView?.url },
+            onCrossHostNotificationSwitch: { [weak self] switchId in
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          let startURL = self.bridge?.config.serverURL.appendingPathComponent("index.html"),
+                          var components = URLComponents(url: startURL, resolvingAgainstBaseURL: false) else {
+                        return
+                    }
+                    components.queryItems = [URLQueryItem(name: "notification_switch", value: switchId)]
+                    if let target = components.url {
+                        self.webView?.load(URLRequest(url: target))
+                    }
+                }
+            }
         )
         pushPresentationHandler = handler
         router.pushNotificationHandler = handler
@@ -157,10 +170,16 @@ class MainViewController: CAPBridgeViewController {
 final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtocol {
     private let pluginHandler: NotificationHandlerProtocol
     private let currentURL: () -> URL?
+    private let onCrossHostNotificationSwitch: ((String) -> Void)?
 
-    init(pluginHandler: NotificationHandlerProtocol, currentURL: @escaping () -> URL?) {
+    init(
+        pluginHandler: NotificationHandlerProtocol,
+        currentURL: @escaping () -> URL?,
+        onCrossHostNotificationSwitch: ((String) -> Void)? = nil
+    ) {
         self.pluginHandler = pluginHandler
         self.currentURL = currentURL
+        self.onCrossHostNotificationSwitch = onCrossHostNotificationSwitch
     }
 
     func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
@@ -180,6 +199,45 @@ final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtoc
     }
 
     func didReceive(response: UNNotificationResponse) {
+        let userInfo = response.notification.request.content.userInfo
+        // P903-I4 / N04: Strictly validate tap payload BEFORE WebView/Capacitor plugin sees it.
+        guard let validated = OysterunNotificationTapValidator.validate(
+            userInfo: userInfo,
+            expectedCloudStage: nil,
+            minKnownEpoch: nil
+        ) else {
+            CAPLog.print("[oysterun-push] aborted invalid notification tap payload")
+            return
+        }
+        if let minKnown = OysterunAppAttestPlugin.knownRegistrationEpoch(
+            hostId: validated.hostId,
+            cloudStage: validated.cloudStage
+        ), let tapEpoch = validated.registrationEpoch, tapEpoch < minKnown {
+            CAPLog.print("[oysterun-push] aborted stale-epoch notification tap (\(tapEpoch) < \(minKnown))")
+            return
+        }
+        let activeUrl: URL? = Thread.isMainThread ? currentURL() : DispatchQueue.main.sync { currentURL() }
+        let activeOrigin = OysterunAppOrigins.origin(of: activeUrl)
+        // P902 Q8: If currently on a different Host page (e.g. Work Mac), intercept natively BEFORE
+        // Work Mac's SPA sees the tap, keep Work Mac alive, and open bootstrap's Q8 Sign in to Host.
+        if !activeOrigin.isEmpty && activeOrigin != OysterunAppOrigins.startScreen {
+            let activeHostId = OysterunAppOrigins.shared.hostId(for: activeOrigin) ?? ""
+            if activeHostId != validated.hostId {
+                let switchId = UUID().uuidString
+                OysterunAppOrigins.shared.setPendingNotificationSwitch([
+                    "switchId": switchId,
+                    "targetHostId": validated.hostId,
+                    "targetRoute": validated.route,
+                    "cloudStage": validated.cloudStage,
+                    "registrationEpoch": validated.registrationEpoch as Any,
+                    "originHostId": activeHostId,
+                    "originOrigin": activeOrigin,
+                    "originUrl": activeUrl?.absoluteString ?? "",
+                ])
+                onCrossHostNotificationSwitch?(switchId)
+                return
+            }
+        }
         pluginHandler.didReceive(response: response)
     }
 }
@@ -336,25 +394,84 @@ final class OysterunHostPageWatcher: NSObject, WKNavigationDelegate {
 }
 
 
-/// P620: the App's own pages: the bundled start screen and the Host origins the start screen opened (saved on the phone).
+/// P620 / P902 / P903-I4: the App's own pages: the bundled start screen, the Host origins the
+/// start screen opened, their verified origin <-> hostId bindings, and any pending Q8 switch.
 final class OysterunAppOrigins {
     static let shared = OysterunAppOrigins()
     static let startScreen = "capacitor://localhost"
     private let key = "oysterun_connected_host_origins"
+    private let hostMapKey = "oysterun_origin_host_ids"
     private(set) var hosts: Set<String>
+    private(set) var originHostMap: [String: String]
+    private var pendingNotificationSwitch: [String: Any]?
 
     private init() {
         hosts = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        originHostMap = UserDefaults.standard.dictionary(forKey: hostMapKey) as? [String: String] ?? [:]
     }
 
-    func allow(_ origin: String) {
+    func allow(_ origin: String, hostId: String? = nil) {
         hosts.insert(origin)
         UserDefaults.standard.set(Array(hosts), forKey: key)
+        if let cleanId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanId.isEmpty {
+            originHostMap[origin] = cleanId
+            UserDefaults.standard.set(originHostMap, forKey: hostMapKey)
+        }
+    }
+
+    func bindHostId(_ hostId: String, for origin: String) {
+        let cleanId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !origin.isEmpty, !cleanId.isEmpty else { return }
+        originHostMap[origin] = cleanId
+        UserDefaults.standard.set(originHostMap, forKey: hostMapKey)
+    }
+
+    func hostId(for origin: String) -> String? {
+        return originHostMap[origin]
+    }
+
+    func syncFromPairingsJson(_ rawJson: String) {
+        guard let data = rawJson.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return
+        }
+        var changed = false
+        for item in array {
+            guard let hostId = (item["host_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !hostId.isEmpty else { continue }
+            for field in ["direct_host_url", "custom_host_url"] {
+                if let rawUrl = item[field] as? String {
+                    let norm = Self.origin(of: URL(string: rawUrl))
+                    if !norm.isEmpty && originHostMap[norm] != hostId {
+                        originHostMap[norm] = hostId
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed {
+            UserDefaults.standard.set(originHostMap, forKey: hostMapKey)
+        }
+    }
+
+    func setPendingNotificationSwitch(_ payload: [String: Any]?) {
+        pendingNotificationSwitch = payload
+    }
+
+    func consumePendingNotificationSwitch(switchId: String? = nil) -> [String: Any]? {
+        guard let current = pendingNotificationSwitch else { return nil }
+        if let wanted = switchId, !wanted.isEmpty, (current["switchId"] as? String) != wanted {
+            return nil
+        }
+        pendingNotificationSwitch = nil
+        return current
     }
 
     func revoke(_ origin: String) {
         hosts.remove(origin)
+        originHostMap.removeValue(forKey: origin)
         UserDefaults.standard.set(Array(hosts), forKey: key)
+        UserDefaults.standard.set(originHostMap, forKey: hostMapKey)
     }
 
     func isHost(_ origin: String) -> Bool { hosts.contains(origin) }
@@ -394,7 +511,9 @@ public class OysterunAppHostsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "allow", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "bindPair", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadPairings", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "savePairings", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "savePairings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "consumePendingNotificationSwitch", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearPendingNotificationSwitch", returnType: CAPPluginReturnPromise)
     ]
 
     private func pairingsURL() throws -> URL {
@@ -481,6 +600,9 @@ public class OysterunAppHostsPlugin: CAPPlugin, CAPBridgedPlugin {
                     store.setCookie(cookie) {
                         let finish = {
                             self.bindingHosts.remove(host)
+                            if !blocked {
+                                OysterunAppOrigins.shared.bindHostId(owner, for: origin)
+                            }
                             call.resolve(["bound": !blocked])
                         }
                         if blocked {
@@ -519,6 +641,9 @@ public class OysterunAppHostsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         do {
             try Data(records.utf8).write(to: pairingsURL(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            DispatchQueue.main.async {
+                OysterunAppOrigins.shared.syncFromPairingsJson(records)
+            }
             call.resolve()
         } catch {
             call.reject("Could not save paired Hosts on this device.")
@@ -527,19 +652,39 @@ public class OysterunAppHostsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func allow(_ call: CAPPluginCall) {
         let origin = OysterunAppOrigins.origin(of: URL(string: call.getString("origin") ?? ""))
+        let hostId = call.getString("hostId")
         guard origin.hasPrefix("http://") || origin.hasPrefix("https://") else {
             call.reject("Not an http(s) Host origin.")
             return
         }
         DispatchQueue.main.async {
-            OysterunAppOrigins.shared.allow(origin)
+            OysterunAppOrigins.shared.allow(origin, hostId: hostId)
             call.resolve()
+        }
+    }
+
+    @objc func consumePendingNotificationSwitch(_ call: CAPPluginCall) {
+        let switchId = call.getString("switchId")
+        DispatchQueue.main.async {
+            if let pending = OysterunAppOrigins.shared.consumePendingNotificationSwitch(switchId: switchId) {
+                call.resolve(["pending": pending])
+            } else {
+                call.resolve(["pending": NSNull()])
+            }
+        }
+    }
+
+    @objc func clearPendingNotificationSwitch(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            OysterunAppOrigins.shared.setPendingNotificationSwitch(nil)
+            call.resolve(["cleared": true])
         }
     }
 }
 
-/// P620 (Android P598 C1 parity): only the main frame of the start screen or of a connected Host reaches native
-/// plugins. A Host page may not name Hosts and may load, save or clear only its own sign-in.
+/// P620 / P902 / P903-I4: only the main frame of the start screen or of a connected Host reaches native
+/// plugins, enforcing origin <-> hostId binding for OysterunDeviceKey and isolating installation_credential
+/// inside OysterunAppAttest so Host web JS can never access cross-Host credentials or foreign device keys.
 final class OysterunBridgeGate: NSObject, WKScriptMessageHandler {
     private weak var capacitor: WKScriptMessageHandler?
 
@@ -551,12 +696,23 @@ final class OysterunBridgeGate: NSObject, WKScriptMessageHandler {
         let origin = OysterunAppOrigins.origin(of: message.frameInfo.securityOrigin)
         let body = message.body as? [String: Any] ?? [:]
         let pluginId = body["pluginId"] as? String ?? ""
-        let optionOrigin = OysterunAppOrigins.origin(of: URL(string: (body["options"] as? [String: Any])?["origin"] as? String ?? ""))
-        let startScreen = origin == OysterunAppOrigins.startScreen
-        let host = OysterunAppOrigins.shared.isHost(origin)
-        let foreignSignIn = pluginId == "OysterunDashboardAuth" && optionOrigin != origin
-        guard message.frameInfo.isMainFrame, startScreen || (host && pluginId != "OysterunAppHosts" && !foreignSignIn) else {
-            NSLog("%@", "[oysterun-bridge] plugin call refused from \(origin.isEmpty ? "an unknown page" : origin) (main frame \(message.frameInfo.isMainFrame), \(pluginId))")
+        let methodName = body["methodName"] as? String ?? ""
+        let options = body["options"] as? [String: Any] ?? [:]
+        let optionOrigin = OysterunAppOrigins.origin(of: URL(string: options["origin"] as? String ?? ""))
+        let optionHostId = (options["hostId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = OysterunBridgeGatePolicy.isCallAllowed(
+            origin: origin,
+            isMainFrame: message.frameInfo.isMainFrame,
+            pluginId: pluginId,
+            methodName: methodName,
+            optionOrigin: optionOrigin,
+            optionHostId: optionHostId,
+            startScreenOrigin: OysterunAppOrigins.startScreen,
+            connectedOrigins: OysterunAppOrigins.shared.hosts,
+            originHostMap: OysterunAppOrigins.shared.originHostMap
+        )
+        guard allowed else {
+            NSLog("%@", "[oysterun-bridge] plugin call refused from \(origin.isEmpty ? "an unknown page" : origin) (main frame \(message.frameInfo.isMainFrame), \(pluginId).\(methodName))")
             if message.frameInfo.isMainFrame { refuse(body, in: message) }
             return
         }

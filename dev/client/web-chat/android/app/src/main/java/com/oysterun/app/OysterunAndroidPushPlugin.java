@@ -37,12 +37,445 @@ public class OysterunAndroidPushPlugin extends Plugin {
 
     static final String NAME = "OysterunAndroidPush";
     private static final String PREFS = "oysterun_android_push_identity";
+    private static final String EPOCH_PREFS = "oysterun_android_push_epochs";
     private static final String KEY_ALIAS = "oysterun-android-push-identity-v1";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final int GCM_TAG_BITS = 128;
+    private static final String TRUSTED_CLOUD_ORIGIN = "https://api.oysterun.com";
 
     private volatile StandardIntegrityManager.StandardIntegrityTokenProvider cachedProvider;
     private volatile long cachedProjectNumber = -1L;
+
+    static Integer getKnownRegistrationEpoch(Context context, String hostId, String cloudStage) {
+        if (context == null || hostId == null || hostId.trim().isEmpty()) return null;
+        String key = "epoch:" + normalizeStage(cloudStage) + ":" + hostId.trim();
+        SharedPreferences p = context.getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
+        if (!p.contains(key)) return null;
+        return p.getInt(key, -1);
+    }
+
+    private void recordRegistrationEpoch(String hostId, String cloudStage, int epoch) {
+        if (epoch < 0 || hostId == null || hostId.trim().isEmpty()) return;
+        String key = "epoch:" + normalizeStage(cloudStage) + ":" + hostId.trim();
+        SharedPreferences p = getContext().getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
+        int current = p.getInt(key, -1);
+        if (epoch > current) {
+            p.edit().putInt(key, epoch).apply();
+        }
+    }
+
+    private static String normalizeStage(String raw) {
+        if (raw == null) return "prod";
+        String s = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return ("beta".equals(s) || "dev".equals(s)) ? s : "prod";
+    }
+
+    private static String buildTrustedCloudUrl(String path, String stage) {
+        String normalized = normalizeStage(stage);
+        String base = TRUSTED_CLOUD_ORIGIN + path;
+        if ("prod".equals(normalized)) return base;
+        return base + (base.contains("?") ? "&" : "?") + "oysterun_stage=" + normalized;
+    }
+
+    private String canonicalIdentityStorageKey(String stage) {
+        String canonical = "oysterun-cloud-installation-identity-v1:" + normalizeStage(stage) + ":" + TRUSTED_CLOUD_ORIGIN;
+        return scopedStorageKey(canonical);
+    }
+
+    private static final class StoredInstallation {
+        final String installationId;
+        final String installationCredential;
+
+        StoredInstallation(String installationId, String installationCredential) {
+            this.installationId = installationId;
+            this.installationCredential = installationCredential;
+        }
+    }
+
+    private StoredInstallation loadStoredInstallationInternal(String stage) {
+        String scopedKey = canonicalIdentityStorageKey(stage);
+        if (scopedKey == null) return null;
+        String stored = prefs().getString(scopedKey, null);
+        if (stored == null) return null;
+        try {
+            String plaintext = decrypt(stored, scopedKey);
+            org.json.JSONObject obj = new org.json.JSONObject(plaintext);
+            String id = obj.optString("installation_id", "").trim();
+            String cred = obj.optString("installation_credential", "").trim();
+            if (id.isEmpty() || cred.isEmpty()) return null;
+            return new StoredInstallation(id, cred);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void saveStoredInstallationInternal(String stage, String id, String cred) throws Exception {
+        String scopedKey = canonicalIdentityStorageKey(stage);
+        org.json.JSONObject obj = new org.json.JSONObject();
+        obj.put("installation_id", id);
+        obj.put("installation_credential", cred);
+        if (!prefs().edit().putString(scopedKey, encrypt(obj.toString(), scopedKey)).commit()) {
+            throw new IllegalStateException("preferences were not written");
+        }
+    }
+
+    private static final class CloudHttpResult {
+        final int status;
+        final org.json.JSONObject json;
+        final String errorCodeHeader;
+
+        CloudHttpResult(int status, org.json.JSONObject json, String errorCodeHeader) {
+            this.status = status;
+            this.json = json;
+            this.errorCodeHeader = errorCodeHeader;
+        }
+    }
+
+    private CloudHttpResult executeCloudJson(
+        String path,
+        String stage,
+        String method,
+        String bearer,
+        org.json.JSONObject body
+    ) throws Exception {
+        java.net.URL url = new java.net.URL(buildTrustedCloudUrl(path, stage));
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(10000);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Content-Type", "application/json");
+        if (bearer != null && !bearer.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + bearer);
+        }
+        if (body != null) {
+            conn.setDoOutput(true);
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+        }
+        int status = conn.getResponseCode();
+        String errHeader = conn.getHeaderField("x-oysterun-error-code");
+        java.io.InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (stream != null) {
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+            }
+        }
+        conn.disconnect();
+        org.json.JSONObject parsed;
+        try {
+            parsed = sb.length() > 0 ? new org.json.JSONObject(sb.toString()) : new org.json.JSONObject();
+        } catch (Exception ignored) {
+            parsed = new org.json.JSONObject();
+        }
+        return new CloudHttpResult(status, parsed, errHeader == null ? "" : errHeader.trim());
+    }
+
+    /**
+     * P903-I4: Native isolated installation registration — NEVER returns installation_credential to web JS.
+     */
+    @PluginMethod
+    public void ensureInstallation(PluginCall call) {
+        String stage = normalizeStage(call.getString("cloudStage", "prod"));
+        StoredInstallation existing = loadStoredInstallationInternal(stage);
+        if (existing != null) {
+            JSObject res = new JSObject();
+            res.put("installation_id", existing.installationId);
+            res.put("cloud_stage", stage);
+            res.put("registered", true);
+            call.resolve(res);
+            return;
+        }
+        Context context = getContext();
+        String packageName = context.getPackageName();
+        long projectNumber = readCloudProjectNumber(context);
+        if (projectNumber <= 0L) {
+            call.reject("Firebase/Play Integrity configuration (gcm_defaultSenderId) is missing in this build.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                CloudHttpResult chalRes = executeCloudJson("/api/app-installations/challenge", stage, "POST", null, new org.json.JSONObject());
+                String challengeId = chalRes.json.optString("challenge_id", "").trim();
+                String challenge = chalRes.json.optString("challenge", "").trim();
+                if (chalRes.status < 200 || chalRes.status >= 300 || challengeId.isEmpty() || challenge.isEmpty()) {
+                    call.reject("Could not obtain Play Integrity challenge (" + chalRes.status + ").");
+                    return;
+                }
+                String requestHash = OysterunPushPresentation.computePlayIntegrityRequestHash(
+                    challengeId,
+                    challenge,
+                    stage,
+                    packageName,
+                    OysterunPushPresentation.PLAY_INTEGRITY_PURPOSE_REGISTER
+                );
+                StandardIntegrityManager manager = IntegrityManagerFactory.createStandard(context.getApplicationContext());
+                manager
+                    .prepareIntegrityToken(
+                        StandardIntegrityManager.PrepareIntegrityTokenRequest.builder()
+                            .setCloudProjectNumber(projectNumber)
+                            .build()
+                    )
+                    .addOnSuccessListener((provider) ->
+                        provider
+                            .request(
+                                StandardIntegrityManager.StandardIntegrityTokenRequest.builder()
+                                    .setRequestHash(requestHash)
+                                    .build()
+                            )
+                            .addOnSuccessListener((tokenRes) ->
+                                new Thread(() -> {
+                                    try {
+                                        org.json.JSONObject regBody = new org.json.JSONObject();
+                                        regBody.put("challenge_id", challengeId);
+                                        regBody.put("challenge", challenge);
+                                        regBody.put("platform", "android");
+                                        regBody.put("bundle_id", packageName);
+                                        regBody.put("integrity_token", tokenRes.token());
+                                        CloudHttpResult regRes = executeCloudJson(
+                                            "/api/app-installations/register",
+                                            stage,
+                                            "POST",
+                                            null,
+                                            regBody
+                                        );
+                                        String instId = regRes.json.optString("installation_id", "").trim();
+                                        String instCred = regRes.json.optString("installation_credential", "").trim();
+                                        if (regRes.status < 200 || regRes.status >= 300 || instId.isEmpty() || instCred.isEmpty()) {
+                                            call.reject("Cloud installation registration failed (" + regRes.status + ").");
+                                            return;
+                                        }
+                                        saveStoredInstallationInternal(stage, instId, instCred);
+                                        JSObject out = new JSObject();
+                                        out.put("installation_id", instId);
+                                        out.put("cloud_stage", stage);
+                                        out.put("registered", true);
+                                        call.resolve(out);
+                                    } catch (Exception err) {
+                                        call.reject("Native installation registration failed: " + err.getMessage());
+                                    }
+                                }).start()
+                            )
+                            .addOnFailureListener((err) ->
+                                call.reject("Play Integrity token request failed: " + err.getMessage())
+                            )
+                    )
+                    .addOnFailureListener((err) ->
+                        call.reject("Play Integrity provider preparation failed: " + err.getMessage())
+                    );
+            } catch (Exception err) {
+                call.reject("Cloud challenge request failed: " + err.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void getPushStatus(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        String stage = normalizeStage(call.getString("cloudStage", "prod"));
+        if (hostId.isEmpty()) {
+            call.reject("hostId is required.");
+            return;
+        }
+        StoredInstallation inst = loadStoredInstallationInternal(stage);
+        if (inst == null) {
+            JSObject out = new JSObject();
+            out.put("status", "missing");
+            out.put("reason", "host_not_paired");
+            call.resolve(out);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String path = "/api/push/status?host_id=" + java.net.URLEncoder.encode(hostId, "UTF-8");
+                CloudHttpResult res = executeCloudJson(path, stage, "GET", inst.installationCredential, null);
+                if (res.status == 403) {
+                    String detail = res.json.optString("detail", "");
+                    String code = !res.errorCodeHeader.isEmpty() ? res.errorCodeHeader : detail;
+                    JSObject out = new JSObject();
+                    if ("host_pairing_revoked".equals(code)) {
+                        out.put("status", "pairing_required");
+                        out.put("reason", "host_pairing_revoked");
+                    } else {
+                        out.put("status", "missing");
+                        out.put("reason", "host_not_paired");
+                    }
+                    out.put("installation_id", inst.installationId);
+                    call.resolve(out);
+                    return;
+                }
+                if (res.status < 200 || res.status >= 300) {
+                    call.reject("Cloud push status failed (" + res.status + ").");
+                    return;
+                }
+                if (res.json.has("registration_epoch")) {
+                    int epoch = res.json.optInt("registration_epoch", -1);
+                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                }
+                JSObject resolved = JSObject.fromJSONObject(res.json);
+                if (!resolved.has("installation_id") || resolved.getString("installation_id", "").trim().isEmpty()) {
+                    resolved.put("installation_id", inst.installationId);
+                }
+                call.resolve(resolved);
+            } catch (Exception err) {
+                call.reject("Cloud push status request failed: " + err.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * P903-I4: Register/remove FCM token strictly for an already-paired Host (NEVER calls /api/host-installations/pair).
+     */
+    @PluginMethod
+    public void registerPushToken(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        String stage = normalizeStage(call.getString("cloudStage", "prod"));
+        String permissionState = call.getString("permissionState", "authorized");
+        String topic = call.getString("topic", getContext().getPackageName());
+        String token = call.getString("token", "");
+        if (hostId.isEmpty()) {
+            call.reject("hostId is required.");
+            return;
+        }
+        StoredInstallation inst = loadStoredInstallationInternal(stage);
+        if (inst == null) {
+            if ("denied".equals(permissionState)) {
+                JSObject out = new JSObject();
+                out.put("status", "removed");
+                out.put("token_hash_prefix", JSObject.NULL);
+                call.resolve(out);
+            } else {
+                call.reject("host_not_paired", "host_not_paired");
+            }
+            return;
+        }
+        new Thread(() -> {
+            try {
+                org.json.JSONObject body = new org.json.JSONObject();
+                body.put("host_id", hostId);
+                body.put("transport", "fcm");
+                if (token != null && !token.trim().isEmpty()) {
+                    body.put("fcm_token", token.trim());
+                }
+                body.put("topic", topic);
+                body.put("environment", "fcm");
+                body.put("permission_state", permissionState);
+                CloudHttpResult res = executeCloudJson("/api/push/register", stage, "POST", inst.installationCredential, body);
+                if (res.status == 403) {
+                    if ("denied".equals(permissionState)) {
+                        JSObject out = new JSObject();
+                        out.put("status", "removed");
+                        out.put("token_hash_prefix", JSObject.NULL);
+                        call.resolve(out);
+                        return;
+                    }
+                    String code = !res.errorCodeHeader.isEmpty() ? res.errorCodeHeader : res.json.optString("detail", "host_not_paired");
+                    call.reject(code, code);
+                    return;
+                }
+                if (res.status < 200 || res.status >= 300) {
+                    call.reject("Cloud push register failed (" + res.status + ").");
+                    return;
+                }
+                if (res.json.has("registration_epoch")) {
+                    int epoch = res.json.optInt("registration_epoch", -1);
+                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                }
+                call.resolve(JSObject.fromJSONObject(res.json));
+            } catch (Exception err) {
+                call.reject("Cloud push register request failed: " + err.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void issueHostScopedPushProof(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        String stage = normalizeStage(call.getString("cloudStage", "prod"));
+        String purpose = call.getString("purpose", "push_register");
+        if (hostId.isEmpty()) {
+            call.reject("hostId is required.");
+            return;
+        }
+        StoredInstallation inst = loadStoredInstallationInternal(stage);
+        if (inst == null) {
+            call.reject("Installation identity is not registered yet.");
+            return;
+        }
+        try {
+            String nonce = java.util.UUID.randomUUID().toString().replace("-", "");
+            long expMs = System.currentTimeMillis() + 120_000L;
+            String expiresAt = java.time.Instant.ofEpochMilli(expMs).toString();
+            String material = inst.installationId + ":" + hostId + ":" + stage + ":" + purpose + ":" + nonce + ":" + expiresAt;
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(inst.installationCredential.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] sig = mac.doFinal(material.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(sig.length * 2);
+            for (byte b : sig) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            String proofHex = hex.toString();
+            JSObject out = new JSObject();
+            out.put("host_id", hostId);
+            out.put("cloud_stage", stage);
+            out.put("installation_id", inst.installationId);
+            out.put("proof_token", nonce + "." + proofHex);
+            out.put("short_code", proofHex.substring(0, 8).toUpperCase(java.util.Locale.ROOT));
+            out.put("expires_at", expiresAt);
+            call.resolve(out);
+        } catch (Exception err) {
+            call.reject("Unable to issue Host-scoped push proof: " + err.getMessage());
+        }
+    }
+
+    /**
+     * Start-screen ONLY (blocked from Host web origins by MainActivity bridge gate).
+     */
+    @PluginMethod
+    public void pairHostPush(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        String regToken = call.getString("notificationRegistrationToken", "").trim();
+        String stage = normalizeStage(call.getString("cloudStage", "prod"));
+        String purpose = call.getString("purpose", "push_only");
+        boolean allowUpgrade = Boolean.TRUE.equals(call.getBoolean("allowUpgradeFromPushOnly", false));
+        if (hostId.isEmpty() || regToken.isEmpty()) {
+            call.reject("hostId and notificationRegistrationToken are required.");
+            return;
+        }
+        StoredInstallation inst = loadStoredInstallationInternal(stage);
+        if (inst == null) {
+            call.reject("Installation identity is not registered yet.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                org.json.JSONObject body = new org.json.JSONObject();
+                body.put("host_id", hostId);
+                body.put("notification_registration_token", regToken);
+                body.put("purpose", purpose);
+                if ("managed".equals(purpose) && allowUpgrade) {
+                    body.put("allow_upgrade_from_push_only", true);
+                }
+                CloudHttpResult res = executeCloudJson("/api/host-installations/pair", stage, "POST", inst.installationCredential, body);
+                if (res.status < 200 || res.status >= 300) {
+                    call.reject("Cloud host push pairing failed (" + res.status + ").");
+                    return;
+                }
+                if (res.json.has("registration_epoch")) {
+                    int epoch = res.json.optInt("registration_epoch", -1);
+                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                }
+                call.resolve(JSObject.fromJSONObject(res.json));
+            } catch (Exception err) {
+                call.reject("Cloud host push pairing request failed: " + err.getMessage());
+            }
+        }).start();
+    }
 
     @PluginMethod
     public void getCapabilities(PluginCall call) {

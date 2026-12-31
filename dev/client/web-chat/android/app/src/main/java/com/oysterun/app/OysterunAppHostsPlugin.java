@@ -75,6 +75,9 @@ public class OysterunAppHostsPlugin extends Plugin {
                     Runnable finish = () -> {
                         cookies.flush();
                         bindingHosts.remove(host);
+                        if (!blocked && getActivity() instanceof MainActivity) {
+                            ((MainActivity) getActivity()).bindOriginHostId(origin, owner);
+                        }
                         JSObject result = new JSObject();
                         result.put("bound", !blocked);
                         call.resolve(result);
@@ -139,20 +142,51 @@ public class OysterunAppHostsPlugin extends Plugin {
             call.reject("Could not save paired Hosts on this device.");
             return;
         }
-        call.resolve();
+        getBridge().executeOnMainThread(() -> {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).syncOriginHostMapFromPairings(records);
+            }
+            call.resolve();
+        });
     }
 
     @PluginMethod
     public void allow(PluginCall call) {
         String origin = call.getString("origin");
+        String hostId = call.getString("hostId", "");
         getBridge()
             .executeOnMainThread(() -> {
                 try {
-                    ((MainActivity) getActivity()).allowConnectedHost(origin);
+                    ((MainActivity) getActivity()).allowConnectedHost(origin, hostId);
                     call.resolve();
                 } catch (IllegalArgumentException error) {
                     call.reject(error.getMessage());
                 }
             });
+    }
+
+    @PluginMethod
+    public void consumePendingNotificationSwitch(PluginCall call) {
+        String switchId = call.getString("switchId", "");
+        getBridge().executeOnMainThread(() -> {
+            JSObject result = new JSObject();
+            org.json.JSONObject pending = getActivity() instanceof MainActivity
+                ? ((MainActivity) getActivity()).consumePendingNotificationSwitch(switchId)
+                : null;
+            result.put("pending", pending == null ? JSObject.NULL : pending);
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void clearPendingNotificationSwitch(PluginCall call) {
+        getBridge().executeOnMainThread(() -> {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).clearPendingNotificationSwitch();
+            }
+            JSObject result = new JSObject();
+            result.put("cleared", true);
+            call.resolve(result);
+        });
     }
 }
