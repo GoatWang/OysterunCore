@@ -422,9 +422,19 @@ try {
             loadIdentityCalled = true;
             throw new Error('Host web JS must NEVER call loadIdentity');
           },
+          ensureInstallation: async ({ cloudStage }: { cloudStage: string }) => ({
+            installation_id: 'inst-native-1',
+            cloud_stage: cloudStage || 'prod',
+            registered: true,
+          }),
           getPushStatus: async ({ hostId }: { hostId: string }) => {
             nativeGetPushStatusCalled = true;
-            return { status: 'missing', reason: 'host_not_paired', host_id: hostId };
+            return {
+              status: 'missing',
+              reason: 'host_not_paired',
+              host_id: hostId,
+              installation_id: 'inst-native-1',
+            };
           },
           registerPushToken: async () => {
             nativeRegisterCalled = true;
@@ -472,9 +482,115 @@ try {
     assert.equal(nativeRegisterCalled, true, 'Must use native isolated registerPushToken');
     assert.equal(loadIdentityCalled, false, 'Host web JS must NEVER call loadIdentity during token register');
     assert.equal(pairEndpointCalled, false, 'registerOysterunPushToken must NEVER auto-pair');
+
+    // ── 3b. P903-I3/I4 Seam #1: Native self-test push sends installation_id & preserves 409/429 ──
+    const { sendOysterunNativePushTestNotification } = await import(
+      '../src/oysterun/OysterunNotificationRuntime'
+    );
+    const { sendOysterunPushTestNotification } = await import('../src/oysterun/OysterunHostClient');
+    const pushTestBodies: Array<Record<string, unknown>> = [];
+    let pushTestMode: 'ok' | 'disabled_409' | 'ratelimit_429' = 'ok';
+    const seam1Fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/host-installations/pair')) {
+        pairEndpointCalled = true;
+        return new Response(JSON.stringify({}), { status: 500 });
+      }
+      if (url.includes('/devices/push/status')) {
+        return new Response(
+          JSON.stringify({
+            config: {
+              enabled: true,
+              cloud_delivery: true,
+              host_id: 'host-work-1',
+              cloud_api_url: 'https://api.oysterun.com',
+              cloud_api_stage: 'prod',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/devices/push/test')) {
+        const rawBody =
+          init?.body instanceof Uint8Array
+            ? new TextDecoder().decode(init.body)
+            : String(init?.body || '{}');
+        pushTestBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+        if (pushTestMode === 'disabled_409') {
+          return new Response(
+            JSON.stringify({
+              code: 'test_device_push_disabled',
+              error: 'Push notifications are turned off for this device.',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (pushTestMode === 'ratelimit_429') {
+          return new Response(
+            JSON.stringify({
+              code: 'rate_limited',
+              error: 'Too many test notifications right now.',
+            }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'sent',
+            results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    globals.fetch = seam1Fetch;
+    dom.window.fetch = seam1Fetch as typeof window.fetch;
+
+    // Explicit direct client call with installationId forwards installation_id
+    await sendOysterunPushTestNotification({ installationId: 'inst-explicit-1' });
+    assert.deepEqual(pushTestBodies.at(-1), { installation_id: 'inst-explicit-1' });
+
+    // Native self-test resolves installation_id from native isolated plugin (no auto-pair, no credential leak)
+    pushTestBodies.length = 0;
+    pushTestMode = 'ok';
+    await sendOysterunNativePushTestNotification();
+    assert.equal(pushTestBodies.length, 1);
+    assert.deepEqual(pushTestBodies[0], { installation_id: 'inst-native-1' });
+    assert.equal(pairEndpointCalled, false, 'Self-test push must NEVER trigger auto-pair');
+    assert.equal(loadIdentityCalled, false, 'Self-test push must NEVER call loadIdentity');
+
+    // HTTP 409 test_device_push_disabled: preserved cleanly, zero retry, never misreported as "No registered ... token"
+    pushTestBodies.length = 0;
+    pushTestMode = 'disabled_409';
+    await assert.rejects(
+      sendOysterunNativePushTestNotification(),
+      (err: Error & { status?: number; code?: string }) => {
+        assert.equal(err.status, 409);
+        assert.equal(err.code, 'test_device_push_disabled');
+        assert.doesNotMatch(err.message, /No registered .* token/i);
+        assert.match(err.message, /turned off/i);
+        return true;
+      }
+    );
+    assert.equal(pushTestBodies.length, 1, '409 must NOT auto-retry');
+
+    // HTTP 429 rate limit: preserved cleanly, zero retry, never misreported as "No registered ... token"
+    pushTestBodies.length = 0;
+    pushTestMode = 'ratelimit_429';
+    await assert.rejects(
+      sendOysterunNativePushTestNotification(),
+      (err: Error & { status?: number }) => {
+        assert.equal(err.status, 429);
+        assert.doesNotMatch(err.message, /No registered .* token/i);
+        assert.match(err.message, /Too many/i);
+        return true;
+      }
+    );
+    assert.equal(pushTestBodies.length, 1, '429 must NOT auto-retry');
   }
 
-  // ── 4. Capacitor Bootstrap static & contract audit (P902 + P903-I4) ──
+  // ── 4. Capacitor Bootstrap static & contract audit (P902 + P903-I4 + Seam #2) ──
   {
     const bootstrapHtml = readFileSync(
       resolve(webChatDir, 'capacitor-bootstrap/index.html'),
@@ -497,6 +613,80 @@ try {
     assert.match(bootstrapHtml, /enqueueBootstrapPendingLogout/);
     assert.match(bootstrapHtml, /flushBootstrapPendingLogouts/);
     assert.match(bootstrapHtml, /consumeNativePendingNotificationSwitch/);
+    // Seam #2: resolveBootstrapLocalInstallationId wired into ALL 3 device-key endpoints
+    // (QR enroll, authenticated session enroll, and /auth/verify-key) for Q3(b) B revocation sync.
+    assert.match(bootstrapHtml, /async function resolveBootstrapLocalInstallationId\s*\(/);
+    assert.match(
+      bootstrapHtml,
+      /async function enrollNativeHardwareKeyOnHost[\s\S]{0,2200}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*installationId/
+    );
+    assert.match(
+      bootstrapHtml,
+      /async function enrollNativeHardwareKeyWithAuthenticatedSession[\s\S]{0,2200}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*installationId/
+    );
+    assert.match(
+      bootstrapHtml,
+      /async function loginWithNativeHardwareKey[\s\S]{0,3600}resolveBootstrapLocalInstallationId[\s\S]{0,900}\/auth\/verify-key[\s\S]{0,900}installation_id:\s*installationId/
+    );
+
+    // Behavioral execution check of Seam #2 helper: returns native installation_id when available,
+    // and resolves null without throwing (never blocking login) when native plugin fails/absent.
+    const helperStart = bootstrapHtml.indexOf('async function resolveBootstrapLocalInstallationId(');
+    const helperEnd = bootstrapHtml.indexOf('async function enrollNativeHardwareKeyOnHost(', helperStart);
+    assert.ok(helperStart > 0 && helperEnd > helperStart, 'resolveBootstrapLocalInstallationId helper exists');
+    const helperSrc = bootstrapHtml.slice(helperStart, helperEnd);
+    const makeHelper = (cap: unknown, localStorageMap = new Map<string, string>()) =>
+      new Function(
+        'window',
+        'ACCOUNT_CLOUD_ORIGIN',
+        `${helperSrc}\nreturn resolveBootstrapLocalInstallationId;`
+      )(
+        {
+          Capacitor: cap,
+          localStorage: { getItem: (k: string) => localStorageMap.get(k) ?? null },
+        },
+        'https://api.oysterun.com'
+      ) as (stage?: string) => Promise<string | null>;
+
+    const iosEnsureHelper = makeHelper({
+      getPlatform: () => 'ios',
+      Plugins: {
+        OysterunAppAttest: {
+          ensureInstallation: async ({ cloudStage }: { cloudStage: string }) => ({
+            installation_id: `inst-ios-${cloudStage}`,
+          }),
+        },
+      },
+    });
+    assert.equal(await iosEnsureHelper('beta'), 'inst-ios-beta');
+
+    const androidEnsureHelper = makeHelper({
+      getPlatform: () => 'android',
+      Plugins: {
+        OysterunAndroidPush: {
+          ensureInstallation: async ({ cloudStage }: { cloudStage: string }) => ({
+            installation_id: `inst-and-${cloudStage}`,
+          }),
+        },
+      },
+    });
+    assert.equal(await androidEnsureHelper('prod'), 'inst-and-prod');
+
+    const failingPluginHelper = makeHelper({
+      getPlatform: () => 'ios',
+      Plugins: {
+        OysterunAppAttest: {
+          ensureInstallation: async () => {
+            throw new Error('offline');
+          },
+          loadIdentity: async () => {
+            throw new Error('keychain locked');
+          },
+        },
+      },
+    });
+    assert.equal(await failingPluginHelper('prod'), null, 'Plugin errors must resolve null without blocking login');
+
     // All 5 scan buttons use unified "Scan QR Code" (no legacy "Scan QR Code to Pair a Host").
     assert.doesNotMatch(bootstrapHtml, /Scan QR Code to Pair a Host/);
     // Preserve P024 required bundle markers.

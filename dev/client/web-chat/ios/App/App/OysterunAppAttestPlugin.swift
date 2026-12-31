@@ -225,9 +225,17 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
             if status == 403 {
                 let errCode = http?.value(forHTTPHeaderField: "x-oysterun-error-code") ?? (json["detail"] as? String ?? "")
                 if errCode == "host_pairing_revoked" {
-                    call.resolve(["status": "pairing_required", "reason": "host_pairing_revoked"])
+                    call.resolve([
+                        "status": "pairing_required",
+                        "reason": "host_pairing_revoked",
+                        "installation_id": inst.id,
+                    ])
                 } else {
-                    call.resolve(["status": "missing", "reason": "host_not_paired"])
+                    call.resolve([
+                        "status": "missing",
+                        "reason": "host_not_paired",
+                        "installation_id": inst.id,
+                    ])
                 }
                 return
             }
@@ -238,7 +246,11 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
             if let epoch = json["registration_epoch"] as? Int {
                 Self.recordRegistrationEpoch(epoch, hostId: hostId, cloudStage: stage)
             }
-            call.resolve(json)
+            var responseJson = json
+            if responseJson["installation_id"] == nil {
+                responseJson["installation_id"] = inst.id
+            }
+            call.resolve(responseJson)
         }
     }
 

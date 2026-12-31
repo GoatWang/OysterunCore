@@ -2264,6 +2264,79 @@
           return expected;
         }
 
+        // P903-I3/I4 Seam #2: Best-effort local installation_id resolver for /auth/devices/enroll
+        // and /auth/verify-key so the Host can record credential_id -> installation_id for
+        // synchronized device-key + push revocation (Q3(b) B / FIX-12.revoke).
+        // Never throws, never blocks login, and never triggers Host pairing.
+        async function resolveBootstrapLocalInstallationId(preferredStage) {
+          try {
+            const rawStage = String(preferredStage || '').trim().toLowerCase();
+            const cloudStage =
+              rawStage === 'prod' || rawStage === 'beta' || rawStage === 'dev'
+                ? rawStage
+                : 'prod';
+            const sanitizeId = (val) => {
+              const s = typeof val === 'string' ? val.trim() : '';
+              return s && s.length <= 128 ? s : null;
+            };
+            const cap = window.Capacitor;
+            const platform = cap?.getPlatform?.();
+            const pushPlugin =
+              platform === 'android'
+                ? cap?.Plugins?.OysterunAndroidPush
+                : cap?.Plugins?.OysterunAppAttest;
+            if (pushPlugin && typeof pushPlugin.ensureInstallation === 'function') {
+              const ensured = await pushPlugin
+                .ensureInstallation({ cloudStage })
+                .catch(() => null);
+              const ensuredId = sanitizeId(ensured?.installation_id);
+              if (ensuredId) return ensuredId;
+            }
+            const cloudOrigin = String(ACCOUNT_CLOUD_ORIGIN || 'https://api.oysterun.com').replace(
+              /\/+$/,
+              ''
+            );
+            const identityKey = `oysterun-cloud-installation-identity-v1:${cloudStage}:${cloudOrigin}`;
+            const extractIdFromRaw = (raw) => {
+              if (!raw || typeof raw !== 'string') return null;
+              try {
+                return sanitizeId(JSON.parse(raw)?.installation_id);
+              } catch {
+                return null;
+              }
+            };
+            if (pushPlugin && typeof pushPlugin.loadIdentity === 'function') {
+              const loaded = await pushPlugin
+                .loadIdentity({ key: identityKey })
+                .catch(() => null);
+              const loadedId = extractIdFromRaw(loaded?.identity);
+              if (loadedId) return loadedId;
+            }
+            if (
+              cap &&
+              typeof cap.isPluginAvailable === 'function' &&
+              typeof cap.nativePromise === 'function'
+            ) {
+              const pluginName =
+                platform === 'android' ? 'OysterunAndroidPush' : 'OysterunAppAttest';
+              if (cap.isPluginAvailable(pluginName)) {
+                const loaded = await cap
+                  .nativePromise(pluginName, 'loadIdentity', { key: identityKey })
+                  .catch(() => null);
+                const loadedId = extractIdFromRaw(loaded?.identity);
+                if (loadedId) return loadedId;
+              }
+            }
+            try {
+              const localId = extractIdFromRaw(window.localStorage?.getItem(identityKey));
+              if (localId) return localId;
+            } catch {}
+            return null;
+          } catch {
+            return null;
+          }
+        }
+
         async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
           const plugin = getDeviceKeyPlugin();
           if (!plugin) {
@@ -2297,6 +2370,9 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
+          const installationId = await resolveBootstrapLocalInstallationId(
+            enrollment?.cloud_api_stage || enrollment?.cloud_stage
+          );
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -2314,6 +2390,7 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2379,6 +2456,7 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
+          const installationId = await resolveBootstrapLocalInstallationId();
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -2398,6 +2476,7 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2487,6 +2566,9 @@
             err.code = 'hardware_key_unavailable';
             throw err;
           }
+          const installationId = await resolveBootstrapLocalInstallationId(
+            challengeData?.cloud_api_stage || challengeData?.cloud_stage
+          );
           const verifyRes = await fetch(`${base}/auth/verify-key`, {
             method: 'POST',
             signal,
@@ -2497,6 +2579,7 @@
               host_id: challengeData.host_id || hostId,
               host_fingerprint: challengeData.host_fingerprint || '',
               signature_b64: signRes.signatureBase64Url,
+              ...(installationId ? { installation_id: installationId } : {}),
             }),
           });
           const verifyData = await readJson(verifyRes);

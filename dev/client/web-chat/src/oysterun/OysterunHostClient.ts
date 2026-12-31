@@ -4559,6 +4559,7 @@ export type OysterunPushRegisterBody = {
 export type OysterunPushRegistrationStatus = {
   platform?: 'ios' | 'android';
   transport?: OysterunPushTransport;
+  installation_id?: string | null;
   status: 'registered' | 'missing' | 'invalid' | 'permission_denied' | 'pairing_required';
   reason?: string | null;
   invalidated_at?: string | null;
@@ -5972,10 +5973,76 @@ export async function readOysterunPushRegistrationStatus(
   }
 }
 
-export async function sendOysterunPushTestNotification(): Promise<OysterunPushTestResponse> {
+/**
+ * P903-I3/I4: Best-effort resolution of this phone's public Cloud installation_id
+ * for self-targeted POST /devices/push/test without exposing installation_credential
+ * or triggering automatic Host pairing.
+ */
+export async function resolveOysterunCurrentInstallationId(): Promise<string | null> {
+  const authEpoch = oysterunHostSignInEpoch;
+  let configuration: OysterunHostPushConfiguration | null = null;
+  try {
+    configuration = await readOysterunHostPushConfiguration(authEpoch);
+  } catch {
+    configuration = null;
+  }
+  const cloudStage = normalizeOysterunCloudStage(
+    configuration?.cloud_api_stage || getActiveOysterunCloudStage()
+  );
+  const hostId = configuration?.host_id || getActiveOysterunHostId();
+  const nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+  if (nativeIsolated) {
+    if (typeof nativeIsolated.ensureInstallation === 'function') {
+      try {
+        const bundleId = await resolveOysterunCloudBundleId({ body: {} }).catch(() => '');
+        const teamId = isOysterunAndroidApp()
+          ? null
+          : await resolveOysterunIOSAppAttestTeamId().catch(() => null);
+        const ensured = await nativeIsolated.ensureInstallation({
+          cloudStage,
+          ...(bundleId ? { bundleId } : {}),
+          teamId,
+        });
+        const ensuredId =
+          typeof ensured?.installation_id === 'string' ? ensured.installation_id.trim() : '';
+        if (ensuredId) return ensuredId;
+      } catch {
+        // Fall through to getPushStatus / cached identity.
+      }
+    }
+    if (hostId && typeof nativeIsolated.getPushStatus === 'function') {
+      try {
+        const status = await nativeIsolated.getPushStatus({ hostId, cloudStage });
+        const statusId =
+          typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
+        if (statusId) return statusId;
+      } catch {
+        // Fall through.
+      }
+    }
+  }
+  if (configuration?.cloud_api_url) {
+    const cached = loadOysterunCloudInstallationIdentity(
+      configuration.cloud_api_url,
+      configuration.cloud_api_stage
+    );
+    const cachedId =
+      typeof cached?.installation_id === 'string' ? cached.installation_id.trim() : '';
+    if (cachedId) return cachedId;
+  }
+  return null;
+}
+
+export async function sendOysterunPushTestNotification(
+  options?: { installationId?: string | null }
+): Promise<OysterunPushTestResponse> {
+  const installationId =
+    typeof options?.installationId === 'string' && options.installationId.trim()
+      ? options.installationId.trim()
+      : undefined;
   return hostJson<OysterunPushTestResponse>('/devices/push/test', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(installationId ? { installation_id: installationId } : {}),
   });
 }
 

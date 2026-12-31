@@ -1258,7 +1258,72 @@ async function isLocalNativeDeviceRegisteredInCloud(): Promise<boolean> {
 export async function sendOysterunNativePushTestNotification(): Promise<OysterunPushTestResponse> {
   const adapter = getOysterunNativePushAdapter();
   const deviceLabel = adapter?.deviceLabel ?? 'iPhone';
-  const result = await sendOysterunPushTestNotification();
+  // P903-I3/I4: Resolve this phone's own installation_id without triggering auto-pair so
+  // POST /devices/push/test strictly targets THIS device (never falling back to other phones).
+  let installationId: string | null = null;
+  if (typeof OysterunHostClient.resolveOysterunCurrentInstallationId === 'function') {
+    installationId = await OysterunHostClient.resolveOysterunCurrentInstallationId().catch(
+      () => null
+    );
+  }
+  if (!installationId && typeof OysterunHostClient.readOysterunPushRegistrationStatus === 'function') {
+    try {
+      const status = await OysterunHostClient.readOysterunPushRegistrationStatus({
+        allowInitialPair: false,
+      });
+      if (typeof status?.installation_id === 'string' && status.installation_id.trim()) {
+        installationId = status.installation_id.trim();
+      }
+    } catch {
+      // Never auto-pair or block the Host error path when status lookup fails.
+    }
+  }
+
+  let result: OysterunPushTestResponse;
+  try {
+    result = await sendOysterunPushTestNotification(
+      installationId ? { installationId } : undefined
+    );
+  } catch (err) {
+    // Preserve HTTP 409 test_device_push_disabled and HTTP 429 rate-limit responses cleanly
+    // (never rewrite them as "No registered token" and never auto-retry).
+    const httpErr = err as {
+      status?: number;
+      code?: string;
+      data?: { code?: string; error?: string; detail?: string };
+      message?: string;
+    };
+    const errorCode =
+      (typeof httpErr?.code === 'string' && httpErr.code.trim()) ||
+      (typeof httpErr?.data?.code === 'string' && httpErr.data.code.trim()) ||
+      '';
+    if (httpErr?.status === 409 || errorCode === 'test_device_push_disabled') {
+      const message =
+        (typeof httpErr?.data?.error === 'string' && httpErr.data.error.trim()) ||
+        (typeof httpErr?.message === 'string' && httpErr.message.trim()) ||
+        `Notifications are turned off for this ${deviceLabel} on this Host. Turn them on in Push Devices before sending a test.`;
+      throw Object.assign(new Error(message), {
+        status: httpErr?.status ?? 409,
+        code: errorCode || 'test_device_push_disabled',
+        data: httpErr?.data,
+      });
+    }
+    if (httpErr?.status === 429) {
+      const retryAfterSeconds = (err as { retryAfterSeconds?: number })?.retryAfterSeconds;
+      const message =
+        (typeof httpErr?.data?.error === 'string' && httpErr.data.error.trim()) ||
+        (typeof httpErr?.message === 'string' && httpErr.message.trim()) ||
+        'Too many test notifications right now. Wait a moment and try again.';
+      throw Object.assign(new Error(message), {
+        status: 429,
+        code: errorCode || 'rate_limited',
+        data: httpErr?.data,
+        ...(typeof retryAfterSeconds === 'number' ? { retryAfterSeconds } : {}),
+      });
+    }
+    throw err;
+  }
+
   const cloudResult = Array.isArray(result.results)
     ? result.results.find((entry) => entry?.delivery === 'cloud') ?? result.results[0]
     : undefined;

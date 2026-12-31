@@ -304,6 +304,7 @@ public class OysterunAndroidPushPlugin extends Plugin {
                         out.put("status", "missing");
                         out.put("reason", "host_not_paired");
                     }
+                    out.put("installation_id", inst.installationId);
                     call.resolve(out);
                     return;
                 }
@@ -315,7 +316,11 @@ public class OysterunAndroidPushPlugin extends Plugin {
                     int epoch = res.json.optInt("registration_epoch", -1);
                     if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
                 }
-                call.resolve(JSObject.fromJSONObject(res.json));
+                JSObject resolved = JSObject.fromJSONObject(res.json);
+                if (!resolved.has("installation_id") || resolved.getString("installation_id", "").trim().isEmpty()) {
+                    resolved.put("installation_id", inst.installationId);
+                }
+                call.resolve(resolved);
             } catch (Exception err) {
                 call.reject("Cloud push status request failed: " + err.getMessage());
             }
