@@ -439,6 +439,7 @@ export async function pollHostBindCodeStatus({
   bindCode,
   fetchFn = globalThis.fetch,
   timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+  shouldAbortCommit = null,
 } = {}) {
   const normalizedCode = normalizeString(bindCode);
   if (!normalizedCode) {
@@ -499,6 +500,24 @@ export async function pollHostBindCodeStatus({
   const status = normalizeString(payload.status) || "pending";
   let account = before;
   let ownerChangedOnRebind = payload.owner_changed_on_rebind === true;
+
+  // P901 H05: Before persisting ANY binding summary or owner-epoch side effects,
+  // re-verify that this bind_code flow has NOT been cancelled while the HTTP poll was in flight.
+  if (typeof shouldAbortCommit === "function" && (await shouldAbortCommit())) {
+    return {
+      status: "cancelled",
+      host_id: normalizeString(payload.host_id) || ctx.hostId,
+      expires_at: normalizeString(payload.expires_at),
+      bound: false,
+      bound_provider: null,
+      bound_email_display: null,
+      bound_user_id: null,
+      claimed_at: null,
+      owner_changed_on_rebind: false,
+      aborted_after_cancel: true,
+      account: before,
+    };
+  }
 
   if (
     status === "bound" &&
@@ -595,9 +614,34 @@ export async function cancelHostAccountBind({
     );
   }
 
+  // P901 H04: Require explicit Cloud confirmation (status === "cancelled" AND matching host_id).
+  // Never backfill missing required fields or treat pending / wrong-host responses as cancelled.
+  const confirmedStatus =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? normalizeString(payload.status)
+      : null;
+  const confirmedHostId =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? normalizeString(payload.host_id)
+      : null;
+  if (confirmedStatus !== "cancelled") {
+    throw createHostAccountError(
+      "cloud_bind_cancel_unconfirmed",
+      `Oysterun Cloud did not confirm cancellation for this binding QR code (status=${confirmedStatus || "missing"}).`,
+      502
+    );
+  }
+  if (!confirmedHostId || confirmedHostId !== ctx.hostId) {
+    throw createHostAccountError(
+      "cloud_bind_cancel_host_mismatch",
+      `Oysterun Cloud cancel confirmation host_id mismatch (expected=${ctx.hostId}, received=${confirmedHostId || "missing"}).`,
+      502
+    );
+  }
+
   return {
-    status: normalizeString(payload.status) || "cancelled",
-    host_id: normalizeString(payload.host_id) || ctx.hostId,
+    status: "cancelled",
+    host_id: confirmedHostId,
     bind_code: normalizedCode,
   };
 }

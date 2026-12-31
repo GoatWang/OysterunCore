@@ -217,6 +217,17 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
     }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
+    }
     if (req.pathname === '/setup/phone-pair/status') {
       return jsonResponse({ status: 'pending', bound: false, remote_ready: false });
     }
@@ -282,6 +293,17 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     }
     if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
+    }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
     }
     if (req.pathname === '/setup/phone-pair/status') {
       return jsonResponse({ status: 'pending', bound: false, remote_ready: false });
@@ -365,6 +387,17 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
           bindCounter === 1 ? BIND_QR_SVG : BIND_QR_SVG_2
         )
       );
+    }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
     }
     if (req.pathname === '/setup/phone-pair/status') {
       return jsonResponse({ status: 'pending', bound: false, remote_ready: false });
@@ -536,6 +569,17 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     }
     if (req.pathname === '/setup/phone-pair/start') {
       return jsonResponse(defaultBindStartPayload('bind-t5-unregistered', BIND_QR_SVG));
+    }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
     }
     if (req.pathname === '/setup/phone-pair/status') {
       return jsonResponse({ status: 'pending', bound: false, remote_ready: false });
@@ -725,6 +769,17 @@ for (const tc of [
     }
     if (req.pathname === '/auth/pairing-qr' || req.pathname === '/auth/bootstrap-token') {
       return jsonResponse(defaultLoginQrPayload(), 201);
+    }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
     }
     if (req.pathname === '/setup/phone-pair/status') {
       return jsonResponse({ status: 'pending', bound: false, remote_ready: false });

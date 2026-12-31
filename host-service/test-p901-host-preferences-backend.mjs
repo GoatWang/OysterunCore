@@ -12,6 +12,7 @@
 import "./production-isolation-test-guard.mjs";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+import { chromium } from "playwright";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -59,6 +60,8 @@ function startMockCloudServer() {
     cancelCalls: [],
     statusPolls: [],
     failNextCancelStatus: null,
+    overrideNextCancelResponse: null,
+    heldStatusPolls: new Map(),
     bound: false,
   };
   const server = http.createServer(async (req, res) => {
@@ -79,20 +82,29 @@ function startMockCloudServer() {
     if (req.method === "POST" && path === "/v1/account/bind-code") {
       state.bindCounter += 1;
       const bindCode = `bind-p901-${state.bindCounter}`;
-      const expiresAt = new Date(Date.now() + 600_000).toISOString();
+      // P901 blind-spot fix: deliberately give outer bind_code a DIFFERENT expiry (+900s)
+      // from local_enrollment (+600s) so local enrollment tests MUST sign local_enrollment.expires_at!
+      const expiresAt = new Date(Date.now() + 900_000).toISOString();
       state.activeBindCodes.set(bindCode, { status: "pending", expires_at: expiresAt });
       return send(200, {
         bind_code: bindCode,
         host_id: "host-p901-cloud-id",
         host_display_name: "P901 Host",
         expires_at: expiresAt,
-        expires_in_seconds: 600,
+        expires_in_seconds: 900,
         login_url: `https://cloud.test/bind/${bindCode}`,
       });
     }
     if (req.method === "GET" && path === "/v1/account/bind-code/status") {
       const bindCode = url.searchParams.get("bind_code") || "";
       state.statusPolls.push(bindCode);
+      const hold = state.heldStatusPolls.get(bindCode);
+      if (hold && !hold.consumed) {
+        hold.consumed = true;
+        hold.onArrived?.();
+        const delayedPayload = await hold.promise;
+        return send(200, delayedPayload);
+      }
       const entry = state.activeBindCodes.get(bindCode);
       if (!entry) return send(404, { detail: { error_code: "bind_code_not_found", message: "Not found" } });
       return send(200, {
@@ -108,6 +120,11 @@ function startMockCloudServer() {
         auth: req.headers.authorization || "",
         bind_code: body.bind_code || null,
       });
+      if (state.overrideNextCancelResponse) {
+        const override = state.overrideNextCancelResponse;
+        state.overrideNextCancelResponse = null;
+        return send(override.status ?? 200, override.body);
+      }
       if (state.failNextCancelStatus) {
         const failCode = state.failNextCancelStatus;
         state.failNextCancelStatus = null;
@@ -269,10 +286,11 @@ async function startHost({
 function makeNativeEnrollRequest(qrPayload) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spkiB64 = publicKey.export({ format: "der", type: "spki" }).toString("base64");
-  const expiresAtMs = Date.parse(qrPayload.expires_at || qrPayload.local_enrollment?.expires_at);
-  const enrId = qrPayload.enrollment_id || qrPayload.local_enrollment?.enrollment_id;
-  const enrSecret = qrPayload.enrollment_secret || qrPayload.local_enrollment?.enrollment_secret;
-  const hostFp = qrPayload.host_fingerprint || qrPayload.local_enrollment?.host_fingerprint;
+  // P901 blind-spot fix: prioritize local_enrollment.expires_at over outer bind_code expires_at!
+  const expiresAtMs = Date.parse(qrPayload.local_enrollment?.expires_at || qrPayload.expires_at);
+  const enrId = qrPayload.local_enrollment?.enrollment_id || qrPayload.enrollment_id;
+  const enrSecret = qrPayload.local_enrollment?.enrollment_secret || qrPayload.enrollment_secret;
+  const hostFp = qrPayload.local_enrollment?.host_fingerprint || qrPayload.host_fingerprint;
   // Compute keyFingerprint using node:crypto SHA-256 of DER SPKI
   return import("node:crypto").then(({ createHash }) => {
     const keyFingerprint = createHash("sha256")
@@ -526,7 +544,12 @@ try {
   assert.equal(scanReplacedC.status, 401);
 
   // T5: First-time Binding QR immediate cancel (local proof + per-bind-code poller + Cloud POST /v1/account/bind/cancel)
-  //     + concurrent Binding QR isolation + Cloud failure reporting (R6)
+  //     + same-window positive enrollment control (distinct outer vs local_enrollment expiry!)
+  //     + concurrent Binding QR isolation + H03/H04 strict Cloud cancel enforcement (R6)
+  const bindPos = await host1.api("/setup/phone-pair/start", {
+    method: "POST",
+    body: { allow_device_key: true },
+  });
   const bindA = await host1.api("/setup/phone-pair/start", {
     method: "POST",
     body: { allow_device_key: true },
@@ -535,8 +558,31 @@ try {
     method: "POST",
     body: { allow_device_key: true },
   });
+  assert.equal(bindPos.status, 200);
   assert.equal(bindA.status, 200);
   assert.equal(bindB.status, 200);
+  assert.notEqual(
+    bindPos.json.qr_payload.expires_at,
+    bindPos.json.qr_payload.local_enrollment.expires_at,
+    "Blind-spot guard: outer bind_code expires_at must differ from local_enrollment.expires_at"
+  );
+  // Same-window positive control: BEFORE cancel, a valid Binding QR local enrollment succeeds (200)
+  const enrollBindPos = await host1.api("/auth/devices/enroll", {
+    method: "POST",
+    auth: false,
+    body: await makeNativeEnrollRequest(bindPos.json.qr_payload),
+  });
+  assert.equal(enrollBindPos.status, 200, "Same-window positive control enrollment must succeed");
+  const posDeviceCheck = await fetch(`${host1.baseUrl}/auth/devices`, {
+    headers: { Authorization: `Bearer ${enrollBindPos.json.token}` },
+  });
+  assert.equal(posDeviceCheck.status, 200);
+  // Clean up bindPos Cloud code
+  await host1.api("/setup/phone-pair/cancel", {
+    method: "POST",
+    body: { bind_code: bindPos.json.bind_code },
+  });
+
   assert.equal(bindA.json.allow_device_key, true);
   assert.equal(bindA.json.qr_payload.local_enrollment.allow_device_key, true);
 
@@ -557,13 +603,24 @@ try {
     ),
     "Host MUST call Cloud POST /v1/account/bind/cancel with Bearer device token"
   );
-  // Local enrollment proof of bindA is rejected immediately
+  // Local enrollment proof of bindA is rejected immediately on BOTH enroll and one-time redeem (not expiry!)
   const scanBindA = await host1.api("/auth/devices/enroll", {
     method: "POST",
     auth: false,
     body: await makeNativeEnrollRequest(bindA.json.qr_payload),
   });
   assert.equal(scanBindA.status, 401);
+  const redeemBindA = await host1.api("/auth/qr/redeem-one-time", {
+    method: "POST",
+    auth: false,
+    body: {
+      enrollment_id: bindA.json.qr_payload.local_enrollment.enrollment_id,
+      enrollment_secret: bindA.json.qr_payload.local_enrollment.enrollment_secret,
+      host_id: bindA.json.qr_payload.host_id,
+      host_fingerprint: bindA.json.qr_payload.host_fingerprint,
+    },
+  });
+  assert.equal(redeemBindA.status, 401);
   // Concurrent bindB is untouched (still pending on Cloud & valid local enrollment)
   assert.equal(mockCloud.state.activeBindCodes.get(bindB.json.bind_code)?.status, "pending");
   const redeemBindB = await host1.api("/auth/qr/redeem-one-time", {
@@ -583,7 +640,41 @@ try {
     body: { bind_code: bindB.json.bind_code },
   });
 
-  // Cloud failure on /setup/phone-pair/cancel MUST return non-2xx partial_cancel_failed (never falsely claim both cancelled!)
+  // H01 backend: multi-ID replace_enrollment_ids invalidates ALL retained offline IDs on reissue
+  const qrOff1 = await host1.api("/auth/pairing-qr", { method: "POST", body: { allow_device_key: true } });
+  const qrOff2 = await host1.api("/auth/pairing-qr", { method: "POST", body: { allow_device_key: true } });
+  assert.equal(qrOff1.status, 201);
+  assert.equal(qrOff2.status, 201);
+  const qrReissue = await host1.api("/auth/pairing-qr", {
+    method: "POST",
+    body: {
+      allow_device_key: false,
+      replace_enrollment_id: qrOff1.json.enrollment_id,
+      replace_enrollment_ids: [qrOff1.json.enrollment_id, qrOff2.json.enrollment_id],
+    },
+  });
+  assert.equal(qrReissue.status, 201);
+  for (const oldQr of [qrOff1, qrOff2]) {
+    const oldEnroll = await host1.api("/auth/devices/enroll", {
+      method: "POST",
+      auth: false,
+      body: await makeNativeEnrollRequest(oldQr.json.qr_payload),
+    });
+    assert.equal(oldEnroll.status, 401, "H01: replaced QR must fail enroll with 401");
+    const oldRedeem = await host1.api("/auth/qr/redeem-one-time", {
+      method: "POST",
+      auth: false,
+      body: {
+        enrollment_id: oldQr.json.qr_payload.enrollment_id,
+        enrollment_secret: oldQr.json.qr_payload.enrollment_secret,
+        host_id: oldQr.json.qr_payload.host_id,
+        host_fingerprint: oldQr.json.qr_payload.host_fingerprint,
+      },
+    });
+    assert.equal(oldRedeem.status, 401, "H01: replaced QR must fail one-time redeem with 401");
+  }
+
+  // H03: Cloud failure on /setup/phone-pair/cancel AND on /setup/phone-pair/start replacement MUST fail closed!
   const bindFail = await host1.api("/setup/phone-pair/start", {
     method: "POST",
     body: { allow_device_key: true },
@@ -602,6 +693,73 @@ try {
   assert.equal(cancelBindFail.json.cancelled_enrollment, true);
   assert.equal(cancelBindFail.json.cancelled_cloud_bind, false);
   assert.equal(cancelBindFail.json.stopped_poller, true);
+  assert.equal(mockCloud.state.activeBindCodes.get(bindFail.json.bind_code)?.status, "pending");
+
+  // H03 direct replacement failure: POST /setup/phone-pair/start with replace_bind_code when Cloud cancel returns 503
+  // MUST NOT swallow the failure or mint a new code!
+  mockCloud.state.failNextCancelStatus = 503;
+  const replaceFail = await host1.api("/setup/phone-pair/start", {
+    method: "POST",
+    body: {
+      allow_device_key: false,
+      replace_enrollment_id: bindFail.json.enrollment_id,
+      replace_bind_code: bindFail.json.bind_code,
+    },
+  });
+  assert.equal(replaceFail.status, 503);
+  assert.equal(replaceFail.json.status, "partial_cancel_failed");
+  assert.equal(replaceFail.json.cancelled_cloud_bind, false);
+  assert.equal(mockCloud.state.activeBindCodes.get(bindFail.json.bind_code)?.status, "pending");
+
+  // Once Cloud recovers, retrying POST /setup/phone-pair/start with the SAME replace_bind_code succeeds AND cancels old Cloud code!
+  const replaceRecovered = await host1.api("/setup/phone-pair/start", {
+    method: "POST",
+    body: {
+      allow_device_key: false,
+      replace_enrollment_id: bindFail.json.enrollment_id,
+      replace_bind_code: bindFail.json.bind_code,
+    },
+  });
+  assert.equal(replaceRecovered.status, 200);
+  assert.equal(mockCloud.state.activeBindCodes.get(bindFail.json.bind_code)?.status, "cancelled");
+  await host1.api("/setup/phone-pair/cancel", {
+    method: "POST",
+    body: { bind_code: replaceRecovered.json.bind_code, enrollment_id: replaceRecovered.json.enrollment_id },
+  });
+
+  // H04: Malformed / unconfirmed Cloud cancel responses (200 {}, pending, wrong host_id) MUST fail closed with 502 partial_cancel_failed!
+  for (const [label, malformedBody] of [
+    ["empty-object", {}],
+    ["still-pending", { status: "pending", host_id: "host-p901-cloud-id" }],
+    ["wrong-host-id", { status: "cancelled", host_id: "wrong-host-999" }],
+  ]) {
+    const bindBad = await host1.api("/setup/phone-pair/start", {
+      method: "POST",
+      body: { allow_device_key: true },
+    });
+    assert.equal(bindBad.status, 200);
+    mockCloud.state.overrideNextCancelResponse = { status: 200, body: malformedBody };
+    const badCancelRes = await host1.api("/setup/phone-pair/cancel", {
+      method: "POST",
+      body: { enrollment_id: bindBad.json.enrollment_id, bind_code: bindBad.json.bind_code },
+    });
+    assert.equal(badCancelRes.status, 502, `H04 (${label}): Host must reject unconfirmed Cloud cancel with 502`);
+    assert.equal(badCancelRes.json.status, "partial_cancel_failed", `H04 (${label})`);
+    assert.equal(badCancelRes.json.cancelled_cloud_bind, false, `H04 (${label})`);
+    assert.equal(
+      mockCloud.state.activeBindCodes.get(bindBad.json.bind_code)?.status,
+      "pending",
+      `H04 (${label}): Cloud bind code stays pending`
+    );
+    // Positive control: valid Cloud cancel succeeds and transitions to cancelled
+    const retryOk = await host1.api("/setup/phone-pair/cancel", {
+      method: "POST",
+      body: { enrollment_id: bindBad.json.enrollment_id, bind_code: bindBad.json.bind_code },
+    });
+    assert.equal(retryOk.status, 200, `H04 (${label}): retry with valid Cloud ACK must succeed`);
+    assert.equal(retryOk.json.cancelled_cloud_bind, true);
+    assert.equal(mockCloud.state.activeBindCodes.get(bindBad.json.bind_code)?.status, "cancelled");
+  }
 
   // T6: Web Passkey backend endpoints remain intact (Owner 1059819 A)
   const passkeyOpts = await host1.api("/auth/passkey/register/options", {
@@ -680,8 +838,295 @@ try {
   const setupAfterUnbind = await host2.api("/setup/status");
   assert.equal(setupAfterUnbind.status, 200);
   assert.equal(setupAfterUnbind.json.remote_access_setup_completed_once, true);
+  await host2.stop();
+  host2 = null;
 
-  console.log("P901 Host backend verification suite PASS (T1..T6 all green)");
+  // ── H05: Late in-flight poll response for cancelled flow MUST NOT persist binding,
+  //         flip remote_access_setup_completed_once, or stop sibling flow B's poller! ──
+  mockCloud.state.bound = false;
+  const portH05 = await allocatePort();
+  const sitePortH05 = await allocatePort();
+  const hostH05 = await startHost({
+    configDir: join(workDir, "h05-late-poll-host"),
+    port: portH05,
+    sitePort: sitePortH05,
+    cloudUrl,
+  });
+  try {
+    assert.equal((await hostH05.api("/setup/status")).json.remote_access_setup_completed_once, false);
+    const flowA = await hostH05.api("/setup/phone-pair/start", { method: "POST", body: { allow_device_key: true } });
+    const flowB = await hostH05.api("/setup/phone-pair/start", { method: "POST", body: { allow_device_key: true } });
+    assert.equal(flowA.status, 200);
+    assert.equal(flowB.status, 200);
+
+    // Hold flow A's next Cloud status poll in-flight
+    let releaseHoldA;
+    let markArrivedA;
+    const arrivedA = new Promise((r) => { markArrivedA = r; });
+    const holdPromiseA = new Promise((r) => { releaseHoldA = r; });
+    mockCloud.state.heldStatusPolls.set(flowA.json.bind_code, {
+      consumed: false,
+      onArrived: markArrivedA,
+      promise: holdPromiseA,
+    });
+
+    // Trigger flow A status poll (which stays in-flight inside mockCloud)
+    const latePollReq = hostH05.api(`/setup/phone-pair/status?bind_code=${encodeURIComponent(flowA.json.bind_code)}`);
+    await arrivedA;
+
+    // While A's poll is in-flight, cancel A cleanly and verify Cloud confirms cancellation
+    const cancelFlowA = await hostH05.api("/setup/phone-pair/cancel", {
+      method: "POST",
+      body: { enrollment_id: flowA.json.enrollment_id, bind_code: flowA.json.bind_code },
+    });
+    assert.equal(cancelFlowA.status, 200);
+    assert.equal(cancelFlowA.json.cancelled_cloud_bind, true);
+
+    const pollsBBefore = mockCloud.state.statusPolls.filter((c) => c === flowB.json.bind_code).length;
+
+    // Release the late, out-of-order `bound: true` response for already-cancelled flow A!
+    releaseHoldA({
+      status: "bound",
+      host_id: "host-p901-cloud-id",
+      expires_at: flowA.json.expires_at,
+      bound: true,
+      bound_user_id: "usr-late-stale",
+      bound_provider: "google",
+      bound_email_display: "late-stale@example.com",
+      claimed_at: "2026-12-31T00:00:00Z",
+    });
+    const latePollRes = await latePollReq;
+    assert.equal(latePollRes.status, 200);
+    assert.equal(latePollRes.json.status, "cancelled");
+    assert.equal(latePollRes.json.bound, false);
+
+    // remote_access_setup_completed_once & account.bound MUST BOTH remain false!
+    const setupAfterLate = await hostH05.api("/setup/status");
+    const prefsAfterLate = await hostH05.api("/dev/preferences");
+    assert.equal(setupAfterLate.json.remote_access_setup_completed_once, false, "H05: late poll must NOT flip setup flag");
+    assert.equal(prefsAfterLate.json.remote_access_setup_completed_once, false, "H05: late poll must NOT flip prefs flag");
+    assert.equal(prefsAfterLate.json.account?.bound, false, "H05: late poll must NOT persist account binding");
+
+    // Sibling flow B's background poller MUST stay alive (poll count rises) and its local proof still enrolls 200!
+    await new Promise((r) => setTimeout(r, 900));
+    const pollsBAfter = mockCloud.state.statusPolls.filter((c) => c === flowB.json.bind_code).length;
+    assert.ok(pollsBAfter > pollsBBefore, `H05: sibling flow B poller must stay alive (before=${pollsBBefore}, after=${pollsBAfter})`);
+    const enrollFlowB = await hostH05.api("/auth/devices/enroll", {
+      method: "POST",
+      auth: false,
+      body: await makeNativeEnrollRequest(flowB.json.qr_payload),
+    });
+    assert.equal(enrollFlowB.status, 200, "H05: sibling flow B enrollment must still work");
+    await hostH05.api("/setup/phone-pair/cancel", {
+      method: "POST",
+      body: { bind_code: flowB.json.bind_code },
+    });
+  } finally {
+    await hostH05.stop();
+  }
+
+  // ── H06: Legacy Self-Hosted backfill, disabled/blank non-backfill, & monotonic persistence on PUT/disable/clear ──
+  const portH06Legacy = await allocatePort();
+  const hostH06Legacy = await startHost({
+    configDir: join(workDir, "h06-legacy-sh"),
+    port: portH06Legacy,
+    sitePort: await allocatePort(),
+    cloudUrl,
+    initialConfig: {
+      self_hosted_enabled: true,
+      self_hosted_url: "https://legacy-sh.example.com",
+    },
+  });
+  try {
+    assert.equal((await hostH06Legacy.api("/setup/status")).json.remote_access_setup_completed_once, true, "H06: active legacy self-hosted backfills true");
+    assert.equal((await hostH06Legacy.api("/dev/preferences")).json.remote_access_setup_completed_once, true, "H06: prefs backfills true");
+  } finally {
+    await hostH06Legacy.stop();
+  }
+
+  const portH06Draft = await allocatePort();
+  const hostH06Draft = await startHost({
+    configDir: join(workDir, "h06-draft-sh"),
+    port: portH06Draft,
+    sitePort: await allocatePort(),
+    cloudUrl,
+    initialConfig: {
+      self_hosted_enabled: false,
+      self_hosted_url: "https://inactive-draft.example.com",
+    },
+  });
+  try {
+    assert.equal((await hostH06Draft.api("/setup/status")).json.remote_access_setup_completed_once, false, "H06: disabled draft stays false");
+    // Saving valid enabled Self-Hosted flips monotonic flag to true
+    const saveValidSh = await hostH06Draft.api("/dev/self-hosted", {
+      method: "PUT",
+      body: { self_hosted_enabled: true, self_hosted_url: "https://active-sh.example.com" },
+    });
+    assert.equal(saveValidSh.status, 200);
+    assert.equal((await hostH06Draft.api("/setup/status")).json.remote_access_setup_completed_once, true, "H06: saving valid enabled self-hosted sets true");
+    // Disabling & clearing Self-Hosted MUST NOT revert flag to false!
+    await hostH06Draft.api("/dev/self-hosted", { method: "PUT", body: { self_hosted_enabled: false } });
+    await hostH06Draft.api("/dev/self-hosted/clear", { method: "POST", body: {} });
+    assert.equal((await hostH06Draft.api("/setup/status")).json.remote_access_setup_completed_once, true, "H06: flag remains true after disable & clear");
+    assert.equal((await hostH06Draft.api("/dev/preferences")).json.remote_access_setup_completed_once, true);
+  } finally {
+    await hostH06Draft.stop();
+  }
+
+  // ── H07: Dual-mode with stale persisted managed_tunnel_status="ready" but live runtime pending
+  //         MUST return 400 managed_tunnel_unavailable (matching GET /dev/preferences) ──
+  const portH07 = await allocatePort();
+  const hostH07 = await startHost({
+    configDir: join(workDir, "h07-stale-ready"),
+    port: portH07,
+    sitePort: await allocatePort(),
+    cloudUrl,
+    initialConfig: {
+      managed_tunnel_enabled: true,
+      managed_tunnel_status: "ready",
+      managed_endpoint: "https://h-stale-ready.tunnel.oysterun.com",
+      self_hosted_enabled: true,
+      self_hosted_url: "https://sh-h07.example.com",
+      self_hosted_qr_target_preference: "managed_tunnel",
+    },
+  });
+  try {
+    const prefsH07 = await hostH07.api("/dev/preferences");
+    assert.equal(prefsH07.status, 200);
+    assert.equal(prefsH07.json.managed_tunnel_status, "pending");
+    const staleReadyQr = await hostH07.api("/auth/pairing-qr", {
+      method: "POST",
+      body: {
+        allow_device_key: false,
+        expected_target_kind: "managed_tunnel",
+        expected_target_url: "https://h-stale-ready.tunnel.oysterun.com",
+      },
+    });
+    assert.equal(staleReadyQr.status, 400, "H07: pending runtime must reject Pairing QR even when persisted status=ready");
+    assert.equal(staleReadyQr.json.code, "managed_tunnel_unavailable");
+
+    // Disabling Relay lets Self-Hosted-only Pairing QR succeed cleanly
+    const offRelay = await hostH07.api("/dev/preferences/remote-access", { method: "POST", body: { enabled: false } });
+    assert.equal(offRelay.status, 200);
+    const shOnlyQr = await hostH07.api("/auth/pairing-qr", {
+      method: "POST",
+      body: { allow_device_key: false, expected_target_kind: "self_hosted", expected_target_url: "https://sh-h07.example.com" },
+    });
+    assert.equal(shOnlyQr.status, 201);
+    assert.equal(shOnlyQr.json.target_kind, "self_hosted");
+  } finally {
+    await hostH07.stop();
+  }
+
+  // ── H08: Real Chromium 4-Viewport Long-URL Wrap Proof (340/375/390/1280px) on BOTH
+  //         HostPreferencesSurface & OysterunSetupSurface for 119-char HTTP URL ──
+  const longHttpUrl = `http://${"x".repeat(50)}.${"y".repeat(44)}.example.com:8443`;
+  assert.equal(longHttpUrl.length, 119);
+  const portH08 = await allocatePort();
+  const hostH08 = await startHost({
+    configDir: join(workDir, "h08-long-http-wrap"),
+    port: portH08,
+    sitePort: await allocatePort(),
+    cloudUrl,
+    initialConfig: {
+      self_hosted_enabled: true,
+      self_hosted_url: longHttpUrl,
+      self_hosted_qr_target_preference: "self_hosted",
+    },
+  });
+  let browserH08 = null;
+  try {
+    browserH08 = await chromium.launch({ headless: true });
+    for (const [vw, vh] of [
+      [340, 844],
+      [375, 844],
+      [390, 844],
+      [1280, 860],
+    ]) {
+      const ctx = await browserH08.newContext({ viewport: { width: vw, height: vh } });
+      const page = await ctx.newPage();
+      await page.goto(`${hostH08.baseUrl}/app/settings`, { waitUntil: "domcontentloaded" });
+      await page.locator("#oysterun-host-login-password").fill("p901-test-password");
+      await page.getByRole("button", { name: "Open Oysterun" }).click();
+      await page.locator("#host-login-qr-btn").waitFor({ state: "visible", timeout: 10000 });
+      // Wait for preferences hydration so button is enabled
+      await page.waitForFunction(() => {
+        const btn = document.getElementById("host-login-qr-btn");
+        return Boolean(btn && !btn.disabled);
+      }, { timeout: 10000 });
+      await page.locator("#host-login-qr-btn").click();
+      const prefOverlay = page.locator('[data-testid="oysterun-http-pairing-qr-confirm-overlay"]');
+      await prefOverlay.waitFor({ state: "visible", timeout: 5000 });
+      const prefMetrics = await prefOverlay.evaluate((dialog) => {
+        const dRect = dialog.getBoundingClientRect();
+        const p = dialog.querySelector("p");
+        const strong = dialog.querySelector("strong");
+        const btns = Array.from(dialog.querySelectorAll("button"));
+        return {
+          scrollWidth: dialog.scrollWidth,
+          clientWidth: dialog.clientWidth,
+          dialogRight: dRect.right,
+          pRight: p ? p.getBoundingClientRect().right : 0,
+          strongRight: strong ? strong.getBoundingClientRect().right : 0,
+          strongText: strong?.textContent || "",
+          allButtonsInside: btns.every((b) => {
+            const r = b.getBoundingClientRect();
+            return r.left >= dRect.left - 1 && r.right <= dRect.right + 1 && r.right <= window.innerWidth + 1;
+          }),
+        };
+      });
+      assert.ok(
+        prefMetrics.scrollWidth <= prefMetrics.clientWidth + 1,
+        `H08 HostPrefs ${vw}px dialog must not overflow horizontally: ${JSON.stringify(prefMetrics)}`
+      );
+      assert.ok(prefMetrics.pRight <= prefMetrics.dialogRight + 1, `H08 HostPrefs ${vw}px p clipped: ${JSON.stringify(prefMetrics)}`);
+      assert.ok(prefMetrics.strongRight <= prefMetrics.dialogRight + 1, `H08 HostPrefs ${vw}px URL clipped: ${JSON.stringify(prefMetrics)}`);
+      assert.equal(prefMetrics.strongText, longHttpUrl);
+      assert.equal(prefMetrics.allButtonsInside, true, `H08 HostPrefs ${vw}px buttons out of bounds`);
+      await page.locator('[data-testid="oysterun-http-pairing-qr-cancel"]').click();
+
+      // Now verify OysterunSetupSurface direct_pair Pair over HTTP? dialog at the exact same viewport!
+      await page.goto(`${hostH08.baseUrl}/app/setup?step=phone&intent=direct_pair`, { waitUntil: "domcontentloaded" });
+      await page.locator("#setup-phone-next-btn").waitFor({ state: "visible", timeout: 10000 });
+      await page.locator("#setup-phone-next-btn").click();
+      await page.locator("#setup-pair-generate-btn").waitFor({ state: "visible", timeout: 10000 });
+      await page.locator("#setup-pair-generate-btn").click();
+      const setupOverlay = page.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]');
+      await setupOverlay.waitFor({ state: "visible", timeout: 5000 });
+      const setupMetrics = await setupOverlay.evaluate((dialog) => {
+        const dRect = dialog.getBoundingClientRect();
+        const p = dialog.querySelector("p");
+        const strong = dialog.querySelector("strong");
+        const btns = Array.from(dialog.querySelectorAll("button"));
+        return {
+          scrollWidth: dialog.scrollWidth,
+          clientWidth: dialog.clientWidth,
+          dialogRight: dRect.right,
+          pRight: p ? p.getBoundingClientRect().right : 0,
+          strongRight: strong ? strong.getBoundingClientRect().right : 0,
+          strongText: strong?.textContent || "",
+          allButtonsInside: btns.every((b) => {
+            const r = b.getBoundingClientRect();
+            return r.left >= dRect.left - 1 && r.right <= dRect.right + 1 && r.right <= window.innerWidth + 1;
+          }),
+        };
+      });
+      assert.ok(
+        setupMetrics.scrollWidth <= setupMetrics.clientWidth + 1,
+        `H08 Setup ${vw}px dialog must not overflow horizontally: ${JSON.stringify(setupMetrics)}`
+      );
+      assert.ok(setupMetrics.pRight <= setupMetrics.dialogRight + 1, `H08 Setup ${vw}px p clipped: ${JSON.stringify(setupMetrics)}`);
+      assert.ok(setupMetrics.strongRight <= setupMetrics.dialogRight + 1, `H08 Setup ${vw}px URL clipped: ${JSON.stringify(setupMetrics)}`);
+      assert.equal(setupMetrics.strongText, longHttpUrl);
+      assert.equal(setupMetrics.allButtonsInside, true, `H08 Setup ${vw}px buttons out of bounds`);
+      await ctx.close();
+    }
+  } finally {
+    await browserH08?.close();
+    await hostH08.stop();
+  }
+
+  console.log("P901 Host backend verification suite PASS (T1..T6 + H01..H08 all green)");
 } finally {
   if (host1) await host1.stop();
   if (host2) await host2.stop();

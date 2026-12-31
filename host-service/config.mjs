@@ -1,5 +1,6 @@
 import { CLOUD_IDENTITY_KEYS, DEBUG_CONFIG_KEYS } from "./config-storage-shape.mjs";
 import { PRODUCT_CLOUD_BACKEND_URL, normalizeCloudBackendUrl, normalizeCloudIdentity, hasCloudIdentityValue } from "./cloud-identity-envelope.mjs";
+import { readSelfHostedConfig } from "./self-hosted.mjs";
 import {
   CloudIsolationGuardError,
   assertExpectedCloudOrigin,
@@ -2459,14 +2460,20 @@ function normalizeConfig(config) {
     migratedCredentialConfig.managed_tunnel_enabled,
     managedEndpoint
   );
-  // P901 (Owner 1059666 A / R5): monotonic flag tracking whether Remote Access has
+  // P901 (Owner 1059666 A / R5 / H06): monotonic flag tracking whether Remote Access has
   // ever been set up on this Host. Automatically backfills true on upgrade if
-  // managed tunnel, managed endpoint, or account binding history already exists,
-  // and never resets to false on disable or unbind.
+  // managed tunnel, managed endpoint, valid active Self-Hosted remote URL, or account
+  // binding history already exists, and never resets to false on disable, clear, or unbind.
+  // Blank legacy configs, disabled drafts, and loopback/invalid URLs do NOT trigger backfill.
+  const activeSelfHosted = readSelfHostedConfig(migratedCredentialConfig);
+  const hasValidActiveSelfHosted = Boolean(
+    activeSelfHosted.enabled === true && activeSelfHosted.active_dashboard_url
+  );
   const remoteAccessSetupCompletedOnce = Boolean(
     migratedCredentialConfig.remote_access_setup_completed_once === true ||
       managedTunnelEnabled === true ||
       Boolean(managedEndpoint) ||
+      hasValidActiveSelfHosted ||
       Boolean(normalizeString(cloudIdentity.bound_user_id)) ||
       Boolean(normalizeString(cloudIdentity.claimed_at))
   );

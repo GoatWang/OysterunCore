@@ -1009,10 +1009,13 @@ export function HostPreferencesSurface() {
   const [error, setError] = useState('');
   // P781: the Relay refused the Preferences read because the Oysterun traffic is used up.
   const [trafficLimited, setTrafficLimited] = useState(false);
-  // P901 (Owner 1059666 A): routine Pairing QR defaults to unchecked (one-time sign-in).
+  // P901 (Owner 1059666 A / H01): routine Pairing QR defaults to unchecked (one-time sign-in).
+  // Retain all unconfirmed/replaced enrollment IDs until Host confirms invalidation.
   const [allowKey, setAllowKey] = useState(false);
   const [qrGeneratedOnce, setQrGeneratedOnce] = useState(false);
-  const lastReplacedQrEnrollmentIdRef = useRef<string | null>(null);
+  const pendingCancelQrEnrollmentIdsRef = useRef<Set<string>>(new Set());
+  const qrFlowGenRef = useRef(0);
+  const qrLoadingRef = useRef(false);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
   const [pendingHttpQrTargetUrl, setPendingHttpQrTargetUrl] = useState<string | null>(null);
   const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
@@ -2124,11 +2127,16 @@ export function HostPreferencesSurface() {
     }
   }, [pendingHttpQrTargetUrl, pairingQrTargetUrl]);
   const cancelPairingQrOnHost = async (enrollmentId: string) => {
+    const normalizedId = clean(enrollmentId);
+    if (!normalizedId) return;
+    // P901 H01: Track pending cancel ID BEFORE sending the request and retain it until Host confirms HTTP 200.
+    pendingCancelQrEnrollmentIdsRef.current.add(normalizedId);
     try {
       await requestOysterunSessionSurface('/auth/pairing-qr/cancel', {
         method: 'POST',
-        body: JSON.stringify({ enrollment_id: enrollmentId }),
+        body: JSON.stringify({ enrollment_id: normalizedId }),
       });
+      pendingCancelQrEnrollmentIdsRef.current.delete(normalizedId);
     } catch (reason) {
       showOysterunShellNotice(
         errorText(reason, {
@@ -2141,26 +2149,31 @@ export function HostPreferencesSurface() {
   };
   const handleAllowKeyToggle = (nextChecked: boolean) => {
     const previousEnrollmentId = clean(qr?.enrollment_id);
+    qrFlowGenRef.current += 1;
     setAllowKey(nextChecked);
     if (qr) {
       setQrGeneratedOnce(true);
       setQr(null);
       setQrError('');
       if (previousEnrollmentId) {
+        pendingCancelQrEnrollmentIdsRef.current.add(previousEnrollmentId);
         if (!nextChecked) {
-          // P901 R6 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host.
-          lastReplacedQrEnrollmentIdRef.current = null;
+          // P901 R6 / H01 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host,
+          // while retaining the enrollment ID in pendingCancelQrEnrollmentIdsRef until confirmed.
           void cancelPairingQrOnHost(previousEnrollmentId);
-        } else {
-          lastReplacedQrEnrollmentIdRef.current = previousEnrollmentId;
         }
       }
     }
   };
   const performGenerateQr = async () => {
-    if (qrLoading) return;
-    const replaceId = clean(qr?.enrollment_id) || lastReplacedQrEnrollmentIdRef.current;
-    lastReplacedQrEnrollmentIdRef.current = null;
+    if (qrLoadingRef.current || qrLoading) return;
+    qrLoadingRef.current = true;
+    const gen = (qrFlowGenRef.current += 1);
+    const activeId = clean(qr?.enrollment_id);
+    if (activeId) {
+      pendingCancelQrEnrollmentIdsRef.current.add(activeId);
+    }
+    const replaceIds = Array.from(pendingCancelQrEnrollmentIdsRef.current);
     setQrLoading(true); setQrError(''); setQr(null);
     try {
       const generated = await requestOysterunSessionSurface<LoginQr>('/auth/pairing-qr', {
@@ -2169,16 +2182,37 @@ export function HostPreferencesSurface() {
           allow_device_key: allowKey,
           ...(pairingQrTargetUrl ? { expected_target_url: pairingQrTargetUrl } : {}),
           ...(expectedPairingQrTargetKind ? { expected_target_kind: expectedPairingQrTargetKind } : {}),
-          ...(replaceId ? { replace_enrollment_id: replaceId } : {}),
+          ...(replaceIds.length > 0
+            ? {
+                replace_enrollment_id: replaceIds[0],
+                replace_enrollment_ids: replaceIds,
+              }
+            : {}),
         }),
       });
+      // Host atomically invalidated every ID in replaceIds before issuing generated.
+      for (const oldId of replaceIds) {
+        pendingCancelQrEnrollmentIdsRef.current.delete(oldId);
+      }
+      if (gen !== qrFlowGenRef.current) {
+        // A newer user action (e.g. checkbox toggle or target switch) superseded this in-flight response;
+        // invalidate the newly minted QR so it never becomes an orphaned active credential.
+        const orphanedId = clean(generated?.enrollment_id);
+        if (orphanedId) {
+          void cancelPairingQrOnHost(orphanedId);
+        }
+        return;
+      }
       setQr(generated);
       setQrGeneratedOnce(true);
       setRestartStatus('');
     } catch (reason) {
-      setQrError(errorText(reason));
-      setQr(null);
+      if (gen === qrFlowGenRef.current) {
+        setQrError(errorText(reason));
+        setQr(null);
+      }
     } finally {
+      qrLoadingRef.current = false;
       setQrLoading(false);
     }
   };
@@ -3886,7 +3920,8 @@ export function HostPreferencesSurface() {
                       disabled={disabled || selfHostedSaving || selfHostedClearing}
                       onChange={(event) => {
                         const prevId = clean(qr?.enrollment_id);
-                        if (prevId) lastReplacedQrEnrollmentIdRef.current = prevId;
+                        qrFlowGenRef.current += 1;
+                        if (prevId) pendingCancelQrEnrollmentIdsRef.current.add(prevId);
                         setQr(null);
                         setSelfHostedQrPrefDraft(
                           event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
@@ -4391,10 +4426,16 @@ export function HostPreferencesSurface() {
         },
       ]}
     >
-      <p>
-        This QR code points to <strong>{pendingHttpQrTargetUrl}</strong>, which uses unencrypted
-        HTTP. Someone on the network could steal your credentials or take over your session when you
-        pair or sign in.
+      <p style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}>
+        This QR code points to{' '}
+        <strong
+          data-testid="oysterun-http-pairing-qr-url"
+          style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+        >
+          {pendingHttpQrTargetUrl}
+        </strong>
+        , which uses unencrypted HTTP. Someone on the network could steal your credentials or take
+        over your session when you pair or sign in.
       </p>
     </OysterunOverlay>
   {dialog}

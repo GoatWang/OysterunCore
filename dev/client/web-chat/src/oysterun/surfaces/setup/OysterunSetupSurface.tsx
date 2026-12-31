@@ -272,7 +272,9 @@ export function OysterunSetupSurface({
   const [regenerating, setRegenerating] = useState(false);
   const [keyInfoOpen, setKeyInfoOpen] = useState(false);
   const closeKeyInfo = useCallback(() => setKeyInfoOpen(false), []);
-  const pendingReplaceQrRef = useRef<{ enrollment_id?: string | null; bind_code?: string | null } | null>(null);
+  const unconfirmedEnrollmentIdsRef = useRef<Set<string>>(new Set());
+  const unconfirmedBindCodesRef = useRef<Set<string>>(new Set());
+  const step2bInFlightRef = useRef(false);
   const [step2bQr, setStep2bQr] = useState<Step2bPairQrPayload | null>(null);
   const [step2bState, setStep2bState] = useState<Step2bPairState>('idle');
   const [step2bError, setStep2bError] = useState('');
@@ -445,13 +447,83 @@ export function OysterunSetupSurface({
   // NEVER invoked on Step 2 localhost path or Step 2A (Back / Skip).
   // P852 D1-A: intent=direct_pair issues a direct hardware-key Pairing QR via POST /auth/pairing-qr
   // (offline/pure self-hosted compatible; prompts Pair over HTTP? when target is non-loopback http://).
+  const recordUnconfirmedCancel = useCallback(
+    (entry: { enrollment_id?: string | null; bind_code?: string | null } | null | undefined) => {
+      const enr = typeof entry?.enrollment_id === 'string' ? entry.enrollment_id.trim() : '';
+      const code = typeof entry?.bind_code === 'string' ? entry.bind_code.trim() : '';
+      if (enr) unconfirmedEnrollmentIdsRef.current.add(enr);
+      if (code) unconfirmedBindCodesRef.current.add(code);
+    },
+    []
+  );
+
+  const clearConfirmedCancel = useCallback(
+    (enrollmentIds: string[], bindCodes: string[] = []) => {
+      for (const enr of enrollmentIds) {
+        if (enr) unconfirmedEnrollmentIdsRef.current.delete(enr);
+      }
+      for (const code of bindCodes) {
+        if (code) unconfirmedBindCodesRef.current.delete(code);
+      }
+    },
+    []
+  );
+
+  const cancelStep2bQrOnHost = useCallback(
+    async (prevQr: Step2bPairQrPayload) => {
+      const enrId = typeof prevQr.enrollment_id === 'string' ? prevQr.enrollment_id.trim() : '';
+      const bindCode = typeof prevQr.bind_code === 'string' ? prevQr.bind_code.trim() : '';
+      recordUnconfirmedCancel({ enrollment_id: enrId, bind_code: bindCode });
+      try {
+        if (prevQr.mode === 'bind' || bindCode) {
+          const res = await fetch('/setup/phone-pair/cancel', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              enrollment_id: enrId || null,
+              bind_code: bindCode || null,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || (bindCode && data?.cancelled_cloud_bind !== true)) {
+            throw new Error(
+              data?.error ||
+                'Could not cancel the previous binding QR code on both Host and Cloud.'
+            );
+          }
+          clearConfirmedCancel(enrId ? [enrId] : [], bindCode ? [bindCode] : []);
+        } else if (enrId) {
+          const res = await fetch('/auth/pairing-qr/cancel', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ enrollment_id: enrId }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data?.error || 'Could not cancel the previous QR code on the Host.');
+          }
+          clearConfirmedCancel([enrId], []);
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not invalidate the previous QR code on the Host. Check your connection and try again.';
+        showOysterunShellNotice(msg, { error: true });
+      }
+    },
+    [clearConfirmedCancel, recordUnconfirmedCancel]
+  );
+
   const issueDirectPairingQr = useCallback(
     async (
       gen: number,
       {
         allowDeviceKey,
-        replaceEnrollmentId = null,
-      }: { allowDeviceKey: boolean; replaceEnrollmentId?: string | null }
+        replaceEnrollmentIds = [],
+      }: { allowDeviceKey: boolean; replaceEnrollmentIds?: string[] }
     ) => {
       const loginResponse = await fetch('/auth/pairing-qr', {
         method: 'POST',
@@ -459,13 +531,28 @@ export function OysterunSetupSurface({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           allow_device_key: allowDeviceKey,
-          ...(replaceEnrollmentId ? { replace_enrollment_id: replaceEnrollmentId } : {}),
+          ...(replaceEnrollmentIds.length > 0
+            ? {
+                replace_enrollment_id: replaceEnrollmentIds[0],
+                replace_enrollment_ids: replaceEnrollmentIds,
+              }
+            : {}),
         }),
       });
       const loginData = await loginResponse.json().catch(() => ({}));
-      if (gen !== step2bGenRef.current) return;
       if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
+        if (gen !== step2bGenRef.current) return;
         throw new Error(loginData?.error || 'Could not generate Pairing QR code.');
+      }
+      clearConfirmedCancel(replaceEnrollmentIds, []);
+      if (gen !== step2bGenRef.current) {
+        if (loginData?.enrollment_id) {
+          void cancelStep2bQrOnHost({
+            mode: 'login',
+            enrollment_id: String(loginData.enrollment_id),
+          });
+        }
+        return;
       }
       setStep2bQr({
         mode: 'login',
@@ -480,48 +567,25 @@ export function OysterunSetupSurface({
       setRegenerating(true);
       setStep2bState('waiting_scan');
     },
-    []
+    [cancelStep2bQrOnHost, clearConfirmedCancel]
   );
 
-  const cancelStep2bQrOnHost = useCallback(async (prevQr: Step2bPairQrPayload) => {
-    try {
-      if (prevQr.mode === 'bind') {
-        const res = await fetch('/setup/phone-pair/cancel', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            enrollment_id: prevQr.enrollment_id || null,
-            bind_code: prevQr.bind_code || null,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(
-            data?.error ||
-              'Could not cancel the previous binding QR code on both Host and Cloud.'
-          );
-        }
-      } else if (prevQr.enrollment_id) {
-        const res = await fetch('/auth/pairing-qr/cancel', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ enrollment_id: prevQr.enrollment_id }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data?.error || 'Could not cancel the previous QR code on the Host.');
-        }
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Could not invalidate the previous QR code on the Host. Check your connection and try again.';
-      showOysterunShellNotice(msg, { error: true });
+  const abandonActiveStep2bQr = useCallback(() => {
+    const activeQr = step2bQr;
+    const isUnfinished =
+      Boolean(activeQr) &&
+      step2bState !== 'remote_ready' &&
+      step2bState !== 'connecting_remote' &&
+      step2bState !== 'expired' &&
+      step2bState !== 'cancelled';
+    stopStep2bPolling();
+    step2bInFlightRef.current = false;
+    setStep2bQr(null);
+    if (isUnfinished && activeQr) {
+      recordUnconfirmedCancel(activeQr);
+      void cancelStep2bQrOnHost(activeQr);
     }
-  }, []);
+  }, [cancelStep2bQrOnHost, recordUnconfirmedCancel, step2bQr, step2bState, stopStep2bPolling]);
 
   const handleStep2bAllowKeyToggle = (nextChecked: boolean) => {
     allowKeyUserTouchedRef.current = true;
@@ -532,29 +596,34 @@ export function OysterunSetupSurface({
     }
     if (prevQr) {
       stopStep2bPolling();
+      step2bInFlightRef.current = false;
       setStep2bQr(null);
       setStep2bState('idle');
+      recordUnconfirmedCancel(prevQr);
       if (!nextChecked) {
-        // P901 R6 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host (& Cloud for Bind QR).
-        pendingReplaceQrRef.current = null;
+        // P901 R6 / H03 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host (& Cloud for Bind QR),
+        // retaining IDs in unconfirmed*Ref until both Host and Cloud confirm cancellation.
         void cancelStep2bQrOnHost(prevQr);
-      } else {
-        pendingReplaceQrRef.current = {
-          enrollment_id: prevQr.enrollment_id || null,
-          bind_code: prevQr.bind_code || null,
-        };
       }
     }
   };
 
   const startStep2bQr = useCallback(async ({ confirmedHttpUrl = null }: { confirmedHttpUrl?: string | null } = {}) => {
-    const prevReplace = step2bQr
-      ? {
-          enrollment_id: step2bQr.enrollment_id || null,
-          bind_code: step2bQr.bind_code || null,
-        }
-      : pendingReplaceQrRef.current;
-    pendingReplaceQrRef.current = null;
+    if (step2bInFlightRef.current) return;
+    step2bInFlightRef.current = true;
+    if (
+      step2bQr &&
+      step2bState !== 'remote_ready' &&
+      step2bState !== 'connecting_remote'
+    ) {
+      if (step2bState === 'cancelled' || step2bState === 'expired') {
+        recordUnconfirmedCancel({ enrollment_id: step2bQr.enrollment_id, bind_code: null });
+      } else {
+        recordUnconfirmedCancel(step2bQr);
+      }
+    }
+    const replaceEnrollmentIds = Array.from(unconfirmedEnrollmentIdsRef.current);
+    const replaceBindCodes = Array.from(unconfirmedBindCodesRef.current);
     stopStep2bPolling();
     const gen = step2bGenRef.current;
     setStep2bState('loading');
@@ -564,6 +633,31 @@ export function OysterunSetupSurface({
     setStep2bRemoteUrl(null);
     setPendingHttpPairUrl(null);
     resolveOysterunShellNotice('setup-phone-pair-expired');
+    const flushPendingBindCancelsBeforeDirectQr = async () => {
+      if (replaceBindCodes.length === 0) return;
+      const cancelRes = await fetch('/setup/phone-pair/cancel', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          enrollment_id: replaceEnrollmentIds[0] || null,
+          enrollment_ids: replaceEnrollmentIds,
+          bind_code: replaceBindCodes[0] || null,
+          bind_codes: replaceBindCodes,
+        }),
+      });
+      const cancelData = await cancelRes.json().catch(() => ({}));
+      const alreadyConsumed =
+        cancelRes.status === 409 && cancelData?.error_code === 'bind_code_already_used';
+      if (!alreadyConsumed && (!cancelRes.ok || cancelData?.cancelled_cloud_bind !== true)) {
+        const errMsg =
+          cancelData?.error ||
+          'Could not cancel the previous binding QR code on both Host and Cloud.';
+        showOysterunShellNotice(errMsg, { error: true });
+        throw new Error(errMsg);
+      }
+      clearConfirmedCancel(replaceEnrollmentIds, replaceBindCodes);
+    };
     try {
       if (isDirectPairIntent) {
         const candidateTarget = status?.remote_url || '';
@@ -572,9 +666,11 @@ export function OysterunSetupSurface({
           setStep2bState('idle');
           return;
         }
+        await flushPendingBindCancelsBeforeDirectQr();
+        if (gen !== step2bGenRef.current) return;
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
-          replaceEnrollmentId: prevReplace?.enrollment_id || null,
+          replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
         });
         return;
       }
@@ -626,9 +722,11 @@ export function OysterunSetupSurface({
           setStep2bState('idle');
           return;
         }
+        await flushPendingBindCancelsBeforeDirectQr();
+        if (gen !== step2bGenRef.current) return;
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
-          replaceEnrollmentId: prevReplace?.enrollment_id || null,
+          replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
         });
         return;
       }
@@ -639,14 +737,41 @@ export function OysterunSetupSurface({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           allow_device_key: allowKey,
-          ...(prevReplace?.enrollment_id ? { replace_enrollment_id: prevReplace.enrollment_id } : {}),
-          ...(prevReplace?.bind_code ? { replace_bind_code: prevReplace.bind_code } : {}),
+          ...(replaceEnrollmentIds.length > 0
+            ? {
+                replace_enrollment_id: replaceEnrollmentIds[0],
+                replace_enrollment_ids: replaceEnrollmentIds,
+              }
+            : {}),
+          ...(replaceBindCodes.length > 0
+            ? {
+                replace_bind_code: replaceBindCodes[0],
+                replace_bind_codes: replaceBindCodes,
+              }
+            : {}),
         }),
       });
       const data = await response.json().catch(() => ({}));
-      if (gen !== step2bGenRef.current) return;
       if (!response.ok) {
-        throw new Error(data?.error || `Could not create pairing QR code (${response.status})`);
+        if (gen !== step2bGenRef.current) return;
+        const errMsg = data?.error || `Could not create pairing QR code (${response.status})`;
+        if (data?.status === 'partial_cancel_failed') {
+          showOysterunShellNotice(errMsg, { error: true });
+        }
+        throw new Error(errMsg);
+      }
+      // P901 H03: Clear replaced IDs ONLY after Host + Cloud confirmed replacement succeeded.
+      clearConfirmedCancel(replaceEnrollmentIds, replaceBindCodes);
+      if (gen !== step2bGenRef.current) {
+        // Flow was superseded (e.g. Back clicked mid-flight): immediately cancel the orphaned QR.
+        if (data?.bind_code || data?.enrollment_id) {
+          void cancelStep2bQrOnHost({
+            mode: 'bind',
+            bind_code: data?.bind_code ? String(data.bind_code) : null,
+            enrollment_id: data?.enrollment_id ? String(data.enrollment_id) : null,
+          });
+        }
+        return;
       }
       if (data?.remote_ready === true) {
         if (data?.bound_email_display) {
@@ -786,11 +911,28 @@ export function OysterunSetupSurface({
       const msg = err instanceof Error ? err.message : 'Could not prepare pairing QR code.';
       setStep2bError(msg);
       setStep2bState('error');
+    } finally {
+      if (gen === step2bGenRef.current) {
+        step2bInFlightRef.current = false;
+      }
     }
-  }, [allowKey, isDirectPairIntent, issueDirectPairingQr, status?.remote_url, step2bQr, stopStep2bPolling]);
+  }, [
+    allowKey,
+    cancelStep2bQrOnHost,
+    clearConfirmedCancel,
+    isDirectPairIntent,
+    issueDirectPairingQr,
+    recordUnconfirmedCancel,
+    status?.remote_url,
+    step2bQr,
+    step2bState,
+    stopStep2bPolling,
+  ]);
 
   const enterStep2B = async () => {
     setStep('step2b');
+    // P901 H02: Do NOT clear unconfirmedEnrollmentIdsRef / unconfirmedBindCodesRef on re-entry;
+    // any abandoned QR whose cancellation has not yet been confirmed is passed on next generation.
     setRegenerating(false);
     setStep2bQr(null);
     setStep2bError('');
@@ -798,7 +940,7 @@ export function OysterunSetupSurface({
   };
 
   const openSessionsLocal = () => {
-    stopStep2bPolling();
+    abandonActiveStep2bQr();
     navigate('/app/sessions', { replace: true });
   };
 
@@ -1413,7 +1555,9 @@ export function OysterunSetupSurface({
                 data-oysterun-back-action="primary"
                 className="oysterun-setup-btn-secondary"
                 onClick={() => {
-                  stopStep2bPolling();
+                  // P901 H02: Leaving Step 2B via Back cancels any unfinished active QR on Host & Cloud
+                  // while preserving unconfirmed IDs for retry on re-entry (never cancelling completed pairings).
+                  abandonActiveStep2bQr();
                   setStep('step2a');
                 }}
               >
@@ -1480,10 +1624,16 @@ export function OysterunSetupSurface({
           },
         ]}
       >
-        <p>
-          This QR code points to <strong>{pendingHttpPairUrl}</strong>, which uses unencrypted HTTP.
-          Someone on the network could steal your credentials or take over your session when you
-          pair or sign in.
+        <p style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}>
+          This QR code points to{' '}
+          <strong
+            data-testid="setup-http-pairing-qr-url"
+            style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+          >
+            {pendingHttpPairUrl}
+          </strong>
+          , which uses unencrypted HTTP. Someone on the network could steal your credentials or take
+          over your session when you pair or sign in.
         </p>
       </OysterunOverlay>
     </div>

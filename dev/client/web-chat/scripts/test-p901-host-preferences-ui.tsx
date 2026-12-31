@@ -630,6 +630,8 @@ try {
     assert.equal(document.getElementById('host-login-qr-panel')?.classList.contains('hidden'), false);
 
     // Uncheck after QR generated -> IMMEDIATELY hides QR & sends POST /auth/pairing-qr/cancel!
+    // H01 regression: simulate offline cancel failure first -> enrollment_id MUST be retained and sent on reissue!
+    cancelShouldFail = true;
     await act(async () => {
       allowCb.click();
     });
@@ -639,12 +641,28 @@ try {
     assert.equal(document.getElementById('host-login-qr-btn')?.textContent, 'Generate New QR Code');
     const cancelReq = fetchLog.find((r) => r.pathname === '/auth/pairing-qr/cancel');
     assert.equal(cancelReq?.body?.enrollment_id, 'enr-routine-1');
+    assert.ok(
+      notices.some((n) => n.error && /Host offline during cancel/i.test(n.text)),
+      'H01: Failed routine cancel must surface P449 error notice'
+    );
+
+    // Recover connection & click Generate New QR Code -> MUST pass retained enr-routine-1 in replace_enrollment_id(s)!
+    cancelShouldFail = false;
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('host-login-qr-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const reissueReq = fetchLog.find((r) => r.pathname === '/auth/pairing-qr');
+    assert.equal(reissueReq?.body?.allow_device_key, false);
+    assert.equal(reissueReq?.body?.replace_enrollment_id, 'enr-routine-1', 'H01: retained ID must be forwarded on reissue');
+    assert.deepEqual(reissueReq?.body?.replace_enrollment_ids, ['enr-routine-1'], 'H01: retained ID list must be forwarded');
 
     await act(async () => {
       rootRoutine.unmount();
     });
     unsub();
-    console.log('PASS U3: HostPreferencesSurface Pairing QR, Self-Hosted, Notification, Folder, Skills');
+    console.log('PASS U3: HostPreferencesSurface Pairing QR (incl. H01 offline cancel retention), Self-Hosted, Notification, Folder, Skills');
   }
 
   // ── U4: Setup Step 2B (first-time checked vs re-enable unchecked, no Sign in on this computer instead,
@@ -657,6 +675,8 @@ try {
 
     let completedOnce = false;
     let cancelStatus = 200;
+    let startFailPartialCancel = false;
+    let bindSeq = 0;
     fetchLog = [];
     currentResponder = (req) => {
       if (req.pathname === '/setup/status') {
@@ -684,9 +704,21 @@ try {
         });
       }
       if (req.pathname === '/setup/phone-pair/start' && req.method === 'POST') {
+        if (startFailPartialCancel) {
+          return jsonResponse(
+            {
+              status: 'partial_cancel_failed',
+              error: 'Cloud bind cancel failed during reissue (503)',
+              cancelled_enrollment: true,
+              cancelled_cloud_bind: false,
+            },
+            503
+          );
+        }
+        bindSeq += 1;
         return jsonResponse({
-          bind_code: 'bind-setup-1',
-          enrollment_id: 'enr-setup-1',
+          bind_code: `bind-setup-${bindSeq}`,
+          enrollment_id: `enr-setup-${bindSeq}`,
           allow_device_key: Boolean(req.body?.allow_device_key),
           host_id: 'h-setup',
           host_display_name: 'My Mac',
@@ -782,6 +814,58 @@ try {
       notices.some((n) => n.error && /Cloud bind cancel failed/i.test(n.text)),
       `U4: Cloud cancel failure must surface P449 error notice, got ${JSON.stringify(notices)}`
     );
+
+    // H03 UI: Reissuing while Cloud cancel still fails MUST send retained bind-setup-1/enr-setup-1,
+    // surface P449 error, and KEEP retained IDs for next retry!
+    startFailPartialCancel = true;
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const h03FailStart = fetchLog.find((r) => r.pathname === '/setup/phone-pair/start');
+    assert.equal(h03FailStart?.body?.replace_bind_code, 'bind-setup-1', 'H03: retained bind_code sent on reissue');
+    assert.equal(h03FailStart?.body?.replace_enrollment_id, 'enr-setup-1', 'H03: retained enrollment_id sent on reissue');
+
+    // Cloud recovers -> retry sends the SAME retained IDs and succeeds with bind-setup-2!
+    startFailPartialCancel = false;
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-retry-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const h03OkStart = fetchLog.find((r) => r.pathname === '/setup/phone-pair/start');
+    assert.equal(h03OkStart?.body?.replace_bind_code, 'bind-setup-1', 'H03: retained bind_code preserved across failed retry');
+    assert.equal(h03OkStart?.body?.replace_enrollment_id, 'enr-setup-1', 'H03: retained enrollment_id preserved across failed retry');
+    assert.ok(document.getElementById('setup-pair-qr-image'), 'H03: new QR issued after Cloud recovery');
+
+    // H02 UI: Click Back while bind-setup-2 is active -> immediately cancels bind-setup-2 on Host & Cloud;
+    // even if Back cancel fails (503), re-entering Step 2B & generating MUST still pass bind-setup-2/enr-setup-2!
+    cancelStatus = 503;
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-back-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const backCancelReq = fetchLog.find((r) => r.pathname === '/setup/phone-pair/cancel');
+    assert.equal(backCancelReq?.body?.bind_code, 'bind-setup-2', 'H02: Back must cancel abandoned active bind_code');
+    assert.equal(backCancelReq?.body?.enrollment_id, 'enr-setup-2', 'H02: Back must cancel abandoned enrollment_id');
+
+    // Re-enter Step 2B & generate with Cloud recovered -> sends retained bind-setup-2/enr-setup-2!
+    cancelStatus = 200;
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    const reenterStart = fetchLog.find((r) => r.pathname === '/setup/phone-pair/start');
+    assert.equal(reenterStart?.body?.replace_bind_code, 'bind-setup-2', 'H02: re-entry reissue must forward unconfirmed bind_code');
+    assert.equal(reenterStart?.body?.replace_enrollment_id, 'enr-setup-2', 'H02: re-entry reissue must forward unconfirmed enrollment_id');
+
     await act(async () => {
       rootFirst.unmount();
     });

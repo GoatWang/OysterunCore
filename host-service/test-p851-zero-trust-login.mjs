@@ -655,6 +655,9 @@ test("P851 T2..T7 & T9 (Live Host): C2 dual-purpose QR, native login, Passkey RP
         managed_tunnel_status: "ready",
         managed_endpoint: "https://h-p851live.tunnel.oysterun.com",
         managed_custom_hostname: "mybox.example.com",
+        self_hosted_enabled: true,
+        self_hosted_url: "https://pair-p851.example.com",
+        self_hosted_qr_target_preference: "self_hosted",
       },
     });
     // ── T7: Capabilities & Legacy Cloud-Signed Login Rejection ──

@@ -1336,6 +1336,62 @@ const PHONE_PAIR_EXPIRY_GRACE_MS = 15_000;
 let phonePairPollerGeneration = 0;
 let activePhonePairPollers = new Map();
 let activePhonePairPollInFlight = new Map();
+const cancelledPhonePairBindCodes = new Set();
+const inFlightPhonePairCancels = new Map();
+const phonePairBindEnrollmentIds = new Map();
+
+function markPhonePairBindCodeCancelled(bindCode) {
+  const normalized = normalizeString(bindCode);
+  if (!normalized) return;
+  cancelledPhonePairBindCodes.add(normalized);
+  if (cancelledPhonePairBindCodes.size > 512) {
+    const oldest = cancelledPhonePairBindCodes.values().next().value;
+    if (oldest) cancelledPhonePairBindCodes.delete(oldest);
+  }
+}
+
+async function cancelPhonePairBindCodeStrict(bindCode) {
+  const normalizedCode = normalizeString(bindCode);
+  if (!normalizedCode) {
+    return { stoppedPoller: false, cancelledCloudBind: false };
+  }
+  const stoppedPoller = stopPhonePairBackgroundPoller(normalizedCode);
+  if (cancelledPhonePairBindCodes.has(normalizedCode)) {
+    return { stoppedPoller, cancelledCloudBind: true };
+  }
+  const existingCancel = inFlightPhonePairCancels.get(normalizedCode);
+  if (existingCancel) {
+    await existingCancel;
+    return { stoppedPoller, cancelledCloudBind: cancelledPhonePairBindCodes.has(normalizedCode) };
+  }
+  const cancelRun = (async () => {
+    await cancelHostAccountBind({ bindCode: normalizedCode });
+    markPhonePairBindCodeCancelled(normalizedCode);
+    return true;
+  })();
+  inFlightPhonePairCancels.set(normalizedCode, cancelRun);
+  try {
+    await cancelRun;
+    return { stoppedPoller, cancelledCloudBind: true };
+  } finally {
+    if (inFlightPhonePairCancels.get(normalizedCode) === cancelRun) {
+      inFlightPhonePairCancels.delete(normalizedCode);
+    }
+  }
+}
+
+function normalizeStringIdList(singular, plural) {
+  const seen = new Set();
+  const singleVal = normalizeString(singular);
+  if (singleVal) seen.add(singleVal);
+  if (Array.isArray(plural)) {
+    for (const item of plural) {
+      const normalized = normalizeString(item);
+      if (normalized) seen.add(normalized);
+    }
+  }
+  return Array.from(seen);
+}
 
 function parseUtcTimestampMs(value, fallbackMs) {
   if (typeof value === "string" && value.trim()) {
@@ -1382,12 +1438,58 @@ async function pollAndApplyPhonePairBindStatus(bindCode) {
     err.httpStatus = 400;
     throw err;
   }
+  if (cancelledPhonePairBindCodes.has(normalizedCode)) {
+    return {
+      status: "cancelled",
+      host_id: zeroTrustAuth.getHostIdentitySummary().host_id || null,
+      expires_at: null,
+      bound: false,
+      bound_provider: null,
+      bound_email_display: null,
+      bound_user_id: null,
+      claimed_at: null,
+      owner_changed_on_rebind: false,
+      account: readAccountBindingSummary(),
+    };
+  }
   const existingInFlight = activePhonePairPollInFlight.get(normalizedCode);
   if (existingInFlight) {
     return await existingInFlight;
   }
+  const expectedPollerState = activePhonePairPollers.get(normalizedCode) || null;
+  const isBindCodeCancelledNow = async () => {
+    const inflightCancel = inFlightPhonePairCancels.get(normalizedCode);
+    if (inflightCancel) {
+      await inflightCancel.catch(() => undefined);
+    }
+    if (cancelledPhonePairBindCodes.has(normalizedCode)) return true;
+    if (
+      expectedPollerState &&
+      (expectedPollerState.stopped || activePhonePairPollers.get(normalizedCode) !== expectedPollerState)
+    ) {
+      return true;
+    }
+    return false;
+  };
   const run = (async () => {
-    const polled = await pollHostBindCodeStatus({ bindCode: normalizedCode });
+    const polled = await pollHostBindCodeStatus({
+      bindCode: normalizedCode,
+      shouldAbortCommit: isBindCodeCancelledNow,
+    });
+    // P901 H05: Discard late poll responses for cancelled flows BEFORE any persistence,
+    // remote_access_setup_completed_once write, tunnel activation, or stopping other pollers.
+    if (polled.aborted_after_cancel || (await isBindCodeCancelledNow())) {
+      return {
+        ...polled,
+        status: "cancelled",
+        bound: false,
+        bound_provider: null,
+        bound_email_display: null,
+        bound_user_id: null,
+        claimed_at: null,
+        owner_changed_on_rebind: false,
+      };
+    }
     if (polled.status === "bound" && polled.bound) {
       stopPhonePairBackgroundPoller();
       try {
@@ -1406,6 +1508,11 @@ async function pollAndApplyPhonePairBindStatus(bindCode) {
       }
     } else if (polled.status === "cancelled" || polled.status === "expired") {
       stopPhonePairBackgroundPoller(normalizedCode);
+      const linkedEnrollmentId = phonePairBindEnrollmentIds.get(normalizedCode);
+      if (linkedEnrollmentId) {
+        zeroTrustAuth.cancelDeviceEnrollmentProof(linkedEnrollmentId);
+        phonePairBindEnrollmentIds.delete(normalizedCode);
+      }
     }
     return polled;
   })();
@@ -3349,20 +3456,31 @@ async function mintOptionalCloudPushBootstrapToken() {
 
 function readEffectivePairingQrTarget(cfg = readConfig()) {
   const sh = readSelfHostedConfig(cfg);
-  const managedEnabled = MANAGED_TUNNEL_ENABLED || cfg?.managed_tunnel_enabled === true;
+  // P901 H07: Share the exact same live Managed Tunnel runtime readiness calculation
+  // as GET /dev/preferences (buildHostPreferencesPayload) so stale persistedStatus === "ready"
+  // can never override a live pending / route_not_allocated / denied / suspended runtime.
+  const managedEndpoint = normalizeString(tunnelAgent?.publicUrl || cfg?.managed_endpoint);
+  const managedTunnelRuntime = deriveManagedTunnelRuntimeStatus({
+    enabled: MANAGED_TUNNEL_ENABLED,
+    persistedStatus: cfg?.managed_tunnel_status,
+    persistedEndpoint: managedEndpoint,
+    tunnelStatus: tunnelAgent?.status || managedIngressError,
+    lastRevocationReason: lastRemoteRevocationReason,
+  });
+  const managedEnabled = MANAGED_TUNNEL_ENABLED;
   const managedDashboardUrl =
     normalizeString(tunnelAgent?.publicEndpoint) ||
     normalizeString(tunnelAgent?.publicUrl) ||
-    normalizeString(cfg?.managed_endpoint) ||
+    normalizeString(managedTunnelRuntime.endpoint) ||
     null;
-  const persistedStatus = String(cfg?.managed_tunnel_status || "").toLowerCase();
-  const suspendedOrRevoked = isRemoteRevocationErrorCode(lastRemoteRevocationReason);
+  const suspendedOrRevoked =
+    isRemoteRevocationErrorCode(lastRemoteRevocationReason) ||
+    isRemoteRevocationErrorCode(managedTunnelRuntime.reason);
   const managedReady =
+    managedEnabled &&
     !suspendedOrRevoked &&
-    (readHostRemoteState(cfg) === "remote_ready" ||
-      (managedEnabled &&
-        Boolean(managedDashboardUrl) &&
-        persistedStatus === "ready"));
+    managedTunnelRuntime.status === "ready" &&
+    Boolean(managedDashboardUrl);
   return resolveDirectPairingQrTarget({
     selfHosted: sh,
     managedEnabled,
@@ -3490,6 +3608,7 @@ async function createHostPairingQr(
     expectedTargetUrl = null,
     expectedTargetKind = null,
     replaceEnrollmentId = null,
+    replaceEnrollmentIds = null,
   } = {}
 ) {
   const cfg = readConfig();
@@ -3583,9 +3702,9 @@ async function createHostPairingQr(
     throw new Error("host_id is required to create a Host Pairing QR.");
   }
 
-  const normalizedReplaceId = normalizeString(replaceEnrollmentId);
-  if (normalizedReplaceId) {
-    zeroTrustAuth.cancelDeviceEnrollmentProof(normalizedReplaceId);
+  const idsToReplace = normalizeStringIdList(replaceEnrollmentId, replaceEnrollmentIds);
+  for (const oldId of idsToReplace) {
+    zeroTrustAuth.cancelDeviceEnrollmentProof(oldId);
   }
 
   const proof = zeroTrustAuth.createDeviceEnrollmentProof({
@@ -20261,6 +20380,10 @@ const server = createServer(async (req, res) => {
           : { ok: false, reason: setupRequired ? "missing_token" : "already_initialized" };
       const authenticatedToken = getDashboardSessionToken(req);
       const canSeeDefaults = (setupRequired && initTokenCheck.ok) || Boolean(authenticatedToken);
+      const effectiveSetupRemoteUrl =
+        remoteState === "remote_ready"
+          ? addresses.host_address
+          : readEffectivePairingQrTarget(currentConfig).url || null;
       return respond(
         res,
         200,
@@ -20273,7 +20396,7 @@ const server = createServer(async (req, res) => {
           remote_access_setup_completed_once:
             currentConfig.remote_access_setup_completed_once === true,
           local_origin: `http://localhost:${PORT}`,
-          remote_url: remoteState === "remote_ready" ? addresses.host_address : null,
+          remote_url: effectiveSetupRemoteUrl,
           download_url: "https://oysterun.com/download",
           download_qr_svg_data_uri: buildQrSvgDataUri("https://oysterun.com/download"),
           init_token_valid: initTokenCheck.ok,
@@ -21840,8 +21963,14 @@ const server = createServer(async (req, res) => {
           const isCliBind = requestedClientKind === "cli";
           const allowDeviceKey =
             typeof body?.allow_device_key === "boolean" ? body.allow_device_key : true;
-          const replaceEnrollmentId = normalizeString(body?.replace_enrollment_id);
-          const replaceBindCode = normalizeString(body?.replace_bind_code);
+          const replaceEnrollmentIds = normalizeStringIdList(
+            body?.replace_enrollment_id,
+            body?.replace_enrollment_ids
+          );
+          const replaceBindCodes = normalizeStringIdList(
+            body?.replace_bind_code,
+            body?.replace_bind_codes
+          );
           // P849 §2.1 / P850 R-02: if a stale remote runtime is still enabled locally
           // (e.g. post-cutover before next heartbeat), sync authoritative Cloud eligibility
           // and await Layer-3 teardown before issuing a bind code & starting the background poller.
@@ -21876,15 +22005,37 @@ const server = createServer(async (req, res) => {
               });
             }
           }
-          if (replaceEnrollmentId) {
-            zeroTrustAuth.cancelDeviceEnrollmentProof(replaceEnrollmentId);
+          // P901 H01/H02/H03: Invalidate all replaced local enrollment proofs first,
+          // then cancel every replaced Cloud bind code strictly (never swallow Cloud failure!).
+          const cancelledEnrollmentIds = [];
+          for (const oldEnrId of replaceEnrollmentIds) {
+            if (zeroTrustAuth.cancelDeviceEnrollmentProof(oldEnrId)) {
+              cancelledEnrollmentIds.push(oldEnrId);
+            }
           }
-          if (replaceBindCode) {
-            stopPhonePairBackgroundPoller(replaceBindCode);
+          for (const oldBindCode of replaceBindCodes) {
             try {
-              await cancelHostAccountBind({ bindCode: replaceBindCode });
-            } catch {
-              // Best-effort cleanup of replaced bind code; do not block issuing a fresh code.
+              await cancelPhonePairBindCodeStrict(oldBindCode);
+            } catch (cloudErr) {
+              const statusCode =
+                Number.isInteger(cloudErr?.httpStatus) &&
+                cloudErr.httpStatus >= 400 &&
+                cloudErr.httpStatus < 600
+                  ? cloudErr.httpStatus
+                  : 502;
+              return respond(res, statusCode, {
+                status: "partial_cancel_failed",
+                error:
+                  cloudErr?.message ||
+                  "Local pairing proof was invalidated, but cancelling the previous Cloud binding code failed. Retry to finish cancelling and generate a new QR code.",
+                error_code: cloudErr?.code || "cloud_bind_cancel_failed",
+                enrollment_id: replaceEnrollmentIds[0] || null,
+                bind_code: oldBindCode,
+                cancelled_enrollment: cancelledEnrollmentIds.length > 0,
+                cancelled_enrollment_ids: cancelledEnrollmentIds,
+                cancelled_cloud_bind: false,
+                stopped_poller: true,
+              });
             }
           }
           // On-demand minimal Cloud device identity ONLY (connection_mode: "local", zero FRP startup).
@@ -21922,6 +22073,13 @@ const server = createServer(async (req, res) => {
             ? buildQrSvgDataUri(JSON.stringify(upgradedQrPayload))
             : null;
           if (started.bind_code) {
+            if (localEnrollmentProof?.enrollment_id) {
+              phonePairBindEnrollmentIds.set(started.bind_code, localEnrollmentProof.enrollment_id);
+              if (phonePairBindEnrollmentIds.size > 512) {
+                const oldestKey = phonePairBindEnrollmentIds.keys().next().value;
+                if (oldestKey) phonePairBindEnrollmentIds.delete(oldestKey);
+              }
+            }
             startPhonePairBackgroundPoller({
               bindCode: started.bind_code,
               expiresAt: started.expires_at,
@@ -21944,17 +22102,21 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === "POST" && path === "/setup/phone-pair/cancel") {
           const body = await readBody(req).catch(() => ({}));
-          const enrollmentId = normalizeString(body?.enrollment_id);
-          const bindCode = normalizeString(body?.bind_code);
-          const cancelledEnrollment = enrollmentId
-            ? zeroTrustAuth.cancelDeviceEnrollmentProof(enrollmentId)
-            : false;
-          const stoppedPoller = bindCode ? stopPhonePairBackgroundPoller(bindCode) : false;
+          const enrollmentIds = normalizeStringIdList(body?.enrollment_id, body?.enrollment_ids);
+          const bindCodes = normalizeStringIdList(body?.bind_code, body?.bind_codes);
+          let cancelledEnrollment = false;
+          for (const enrId of enrollmentIds) {
+            if (zeroTrustAuth.cancelDeviceEnrollmentProof(enrId)) {
+              cancelledEnrollment = true;
+            }
+          }
+          let stoppedPoller = false;
           let cancelledCloudBind = false;
-          if (bindCode) {
+          for (const code of bindCodes) {
             try {
-              await cancelHostAccountBind({ bindCode });
-              cancelledCloudBind = true;
+              const cancelResult = await cancelPhonePairBindCodeStrict(code);
+              if (cancelResult.stoppedPoller) stoppedPoller = true;
+              if (cancelResult.cancelledCloudBind) cancelledCloudBind = true;
             } catch (cloudErr) {
               const statusCode =
                 Number.isInteger(cloudErr?.httpStatus) &&
@@ -21968,18 +22130,18 @@ const server = createServer(async (req, res) => {
                   cloudErr?.message ||
                   "Local pairing proof was invalidated, but cancelling the Cloud binding code failed.",
                 error_code: cloudErr?.code || "cloud_bind_cancel_failed",
-                enrollment_id: enrollmentId,
-                bind_code: bindCode,
+                enrollment_id: enrollmentIds[0] || null,
+                bind_code: code,
                 cancelled_enrollment: cancelledEnrollment,
                 cancelled_cloud_bind: false,
-                stopped_poller: stoppedPoller,
+                stopped_poller: true,
               });
             }
           }
           return respond(res, 200, {
             status: "cancelled",
-            enrollment_id: enrollmentId,
-            bind_code: bindCode,
+            enrollment_id: enrollmentIds[0] || null,
+            bind_code: bindCodes[0] || null,
             cancelled_enrollment: cancelledEnrollment,
             cancelled_cloud_bind: cancelledCloudBind,
             stopped_poller: stoppedPoller,
@@ -22715,6 +22877,9 @@ const server = createServer(async (req, res) => {
               expectedTargetUrl: normalizeString(body.expected_target_url),
               expectedTargetKind: normalizeString(body.expected_target_kind),
               replaceEnrollmentId: normalizeString(body.replace_enrollment_id),
+              replaceEnrollmentIds: Array.isArray(body.replace_enrollment_ids)
+                ? body.replace_enrollment_ids
+                : null,
             })
           );
         }
@@ -24786,6 +24951,9 @@ const server = createServer(async (req, res) => {
         writeConfig({
           ...validated,
           self_hosted_dashboard_url: validated.self_hosted_enabled ? validated.self_hosted_url : null,
+          ...(validated.self_hosted_enabled && validated.self_hosted_url
+            ? { remote_access_setup_completed_once: true }
+            : {}),
         });
         const nextState = readSelfHostedConfig(readConfig());
         unmarkActiveSelfHostedOrigins(nextState);

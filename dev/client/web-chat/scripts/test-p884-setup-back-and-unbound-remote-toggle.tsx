@@ -261,6 +261,17 @@ function makeDefaultResponder(opts: {
         host_display_name: 'My Local Mac',
       });
     }
+    if (req.pathname === '/setup/phone-pair/cancel' && req.method === 'POST') {
+      return jsonResponse({
+        status: 'cancelled',
+        cancelled_enrollment: true,
+        cancelled_cloud_bind: true,
+        stopped_poller: true,
+      });
+    }
+    if (req.pathname === '/auth/pairing-qr/cancel' && req.method === 'POST') {
+      return jsonResponse({ status: 'cancelled', cancelled_enrollment: true });
+    }
     if (req.pathname === '/setup/phone-pair/status') {
       if (opts.bindStatusResponder) return await opts.bindStatusResponder();
       return jsonResponse({ status: 'waiting_scan', remote_ready: false });
