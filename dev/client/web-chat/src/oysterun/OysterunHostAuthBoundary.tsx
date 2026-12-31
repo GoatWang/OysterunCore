@@ -15,14 +15,13 @@ import { OysterunChevron } from './OysterunControls';
 import { OysterunOverlay } from './OysterunOverlay';
 import { OysterunPageLoadingCard } from './OysterunPageLoadingCard';
 import {
-  buildWebAuthnPublicKeyRequestOptions,
   HostZeroTrustLoginOptions,
   isNonLoopbackHttpUrl,
-  isWebAuthnPasskeySupported,
-  serializeWebAuthnAssertionCredential,
 } from './OysterunZeroTrustAuthHelpers';
 import {
   clearOysterunCapacitorDashboardToken,
+  enqueueOysterunCapacitorPendingLogout,
+  flushOysterunCapacitorPendingLogoutsForOrigin,
   isOysterunCapacitorAppRuntime,
   isOysterunCapacitorDashboardAuthRuntime,
   isOysterunHostAuthRejection,
@@ -36,10 +35,11 @@ import {
   OYSTERUN_STALE_SESSION_NOTICE_PARAM,
   queueOysterunStaleSessionNotice,
 } from './OysterunStaleSessionNotice';
-import { ensureOysterunIOSPushRegistered } from './OysterunNotificationRuntime';
+import { bindOysterunNativePushLifecycleOnly } from './OysterunNotificationRuntime';
 import {
   OYSTERUN_HOST_REQUEST_REJECTED_EVENT,
   requestOysterunSessionSurface,
+  setActiveOysterunHostIdentity,
   setOysterunHostSignedIn,
 } from './OysterunHostClient';
 import { openOysterunLifecycleResultHref, readOysterunLifecycleResult } from './OysterunLifecycleResult';
@@ -804,18 +804,21 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   }
 }
 
-async function sendHostLogout(token: string): Promise<boolean> {
+async function sendHostLogout(
+  token: string,
+  options: { credentialsMode?: RequestCredentials } = {}
+): Promise<boolean> {
   try {
     const response = await fetchWithTimeout(
       '/auth/logout',
       {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: options.credentialsMode ?? 'same-origin',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       },
       HOST_LOGOUT_FETCH_TIMEOUT_MS
     );
-    return response.ok;
+    return response.ok || response.status === 401 || response.status === 403;
   } catch {
     return false;
   }
@@ -850,7 +853,13 @@ export async function logoutOysterunHost(): Promise<void> {
   setHostSignInExpiredMark(false);
   try {
     if (!(await sendHostLogout(token))) {
-      window.localStorage.setItem(PENDING_LOGOUT_STORAGE_KEY, JSON.stringify({ token }));
+      // P902 FIX-11.logout: persist offline logout in native encrypted store keyed by
+      // (origin, token) so it survives bootstrap navigation and flushes ONLY that old
+      // session on reconnect without revoking any newer login on the same origin.
+      const queuedNative = await enqueueOysterunCapacitorPendingLogout(token);
+      if (!queuedNative) {
+        window.localStorage.setItem(PENDING_LOGOUT_STORAGE_KEY, JSON.stringify({ token }));
+      }
     }
   } finally {
     // beta.32 doLogout (index.template.html:22806-22831): in the App, logout forgets the
@@ -1426,21 +1435,12 @@ function LoginScreen({
   const [error, setError] = useState('');
   const [accountErrorCode, setAccountErrorCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalState, setApprovalState] = useState<BrowserApprovalState | null>(null);
   const [approvalRemainingSeconds, setApprovalRemainingSeconds] = useState(0);
   const [pendingHttpConfirmOrigin, setPendingHttpConfirmOrigin] = useState<string | null>(null);
   const pendingHttpPasswordRef = useRef<string>('');
   const pendingHttpFormRef = useRef<HTMLFormElement | null>(null);
-  const [handoffStateToken, setHandoffStateToken] = useState<string | null>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      return params.get('passkey_handoff_state')?.trim() || null;
-    } catch {
-      return null;
-    }
-  });
   const [loginOptions, setLoginOptions] = useState<HostZeroTrustLoginOptions>({
     zero_trust_host_login: true,
     host_name: null,
@@ -1457,13 +1457,11 @@ function LoginScreen({
   const gate = useSyncExternalStore(subscribeRestartLoginGate, () => restartLoginGate);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const gateBlocked = gate.phase === 'blocked' || gate.phase === 'checking';
-  const webAuthnSupported = isWebAuthnPasskeySupported();
-  const showPasskeyButton =
-    Boolean(loginOptions.passkey_custom_handoff_url) ||
-    (loginOptions.passkey_available && webAuthnSupported);
+  // P902 (Owner 1059819 A): Hide ALL user-visible Web Passkey sign-in / redirect / handoff UI.
+  // Always keep Host password visible; show "Approve with Phone App" only when supported.
   const showPhoneApprovalButton = loginOptions.phone_approval_available;
-  const showZeroTrustPrimary = showPasskeyButton || showPhoneApprovalButton;
-  const anyMethodBusy = busy || passkeyBusy || approvalBusy;
+  const showZeroTrustPrimary = showPhoneApprovalButton;
+  const anyMethodBusy = busy || approvalBusy;
   const displayError =
     error ||
     (accountErrorCode ? formatAccountLoginErrorMessage(accountErrorCode, loginOptions.provider) : '');
@@ -1529,6 +1527,9 @@ function LoginScreen({
         if (cancelled || !data) return;
         const provider =
           data.provider === 'apple' || data.provider === 'google' ? data.provider : null;
+        if (typeof data.host_id === 'string' && data.host_id.trim()) {
+          setActiveOysterunHostIdentity(data.host_id.trim());
+        }
         const passkeyEnrolled = data.passkey_enrolled === true || data.passkey_available === true && (Number(data.passkey_count) || 0) > 0;
         const requiresCustomHandoff = data.passkey_requires_custom_handoff === true;
         setLoginOptions({
@@ -1580,125 +1581,24 @@ function LoginScreen({
     }
     try {
       const current = new URL(window.location.href);
-      const handoffError = current.searchParams.get('passkey_handoff_error');
-      const handoffState = current.searchParams.get('passkey_handoff_state');
-      if (handoffError) {
-        setError(
-          handoffError === 'invalid_or_expired'
-            ? 'Passkey sign-in expired or could not be verified for this Custom Address. Try again.'
-            : `Passkey sign-in failed (${handoffError}).`
-        );
+      // P902 (Owner 1059819 A): Strip any legacy passkey handoff query params silently;
+      // do not render Web Passkey handoff/redirect UI on the login surface.
+      let changed = false;
+      if (current.searchParams.has('passkey_handoff_error')) {
         current.searchParams.delete('passkey_handoff_error');
-        window.history.replaceState(null, '', `${current.pathname}${current.search}${current.hash}`);
+        changed = true;
       }
-      if (handoffState && handoffState.trim()) {
-        setHandoffStateToken(handoffState.trim());
+      if (current.searchParams.has('passkey_handoff_state')) {
+        current.searchParams.delete('passkey_handoff_state');
+        changed = true;
+      }
+      if (changed) {
+        window.history.replaceState(null, '', `${current.pathname}${current.search}${current.hash}`);
       }
     } catch {
       // Ignore URL parsing errors.
     }
   }, []);
-
-  const startPasskeyLogin = useCallback(async () => {
-    if (gateBlocked || anyMethodBusy) return;
-    setError('');
-    setAccountErrorCode(null);
-    setApprovalState(null);
-    // Custom Address login-time handoff to permanent h-<id> RP ID origin:
-    if (loginOptions.passkey_custom_handoff_url && !handoffStateToken) {
-      const nextPath = `${window.location.pathname}${window.location.search}`;
-      const sep = loginOptions.passkey_custom_handoff_url.includes('?') ? '&' : '?';
-      window.location.assign(
-        `${loginOptions.passkey_custom_handoff_url}${sep}next=${encodeURIComponent(nextPath)}`
-      );
-      return;
-    }
-    if (!isWebAuthnPasskeySupported()) {
-      setError('Passkey sign-in requires HTTPS (or localhost) in a supported browser.');
-      return;
-    }
-    setPasskeyBusy(true);
-    try {
-      const optionsRes = await fetch('/auth/passkey/login/options', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(handoffStateToken ? { handoff_state: handoffStateToken } : {}),
-      });
-      const hostUnavailable = await isManagedHostUnavailableResponse(optionsRes);
-      const optionsPayload = (await optionsRes.json().catch(() => ({}))) as {
-        ceremony_id?: string;
-        publicKey?: Parameters<typeof buildWebAuthnPublicKeyRequestOptions>[0];
-        error?: string;
-        code?: string;
-      };
-      if (hostUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
-      if (
-        optionsPayload.code === 'host_restart_in_progress' ||
-        optionsPayload.code === 'host_restart_state_unavailable'
-      ) {
-        startOysterunHostRestartLoginGatePoll({
-          restartReturn: true,
-          sawBlocked: optionsPayload.code === 'host_restart_in_progress',
-        });
-        return;
-      }
-      if (!optionsRes.ok || !optionsPayload.ceremony_id || !optionsPayload.publicKey) {
-        throw new Error(optionsPayload.error || 'Could not start Passkey sign-in.');
-      }
-
-      const credential = (await navigator.credentials.get({
-        publicKey: buildWebAuthnPublicKeyRequestOptions(optionsPayload.publicKey),
-      })) as PublicKeyCredential | null;
-      if (!credential) {
-        throw new Error('Passkey sign-in was cancelled.');
-      }
-
-      const serialized = serializeWebAuthnAssertionCredential(credential);
-      const verifyRes = await fetch('/auth/passkey/login/verify', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ceremony_id: optionsPayload.ceremony_id,
-          credential_id: serialized.rawId || serialized.id,
-          client_data_json: serialized.response.clientDataJSON,
-          authenticator_data: serialized.response.authenticatorData,
-          signature: serialized.response.signature,
-          ...(handoffStateToken ? { handoff_state: handoffStateToken } : {}),
-        }),
-      });
-      const verifyUnavailable = await isManagedHostUnavailableResponse(verifyRes);
-      const verifyPayload = (await verifyRes.json().catch(() => ({}))) as {
-        token?: string;
-        handoff_redirect_url?: string;
-        redirect_url?: string;
-        error?: string;
-        code?: string;
-      };
-      if (verifyUnavailable) throw new Error(HOST_LOGIN_UNAVAILABLE_COPY);
-      if (!verifyRes.ok) {
-        throw new Error(verifyPayload.error || `Passkey verification failed (HTTP ${verifyRes.status}).`);
-      }
-      const nextRedirect = verifyPayload.handoff_redirect_url || verifyPayload.redirect_url;
-      if (nextRedirect) {
-        window.location.assign(nextRedirect);
-        return;
-      }
-      await finalizeAuthenticatedSession(verifyPayload.token ?? null);
-    } catch (passkeyErr) {
-      if (restartLoginGate.phase === 'ready') setRestartLoginGate({ phase: 'none', notice: '' });
-      const msg =
-        passkeyErr instanceof Error
-          ? passkeyErr.name === 'NotAllowedError'
-            ? 'Passkey sign-in was cancelled or timed out.'
-            : passkeyErr.message
-          : 'Passkey sign-in failed.';
-      setError(msg);
-    } finally {
-      setPasskeyBusy(false);
-    }
-  }, [anyMethodBusy, finalizeAuthenticatedSession, gateBlocked, handoffStateToken, loginOptions.passkey_custom_handoff_url]);
 
   const startPhoneApproval = useCallback(async () => {
     if (gateBlocked || anyMethodBusy) return;
@@ -1906,9 +1806,9 @@ function LoginScreen({
         </span>
         <h1>Oysterun</h1>
         <p>
-          {handoffStateToken
-            ? 'Verify with your Passkey on this Host to finish signing in to your Custom Address.'
-            : 'Host-controlled zero-trust sign-in. Authenticate directly with your Host using a Passkey, your paired Phone App, or your Host password.'}
+          {showPhoneApprovalButton
+            ? 'Authenticate directly with your Host using your paired Phone App or your Host password.'
+            : 'Authenticate directly with your Host using your Host password.'}
         </p>
         {expiredLifecycleKind !== undefined ? (
           <div className="oysterun-host-login-notice is-error" role="status">
@@ -1929,23 +1829,6 @@ function LoginScreen({
         {showZeroTrustPrimary ? (
           <>
             <div className="oysterun-host-login-primary-actions" data-testid="oysterun-zero-trust-login-actions">
-              {showPasskeyButton ? (
-                <button
-                  type="button"
-                  className="oysterun-host-login-primary-btn is-passkey"
-                  data-testid="oysterun-passkey-login-btn"
-                  disabled={anyMethodBusy || gateBlocked}
-                  onClick={() => void startPasskeyLogin()}
-                >
-                  <span>
-                    {passkeyBusy
-                      ? 'Waiting for Passkey…'
-                      : handoffStateToken
-                        ? 'Continue with Passkey'
-                        : 'Sign in with Passkey'}
-                  </span>
-                </button>
-              ) : null}
               {showPhoneApprovalButton ? (
                 <button
                   type="button"
@@ -2043,7 +1926,7 @@ function LoginScreen({
           placeholder="••••••••"
           autoFocus={!showZeroTrustPrimary}
           ref={passwordRef}
-          disabled={gateBlocked || passkeyBusy || approvalBusy}
+          disabled={gateBlocked || approvalBusy}
         />
         <button type="submit" disabled={anyMethodBusy || gateBlocked}>
           {gate.phase === 'checking'
@@ -2695,10 +2578,14 @@ export function OysterunHostAuthBoundary({ children }: { children: ReactNode }) 
 
   useEffect(() => {
     if (state !== 'authenticated') return;
-    // beta.32 maybeAutoRegisterOysterunIOSPush ran after interactive login and
-    // after a persisted signed-in App boot. This boundary owns both Host-page
-    // transitions, including routes where no Chat has mounted.
-    void ensureOysterunIOSPushRegistered();
+    // P902 FIX-11.logout: flush any prior offline logout tokens for this origin using
+    // credentials:'omit' so only the old revoked session ends without harming the new login.
+    void flushOysterunCapacitorPendingLogoutsForOrigin((oldToken) =>
+      sendHostLogout(oldToken, { credentialsMode: 'omit' })
+    );
+    // P903-I4: close auto-pairing bypass on login/boot. Bind passive foreground/action
+    // listeners only — never auto-pair or prompt OS notification permission on sign-in.
+    void bindOysterunNativePushLifecycleOnly();
     // P437: every already-signed-in page load checks the latest P450 result.
     // Let the child App shell subscribe to shell notices first; the presenter
     // marks a result seen as soon as it publishes, so publishing before that

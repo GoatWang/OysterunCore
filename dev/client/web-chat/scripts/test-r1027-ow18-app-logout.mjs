@@ -165,6 +165,11 @@ function loadBoundary(env, { status, restartStatus = () => response(200, READY),
   const shellNotices = [];
   const fakeFetch = async (url, init = {}) => {
     const entry = { url, method: init.method || 'GET', headers: init.headers, body: init.body, at: clock.now() };
+    // P851 verifySameOriginCookieBeforeBearer probes GET /auth/status without Authorization first;
+    // these legacy Bearer-token tests have no HttpOnly cookie, so answer 401 without counting as the Bearer check.
+    if (url === '/auth/status' && init.credentials === 'same-origin' && !entry.headers?.Authorization) {
+      return response(401, { error: 'Cookie not present' });
+    }
     fetches.push(entry);
     if (url === '/auth/status') return status(entry, fetches.filter((item) => item.url === url).length, env);
     if (url === '/auth/restart-status') return restartStatus(entry, fetches.filter((item) => item.url === url).length);
@@ -185,8 +190,12 @@ function loadBoundary(env, { status, restartStatus = () => response(200, READY),
     require(id) {
       if (id === 'react') return React;
       if (id === '../../../connectivity/managed-host-browser.mjs') return {
+        closeManagedHostBrowserConnection: async () => {},
+        getManagedHostConfirmedAuthState: () => null,
+        isTrustedManagedCloudApiOrigin: () => false,
         managedHostFetch: fakeFetch,
         async refreshManagedHostAuthentication() {},
+        setManagedHostConfirmedAuthentication() {},
       };
       if (id === '../../../connectivity/managed-host-unavailable-response.mjs') return {
         isManagedHostUnavailableResponse,
@@ -197,17 +206,27 @@ function loadBoundary(env, { status, restartStatus = () => response(200, READY),
         getOysterunAppStartPageUrl: () =>
           window.Capacitor?.getPlatform?.() === 'android' ? 'https://localhost/index.html' : 'capacitor://localhost/index.html',
       };
+      if (id === './OysterunOverlay') return {
+        OysterunOverlay: ({ open, children }) => (open ? React.createElement('div', null, children) : null),
+      };
+      if (id === './OysterunZeroTrustAuthHelpers') return {
+        isNonLoopbackHttpUrl: () => false,
+      };
       if (id === './OysterunPageLoadingCard') return loadingCardModule(React);
       if (id === './OysterunStaleSessionNotice') return { OYSTERUN_STALE_SESSION_NOTICE_PARAM: 'stale_clean_chat', queueOysterunStaleSessionNotice() {} };
       if (id === './OysterunCapacitorDashboardAuth') return capacitorAuth;
       if (id === './OysterunNotificationRuntime') return {
+        bindOysterunNativePushLifecycleOnly: async () => { pushRegistrations.push(clock.now()); },
         ensureOysterunIOSPushRegistered: async () => { pushRegistrations.push(clock.now()); },
       };
       if (id === './OysterunHostClient') return {
+        OYSTERUN_HOST_REQUEST_REJECTED_EVENT: 'oysterun-host-request-rejected',
         requestOysterunSessionSurface: async () => ({ lifecycle_result: null }),
+        setActiveOysterunHostIdentity() {},
         setOysterunHostSignedIn() {},
       };
       if (id === './OysterunLifecycleResult') return {
+        openOysterunLifecycleResultHref() {},
         readOysterunLifecycleResult: () => null,
       };
       if (id === './OysterunLifecycleResultNotice') return {

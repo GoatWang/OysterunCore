@@ -823,13 +823,113 @@ let oysterunPushActionBound = false;
 let oysterunPushLifecycleBound = false;
 let oysterunNativeRegistrationConfirmedThisProcess = false;
 let oysterunPushReconciliationPromise: Promise<void> | null = null;
-let oysterunNativeRegistrationExplicitRepair = false;
-let oysterunNativeRegistrationAllowInitialPair = false;
+let oysterunNativePushEligible = false;
 let oysterunNativeRegistrationWaiter: {
   resolve: (token: string) => void;
   reject: (error: Error) => void;
   timeoutId: number;
 } | null = null;
+
+export function isOysterunNativePushEligibleForCurrentHost(): boolean {
+  return oysterunNativePushEligible;
+}
+
+const P903_NOTIFICATION_ROUTE_RE =
+  /^\/app(?:\/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$/;
+const P903_HOST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export type ValidatedNotificationTapPayload =
+  | {
+      ok: true;
+      hostId: string;
+      cloudStage: 'prod' | 'beta' | 'dev';
+      registrationEpoch: number | null;
+      route: string;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'missing_host_id'
+        | 'invalid_host_id'
+        | 'invalid_cloud_stage'
+        | 'stage_mismatch'
+        | 'invalid_registration_epoch'
+        | 'stale_registration_epoch'
+        | 'invalid_route';
+    };
+
+/**
+ * P903-I4 / N04 strict notification tap payload validator matching contract.json.
+ * Rejects missing hostId, cross-stage payloads, stale epochs, absolute URLs,
+ * protocol-relative URLs, path traversal (..), backslashes, newlines, and non-/app routes.
+ */
+export function validateOysterunNotificationTapPayload(
+  rawData: Record<string, unknown> | null | undefined,
+  options: {
+    expectedCloudStage?: string | null;
+    minKnownEpoch?: number | null;
+  } = {}
+): ValidatedNotificationTapPayload {
+  const data = rawData && typeof rawData === 'object' ? rawData : {};
+  const hostId = String(data.oysterun_host_id ?? '').trim();
+  if (!hostId) return { ok: false, reason: 'missing_host_id' };
+  if (!P903_HOST_ID_RE.test(hostId)) return { ok: false, reason: 'invalid_host_id' };
+
+  const rawStage = String(data.cloud_stage ?? '').trim().toLowerCase();
+  if (rawStage !== 'prod' && rawStage !== 'beta' && rawStage !== 'dev') {
+    return { ok: false, reason: 'invalid_cloud_stage' };
+  }
+  if (options.expectedCloudStage) {
+    const expected = OysterunHostClient.normalizeOysterunCloudStage(options.expectedCloudStage);
+    if (rawStage !== expected) return { ok: false, reason: 'stage_mismatch' };
+  }
+
+  let registrationEpoch: number | null = null;
+  if (data.registration_epoch !== undefined && data.registration_epoch !== null && data.registration_epoch !== '') {
+    const parsedEpoch =
+      typeof data.registration_epoch === 'number'
+        ? data.registration_epoch
+        : Number.parseInt(String(data.registration_epoch), 10);
+    if (!Number.isInteger(parsedEpoch) || parsedEpoch < 0) {
+      return { ok: false, reason: 'invalid_registration_epoch' };
+    }
+    registrationEpoch = parsedEpoch;
+    if (
+      typeof options.minKnownEpoch === 'number' &&
+      Number.isInteger(options.minKnownEpoch) &&
+      parsedEpoch < options.minKnownEpoch
+    ) {
+      return { ok: false, reason: 'stale_registration_epoch' };
+    }
+  }
+
+  const route =
+    typeof data.oysterun_route === 'string' && data.oysterun_route
+      ? data.oysterun_route
+      : typeof data.url === 'string'
+        ? data.url
+        : '';
+  if (
+    !route ||
+    route.includes('://') ||
+    route.startsWith('//') ||
+    route.includes('..') ||
+    route.includes('\\') ||
+    route.includes('\n') ||
+    route.includes('\r') ||
+    !P903_NOTIFICATION_ROUTE_RE.test(route)
+  ) {
+    return { ok: false, reason: 'invalid_route' };
+  }
+
+  return {
+    ok: true,
+    hostId,
+    cloudStage: rawStage,
+    registrationEpoch,
+    route,
+  };
+}
 
 async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
   const adapter = getOysterunNativePushAdapter();
@@ -840,9 +940,8 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
       const currentAdapter = getOysterunNativePushAdapter();
       if (!currentAdapter) return;
       const normalizedToken = currentAdapter.normalizeToken(token.value);
-      const allowInitialPair = oysterunNativeRegistrationAllowInitialPair;
-      const explicitUserRepair = oysterunNativeRegistrationExplicitRepair;
       try {
+        // P903-I4: NEVER auto-pair or repair revoked installations during token registration.
         await registerOysterunPushToken(
           currentAdapter.transport === 'fcm'
             ? {
@@ -854,11 +953,11 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
                 transport: 'apns',
                 apns_token: normalizedToken,
                 permission_state: 'authorized',
-              },
-          { allowInitialPair, explicitUserRepair }
+              }
         );
         await rememberOysterunNativeProcessRegistration(currentAdapter, normalizedToken);
         markOysterunNativeRegistered(currentAdapter, normalizedToken);
+        oysterunNativePushEligible = true;
         updateReconciliationSnapshot({
           state: 'registered',
           cloudStatus: 'registered',
@@ -872,17 +971,19 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
         }
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
-        const isRevoked =
+        const isRevokedOrUnpaired =
           (error as Error & { errorCode?: string }).errorCode === 'host_pairing_revoked' ||
-          error.message.includes('host_pairing_revoked');
-        if (isRevoked) {
+          error.message.includes('host_pairing_revoked') ||
+          error.message.includes('host_not_paired');
+        if (isRevokedOrUnpaired) {
+          oysterunNativePushEligible = false;
           clearOysterunNativeProcessRegistration(currentAdapter);
           markOysterunNativeUnregistered(currentAdapter);
           updateReconciliationSnapshot({
             state: 'blocked',
             cloudStatus: 'pairing_required',
             lastError:
-              'This Host is paired with another phone. Tap Enable to pair this device again.',
+              'This phone is not paired for push notifications on this Host. Scan a Pairing QR with device key enabled.',
           });
         }
         if (oysterunNativeRegistrationWaiter) {
@@ -914,21 +1015,13 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
   }
 }
 
-async function requestNativePushRegistration({
-  allowInitialPair,
-  explicitUserRepair,
-}: {
-  allowInitialPair: boolean;
-  explicitUserRepair: boolean;
-}): Promise<string> {
+async function requestNativePushRegistration(): Promise<string> {
   const adapter = getOysterunNativePushAdapter();
   const label = adapter?.transportLabel ?? 'push';
   await bindOysterunNativePushRegistrationListeners();
   if (oysterunNativeRegistrationWaiter) {
     throw new Error(`Native ${label} registration is already pending.`);
   }
-  oysterunNativeRegistrationAllowInitialPair = allowInitialPair;
-  oysterunNativeRegistrationExplicitRepair = explicitUserRepair;
   const tokenPromise = new Promise<string>((resolve, reject) => {
     const timeoutId = window.setTimeout(() => {
       if (!oysterunNativeRegistrationWaiter) return;
@@ -937,25 +1030,44 @@ async function requestNativePushRegistration({
     }, OYSTERUN_IOS_APNS_REGISTRATION_TIMEOUT_MS);
     oysterunNativeRegistrationWaiter = { resolve, reject, timeoutId };
   });
-  try {
-    await PushNotifications.register();
-    return await tokenPromise;
-  } finally {
-    oysterunNativeRegistrationAllowInitialPair = false;
-    oysterunNativeRegistrationExplicitRepair = false;
-  }
+  await PushNotifications.register();
+  return tokenPromise;
 }
 
 async function reconcileOysterunNativePushOnce({
   requestPermission,
-  explicitUserAction,
 }: {
   requestPermission: boolean;
-  explicitUserAction: boolean;
 }): Promise<void> {
   const adapter = getOysterunNativePushAdapter();
   if (!adapter) return;
   await bindOysterunNativePushRegistrationListeners();
+
+  // P903-I4: Check eligibility FIRST without ever auto-pairing.
+  // An ineligible phone (one-time QR, password-only, unpaired, or revoked) must NEVER
+  // prompt OS permission, never pair, and never claim push registration.
+  const cloudStatus = await readOysterunPushRegistrationStatus();
+  const isIneligible =
+    cloudStatus.status === 'pairing_required' ||
+    cloudStatus.reason === 'host_pairing_revoked' ||
+    cloudStatus.reason === 'host_not_paired';
+  if (isIneligible) {
+    oysterunNativePushEligible = false;
+    clearOysterunNativeProcessRegistration(adapter);
+    markOysterunNativeUnregistered(adapter);
+    updateReconciliationSnapshot({
+      state: 'blocked',
+      cloudStatus: 'pairing_required',
+      retryAttempt: 0,
+      lastError:
+        cloudStatus.reason === 'host_pairing_revoked'
+          ? 'This phone is no longer paired for push notifications on this Host.'
+          : 'This phone does not have push eligibility for this Host.',
+    });
+    return;
+  }
+
+  oysterunNativePushEligible = true;
   let permission = await PushNotifications.checkPermissions();
   if (permission.receive === 'prompt' && requestPermission) {
     permission = await PushNotifications.requestPermissions();
@@ -992,32 +1104,10 @@ async function reconcileOysterunNativePushOnce({
     return;
   }
 
-  // P871-B / P226 stale-phone hijack guard: ALWAYS read revocation status FIRST
-  // without auto-pairing a revoked installation.
-  const cloudStatus = await readOysterunPushRegistrationStatus({
-    allowInitialPair: explicitUserAction || requestPermission,
-  });
   updateReconciliationSnapshot({
     cloudStatus: cloudStatus.status,
     lastError: cloudStatus.reason || '',
   });
-
-  const isRevoked =
-    cloudStatus.status === 'pairing_required' ||
-    cloudStatus.reason === 'host_pairing_revoked';
-  if (isRevoked && !explicitUserAction) {
-    // Stale phone replaced by another device: NEVER auto-re-pair and NEVER call PushNotifications.unregister().
-    clearOysterunNativeProcessRegistration(adapter);
-    markOysterunNativeUnregistered(adapter);
-    updateReconciliationSnapshot({
-      state: 'blocked',
-      cloudStatus: 'pairing_required',
-      retryAttempt: 0,
-      lastError:
-        'This Host is paired with another phone. Tap Enable to pair this device again.',
-    });
-    return;
-  }
 
   const cachedToken = cachedOysterunNativeToken(adapter);
   const cachedPrefix = cachedToken
@@ -1056,15 +1146,11 @@ async function reconcileOysterunNativePushOnce({
   rememberInvalidTupleRetry(adapter, cloudStatus);
   clearOysterunNativeProcessRegistration(adapter);
   markOysterunNativeUnregistered(adapter);
-  await requestNativePushRegistration({
-    allowInitialPair: explicitUserAction || requestPermission,
-    explicitUserRepair: explicitUserAction,
-  });
+  await requestNativePushRegistration();
 }
 
 export async function reconcileOysterunNativePushRegistration({
   requestPermission = false,
-  explicitUserAction = false,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
@@ -1105,7 +1191,7 @@ export async function reconcileOysterunNativePushRegistration({
       }
       try {
         // eslint-disable-next-line no-await-in-loop
-        await reconcileOysterunNativePushOnce({ requestPermission, explicitUserAction });
+        await reconcileOysterunNativePushOnce({ requestPermission });
         return;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
@@ -1131,10 +1217,13 @@ export async function reconcileOysterunIOSPushRegistration(
   return reconcileOysterunNativePushRegistration(options);
 }
 
+/**
+ * P903-I4: SessionSurfaceStatus "Enable" button ONLY requests OS notification permission
+ * and refreshes the token for an ALREADY-ELIGIBLE installation; it NEVER triggers pairing.
+ */
 export async function requestOysterunNativePushRegistrationFromUser(): Promise<boolean> {
   await reconcileOysterunNativePushRegistration({
     requestPermission: true,
-    explicitUserAction: true,
   });
   return isOysterunNativePushRegistered();
 }
@@ -1248,49 +1337,68 @@ export async function bindOysterunNativeRemotePushNotificationActions(): Promise
   oysterunPushActionBound = true;
   try {
     await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
-      const data = event?.notification?.data || {};
-      let url = '';
-      if (typeof data.url === 'string') {
-        url = data.url;
-      } else if (typeof data.oysterun_route === 'string') {
-        url = data.oysterun_route;
-      }
-      if (url && url.startsWith('/app')) {
-        const sessionId = getSessionChatUrlSessionId(url);
-        const dataSessionId =
-          typeof data.host_session_id === 'string'
-            ? data.host_session_id
-            : typeof data.oysterun_session_id === 'string'
-              ? data.oysterun_session_id
-              : '';
-        const focusEventId =
-          typeof data.focus_event_id === 'string'
-            ? data.focus_event_id
-            : typeof data.oysterun_focus_event_id === 'string'
-              ? data.oysterun_focus_event_id
-              : '';
-        if (
-          sessionId &&
-          (!dataSessionId || dataSessionId === sessionId) &&
-          openOysterunSessionNotificationInPage({
-            sessionId,
-            focusEventId,
-          })
-        ) {
-          recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
-            navigation_source: 'web_chat_capacitor_remote_push_action',
-            navigation_method: 'in_page_session_transition',
-            target: url,
-          });
-          return;
-        }
+      const data = (event?.notification?.data || {}) as Record<string, unknown>;
+      // P903-I4 / N04: strictly validate tap payload (hostId, cloudStage, registrationEpoch,
+      // and /app relative route) BEFORE navigating inside the current Host SPA.
+      const activeHostId = OysterunHostClient.getActiveOysterunHostId();
+      const activeCloudStage = OysterunHostClient.getActiveOysterunCloudStage();
+      const validated = validateOysterunNotificationTapPayload(data, {
+        expectedCloudStage: activeCloudStage,
+      });
+      if (!validated.ok) {
         recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
           navigation_source: 'web_chat_capacitor_remote_push_action',
-          navigation_method: 'in_app',
+          navigation_method: 'aborted_invalid_payload',
+          reason: validated.reason,
+        });
+        return;
+      }
+      // Cross-Host tap MUST NEVER navigate inside the current Work Mac SPA!
+      // Native interception handles Q8 cross-Host switch before WebView; abort here fail-closed.
+      if (!activeHostId || validated.hostId !== activeHostId) {
+        recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+          navigation_source: 'web_chat_capacitor_remote_push_action',
+          navigation_method: 'aborted_cross_host',
+          target_host_id: validated.hostId,
+          active_host_id: activeHostId || null,
+        });
+        return;
+      }
+      const url = validated.route;
+      const sessionId = getSessionChatUrlSessionId(url);
+      const dataSessionId =
+        typeof data.host_session_id === 'string'
+          ? data.host_session_id
+          : typeof data.oysterun_session_id === 'string'
+            ? data.oysterun_session_id
+            : '';
+      const focusEventId =
+        typeof data.focus_event_id === 'string'
+          ? data.focus_event_id
+          : typeof data.oysterun_focus_event_id === 'string'
+            ? data.oysterun_focus_event_id
+            : '';
+      if (
+        sessionId &&
+        (!dataSessionId || dataSessionId === sessionId) &&
+        openOysterunSessionNotificationInPage({
+          sessionId,
+          focusEventId,
+        })
+      ) {
+        recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+          navigation_source: 'web_chat_capacitor_remote_push_action',
+          navigation_method: 'in_page_session_transition',
           target: url,
         });
-        openOysterunAppPath(url, { replace: true });
+        return;
       }
+      recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+        navigation_source: 'web_chat_capacitor_remote_push_action',
+        navigation_method: 'in_app',
+        target: url,
+      });
+      openOysterunAppPath(url, { replace: true });
     });
   } catch (err) {
     oysterunPushActionBound = false;
@@ -1304,22 +1412,29 @@ export async function bindOysterunIOSRemotePushNotificationActions(): Promise<vo
 }
 
 /**
- * Initial signed-in app bootstrap may request permission. Later foreground
- * reconciliation never prompts and remains independent from dashboard login.
+ * P903-I4: Passive lifecycle binding only — never prompts OS permission and never auto-pairs.
+ * Reconciles token refresh strictly when the phone is ALREADY push-eligible for this Host.
  */
-export async function ensureOysterunNativePushRegistered(): Promise<void> {
+export async function bindOysterunNativePushLifecycleOnly(): Promise<void> {
   await bindOysterunNativePushLifecycleReconciliation();
   try {
     await reconcileOysterunNativePushRegistration({
-      requestPermission: true,
-      explicitUserAction: false,
+      requestPermission: false,
     });
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.warn('[oysterun-push] initial reconciliation failed', err);
+    console.warn('[oysterun-push] passive reconciliation failed', err);
   }
 }
 
+/**
+ * P903-I4: Closing the auto-pairing & auto-prompting bypass on sign-in/mount.
+ * Delegates strictly to passive lifecycle reconciliation (no permission prompt, no auto-pair).
+ */
+export async function ensureOysterunNativePushRegistered(): Promise<void> {
+  await bindOysterunNativePushLifecycleOnly();
+}
+
 export async function ensureOysterunIOSPushRegistered(): Promise<void> {
-  return ensureOysterunNativePushRegistered();
+  return bindOysterunNativePushLifecycleOnly();
 }

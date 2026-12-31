@@ -133,17 +133,17 @@ test('P805 Q2/Q3: unauthenticated launch shows clean welcome screen with equal-w
   await flush();
   assert.match(app.openedUrls[1], /^https:\/\/api\.oysterun\.com\/account\/oauth\/google\/start\?intent=login&return_to=/);
 
-  // Enter State 3 via "Use URL & Password instead"
+  // Enter State 3 via "Enter Host URL manually ›"
   app.el('welcome-use-password-btn').click();
   await flush();
   assert.equal(app.el('account-entry-card').hidden, true);
   assert.equal(app.el('connect-form').hidden, false);
   assert.equal(app.el('manual-nav-bar').hidden, false);
-  assert.equal(app.el('manual-back-label').textContent, 'Back to Sign In');
+  assert.equal(app.el('manual-back-label').textContent, 'Find a Host');
   assert.equal(app.el('manual-signed-in-badge').hidden, true);
   assert.equal(app.el('manual-back-button').getAttribute('data-oysterun-back-action'), 'primary');
 
-  // Return via header ← Back to Sign In
+  // Return via header ← Find a Host
   app.el('manual-back-button').click();
   await flush();
   assert.equal(app.el('account-entry-card').hidden, false);
@@ -189,7 +189,7 @@ test('P805 Q1: nested Android back navigation (My Hosts -> Manual -> QR Scanner 
   app.el('my-hosts-use-password-btn').click();
   await flush();
   assert.equal(app.el('connect-form').hidden, false);
-  assert.equal(app.el('manual-back-label').textContent, 'Back to My Hosts');
+  assert.equal(app.el('manual-back-label').textContent, 'My Hosts');
   assert.equal(app.el('manual-signed-in-badge').hidden, false);
 
   // Open QR scanner from Manual
@@ -300,7 +300,7 @@ test('P805 Q4/Q5: My Hosts cards omit Unbind button + Empty State + Refresh Host
   assert.equal(app.el('my-hosts-empty').hidden, true);
   assert.equal(app.el('my-hosts-refresh-btn').hidden, false, 'top-right refresh button stays visible when >= 1 Host is bound');
   assert.equal(app.el('my-hosts-use-password-btn').hidden, false, 'bottom manual button stays visible when >= 1 Host is bound');
-  assert.match(app.el('my-hosts-account-meta').textContent, /2 of 5 Hosts/);
+  assert.match(app.el('my-hosts-account-meta').textContent, /2 of 5 bound/);
 
   // Simulate unbinding Hosts from Host Preferences -> foreground sync transitions to State 4 Empty State
   serverHosts = [];
@@ -309,16 +309,16 @@ test('P805 Q4/Q5: My Hosts cards omit Unbind button + Empty State + Refresh Host
 
   assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 0);
   assert.equal(app.el('my-hosts-empty').hidden, false);
-  assert.match(app.el('my-hosts-account-meta').textContent, /0 of 5 Hosts/);
+  assert.match(app.el('my-hosts-account-meta').textContent, /0 of 5 bound/);
   assert.equal(app.el('empty-provider-name').textContent, 'Apple');
   assert.equal(app.el('my-hosts-refresh-btn').hidden, true, 'P827 Q3: empty state hides top-right refresh icon button');
   assert.equal(app.el('my-hosts-use-password-btn').hidden, true, 'empty state avoids duplicate manual button');
 
-  // Empty state: Use URL & Password instead -> ← Back to My Hosts returns to Empty state
+  // Empty state: Enter Host URL manually -> ← My Hosts returns to Empty state
   app.el('empty-use-password-btn').click();
   await flush();
   assert.equal(app.el('connect-form').hidden, false);
-  assert.equal(app.el('manual-back-label').textContent, 'Back to My Hosts');
+  assert.equal(app.el('manual-back-label').textContent, 'My Hosts');
   app.el('manual-back-button').click();
   await flush();
   assert.equal(app.el('my-hosts-section').hidden, false);
@@ -345,7 +345,7 @@ test('P805 Q4/Q5: My Hosts cards omit Unbind button + Empty State + Refresh Host
   assert.equal(app.el('my-hosts-list').querySelectorAll('.my-host-card').length, 0);
 });
 
-test('P805 + P751: ?logged_out=1&reason=inactivity_expired surfaces 30-day inactivity notice in unified P449 notice with ← Back to Sign In', async (t) => {
+test('P805 + P751 + P902: ?logged_out=1&reason=inactivity_expired surfaces 30-day inactivity notice on Saved Hosts selector', async (t) => {
   const app = mountBootstrap({
     session: null,
     query: '?logged_out=1&reason=inactivity_expired',
@@ -354,8 +354,7 @@ test('P805 + P751: ?logged_out=1&reason=inactivity_expired surfaces 30-day inact
   t.after(() => app.dom.window.close());
   await flush();
 
-  assert.equal(app.el('connect-form').hidden, false);
-  assert.equal(app.el('manual-back-label').textContent, 'Back to Sign In');
+  assert.equal(app.el('saved-hosts-section').hidden, false);
   assert.equal(app.el('p449-notice-slot').hidden, false);
   assert.equal(app.el('p449-notice-box').classList.contains('is-error'), true);
   assert.equal(
@@ -363,10 +362,14 @@ test('P805 + P751: ?logged_out=1&reason=inactivity_expired surfaces 30-day inact
     'Your login expired after 30 days of inactivity. Please log in again.'
   );
 
-  // Clicking ← Back to Sign In returns cleanly to State 1 Welcome
+  // Enter Host URL manually from Saved Hosts -> ← Saved Hosts returns cleanly to Saved Hosts
+  app.el('saved-hosts-enter-url-btn').click();
+  await flush();
+  assert.equal(app.el('connect-form').hidden, false);
+  assert.equal(app.el('manual-back-label').textContent, 'Saved Hosts');
   app.el('manual-back-button').click();
   await flush();
-  assert.equal(app.el('account-entry-card').hidden, false);
+  assert.equal(app.el('saved-hosts-section').hidden, false);
   assert.equal(app.el('connect-form').hidden, true);
 });
 
@@ -597,7 +600,8 @@ test('P841 Owner 2A parity: online Host enables Open; offline, missing-URL, and 
   assert.equal(onlineBtn.disabled, false);
   assert.equal(onlineCard.querySelector('.my-host-go').hidden, false);
   assert.equal(onlineCard.querySelector('.my-host-go').textContent, 'Open →');
-  assert.equal(onlineCard.querySelector('.host-status-dot').className, 'host-status-dot');
+  assert.equal(onlineCard.querySelector('.host-status-dot').className, 'host-status-dot is-signin-required');
+  assert.equal(onlineCard.querySelector('.host-status-dot').textContent, 'Sign-in required');
 
   // 2. Offline Host: disabled Open, Open -> hidden, clear offline note, click fires zero access-token requests
   const offlineCard = cardFor('h-offline');
@@ -616,15 +620,15 @@ test('P841 Owner 2A parity: online Host enables Open; offline, missing-URL, and 
   assert.equal(noUrlCard.querySelector('.my-host-go').hidden, true);
   assert.match(noUrlCard.querySelector('.my-host-offline-note').textContent, /address is not available/i);
 
-  // 4. online && suspended: disabled Open AND non-green suspended dot (is-suspended, NOT green default)
+  // 4. online && suspended: disabled Open AND non-green dot (P902 strict 3-status badge: Offline + suspended note)
   const suspCard = cardFor('h-susp-online');
   const suspBtn = suspCard.querySelector('[data-host-action="open"]');
   const suspDot = suspCard.querySelector('.host-status-dot');
   assert.equal(suspCard.dataset.hostState, 'suspended');
   assert.equal(suspBtn.disabled, true);
-  assert.equal(suspDot.textContent, 'Suspended');
-  assert.equal(suspDot.classList.contains('is-suspended'), true);
-  assert.equal(suspDot.className, 'host-status-dot is-suspended');
+  assert.equal(suspDot.textContent, 'Offline');
+  assert.equal(suspDot.classList.contains('is-offline'), true);
+  assert.match(suspCard.querySelector('.my-host-offline-note').textContent, /suspended/i);
 
   // Clicking disabled cards must not fire any /access-token request
   offlineBtn.click();

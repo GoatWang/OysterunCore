@@ -313,4 +313,183 @@ public final class OysterunPushPresentation {
         out.append('"');
         return out.toString();
     }
+
+    // ── P903-I4 / N04: Strict Notification Tap Validation & Bridge Gate Policy ──
+
+    private static final java.util.regex.Pattern HOST_ID_PATTERN =
+        java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
+    private static final java.util.regex.Pattern RELATIVE_APP_ROUTE_PATTERN =
+        java.util.regex.Pattern.compile(
+            "^/app(?:/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$"
+        );
+
+    private static final java.util.Set<String> ISOLATED_CREDENTIAL_DENIED_HOST_METHODS =
+        Collections.unmodifiableSet(
+            new java.util.HashSet<>(
+                java.util.Arrays.asList(
+                    "loadIdentity",
+                    "saveIdentity",
+                    "clearIdentity",
+                    "pairHostPush",
+                    "attest",
+                    "requestIntegrityToken"
+                )
+            )
+        );
+    private static final java.util.Set<String> HOST_SCOPED_PUSH_METHODS =
+        Collections.unmodifiableSet(
+            new java.util.HashSet<>(
+                java.util.Arrays.asList(
+                    "getPushStatus",
+                    "registerPushToken",
+                    "issueHostScopedPushProof"
+                )
+            )
+        );
+    private static final java.util.Set<String> HOST_ALLOWED_DEVICE_KEY_METHODS =
+        Collections.unmodifiableSet(
+            new java.util.HashSet<>(
+                java.util.Arrays.asList(
+                    "isHardwareKeySupported",
+                    "hasHostKey",
+                    "signPayload",
+                    "setHostCredentialId"
+                )
+            )
+        );
+
+    public static final class ValidatedNotificationTap {
+
+        public final String hostId;
+        public final String cloudStage;
+        public final Integer registrationEpoch;
+        public final String route;
+
+        public ValidatedNotificationTap(
+            String hostId,
+            String cloudStage,
+            Integer registrationEpoch,
+            String route
+        ) {
+            this.hostId = hostId;
+            this.cloudStage = cloudStage;
+            this.registrationEpoch = registrationEpoch;
+            this.route = route;
+        }
+    }
+
+    public static boolean isValidRelativeAppRoute(String route) {
+        if (route == null || route.isEmpty()) return false;
+        if (
+            route.contains("://") ||
+            route.startsWith("//") ||
+            route.contains("..") ||
+            route.contains("\\") ||
+            route.contains("\n") ||
+            route.contains("\r")
+        ) {
+            return false;
+        }
+        return RELATIVE_APP_ROUTE_PATTERN.matcher(route).matches();
+    }
+
+    public static ValidatedNotificationTap validateNotificationTap(
+        Map<String, String> data,
+        String expectedCloudStage,
+        Integer minKnownEpoch
+    ) {
+        if (data == null) return null;
+        String hostId = data.get("oysterun_host_id");
+        if (hostId == null) return null;
+        hostId = hostId.trim();
+        if (hostId.isEmpty() || !HOST_ID_PATTERN.matcher(hostId).matches()) {
+            return null;
+        }
+
+        String rawStage = data.get("cloud_stage");
+        if (rawStage == null) return null;
+        String cloudStage = rawStage.trim().toLowerCase(Locale.ROOT);
+        if (!("prod".equals(cloudStage) || "beta".equals(cloudStage) || "dev".equals(cloudStage))) {
+            return null;
+        }
+        if (expectedCloudStage != null && !expectedCloudStage.trim().isEmpty()) {
+            if (!cloudStage.equals(expectedCloudStage.trim().toLowerCase(Locale.ROOT))) {
+                return null;
+            }
+        }
+
+        Integer registrationEpoch = null;
+        String rawEpoch = data.get("registration_epoch");
+        if (rawEpoch != null && !rawEpoch.trim().isEmpty()) {
+            try {
+                int parsed = Integer.parseInt(rawEpoch.trim());
+                if (parsed < 0) return null;
+                if (minKnownEpoch != null && parsed < minKnownEpoch) return null;
+                registrationEpoch = parsed;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+
+        String route = data.get("oysterun_route");
+        if (route == null || route.isEmpty()) {
+            route = data.get("url");
+        }
+        if (!isValidRelativeAppRoute(route)) {
+            return null;
+        }
+        return new ValidatedNotificationTap(hostId, cloudStage, registrationEpoch, route);
+    }
+
+    /**
+     * P902 / P903-I4: Pure native bridge gate authorization policy (mirror of iOS OysterunBridgeGatePolicy).
+     */
+    public static boolean isPluginCallAllowed(
+        String origin,
+        boolean isMainFrame,
+        String pluginId,
+        String methodName,
+        String optionOrigin,
+        String optionHostId,
+        String startScreenOrigin,
+        java.util.Set<String> connectedOrigins,
+        Map<String, String> originHostMap
+    ) {
+        if (!isMainFrame || origin == null || origin.isEmpty()) return false;
+        if (origin.equals(startScreenOrigin)) return true;
+        if (connectedOrigins == null || !connectedOrigins.contains(origin)) return false;
+
+        String safePlugin = pluginId == null ? "" : pluginId;
+        String safeMethod = methodName == null ? "" : methodName;
+        String safeOptionOrigin = optionOrigin == null ? "" : optionOrigin;
+        String safeOptionHostId = optionHostId == null ? "" : optionHostId.trim();
+
+        if ("OysterunAppHosts".equals(safePlugin)) {
+            return false;
+        }
+        if ("OysterunDashboardAuth".equals(safePlugin)) {
+            return origin.equals(safeOptionOrigin);
+        }
+        if ("OysterunDeviceKey".equals(safePlugin)) {
+            if (!HOST_ALLOWED_DEVICE_KEY_METHODS.contains(safeMethod)) {
+                return false;
+            }
+            if ("isHardwareKeySupported".equals(safeMethod)) {
+                return true;
+            }
+            String boundHostId = originHostMap == null ? null : originHostMap.get(origin);
+            return boundHostId != null && !boundHostId.isEmpty() && boundHostId.equals(safeOptionHostId);
+        }
+        if ("OysterunAndroidPush".equals(safePlugin) || "OysterunAppAttest".equals(safePlugin)) {
+            if (ISOLATED_CREDENTIAL_DENIED_HOST_METHODS.contains(safeMethod)) {
+                return false;
+            }
+            if (HOST_SCOPED_PUSH_METHODS.contains(safeMethod)) {
+                String boundHostId = originHostMap == null ? null : originHostMap.get(origin);
+                return boundHostId != null && !boundHostId.isEmpty() && boundHostId.equals(safeOptionHostId);
+            }
+            return true;
+        }
+        return true;
+    }
 }

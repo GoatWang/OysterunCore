@@ -35,6 +35,109 @@ public class OysterunDashboardAuthPlugin extends Plugin {
     private static final String KEY_ALIAS = "oysterun-dashboard-auth-v1";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final int GCM_TAG_BITS = 128;
+    private static final String PENDING_LOGOUTS_KEY = "oysterun-pending-logouts-v1";
+
+    @PluginMethod
+    public void enqueuePendingLogout(PluginCall call) {
+        String origin = normalizedOrigin(call.getString("origin"));
+        String token = call.getString("token");
+        if (origin == null) {
+            call.reject("origin is required.");
+            return;
+        }
+        if (token == null || token.trim().isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("queued", false);
+            call.resolve(res);
+            return;
+        }
+        String hostId = call.getString("hostId", "");
+        try {
+            org.json.JSONArray list = loadPendingLogoutsArray();
+            org.json.JSONArray next = new org.json.JSONArray();
+            int start = Math.max(0, list.length() - 19);
+            for (int i = start; i < list.length(); i++) {
+                next.put(list.get(i));
+            }
+            String id = java.util.UUID.randomUUID().toString();
+            org.json.JSONObject entry = new org.json.JSONObject();
+            entry.put("id", id);
+            entry.put("origin", origin);
+            entry.put("token", token.trim());
+            entry.put("hostId", hostId == null ? "" : hostId.trim());
+            entry.put("queuedAt", System.currentTimeMillis());
+            next.put(entry);
+            savePendingLogoutsArray(next);
+            JSObject res = new JSObject();
+            res.put("queued", true);
+            res.put("id", id);
+            call.resolve(res);
+        } catch (Exception err) {
+            call.reject("Unable to persist pending logout: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void listPendingLogouts(PluginCall call) {
+        String filterOrigin = normalizedOrigin(call.getString("origin"));
+        org.json.JSONArray filtered = new org.json.JSONArray();
+        try {
+            org.json.JSONArray all = loadPendingLogoutsArray();
+            for (int i = 0; i < all.length(); i++) {
+                org.json.JSONObject entry = all.optJSONObject(i);
+                if (entry == null) continue;
+                if (filterOrigin != null && !filterOrigin.equals(entry.optString("origin", ""))) continue;
+                filtered.put(entry);
+            }
+        } catch (Exception ignored) {}
+        JSObject res = new JSObject();
+        res.put("entries", filtered);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void removePendingLogout(PluginCall call) {
+        String id = call.getString("id");
+        if (id == null || id.trim().isEmpty()) {
+            call.reject("id is required.");
+            return;
+        }
+        String filterOrigin = normalizedOrigin(call.getString("origin"));
+        try {
+            org.json.JSONArray all = loadPendingLogoutsArray();
+            org.json.JSONArray kept = new org.json.JSONArray();
+            for (int i = 0; i < all.length(); i++) {
+                org.json.JSONObject entry = all.optJSONObject(i);
+                if (entry == null) continue;
+                boolean matchesId = id.equals(entry.optString("id", ""));
+                boolean matchesOrigin = filterOrigin == null || filterOrigin.equals(entry.optString("origin", ""));
+                if (matchesId && matchesOrigin) continue;
+                kept.put(entry);
+            }
+            savePendingLogoutsArray(kept);
+            JSObject res = new JSObject();
+            res.put("removed", true);
+            call.resolve(res);
+        } catch (Exception err) {
+            call.reject("Unable to update pending logouts: " + err.getMessage());
+        }
+    }
+
+    private org.json.JSONArray loadPendingLogoutsArray() throws Exception {
+        String stored = prefs().getString(PENDING_LOGOUTS_KEY, null);
+        if (stored == null || stored.isEmpty()) return new org.json.JSONArray();
+        return new org.json.JSONArray(decrypt(stored));
+    }
+
+    private void savePendingLogoutsArray(org.json.JSONArray array) throws Exception {
+        if (array.length() == 0) {
+            prefs().edit().remove(PENDING_LOGOUTS_KEY).commit();
+            return;
+        }
+        if (!prefs().edit().putString(PENDING_LOGOUTS_KEY, encrypt(array.toString())).commit()) {
+            throw new IllegalStateException("pending logouts were not written");
+        }
+    }
 
     @PluginMethod
     public void load(PluginCall call) {

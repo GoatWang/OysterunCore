@@ -33,9 +33,9 @@ test('an unreadable photo can be retried and both scanner inputs reach the same 
       window.BarcodeDetector = class { async detect() { throw new Error('unsupported'); } };
     });
     await page.goto(origin);
-    // P805 Q2: fresh unauthenticated start opens the welcome screen; QR scanner is inside manual connect.
-    await page.getByRole('button', { name: 'Use URL & Password instead' }).click();
-    await page.getByRole('button', { name: 'Scan QR code' }).click();
+    // P805 / P902: fresh unauthenticated start opens Find a Host; QR scanner is available from manual entry too.
+    await page.getByRole('button', { name: 'Enter Host URL manually ›' }).click();
+    await page.getByRole('button', { name: 'Scan QR Code' }).click();
     const qr = new QRCode(-1, 1);
     qr.addData(payload);
     qr.make();
@@ -72,7 +72,7 @@ test('an unreadable photo can be retried and both scanner inputs reach the same 
       window.BarcodeDetector = class { async detect(source) { return source instanceof HTMLVideoElement ? [{ rawValue: value }] : []; } };
     }, payload);
     const cameraLogin = page.waitForRequest(req => req.url() === origin + '/auth/login');
-    await page.getByRole('button', { name: 'Scan QR code' }).click();
+    await page.getByRole('button', { name: 'Scan QR Code' }).click();
     assert.deepEqual((await cameraLogin).postDataJSON(), logins[0]);
   } finally {
     await browser.close();

@@ -278,4 +278,117 @@ public class OysterunPushPresentationTest {
             OysterunPushPresentation.decide(OysterunPushPresentation.getForegroundState(), msgB).action
         );
     }
+
+    @Test
+    public void notificationTapValidatorEnforcesP903ContractAndRejectsAllInvalidRoutes() {
+        Map<String, String> valid = new HashMap<>();
+        valid.put("oysterun_host_id", "host_home_mac");
+        valid.put("cloud_stage", "beta");
+        valid.put("registration_epoch", "4");
+        valid.put("oysterun_route", "/app/sessions/sess-1/chat?tab=main");
+        OysterunPushPresentation.ValidatedNotificationTap ok =
+            OysterunPushPresentation.validateNotificationTap(valid, "beta", 3);
+        assertTrue(ok != null);
+        assertEquals("host_home_mac", ok.hostId);
+        assertEquals("beta", ok.cloudStage);
+        assertEquals(Integer.valueOf(4), ok.registrationEpoch);
+        assertEquals("/app/sessions/sess-1/chat?tab=main", ok.route);
+
+        // Cross-stage and stale registration_epoch must fail closed.
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "prod", 3));
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "beta", 5));
+
+        // Missing oysterun_host_id must abort (never fall back to recent/first Host).
+        Map<String, String> missingHost = new HashMap<>(valid);
+        missingHost.remove("oysterun_host_id");
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(missingHost, "beta", 1));
+
+        // All 6 invalid_tap_routes from P903 contract.json must fail closed.
+        String[] invalidRoutes = {
+            "https://evil.example/app",
+            "//evil.example/app",
+            "/app/../etc/passwd",
+            "/app\\evil",
+            "/evil",
+            "/app/sessions/1\nLocation: evil",
+        };
+        for (String badRoute : invalidRoutes) {
+            Map<String, String> bad = new HashMap<>(valid);
+            bad.put("oysterun_route", badRoute);
+            assertEquals(
+                "Route must be rejected: " + badRoute,
+                null,
+                OysterunPushPresentation.validateNotificationTap(bad, "beta", 1)
+            );
+        }
+    }
+
+    @Test
+    public void bridgeGatePolicyEnforcesOriginHostBindingAndCredentialIsolation() {
+        String startScreen = "https://localhost";
+        String workOrigin = "https://work.tunnel.oysterun.com";
+        String homeOrigin = "https://home.tunnel.oysterun.com";
+        java.util.Set<String> connected = new java.util.HashSet<>(java.util.Arrays.asList(workOrigin, homeOrigin));
+        Map<String, String> hostMap = new HashMap<>();
+        hostMap.put(workOrigin, "host-work");
+        hostMap.put(homeOrigin, "host-home");
+
+        // Start screen may call all plugins.
+        assertTrue(
+            OysterunPushPresentation.isPluginCallAllowed(
+                startScreen, true, "OysterunAppHosts", "allow", workOrigin, "host-work", startScreen, connected, hostMap
+            )
+        );
+        assertTrue(
+            OysterunPushPresentation.isPluginCallAllowed(
+                startScreen, true, "OysterunAndroidPush", "pairHostPush", "", "host-work", startScreen, connected, hostMap
+            )
+        );
+
+        // Connected Host may sign/check ONLY its OWN bound hostId via OysterunDeviceKey; foreign hostId & deleteHostKey refused.
+        assertTrue(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, true, "OysterunDeviceKey", "signPayload", "", "host-work", startScreen, connected, hostMap
+            )
+        );
+        assertFalse(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, true, "OysterunDeviceKey", "signPayload", "", "host-home", startScreen, connected, hostMap
+            )
+        );
+        assertFalse(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, true, "OysterunDeviceKey", "deleteHostKey", "", "host-work", startScreen, connected, hostMap
+            )
+        );
+
+        // P903-I4 Native Credential Isolation: Host web origin DENIED loadIdentity/saveIdentity/clearIdentity/pairHostPush.
+        for (String deniedMethod : new String[] { "loadIdentity", "saveIdentity", "clearIdentity", "pairHostPush", "requestIntegrityToken" }) {
+            assertFalse(
+                "Host must be denied " + deniedMethod,
+                OysterunPushPresentation.isPluginCallAllowed(
+                    workOrigin, true, "OysterunAndroidPush", deniedMethod, "", "host-work", startScreen, connected, hostMap
+                )
+            );
+        }
+
+        // Host-scoped push methods allowed ONLY for own bound hostId, refused for foreign hostId.
+        assertTrue(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, true, "OysterunAndroidPush", "getPushStatus", "", "host-work", startScreen, connected, hostMap
+            )
+        );
+        assertFalse(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, true, "OysterunAndroidPush", "getPushStatus", "", "host-home", startScreen, connected, hostMap
+            )
+        );
+
+        // Subframe calls always refused.
+        assertFalse(
+            OysterunPushPresentation.isPluginCallAllowed(
+                workOrigin, false, "OysterunDeviceKey", "signPayload", "", "host-work", startScreen, connected, hostMap
+            )
+        );
+    }
 }

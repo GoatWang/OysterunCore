@@ -4616,7 +4616,47 @@ type OysterunAppAttestProof = {
   attestation_object: string;
 };
 
-type OysterunAppAttestPlugin = {
+type OysterunNativeIsolatedPushPlugin = {
+  ensureInstallation?: (options: {
+    cloudStage: string;
+    bundleId?: string;
+    teamId?: string | null;
+  }) => Promise<{ installation_id: string; cloud_stage: string; registered?: boolean }>;
+  getPushStatus?: (options: {
+    hostId: string;
+    cloudStage: string;
+  }) => Promise<OysterunPushRegistrationStatus>;
+  registerPushToken?: (options: {
+    hostId: string;
+    cloudStage: string;
+    transport: 'apns' | 'fcm';
+    token?: string;
+    topic: string;
+    environment: string;
+    permissionState: 'authorized' | 'denied' | 'provisional';
+  }) => Promise<unknown>;
+  issueHostScopedPushProof?: (options: {
+    hostId: string;
+    cloudStage: string;
+    purpose?: string;
+  }) => Promise<{
+    host_id: string;
+    cloud_stage: string;
+    installation_id: string;
+    proof_token: string;
+    short_code: string;
+    expires_at: string;
+  }>;
+  pairHostPush?: (options: {
+    hostId: string;
+    cloudStage: string;
+    notificationRegistrationToken: string;
+    purpose?: 'managed' | 'push_only';
+    allowUpgradeFromPushOnly?: boolean;
+  }) => Promise<unknown>;
+};
+
+type OysterunAppAttestPlugin = OysterunNativeIsolatedPushPlugin & {
   attest: (options: { challenge: string }) => Promise<OysterunAppAttestProof>;
   loadIdentity: (options: { key: string }) => Promise<{ identity?: string | null }>;
   saveIdentity: (options: { key: string; identity: string }) => Promise<unknown>;
@@ -4639,7 +4679,7 @@ type OysterunAndroidIntegrityProof = {
   package_name: string;
 };
 
-type OysterunAndroidPushPlugin = {
+type OysterunAndroidPushPlugin = OysterunNativeIsolatedPushPlugin & {
   getCapabilities: () => Promise<OysterunAndroidPushCapabilities>;
   setActiveHostContext: (options: {
     hostId?: string;
@@ -4662,7 +4702,24 @@ let pendingAndroidPushCapabilitiesPromise: Promise<OysterunAndroidPushCapabiliti
   null;
 const androidPushCapabilityListeners = new Set<(capable: boolean) => void>();
 let activeAndroidHostId = '';
+let activeVerifiedHostId = '';
+let activeVerifiedCloudStage: 'prod' | 'beta' | 'dev' = 'prod';
 let androidRouteSyncBindCount = 0;
+
+export function getActiveOysterunHostId(): string {
+  return oysterunHostSignedOut ? '' : activeVerifiedHostId || activeAndroidHostId;
+}
+
+export function getActiveOysterunCloudStage(): 'prod' | 'beta' | 'dev' {
+  return activeVerifiedCloudStage;
+}
+
+export function setActiveOysterunHostIdentity(hostId: string, cloudStage?: string | null): void {
+  activeVerifiedHostId = String(hostId || '').trim();
+  if (cloudStage !== undefined) {
+    activeVerifiedCloudStage = normalizeOysterunCloudStage(cloudStage);
+  }
+}
 let unbindAndroidRouteSyncImpl: (() => void) | null = null;
 
 function isOperationalAndroidPushCapabilities(
@@ -4697,9 +4754,10 @@ function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
   if (
     plugin &&
     typeof plugin.getCapabilities === 'function' &&
-    typeof plugin.requestIntegrityToken === 'function' &&
-    typeof plugin.loadIdentity === 'function' &&
-    typeof plugin.saveIdentity === 'function'
+    (typeof plugin.getPushStatus === 'function' ||
+      (typeof plugin.requestIntegrityToken === 'function' &&
+        typeof plugin.loadIdentity === 'function' &&
+        typeof plugin.saveIdentity === 'function'))
   ) {
     return plugin as OysterunAndroidPushPlugin;
   }
@@ -5193,9 +5251,10 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
     | undefined;
   if (
     plugin &&
-    typeof plugin.attest === 'function' &&
-    typeof plugin.loadIdentity === 'function' &&
-    typeof plugin.saveIdentity === 'function'
+    (typeof plugin.getPushStatus === 'function' ||
+      (typeof plugin.attest === 'function' &&
+        typeof plugin.loadIdentity === 'function' &&
+        typeof plugin.saveIdentity === 'function'))
   ) {
     return plugin as OysterunAppAttestPlugin;
   }
@@ -5361,11 +5420,50 @@ async function readOysterunHostPushConfiguration(
   if (config?.enabled !== true || config.cloud_delivery !== true || !hostId || !cloudApiUrl) {
     throw new Error(config?.error || 'Cloud APNs registration is not available for this Host.');
   }
+  activeVerifiedHostId = hostId;
+  activeVerifiedCloudStage = normalizeOysterunCloudStage(config.cloud_api_stage);
   return {
     host_id: hostId,
     cloud_api_url: cloudApiUrl,
     cloud_api_stage: config.cloud_api_stage,
   };
+}
+
+function getOysterunNativeIsolatedPushPlugin(): OysterunNativeIsolatedPushPlugin | null {
+  const plugin = isOysterunAndroidApp()
+    ? getOysterunAndroidPushPlugin()
+    : getOysterunAppAttestPlugin();
+  if (
+    plugin &&
+    typeof plugin.getPushStatus === 'function' &&
+    typeof plugin.registerPushToken === 'function'
+  ) {
+    return plugin;
+  }
+  return null;
+}
+
+export async function issueOysterunHostScopedPushProof(
+  purpose = 'push_register'
+): Promise<{
+  host_id: string;
+  cloud_stage: string;
+  installation_id: string;
+  proof_token: string;
+  short_code: string;
+  expires_at: string;
+} | null> {
+  const authEpoch = oysterunHostSignInEpoch;
+  assertPushAuthEpochCurrent(authEpoch);
+  const plugin = getOysterunNativeIsolatedPushPlugin();
+  if (!plugin || typeof plugin.issueHostScopedPushProof !== 'function') return null;
+  const configuration = await readOysterunHostPushConfiguration(authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  return plugin.issueHostScopedPushProof({
+    hostId: configuration.host_id,
+    cloudStage: normalizeOysterunCloudStage(configuration.cloud_api_stage),
+    purpose,
+  });
 }
 
 async function ensureOysterunCloudInstallationIdentity({
@@ -5668,49 +5766,94 @@ async function readCloudPushStatusRaw(
 // /connectivity/webrtc/browser-ticket (host_owner_browser) flow in managed-host-browser.mjs.
 // Apple App Attest / Android Play Integrity + Cloud installation pairing remain dedicated to native push only.
 
-// Register (or remove on permission_state=denied) the device's APNs or FCM token.
-// P871-B / P226 stale-phone hijack guard: ALWAYS read revocation state BEFORE pairing;
-// NEVER auto-re-pair on host_pairing_revoked unless explicitUserRepair=true, and NEVER
-// re-pair when reporting permission_state='denied'.
+// P903-I4: Register (or remove on permission_state=denied) the device's APNs or FCM token
+// for an ALREADY-ELIGIBLE Host pairing ONLY.
+// - Prefers native isolated plugin (OysterunAppAttest / OysterunAndroidPush) so Host web JS
+//   NEVER holds or reads reusable cross-Host installation_credential.
+// - NEVER auto-pairs or repairs pairing (closing all implicit-pairing bypasses).
 export async function registerOysterunPushToken(
   body: OysterunPushRegisterBody,
-  options: { allowInitialPair?: boolean; explicitUserRepair?: boolean } = {}
+  _options: { allowInitialPair?: boolean; explicitUserRepair?: boolean } = {}
 ): Promise<unknown> {
   const authEpoch = oysterunHostSignInEpoch;
   assertPushAuthEpochCurrent(authEpoch);
-  const { configuration, identity, bundleId } = await resolveOysterunPushCloudIdentity(
-    body,
-    authEpoch
-  );
+  const configuration = await readOysterunHostPushConfiguration(authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
+  const bundleId = await resolveOysterunCloudBundleId({ body });
   assertPushAuthEpochCurrent(authEpoch);
   const resolvedTransport: OysterunPushTransport =
     body.transport ?? (isOysterunAndroidApp() || body.fcm_token ? 'fcm' : 'apns');
+  const cloudStage = normalizeOysterunCloudStage(configuration.cloud_api_stage);
+  const topic = body.topic || bundleId;
+  const environment =
+    resolvedTransport === 'fcm' ? 'fcm' : await resolveOysterunIOSAPNsEnvironment(bundleId);
+  assertPushAuthEpochCurrent(authEpoch);
+  const permissionState = body.permission_state ?? 'authorized';
 
-  const buildPayload = async (): Promise<Record<string, unknown>> => {
+  // P903-I4 Native Credential Isolation: perform Cloud /api/push/register strictly inside
+  // the native plugin so Host web JS never sees installation_credential.
+  const nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+  if (nativeIsolated && typeof nativeIsolated.registerPushToken === 'function') {
+    if (typeof nativeIsolated.ensureInstallation === 'function') {
+      const nativeTeamId =
+        resolvedTransport === 'apns' ? await resolveOysterunIOSAppAttestTeamId() : null;
+      assertPushAuthEpochCurrent(authEpoch);
+      await nativeIsolated.ensureInstallation({
+        cloudStage,
+        bundleId,
+        teamId: nativeTeamId,
+      });
+      assertPushAuthEpochCurrent(authEpoch);
+    }
+    const tokenValue =
+      resolvedTransport === 'fcm'
+        ? body.fcm_token || undefined
+        : body.apns_token || undefined;
+    const result = await nativeIsolated.registerPushToken({
+      hostId: configuration.host_id,
+      cloudStage,
+      transport: resolvedTransport,
+      ...(tokenValue ? { token: tokenValue } : {}),
+      topic,
+      environment,
+      permissionState,
+    });
+    assertPushAuthEpochCurrent(authEpoch);
+    return result;
+  }
+
+  // Non-native / unit-test fallback (still strictly non-pairing: never calls /api/host-installations/pair).
+  const identity = await ensureOysterunCloudInstallationIdentity({
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
+    bundleId,
+    authEpoch,
+  });
+  assertPushAuthEpochCurrent(authEpoch);
+
+  const buildPayload = (): Record<string, unknown> => {
     if (resolvedTransport === 'fcm') {
       return {
         host_id: configuration.host_id,
         transport: 'fcm',
         ...(body.fcm_token ? { fcm_token: body.fcm_token } : {}),
-        topic: body.topic || bundleId,
+        topic,
         environment: 'fcm',
-        permission_state: body.permission_state ?? 'authorized',
+        permission_state: permissionState,
       };
     }
-    const apnsEnvironment = await resolveOysterunIOSAPNsEnvironment(bundleId);
     return {
       ...body,
       transport: 'apns',
       host_id: configuration.host_id,
-      topic: body.topic || bundleId,
-      environment: apnsEnvironment,
+      topic,
+      environment,
     };
   };
 
-  if (body.permission_state === 'denied') {
-    // Never pair or re-pair on permission denial; if already unpaired/revoked, return cleanly.
-    const deniedPayload = await buildPayload();
-    assertPushAuthEpochCurrent(authEpoch);
+  if (permissionState === 'denied') {
+    const deniedPayload = buildPayload();
     try {
       const deniedResult = await cloudJson(
         configuration.cloud_api_url,
@@ -5738,88 +5881,71 @@ export async function registerOysterunPushToken(
     }
   }
 
-  // Check current status FIRST so a revoked stale phone never steals pairing back in the background.
-  let needsPair = false;
-  try {
-    const currentStatus = await readCloudPushStatusRaw(configuration, identity);
-    assertPushAuthEpochCurrent(authEpoch);
-    const isRevoked =
-      currentStatus.status === 'pairing_required' &&
-      currentStatus.reason === 'host_pairing_revoked';
-    if (isRevoked) {
-      if (!options.explicitUserRepair) {
-        const err = new Error('host_pairing_revoked') as Error & {
-          status?: number;
-          errorCode?: string;
-        };
-        err.status = 403;
-        err.errorCode = 'host_pairing_revoked';
-        throw err;
-      }
-      needsPair = true;
-    }
-  } catch (err) {
-    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
-      throw err;
-    }
-    assertPushAuthEpochCurrent(authEpoch);
-    if (isCloudPairingRevokedError(err)) {
-      if (!options.explicitUserRepair) {
-        throw err;
-      }
-      needsPair = true;
-    } else if (isCloudHostUnpairedError(err)) {
-      if (!options.allowInitialPair && !options.explicitUserRepair) {
-        throw err;
-      }
-      needsPair = true;
-    } else {
-      throw err;
-    }
-  }
-
-  if (needsPair) {
-    assertPushAuthEpochCurrent(authEpoch);
-    await ensureOysterunCloudHostPairing({ configuration, identity, authEpoch });
-  }
-
+  // Check current status FIRST; NEVER auto-pair or repair revoked/unpaired installations here.
+  const currentStatus = await readCloudPushStatusRaw(configuration, identity);
   assertPushAuthEpochCurrent(authEpoch);
-  const registerPayload = await buildPayload();
-  assertPushAuthEpochCurrent(authEpoch);
-  try {
-    const registerResult = await cloudJson(
-      configuration.cloud_api_url,
-      configuration.cloud_api_stage,
-      '/api/push/register',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${identity.installation_credential}`,
-        },
-        body: JSON.stringify(registerPayload),
-      }
-    );
-    assertPushAuthEpochCurrent(authEpoch);
-    return registerResult;
-  } catch (err) {
-    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
-      throw err;
-    }
-    assertPushAuthEpochCurrent(authEpoch);
+  if (
+    currentStatus.status === 'pairing_required' ||
+    currentStatus.reason === 'host_pairing_revoked'
+  ) {
+    const err = new Error('host_pairing_revoked') as Error & {
+      status?: number;
+      errorCode?: string;
+    };
+    err.status = 403;
+    err.errorCode = 'host_pairing_revoked';
     throw err;
   }
+
+  const registerPayload = buildPayload();
+  const registerResult = await cloudJson(
+    configuration.cloud_api_url,
+    configuration.cloud_api_stage,
+    '/api/push/register',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${identity.installation_credential}`,
+      },
+      body: JSON.stringify(registerPayload),
+    }
+  );
+  assertPushAuthEpochCurrent(authEpoch);
+  return registerResult;
 }
 
 /**
- * Reads Cloud push registration status WITHOUT automatically pairing a revoked phone.
- * Only pairs when the installation has NEVER paired with this Host and allowInitialPair=true.
+ * P903-I4: Reads Cloud push registration status WITHOUT ever auto-pairing.
+ * Uses native isolated plugin when present so Host web JS never sees installation_credential.
  */
 export async function readOysterunPushRegistrationStatus(
-  options: { allowInitialPair?: boolean } = {}
+  _options: { allowInitialPair?: boolean } = {}
 ): Promise<OysterunPushRegistrationStatus> {
   const authEpoch = oysterunHostSignInEpoch;
   assertPushAuthEpochCurrent(authEpoch);
-  const { configuration, identity } = await resolveOysterunPushCloudIdentity({}, authEpoch);
+  const configuration = await readOysterunHostPushConfiguration(authEpoch);
+  assertPushAuthEpochCurrent(authEpoch);
+  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
+  const cloudStage = normalizeOysterunCloudStage(configuration.cloud_api_stage);
+
+  const nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+  if (nativeIsolated && typeof nativeIsolated.getPushStatus === 'function') {
+    const status = await nativeIsolated.getPushStatus({
+      hostId: configuration.host_id,
+      cloudStage,
+    });
+    assertPushAuthEpochCurrent(authEpoch);
+    return status;
+  }
+
+  const bundleId = await resolveOysterunCloudBundleId({ body: {} });
+  assertPushAuthEpochCurrent(authEpoch);
+  const identity = await ensureOysterunCloudInstallationIdentity({
+    cloudApiUrl: configuration.cloud_api_url,
+    cloudApiStage: configuration.cloud_api_stage,
+    bundleId,
+    authEpoch,
+  });
   assertPushAuthEpochCurrent(authEpoch);
   try {
     const status = await readCloudPushStatusRaw(configuration, identity);
@@ -5837,14 +5963,6 @@ export async function readOysterunPushRegistrationStatus(
       };
     }
     if (isCloudHostUnpairedError(err)) {
-      if (options.allowInitialPair) {
-        assertPushAuthEpochCurrent(authEpoch);
-        await ensureOysterunCloudHostPairing({ configuration, identity, authEpoch });
-        assertPushAuthEpochCurrent(authEpoch);
-        const statusAfterPair = await readCloudPushStatusRaw(configuration, identity);
-        assertPushAuthEpochCurrent(authEpoch);
-        return statusAfterPair;
-      }
       return {
         status: 'missing',
         reason: 'host_not_paired',

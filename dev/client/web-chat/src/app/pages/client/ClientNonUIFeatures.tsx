@@ -121,6 +121,7 @@ function OysterunIOSPushLifecycle() {
 
   useEffect(() => {
     if (!nativePushRuntime) return;
+    // P903-I4: passive lifecycle bind only; never auto-pair or prompt OS permission on page mount.
     void ensureOysterunNativePushRegistered();
   }, [nativePushRuntime]);
 

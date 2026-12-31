@@ -69,7 +69,7 @@ verify_runtime_bootstrap_public_bundle() {
   done
 
   require_runtime_bootstrap_bundle_marker "${bundle_index}" "Host URL or IP:port"
-  require_runtime_bootstrap_bundle_marker "${bundle_index}" "Scan QR code"
+  require_runtime_bootstrap_bundle_marker "${bundle_index}" "Scan QR Code"
   require_runtime_bootstrap_bundle_marker "${bundle_index}" "id=\"qr-scanner-view\""
   require_runtime_bootstrap_bundle_marker "${bundle_index}" "oysterun_app_handoff"
   require_runtime_bootstrap_bundle_marker "${bundle_index}" "COLD_START_PUSH_REPLAY_WINDOW_MS = 250"

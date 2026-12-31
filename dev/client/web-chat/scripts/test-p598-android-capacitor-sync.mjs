@@ -215,7 +215,7 @@ test('the Capacitor bridge reaches only the start screen and the Hosts opened fr
   );
   assert.match(
     activity,
-    /if \(!startScreen && !\(connectedHost && !APP_HOSTS_PLUGIN\.equals\(pluginId\) && !foreignSignIn\)\) \{\s*Log\.w\(TAG, "plugin call refused from/
+    /boolean allowed = OysterunPushPresentation\.isPluginCallAllowed\([\s\S]{0,400}\);\s*if \(!allowed\) \{\s*Log\.w\(TAG, "plugin call refused from/
   );
   // The bridge script is added per allowed origin, never for every origin.
   assert.match(
@@ -228,11 +228,11 @@ test('the Capacitor bridge reaches only the start screen and the Hosts opened fr
     'utf8'
   );
   const opens = bootstrap.match(/const appUrl = buildAppUrl\(([^,]+),/g);
-  assert.equal(opens.length, 3);
+  assert.ok(opens && opens.length >= 3);
   for (const open of opens) {
     const origin = open.match(/buildAppUrl\(([^,]+),/)[1];
     assert.ok(
-      bootstrap.includes(`await allowAppHostOrigin(${origin});\n`),
+      new RegExp(`await allowAppHostOrigin\\(${origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:,\\s*[^)]+)?\\);`).test(bootstrap),
       `${origin} is named before it opens`
     );
   }
@@ -403,10 +403,11 @@ test('item 8: Android sign-in store keeps the iOS contract, Keystore encryption,
   assert.match(plugin, /KeyGenerator\.getInstance\(KeyProperties\.KEY_ALGORITHM_AES, KEYSTORE\)/);
   assert.match(plugin, /AES\/GCM\/NoPadding/);
   const activity = androidSource('MainActivity.java');
+  const pushPresentation = androidSource('OysterunPushPresentation.java');
   assert.match(activity, /registerPlugin\(OysterunDashboardAuthPlugin\.class\)/);
   assert.match(
-    activity,
-    /foreignSignIn = OysterunDashboardAuthPlugin\.NAME\.equals\(pluginId\) && !optionOrigin\.equals\(origin\)/
+    pushPresentation,
+    /"OysterunDashboardAuth"\.equals\(safePlugin\)[\s\S]{0,120}return origin\.equals\(safeOptionOrigin\);/
   );
   const manifest = readFileSync(
     join(source, 'dev/client/web-chat/android/app/src/main/AndroidManifest.xml'),
@@ -629,7 +630,7 @@ test('P634: while the keyboard is open the WebView is not told that a keyboard m
 
 test('P620: the start screen names the Host to the App on iOS too (allowAppHostOrigin is not Android-only)', () => {
   const page = readFileSync(join(source, 'dev/client/web-chat/capacitor-bootstrap/index.html'), 'utf8');
-  const start = page.indexOf('async function allowAppHostOrigin(origin) {');
+  const start = page.indexOf('async function allowAppHostOrigin(origin');
   const body = page.slice(start, page.indexOf('\n        }\n', start));
   assert.ok(start > 0);
   assert.doesNotMatch(body, /getPlatform/);

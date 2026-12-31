@@ -51,6 +51,26 @@ public class OysterunDeviceKeyPlugin extends Plugin {
 
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String PROBE_ALIAS = "com.oysterun.p851.hwprobe";
+    private static final String CRED_META_PREFS = "oysterun_p851_device_key_meta";
+
+    private String savedCredentialId(String hostId) {
+        Context ctx = getContext();
+        if (ctx == null || hostId == null || hostId.isEmpty()) return null;
+        String val = ctx.getSharedPreferences(CRED_META_PREFS, Context.MODE_PRIVATE).getString("cred:" + hostId, null);
+        return (val == null || val.trim().isEmpty()) ? null : val.trim();
+    }
+
+    private void saveCredentialId(String hostId, String credentialId) {
+        Context ctx = getContext();
+        if (ctx == null || hostId == null || hostId.isEmpty()) return;
+        android.content.SharedPreferences.Editor editor = ctx.getSharedPreferences(CRED_META_PREFS, Context.MODE_PRIVATE).edit();
+        if (credentialId == null || credentialId.trim().isEmpty()) {
+            editor.remove("cred:" + hostId);
+        } else {
+            editor.putString("cred:" + hostId, credentialId.trim());
+        }
+        editor.commit();
+    }
 
     /**
      * Pure helper verifying whether a KeyInfo reports genuine hardware-backed key storage.
@@ -328,6 +348,10 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             res.put("backing", audit.backing);
             res.put("userAuthenticationRequired", true);
             res.put("publicKeyPem", exportSpkiPem(pkEntry.getCertificate().getPublicKey()));
+            String credId = savedCredentialId(hostId);
+            if (credId != null) {
+                res.put("credentialId", credId);
+            }
             call.resolve(res);
         } catch (Exception err) {
             call.reject(err.getMessage() != null ? err.getMessage() : "Could not inspect host key.", "hardware_key_error", err);
@@ -589,6 +613,7 @@ public class OysterunDeviceKeyPlugin extends Plugin {
             KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
             keyStore.load(null);
             safeDeleteAlias(keyStore, aliasForHost(hostId));
+            saveCredentialId(hostId, null);
             JSObject res = new JSObject();
             res.put("deleted", true);
             res.put("hostId", hostId);
@@ -596,5 +621,19 @@ public class OysterunDeviceKeyPlugin extends Plugin {
         } catch (Exception err) {
             call.reject(err.getMessage() != null ? err.getMessage() : "Could not delete host key.", "hardware_key_error", err);
         }
+    }
+
+    @PluginMethod
+    public void setHostCredentialId(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        if (hostId.isEmpty()) {
+            call.reject("hostId is required", "invalid_argument");
+            return;
+        }
+        saveCredentialId(hostId, call.getString("credentialId", ""));
+        JSObject res = new JSObject();
+        res.put("saved", true);
+        res.put("hostId", hostId);
+        call.resolve(res);
     }
 }

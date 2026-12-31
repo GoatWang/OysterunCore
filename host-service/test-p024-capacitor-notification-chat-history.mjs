@@ -50,11 +50,15 @@ assert.doesNotMatch(
   webChatNotificationSource,
   /localNotificationActionPerformed[\s\S]{0,700}window\.location\.assign\(url\)/
 );
-// P403 E / P289: a Session Chat target opens in-page on any warm React page;
-// a real cold action without the root opener still replaces the document.
+// P403 E / P289 / P903-I4: a Session Chat target validates N04 payload fields, opens in-page
+// on any warm React page, and still replaces the document on cold action without the root opener.
 assert.match(
   webChatNotificationRuntimeSource,
-  /pushNotificationActionPerformed[\s\S]{0,900}data\.url[\s\S]{0,300}data\.oysterun_route[\s\S]{0,800}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
+  /validateOysterunNotificationTapPayload[\s\S]{0,1800}oysterun_route[\s\S]{0,200}data\.url/
+);
+assert.match(
+  webChatNotificationRuntimeSource,
+  /pushNotificationActionPerformed[\s\S]{0,900}validateOysterunNotificationTapPayload\(data[\s\S]{0,1600}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
 );
 assert.match(
   webChatNotificationRuntimeSource,
@@ -87,8 +91,12 @@ assert.equal(
       /'push_route',\s*\{ replaceHistory: true, navigationClaim \}/g
     ) || []
   ).length,
-  2,
-  "relative and same-saved-Host absolute push routes must both replace history"
+  1,
+  "validated relative push route must replace history (P903-I4 N04 rejects absolute URLs fail-closed)"
+);
+assert.match(
+  capacitorBootstrapSource,
+  /validateBootstrapNotificationTapPayload[\s\S]{0,2000}route\.includes\(':\/\/'\)/
 );
 assert.match(
   capacitorBootstrapSource,

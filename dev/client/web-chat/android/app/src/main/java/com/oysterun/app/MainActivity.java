@@ -36,11 +36,14 @@ public class MainActivity extends BridgeActivity {
     private static final String TAG = "oysterun-app-hosts";
     private static final String HOSTS_PREFS = "oysterun_app_hosts";
     private static final String HOSTS_KEY = "connected_host_origins";
+    private static final String ORIGIN_HOST_MAP_KEY = "origin_host_ids_json";
     static final String APP_HOSTS_PLUGIN = "OysterunAppHosts";
     private static final long NEW_WINDOW_LIMIT_MS = 3000;
 
     private String startScreenOrigin;
     private final Set<String> connectedHostOrigins = new LinkedHashSet<>();
+    private final java.util.Map<String, String> originHostMap = new java.util.LinkedHashMap<>();
+    private volatile JSONObject pendingNotificationSwitch;
     private String bridgeScript;
     private MessageHandler messageHandler;
     private Field replyProxyField;
@@ -60,6 +63,109 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         OysterunPushChannels.ensureChannels(this);
         limitBridgeToAppAndConnectedHosts();
+        interceptNotificationTapIntent(getIntent(), false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        if (interceptNotificationTapIntent(intent, true)) {
+            setIntent(intent);
+            return;
+        }
+        super.onNewIntent(intent);
+    }
+
+    /**
+     * P902 Q8 / P903-I4 (N04): Strictly validate notification tap intents BEFORE Capacitor
+     * PushNotificationsPlugin forwards them to the active WebView SPA.
+     * - Invalid payload (missing oysterun_host_id, cross-stage, stale epoch, bad route) -> abort!
+     * - Cross-Host tap while viewing another Host -> keep old Host session alive, save pending
+     *   switch payload, and load bootstrap ?notification_switch=<switchId>.
+     */
+    private boolean interceptNotificationTapIntent(Intent intent, boolean isWarmNewIntent) {
+        if (intent == null || intent.getExtras() == null) return false;
+        Bundle extras = intent.getExtras();
+        boolean looksLikePushTap =
+            extras.containsKey("google.message_id") ||
+            extras.containsKey("oysterun_host_id") ||
+            extras.containsKey("oysterun_route");
+        if (!looksLikePushTap) return false;
+
+        java.util.Map<String, String> data = new java.util.LinkedHashMap<>();
+        for (String key : extras.keySet()) {
+            Object val = extras.get(key);
+            if (val != null) data.put(key, String.valueOf(val));
+        }
+
+        OysterunPushPresentation.ValidatedNotificationTap validated =
+            OysterunPushPresentation.validateNotificationTap(data, null, null);
+        if (validated == null) {
+            Log.w(TAG, "aborted invalid notification tap payload");
+            stripPushExtras(intent);
+            return true;
+        }
+
+        Integer minKnownEpoch = OysterunAndroidPushPlugin.getKnownRegistrationEpoch(
+            this,
+            validated.hostId,
+            validated.cloudStage
+        );
+        if (minKnownEpoch != null && validated.registrationEpoch != null && validated.registrationEpoch < minKnownEpoch) {
+            Log.w(TAG, "aborted stale-epoch notification tap (" + validated.registrationEpoch + " < " + minKnownEpoch + ")");
+            stripPushExtras(intent);
+            return true;
+        }
+
+        String currentUrl = bridge != null && bridge.getWebView() != null ? bridge.getWebView().getUrl() : "";
+        String activeOrigin = originOrEmpty(currentUrl);
+        if (isWarmNewIntent && !activeOrigin.isEmpty() && !activeOrigin.equals(startScreenOrigin)) {
+            String activeHostId = originHostMap.get(activeOrigin);
+            if (activeHostId == null) activeHostId = "";
+            if (!activeHostId.equals(validated.hostId)) {
+                String switchId = java.util.UUID.randomUUID().toString();
+                try {
+                    JSONObject pending = new JSONObject();
+                    pending.put("switchId", switchId);
+                    pending.put("targetHostId", validated.hostId);
+                    pending.put("targetRoute", validated.route);
+                    pending.put("cloudStage", validated.cloudStage);
+                    if (validated.registrationEpoch != null) {
+                        pending.put("registrationEpoch", validated.registrationEpoch);
+                    }
+                    pending.put("originHostId", activeHostId);
+                    pending.put("originOrigin", activeOrigin);
+                    pending.put("originUrl", currentUrl == null ? "" : currentUrl);
+                    pendingNotificationSwitch = pending;
+                } catch (JSONException ignored) {}
+                stripPushExtras(intent);
+                if (bridge != null && bridge.getWebView() != null && startScreenOrigin != null) {
+                    String switchUrl = startScreenOrigin + "/index.html?notification_switch=" + Uri.encode(switchId);
+                    bridge.getWebView().post(() -> bridge.getWebView().loadUrl(switchUrl));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void stripPushExtras(Intent intent) {
+        for (String key : new String[] { "google.message_id", "oysterun_host_id", "oysterun_route", "url", "cloud_stage", "registration_epoch" }) {
+            intent.removeExtra(key);
+        }
+    }
+
+    JSONObject consumePendingNotificationSwitch(String switchId) {
+        JSONObject current = pendingNotificationSwitch;
+        if (current == null) return null;
+        if (switchId != null && !switchId.isEmpty() && !switchId.equals(current.optString("switchId", ""))) {
+            return null;
+        }
+        pendingNotificationSwitch = null;
+        return current;
+    }
+
+    void clearPendingNotificationSwitch() {
+        pendingNotificationSwitch = null;
     }
 
     @Override
@@ -127,6 +233,7 @@ public class MainActivity extends BridgeActivity {
         for (String saved : prefs.getStringSet(HOSTS_KEY, Collections.emptySet())) {
             connectedHostOrigins.add(normalizeOrigin(saved));
         }
+        loadOriginHostMap(prefs);
         for (String origin : connectedHostOrigins) addBridgeScript(origin);
         registerMessageGate();
         // Capacitor's Cookies and Http plugins (both off in this App) also add JavaScript interfaces that every page can
@@ -382,10 +489,43 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void loadOriginHostMap(SharedPreferences prefs) {
+        String raw = prefs.getString(ORIGIN_HOST_MAP_KEY, null);
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(raw);
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String originKey = keys.next();
+                String hostIdVal = obj.optString(originKey, "").trim();
+                if (!hostIdVal.isEmpty()) {
+                    originHostMap.put(originKey, hostIdVal);
+                }
+            }
+        } catch (JSONException ignored) {}
+    }
+
+    private void persistOriginHostMap() {
+        JSONObject obj = new JSONObject();
+        for (java.util.Map.Entry<String, String> entry : originHostMap.entrySet()) {
+            try {
+                obj.put(entry.getKey(), entry.getValue());
+            } catch (JSONException ignored) {}
+        }
+        getSharedPreferences(HOSTS_PREFS, MODE_PRIVATE)
+            .edit()
+            .putString(ORIGIN_HOST_MAP_KEY, obj.toString())
+            .apply();
+    }
+
     /** Called by OysterunAppHostsPlugin from the start screen before it opens a Host. */
-    void allowConnectedHost(String origin) {
+    void allowConnectedHost(String origin, String hostId) {
         String normalized = normalizeOrigin(origin);
         if (normalized.equals(startScreenOrigin)) throw new IllegalArgumentException("The App start screen is not a Host.");
+        if (hostId != null && !hostId.trim().isEmpty()) {
+            originHostMap.put(normalized, hostId.trim());
+            persistOriginHostMap();
+        }
         if (!connectedHostOrigins.add(normalized)) return;
         Set<String> saved = new HashSet<>(connectedHostOrigins);
         getSharedPreferences(HOSTS_PREFS, MODE_PRIVATE).edit().putStringSet(HOSTS_KEY, saved).apply();
@@ -393,8 +533,44 @@ public class MainActivity extends BridgeActivity {
         Log.i(TAG, "connected Host allowed: " + normalized);
     }
 
+    void bindOriginHostId(String origin, String hostId) {
+        if (origin == null || hostId == null || hostId.trim().isEmpty()) return;
+        try {
+            String normalized = normalizeOrigin(origin);
+            originHostMap.put(normalized, hostId.trim());
+            persistOriginHostMap();
+        } catch (IllegalArgumentException ignored) {}
+    }
+
+    void syncOriginHostMapFromPairings(String recordsJson) {
+        if (recordsJson == null || recordsJson.trim().isEmpty()) return;
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(recordsJson);
+            boolean changed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String hostId = item.optString("host_id", "").trim();
+                if (hostId.isEmpty()) continue;
+                for (String field : new String[] { "direct_host_url", "custom_host_url" }) {
+                    String rawUrl = item.optString(field, "").trim();
+                    if (rawUrl.isEmpty()) continue;
+                    String norm = originOrEmpty(rawUrl);
+                    if (!norm.isEmpty() && !hostId.equals(originHostMap.get(norm))) {
+                        originHostMap.put(norm, hostId);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) persistOriginHostMap();
+        } catch (JSONException ignored) {}
+    }
+
     boolean revokeConnectedHost(String origin) {
-        connectedHostOrigins.remove(normalizeOrigin(origin));
+        String normalized = normalizeOrigin(origin);
+        connectedHostOrigins.remove(normalized);
+        originHostMap.remove(normalized);
+        persistOriginHostMap();
         return getSharedPreferences(HOSTS_PREFS, MODE_PRIVATE).edit()
                 .putStringSet(HOSTS_KEY, new HashSet<>(connectedHostOrigins)).commit();
     }
@@ -429,22 +605,35 @@ public class MainActivity extends BridgeActivity {
         } catch (IllegalArgumentException error) {
             origin = "";
         }
-        boolean startScreen = origin.equals(startScreenOrigin);
-        boolean connectedHost = connectedHostOrigins.contains(origin);
         String pluginId = "";
+        String methodName = "";
         String optionOrigin = "";
+        String optionHostId = "";
         try {
             JSONObject call = new JSONObject(data);
             pluginId = call.optString("pluginId", "");
+            methodName = call.optString("methodName", "");
             JSONObject options = call.optJSONObject("options");
             optionOrigin = options == null ? "" : originOrEmpty(options.optString("origin", ""));
+            optionHostId = options == null ? "" : options.optString("hostId", "").trim();
         } catch (JSONException ignored) {
             // Not a plugin call; refused below unless the page is allowed.
         }
-        // P598 item 8: a Host page may load, save or clear only its own sign-in; the start screen acts for any Host.
-        boolean foreignSignIn = OysterunDashboardAuthPlugin.NAME.equals(pluginId) && !optionOrigin.equals(origin);
-        if (!startScreen && !(connectedHost && !APP_HOSTS_PLUGIN.equals(pluginId) && !foreignSignIn)) {
-            Log.w(TAG, "plugin call refused from " + origin + " (" + pluginId + ")");
+        // P598 / P902 / P903-I4: Enforce origin <-> hostId binding for OysterunDeviceKey and
+        // native credential isolation for OysterunAndroidPush / OysterunAppAttest.
+        boolean allowed = OysterunPushPresentation.isPluginCallAllowed(
+            origin,
+            isMainFrame,
+            pluginId,
+            methodName,
+            optionOrigin,
+            optionHostId,
+            startScreenOrigin,
+            connectedHostOrigins,
+            originHostMap
+        );
+        if (!allowed) {
+            Log.w(TAG, "plugin call refused from " + origin + " (" + pluginId + "." + methodName + ")");
             refuse(reply, data);
             return;
         }
