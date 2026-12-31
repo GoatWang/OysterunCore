@@ -17,6 +17,7 @@ export type HostSetupStatusPayload = {
   local_only: boolean;
   remote_state: string;
   remote_ready: boolean;
+  remote_access_setup_completed_once?: boolean;
   local_origin: string;
   remote_url?: string | null;
   download_url?: string;
@@ -30,6 +31,8 @@ export type HostSetupStatusPayload = {
 type Step2bPairQrPayload = {
   mode: 'bind' | 'login';
   bind_code?: string | null;
+  enrollment_id?: string | null;
+  allow_device_key?: boolean;
   qr_svg_data_uri?: string;
   expires_at?: string;
   host_id?: string | null;
@@ -263,6 +266,13 @@ export function OysterunSetupSurface({
 
   // Step 2B QR pairing state (P849: on-demand local Cloud identity + 10-min single-use Binding QR
   // with zero-restart dynamic Managed Tunnel activation; NEVER triggered from Step 2 localhost or Step 2A Back/Skip).
+  // P901 (Owner 1059666 A / R5): ONLY true first-time Remote Access setup defaults allowKey to checked.
+  const [allowKey, setAllowKey] = useState(false);
+  const allowKeyUserTouchedRef = useRef(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [keyInfoOpen, setKeyInfoOpen] = useState(false);
+  const closeKeyInfo = useCallback(() => setKeyInfoOpen(false), []);
+  const pendingReplaceQrRef = useRef<{ enrollment_id?: string | null; bind_code?: string | null } | null>(null);
   const [step2bQr, setStep2bQr] = useState<Step2bPairQrPayload | null>(null);
   const [step2bState, setStep2bState] = useState<Step2bPairState>('idle');
   const [step2bError, setStep2bError] = useState('');
@@ -312,6 +322,13 @@ export function OysterunSetupSurface({
       }
       if (typeof payload.default_telemetry_enabled === 'boolean') {
         setTelemetryEnabled(payload.default_telemetry_enabled);
+      }
+      if (!allowKeyUserTouchedRef.current) {
+        const isTrueFirstTimeRemoteSetup =
+          !isDirectPairIntent &&
+          (payload.remote_access_setup_completed_once === false ||
+            (payload.remote_access_setup_completed_once === undefined && payload.remote_ready !== true));
+        setAllowKey(isTrueFirstTimeRemoteSetup);
       }
       if (payload.initialized) {
         setEnteredStep2aFromStep2(false);
@@ -428,27 +445,116 @@ export function OysterunSetupSurface({
   // NEVER invoked on Step 2 localhost path or Step 2A (Back / Skip).
   // P852 D1-A: intent=direct_pair issues a direct hardware-key Pairing QR via POST /auth/pairing-qr
   // (offline/pure self-hosted compatible; prompts Pair over HTTP? when target is non-loopback http://).
-  const issueDirectPairingQr = useCallback(async (gen: number) => {
-    const loginResponse = await fetch('/auth/pairing-qr', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: '{}',
-    });
-    const loginData = await loginResponse.json().catch(() => ({}));
-    if (gen !== step2bGenRef.current) return;
-    if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
-      throw new Error(loginData?.error || 'Could not generate Pairing QR code.');
+  const issueDirectPairingQr = useCallback(
+    async (
+      gen: number,
+      {
+        allowDeviceKey,
+        replaceEnrollmentId = null,
+      }: { allowDeviceKey: boolean; replaceEnrollmentId?: string | null }
+    ) => {
+      const loginResponse = await fetch('/auth/pairing-qr', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          allow_device_key: allowDeviceKey,
+          ...(replaceEnrollmentId ? { replace_enrollment_id: replaceEnrollmentId } : {}),
+        }),
+      });
+      const loginData = await loginResponse.json().catch(() => ({}));
+      if (gen !== step2bGenRef.current) return;
+      if (!loginResponse.ok || !loginData?.qr_svg_data_uri) {
+        throw new Error(loginData?.error || 'Could not generate Pairing QR code.');
+      }
+      setStep2bQr({
+        mode: 'login',
+        enrollment_id: loginData.enrollment_id || null,
+        allow_device_key:
+          typeof loginData.allow_device_key === 'boolean' ? loginData.allow_device_key : allowDeviceKey,
+        qr_svg_data_uri: loginData.qr_svg_data_uri,
+        expires_at: loginData.expires_at,
+        host_display_name: loginData.host_display_name || null,
+        remote_url: loginData.host_url || null,
+      });
+      setRegenerating(true);
+      setStep2bState('waiting_scan');
+    },
+    []
+  );
+
+  const cancelStep2bQrOnHost = useCallback(async (prevQr: Step2bPairQrPayload) => {
+    try {
+      if (prevQr.mode === 'bind') {
+        const res = await fetch('/setup/phone-pair/cancel', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            enrollment_id: prevQr.enrollment_id || null,
+            bind_code: prevQr.bind_code || null,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            data?.error ||
+              'Could not cancel the previous binding QR code on both Host and Cloud.'
+          );
+        }
+      } else if (prevQr.enrollment_id) {
+        const res = await fetch('/auth/pairing-qr/cancel', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ enrollment_id: prevQr.enrollment_id }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Could not cancel the previous QR code on the Host.');
+        }
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not invalidate the previous QR code on the Host. Check your connection and try again.';
+      showOysterunShellNotice(msg, { error: true });
     }
-    setStep2bQr({
-      mode: 'login',
-      qr_svg_data_uri: loginData.qr_svg_data_uri,
-      expires_at: loginData.expires_at,
-    });
-    setStep2bState('waiting_scan');
   }, []);
 
+  const handleStep2bAllowKeyToggle = (nextChecked: boolean) => {
+    allowKeyUserTouchedRef.current = true;
+    const prevQr = step2bQr;
+    setAllowKey(nextChecked);
+    if (prevQr || step2bState === 'expired' || step2bState === 'cancelled') {
+      setRegenerating(true);
+    }
+    if (prevQr) {
+      stopStep2bPolling();
+      setStep2bQr(null);
+      setStep2bState('idle');
+      if (!nextChecked) {
+        // P901 R6 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host (& Cloud for Bind QR).
+        pendingReplaceQrRef.current = null;
+        void cancelStep2bQrOnHost(prevQr);
+      } else {
+        pendingReplaceQrRef.current = {
+          enrollment_id: prevQr.enrollment_id || null,
+          bind_code: prevQr.bind_code || null,
+        };
+      }
+    }
+  };
+
   const startStep2bQr = useCallback(async ({ confirmedHttpUrl = null }: { confirmedHttpUrl?: string | null } = {}) => {
+    const prevReplace = step2bQr
+      ? {
+          enrollment_id: step2bQr.enrollment_id || null,
+          bind_code: step2bQr.bind_code || null,
+        }
+      : pendingReplaceQrRef.current;
+    pendingReplaceQrRef.current = null;
     stopStep2bPolling();
     const gen = step2bGenRef.current;
     setStep2bState('loading');
@@ -466,7 +572,10 @@ export function OysterunSetupSurface({
           setStep2bState('idle');
           return;
         }
-        await issueDirectPairingQr(gen);
+        await issueDirectPairingQr(gen, {
+          allowDeviceKey: allowKey,
+          replaceEnrollmentId: prevReplace?.enrollment_id || null,
+        });
         return;
       }
 
@@ -517,7 +626,10 @@ export function OysterunSetupSurface({
           setStep2bState('idle');
           return;
         }
-        await issueDirectPairingQr(gen);
+        await issueDirectPairingQr(gen, {
+          allowDeviceKey: allowKey,
+          replaceEnrollmentId: prevReplace?.enrollment_id || null,
+        });
         return;
       }
 
@@ -525,7 +637,11 @@ export function OysterunSetupSurface({
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: '{}',
+        body: JSON.stringify({
+          allow_device_key: allowKey,
+          ...(prevReplace?.enrollment_id ? { replace_enrollment_id: prevReplace.enrollment_id } : {}),
+          ...(prevReplace?.bind_code ? { replace_bind_code: prevReplace.bind_code } : {}),
+        }),
       });
       const data = await response.json().catch(() => ({}));
       if (gen !== step2bGenRef.current) return;
@@ -545,6 +661,7 @@ export function OysterunSetupSurface({
                 local_only: false,
                 remote_ready: true,
                 remote_state: 'ready',
+                remote_access_setup_completed_once: true,
                 remote_url: data.remote_url || prev.remote_url || null,
               }
             : prev
@@ -560,11 +677,15 @@ export function OysterunSetupSurface({
       setStep2bQr({
         mode: 'bind',
         bind_code: bindCode,
+        enrollment_id: data.enrollment_id || null,
+        allow_device_key:
+          typeof data.allow_device_key === 'boolean' ? data.allow_device_key : allowKey,
         qr_svg_data_uri: data.qr_svg_data_uri,
         expires_at: data.expires_at,
         host_id: data.host_id || null,
         host_display_name: data.host_display_name || null,
       });
+      setRegenerating(true);
       setStep2bState('waiting_scan');
 
       const expireLocallyIfPastDeadline = (): boolean => {
@@ -612,6 +733,7 @@ export function OysterunSetupSurface({
                       local_only: false,
                       remote_ready: true,
                       remote_state: 'ready',
+                      remote_access_setup_completed_once: true,
                       remote_url: pollData.remote_url || prev.remote_url || null,
                     }
                   : prev
@@ -665,11 +787,14 @@ export function OysterunSetupSurface({
       setStep2bError(msg);
       setStep2bState('error');
     }
-  }, [isDirectPairIntent, issueDirectPairingQr, status?.remote_url, stopStep2bPolling]);
+  }, [allowKey, isDirectPairIntent, issueDirectPairingQr, status?.remote_url, step2bQr, stopStep2bPolling]);
 
   const enterStep2B = async () => {
     setStep('step2b');
-    await startStep2bQr();
+    setRegenerating(false);
+    setStep2bQr(null);
+    setStep2bError('');
+    setStep2bState('idle');
   };
 
   const openSessionsLocal = () => {
@@ -1155,9 +1280,55 @@ export function OysterunSetupSurface({
                 <h1>
                   {step2bState === 'connecting_remote'
                     ? 'Account bound, connecting remote…'
-                    : 'Open Oysterun App & tap Scan QR Code'}
+                    : status?.remote_ready
+                      ? 'Sign in on your phone'
+                      : 'Link your account & sign in'}
                 </h1>
-                {step2bState === 'loading' ? (
+                <div className="oysterun-setup-label-row">
+                  <label
+                    className="toggle-row"
+                    style={{ minHeight: 44, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10 }}
+                  >
+                    <input
+                      type="checkbox"
+                      id="setup-allow-key"
+                      data-testid="setup-pairing-qr-allow-key"
+                      checked={allowKey}
+                      disabled={step2bState === 'loading' || step2bState === 'connecting_remote'}
+                      onChange={(event) => handleStep2bAllowKeyToggle(event.target.checked)}
+                      style={{ width: 20, height: 20, flexShrink: 0, appearance: 'auto', accentColor: '#903e19' }}
+                    />
+                    <strong>Use phone unlock for future sign-ins</strong>
+                  </label>
+                  <OysterunInfoButton
+                    sectionId="setup-key"
+                    label="Device key"
+                    open={keyInfoOpen}
+                    onToggle={() => setKeyInfoOpen((open) => !open)}
+                    onClose={closeKeyInfo}
+                  >
+                    <p>
+                      Each code works once. This saves a device key on the phone that scans the
+                      code. To sign in again, use your phone’s unlock method or your Host password.
+                      Leave this unchecked to sign in just once.
+                    </p>
+                  </OysterunInfoButton>
+                </div>
+                {step2bState === 'idle' ? (
+                  <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-idle="true">
+                    <strong>Target: {status?.remote_url || status?.default_display_name || 'This Host'}</strong>
+                    <button
+                      id="setup-pair-generate-btn"
+                      data-testid="setup-pair-generate-btn"
+                      type="button"
+                      className="oysterun-setup-btn-primary"
+                      style={{ minHeight: 44 }}
+                      onClick={() => void startStep2bQr()}
+                    >
+                      {regenerating ? 'Generate New QR Code' : 'Generate Pairing QR'}
+                    </button>
+                  </div>
+                ) : step2bState === 'loading' ? (
                   <p className="oysterun-setup-lead">Preparing pairing code…</p>
                 ) : step2bState === 'connecting_remote' ? (
                   <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-connecting="true">
@@ -1170,17 +1341,13 @@ export function OysterunSetupSurface({
                   </div>
                 ) : step2bState === 'cancelled' || step2bState === 'expired' ? (
                   <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-expired={step2bState}>
+                    {step2bState === 'expired' ? <strong>QR code expired</strong> : null}
                     {step2bState === 'cancelled' ? (
-                      <>
-                        <strong>Pairing was cancelled on your phone</strong>
-                        <div className="oysterun-setup-hint">
-                          Generate a fresh 10-minute single-use QR code to pair your phone, or sign in
-                          on this computer instead.
-                        </div>
-                      </>
+                      <strong>Pairing was cancelled on your phone</strong>
                     ) : null}
                     <button
                       id="setup-pair-regenerate-btn"
+                      style={{ minHeight: 44 }}
                       type="button"
                       className="oysterun-setup-btn-primary"
                       onClick={() => void startStep2bQr()}
@@ -1195,69 +1362,44 @@ export function OysterunSetupSurface({
                       src={step2bQr.qr_svg_data_uri}
                       alt="Oysterun Host pairing QR code"
                     />
-                    <div className="oysterun-setup-hint">
-                      {step2bQr.mode === 'bind'
-                        ? 'Scan inside the Oysterun mobile app to bind your account and enable Remote Access (single-use, 10 min).'
-                        : 'Scan inside the Oysterun mobile app.'}{' '}
+                    <div className="oysterun-setup-hint" data-testid="setup-pair-qr-meta">
+                      <strong id="setup-pair-qr-mode">
+                        {(step2bQr.allow_device_key ?? allowKey)
+                          ? 'Allow future sign-ins with phone unlock'
+                          : 'This sign-in only'}
+                      </strong>
+                      <br />
+                      Target: {step2bQr.remote_url || step2bQr.host_display_name || status?.remote_url || status?.default_display_name || 'This Host'}
+                      <br />
                       Expires at {step2bQr.expires_at || '--'}.
                     </div>
-                    {step2bQr.mode === 'bind' ? (
-                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                        <button
-                          id="setup-pair-refresh-btn"
-                          type="button"
-                          className="oysterun-setup-btn-secondary"
-                          onClick={() => void startStep2bQr()}
-                        >
-                          Generate New QR Code
-                        </button>
-                        <button
-                          id="setup-open-account-remote-btn"
-                          type="button"
-                          className="oysterun-setup-btn-secondary"
-                          onClick={() => {
-                            stopStep2bPolling();
-                            navigate('/app/settings#host-preferences-account-section', {
-                              replace: true,
-                            });
-                          }}
-                        >
-                          Sign in on this computer instead
-                        </button>
-                      </div>
-                    ) : null}
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      <button
+                        id="setup-pair-refresh-btn"
+                        type="button"
+                        className="oysterun-setup-btn-secondary"
+                        style={{ minHeight: 44 }}
+                        onClick={() => void startStep2bQr()}
+                      >
+                        Generate New QR Code
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-shell="true">
                     <strong>Could not prepare pairing QR code</strong>
                     <div className="oysterun-setup-hint">
-                      {step2bError ||
-                        'Check your internet connection to Oysterun Cloud, retry, or sign in in Host Preferences.'}
+                      {step2bError || 'Check your connection to Oysterun Cloud and try again.'}
                     </div>
                     <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
                       <button
                         id="setup-pair-retry-btn"
                         type="button"
                         className="oysterun-setup-btn-primary"
+                        style={{ minHeight: 44 }}
                         onClick={() => void startStep2bQr()}
                       >
                         Try Again
-                      </button>
-                      <button
-                        id="setup-open-account-remote-btn"
-                        type="button"
-                        className="oysterun-setup-btn-secondary"
-                        onClick={() => {
-                          stopStep2bPolling();
-                          showOysterunShellNotice(
-                            'Sign in under Account & Remote to enable Remote Access.'
-                          );
-                          navigate('/app/settings#host-preferences-account-section', {
-                            replace: true,
-                          });
-                        }}
-                      >
-                        Sign in in Host Preferences
                       </button>
                     </div>
                   </div>

@@ -229,7 +229,7 @@ vm.runInNewContext(compiled, {
     }
     if (id === './HostAccountSection') {
       return {
-        HostAccountSection: () => React.createElement('section', { id: 'host-preferences-account-section', className: 'table-panel' }, 'Account'),
+        HostAccountSection: () => React.createElement('div', { id: 'host-preferences-account-section' }, 'Account'),
       };
     }
     if (id === './OysterunSkillsSection') {
@@ -364,52 +364,77 @@ async function mountSurface(prefsOverrides = {}, onPut = null, { onPostRemoteAcc
   };
 }
 
-test('P800/P885 TOC lists 16 permanent sections with Account first, Notification at end of Host Management after Update, and dynamically includes conditional sections', async (t) => {
+test('P800/P885/P901 TOC lists 18 permanent sections with Connection (4 sub-sections) first, Notification at end of Host Management after Update, and dynamically includes conditional sections', async (t) => {
   const permanent = buildHostPreferencesTocItems({ folderAccessVisible: false, debugOptionsVisible: false });
-  assert.equal(permanent.length, 16);
-  assert.equal(permanent[0].id, 'host-preferences-account-section');
-  assert.equal(permanent[0].label, 'Account & Remote');
-  assert.equal(permanent[1].id, 'host-preferences-connection-section');
-  assert.equal(permanent[2].id, 'host-preferences-authorized-devices-section');
-  assert.equal(permanent[3].id, 'host-preferences-identity-section');
-  assert.equal(permanent[4].id, 'host-preferences-update-section');
-  assert.equal(permanent[5].id, 'host-notification-card');
-  assert.equal(permanent[5].label, 'Notification');
-  assert.equal(permanent[5].group, 'host-management');
-  assert.equal(permanent[6].id, 'host-preferences-voice-input-section');
-  assert.equal(permanent[6].group, 'advanced-ai');
+  assert.equal(permanent.length, 18);
+  assert.equal(permanent[0].id, 'host-preferences-connection-section');
+  assert.equal(permanent[0].label, 'Connection');
+  assert.equal(permanent[1].id, 'host-preferences-authorized-devices-section');
+  assert.equal(permanent[2].id, 'host-preferences-local-section');
+  assert.equal(permanent[3].id, 'host-preferences-remote-section');
+  assert.equal(permanent[4].id, 'host-preferences-pairing-qr-section');
+  assert.equal(permanent[5].id, 'host-preferences-identity-section');
+  assert.equal(permanent[5].label, 'Host Settings');
+  assert.equal(permanent[6].id, 'host-preferences-update-section');
+  assert.equal(permanent[7].id, 'host-notification-card');
+  assert.equal(permanent[7].label, 'Notification');
+  assert.equal(permanent[7].group, 'host-management');
+  assert.equal(permanent[8].id, 'host-preferences-voice-input-section');
+  assert.equal(permanent[8].group, 'advanced-ai');
   assert.deepEqual(
     Array.from(permanent.filter((item) => item.sub), (item) => item.label),
-    ['Claude', 'Codex', 'Grok', 'Antigravity', 'OpenCode']
+    [
+      'Authorized Devices',
+      'Local Access',
+      'Remote Access',
+      'Pairing QR code',
+      'Claude',
+      'Codex',
+      'Grok',
+      'Antigravity',
+      'OpenCode',
+    ]
   );
 
   const both = buildHostPreferencesTocItems({ folderAccessVisible: true, debugOptionsVisible: true });
-  assert.equal(both.length, 18);
-  assert.equal(both[0].id, 'host-preferences-account-section');
-  assert.equal(both[1].id, 'host-folder-access-card');
-  assert.equal(both[2].id, 'host-preferences-connection-section');
+  assert.equal(both.length, 20);
+  assert.equal(both[0].id, 'host-preferences-connection-section');
+  assert.equal(both[5].id, 'host-folder-access-card');
+  assert.equal(both[6].id, 'host-preferences-identity-section');
   assert.equal(both[both.length - 1].id, 'host-debug-options');
 
   const hDefault = await mountSurface();
   t.after(hDefault.unmount);
   const defaultLinks = hDefault.renderer.root.findAll((node) => node.type === 'a' && node.props.className === 'hp-toc-link');
-  assert.equal(defaultLinks.length, 16);
-  assert.equal(defaultLinks[0].props['data-toc-target'], 'host-preferences-account-section');
+  assert.equal(defaultLinks.length, 18);
+  assert.equal(defaultLinks[0].props['data-toc-target'], 'host-preferences-connection-section');
   assert.equal(defaultLinks[0].props['aria-current'], 'location');
-  assert.equal(defaultLinks[4].props['data-toc-target'], 'host-preferences-update-section');
-  assert.equal(defaultLinks[5].props['data-toc-target'], 'host-notification-card');
+  assert.equal(defaultLinks[6].props['data-toc-target'], 'host-preferences-update-section');
+  assert.equal(defaultLinks[7].props['data-toc-target'], 'host-notification-card');
 
-  // Verify DOM stack order: Account -> Folder Access -> Connection -> ... -> Update -> Notification -> Voice Input.
+  // Verify DOM stack order: Local -> Remote -> Pairing QR -> Folder Permissions (hidden) -> Host Settings -> Update -> Notification -> Voice Input.
   const stack = hDefault.renderer.root.find((node) => node.props?.['data-oysterun-p75-shared-settings-list'] === 'host-preferences');
   const sectionIds = stack.findAll((node) => (node.type === 'section' || node.type === 'div') && typeof node.props?.id === 'string' && node.props.className?.includes('table-panel'))
     .map((node) => node.props.id);
-  assert.equal(sectionIds[0], 'host-preferences-account-section');
-  assert.equal(sectionIds[1], 'host-folder-access-card');
-  assert.equal(sectionIds[2], 'host-preferences-connection-section');
+  const localIdx = sectionIds.indexOf('host-preferences-local-section');
+  const remoteIdx = sectionIds.indexOf('host-preferences-remote-section');
+  const qrIdx = sectionIds.indexOf('host-preferences-pairing-qr-section');
+  const folderIdx = sectionIds.indexOf('host-folder-access-card');
+  const identityIdx = sectionIds.indexOf('host-preferences-identity-section');
   const updateIdx = sectionIds.indexOf('host-preferences-update-section');
   const notificationIdx = sectionIds.indexOf('host-notification-card');
   const voiceIdx = sectionIds.indexOf('host-preferences-voice-input-section');
-  assert.ok(updateIdx >= 0 && notificationIdx === updateIdx + 1 && voiceIdx === notificationIdx + 1, `Expected Update -> Notification -> Voice Input order, got ${JSON.stringify(sectionIds)}`);
+  assert.ok(
+    localIdx >= 0 &&
+      remoteIdx === localIdx + 1 &&
+      qrIdx === remoteIdx + 1 &&
+      folderIdx === qrIdx + 1 &&
+      identityIdx === folderIdx + 1 &&
+      updateIdx === identityIdx + 1 &&
+      notificationIdx === updateIdx + 1 &&
+      voiceIdx === notificationIdx + 1,
+    `Expected P901 Connection -> Folder -> Host Settings -> Update -> Notification -> Voice Input order, got ${JSON.stringify(sectionIds)}`
+  );
 
   const hConditional = await mountSurface({
     platform: 'darwin',
@@ -419,9 +444,9 @@ test('P800/P885 TOC lists 16 permanent sections with Account first, Notification
   });
   t.after(hConditional.unmount);
   const conditionalLinks = hConditional.renderer.root.findAll((node) => node.type === 'a' && node.props.className === 'hp-toc-link');
-  assert.equal(conditionalLinks.length, 18);
-  assert.equal(conditionalLinks[1].props['data-toc-target'], 'host-folder-access-card');
-  assert.equal(conditionalLinks[17].props['data-toc-target'], 'host-debug-options');
+  assert.equal(conditionalLinks.length, 20);
+  assert.equal(conditionalLinks[5].props['data-toc-target'], 'host-folder-access-card');
+  assert.equal(conditionalLinks[19].props['data-toc-target'], 'host-debug-options');
 });
 
 test('P800 TOC click updates active highlight, scrolls target smoothly, and collapses narrow drawer', async (t) => {
@@ -434,7 +459,7 @@ test('P800 TOC click updates active highlight, scrolls target smoothly, and coll
 
   assert.equal(tocAside().props['data-open'], 'false');
   assert.equal(summaryBtn().props['aria-expanded'], false);
-  assert.equal(currentLabel(), 'Account & Remote');
+  assert.equal(currentLabel(), 'Connection');
 
   await act(async () => {
     summaryBtn().props.onClick();
@@ -1044,7 +1069,7 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
   });
 
   assert.equal(hImmediate.byId('host-remote-access-toggle')[0].props.checked, false, 'Switch must be Off when runtime is stopped');
-  assert.equal(hImmediate.byId('host-remote-access-status')[0].children.join(''), 'Off (Local only)');
+  assert.equal(hImmediate.byId('host-remote-access-status')[0].children.join(''), 'Off');
   assert.match(
     hImmediate.byId('host-remote-access-hint')[0].children.join(''),
     /could not be saved|after restart/i
@@ -1073,7 +1098,7 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
   t.after(hReopen.unmount);
 
   assert.equal(hReopen.byId('host-remote-access-toggle')[0].props.checked, false, 'Reopened switch must be Off');
-  assert.equal(hReopen.byId('host-remote-access-status')[0].children.join(''), 'Off (Local only)');
+  assert.equal(hReopen.byId('host-remote-access-status')[0].children.join(''), 'Off');
   assert.match(
     hReopen.byId('host-remote-access-hint')[0].children.join(''),
     /could not be saved|after restart/i
@@ -1090,22 +1115,10 @@ test('B1 HostPreferencesSurface reflects actual runtime Off after Off save fails
   );
 });
 
-test('A1 (Owner 2026-12-25): Remote Access moves 3 non-error hints into OysterunInfoButton popover while keeping Suspended warnings inline', async (t) => {
+test('A1 (Owner 2026-12-25) / P901: Remote Access moves bound non-error hints into OysterunInfoButton popover while keeping Suspended warnings inline', async (t) => {
   const nonErrorCases = [
     {
-      name: 'Off (Account not bound)',
-      prefs: {
-        managed_tunnel_enabled: false,
-        remote_runtime_enabled: false,
-        remote_state: 'local_only',
-        managed_tunnel_status: 'disabled',
-        account: { bound: false },
-      },
-      expectedLabel: 'Off (Account not bound)',
-      expectedPopover: 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.',
-    },
-    {
-      name: 'Off (Local only)',
+      name: 'Off',
       prefs: {
         managed_tunnel_enabled: false,
         remote_runtime_enabled: false,
@@ -1113,7 +1126,7 @@ test('A1 (Owner 2026-12-25): Remote Access moves 3 non-error hints into Oysterun
         managed_tunnel_status: 'disabled',
         account: { bound: true, bound_provider: 'google', bound_email_display: 'owner@example.test' },
       },
-      expectedLabel: 'Off (Local only)',
+      expectedLabel: 'Off',
       expectedPopover: 'Remote access is off. Your account binding stays linked and local access continues normally. Turn on Remote Access anytime without re-binding.',
     },
     {

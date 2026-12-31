@@ -626,6 +626,7 @@ export class P851ZeroTrustAuthService {
   createDeviceEnrollmentProof({
     source = "pairing_qr",
     ttlMs = P851_DEVICE_ENROLLMENT_TTL_MS,
+    allowDeviceKey = true,
   } = {}) {
     const now = this.now();
     const hostId = this.getHostId();
@@ -634,12 +635,14 @@ export class P851ZeroTrustAuthService {
     const enrollmentSecret = randomNonce256();
     const expiresAtMs = now + ttlMs;
     const expiresAt = new Date(expiresAtMs).toISOString();
+    const allowKey = allowDeviceKey !== false;
     const entry = {
       enrollment_id: enrollmentId,
       secret_hash: sha256Hex(enrollmentSecret),
       host_id: hostId,
       host_fingerprint: this.identity.fingerprint,
       source,
+      allow_device_key: allowKey,
       created_at_ms: now,
       expires_at_ms: expiresAtMs,
       consumed: false,
@@ -653,6 +656,7 @@ export class P851ZeroTrustAuthService {
       host_id: hostId,
       host_fingerprint: this.identity.fingerprint,
       host_fingerprint_short: formatFingerprintShort(this.identity.fingerprint),
+      allow_device_key: allowKey,
       expires_at: expiresAt,
       expires_at_ms: expiresAtMs,
       ttl_seconds: Math.round(ttlMs / 1000),
@@ -665,6 +669,83 @@ export class P851ZeroTrustAuthService {
     entry.cancelled = true;
     this.enrollments.delete(enrollmentId);
     return true;
+  }
+
+  redeemOneTimeQrLogin({
+    enrollmentId = null,
+    enrollmentSecret = null,
+    hostId,
+    hostFingerprint,
+  }) {
+    const now = this.now();
+    const localHostId = this.getHostId();
+    if (!localHostId) {
+      return {
+        ok: false,
+        status: 503,
+        code: "host_identity_unavailable",
+        error: "Host identity unavailable.",
+      };
+    }
+    if (!timingSafeStringEqual(hostFingerprint, this.identity.fingerprint)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "host_identity_mismatch",
+        error: "Host identity or fingerprint does not match this Host.",
+      };
+    }
+    const entry = this.enrollments.get(String(enrollmentId || ""));
+    if (!entry || entry.consumed || entry.cancelled) {
+      if (hostId !== localHostId) {
+        return {
+          ok: false,
+          status: 403,
+          code: "host_identity_mismatch",
+          error: "Host identity or fingerprint does not match this Host.",
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: "enrollment_proof_invalid",
+        error: "Pairing proof is invalid or already used.",
+      };
+    }
+    if (hostId !== localHostId && hostId !== entry.host_id) {
+      return {
+        ok: false,
+        status: 403,
+        code: "host_identity_mismatch",
+        error: "Host identity or fingerprint does not match this Host.",
+      };
+    }
+    if (now >= entry.expires_at_ms) {
+      this.enrollments.delete(entry.enrollment_id);
+      return {
+        ok: false,
+        status: 401,
+        code: "enrollment_proof_expired",
+        error: "Pairing proof has expired. Generate a new Pairing QR.",
+      };
+    }
+    if (!timingSafeStringEqual(sha256Hex(String(enrollmentSecret || "")), entry.secret_hash)) {
+      return {
+        ok: false,
+        status: 401,
+        code: "enrollment_proof_invalid",
+        error: "Pairing proof secret mismatch.",
+      };
+    }
+    // Atomic single-use redemption: no device key created, no push eligibility granted.
+    entry.consumed = true;
+    this.enrollments.delete(entry.enrollment_id);
+    return {
+      ok: true,
+      enrollment_id: entry.enrollment_id,
+      source: "one_time_qr",
+      allow_device_key: entry.allow_device_key,
+    };
   }
 
   enrollNativeHardwareDevice({
@@ -687,7 +768,20 @@ export class P851ZeroTrustAuthService {
     if (!localHostId) {
       return { ok: false, status: 503, code: "host_identity_unavailable", error: "Host identity unavailable." };
     }
-    if (hostId !== localHostId || !timingSafeStringEqual(hostFingerprint, this.identity.fingerprint)) {
+    if (!timingSafeStringEqual(hostFingerprint, this.identity.fingerprint)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "host_identity_mismatch",
+        error: "Host identity or fingerprint does not match this Host.",
+      };
+    }
+    const matchingEnrollmentForHostId =
+      enrollmentId ? this.enrollments.get(String(enrollmentId)) : null;
+    if (
+      hostId !== localHostId &&
+      !(matchingEnrollmentForHostId && hostId === matchingEnrollmentForHostId.host_id)
+    ) {
       return {
         ok: false,
         status: 403,
@@ -744,6 +838,14 @@ export class P851ZeroTrustAuthService {
           error: "Pairing proof secret mismatch.",
         };
       }
+      if (entry.allow_device_key === false) {
+        return {
+          ok: false,
+          status: 403,
+          code: "one_time_qr_enrollment_not_allowed",
+          error: "This QR code is for one-time sign-in only and cannot register a device key.",
+        };
+      }
       transactionId = entry.enrollment_id;
       expectedNonce = String(enrollmentSecret);
       expectedExpiresAtMs = entry.expires_at_ms;
@@ -751,7 +853,7 @@ export class P851ZeroTrustAuthService {
       // Verify proof-of-possession BEFORE consuming? No — verify signature synchronously, then consume atomically!
       const canonical = buildCanonicalAuthPayload({
         operation: "device-enrollment",
-        hostId: localHostId,
+        hostId: hostId === entry.host_id ? entry.host_id : localHostId,
         hostFingerprint: this.identity.fingerprint,
         credentialId: keyInfo.keyFingerprint,
         transactionId,

@@ -525,6 +525,7 @@ const DEFAULT_CONFIG = Object.freeze({
   managed_tunnel_enabled: false,
   managed_tunnel_status: "disabled",
   managed_endpoint: null,
+  remote_access_setup_completed_once: false,
   ngrok_domain: null,
   dashboard_user: null,
   dashboard_password_hash: null,
@@ -2458,6 +2459,17 @@ function normalizeConfig(config) {
     migratedCredentialConfig.managed_tunnel_enabled,
     managedEndpoint
   );
+  // P901 (Owner 1059666 A / R5): monotonic flag tracking whether Remote Access has
+  // ever been set up on this Host. Automatically backfills true on upgrade if
+  // managed tunnel, managed endpoint, or account binding history already exists,
+  // and never resets to false on disable or unbind.
+  const remoteAccessSetupCompletedOnce = Boolean(
+    migratedCredentialConfig.remote_access_setup_completed_once === true ||
+      managedTunnelEnabled === true ||
+      Boolean(managedEndpoint) ||
+      Boolean(normalizeString(cloudIdentity.bound_user_id)) ||
+      Boolean(normalizeString(cloudIdentity.claimed_at))
+  );
   const normalizedProviderCommands = {
     claude: normalizeProviderCommand(
       migratedCredentialConfig.claude_command,
@@ -2547,6 +2559,7 @@ function normalizeConfig(config) {
       }
     ),
     managed_endpoint: managedEndpoint,
+    remote_access_setup_completed_once: remoteAccessSetupCompletedOnce,
     daily_telemetry_enabled: normalizeBooleanWithDefault(
       migratedCredentialConfig.daily_telemetry_enabled,
       DEFAULT_CONFIG.daily_telemetry_enabled
@@ -2982,9 +2995,15 @@ function writeConfigUnlocked(updates) {
   });
   let mergedRuntimeConfig = currentRuntimeConfig;
   if (hasRuntimeUpdates || !existsSync(getResolvedConfigPath())) {
+    const monotonicRemoteSetupCompleted =
+      currentRuntimeConfig.remote_access_setup_completed_once === true ||
+      runtimeUpdates.remote_access_setup_completed_once === true;
     mergedRuntimeConfig = normalizeConfig({
       ...currentRuntimeConfig,
       ...runtimeUpdates,
+      ...(monotonicRemoteSetupCompleted
+        ? { remote_access_setup_completed_once: true }
+        : {}),
       session_defaults: Object.prototype.hasOwnProperty.call(
         runtimeUpdates,
         "session_defaults"

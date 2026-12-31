@@ -2545,11 +2545,14 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
     join(REPO_ROOT, "dev/client/web-chat/src/oysterun/surfaces/settings/AuthorizedDevicesSection.tsx"),
     "utf8"
   );
-  assert.match(authDevicesSrc, /getWebAuthnPasskeyAvailability/);
+  // P901 (Owner 1059819 A): Web Passkey UI is hidden in AuthorizedDevicesSection while
+  // backend endpoints & OysterunZeroTrustAuthHelpers policy remain intact.
+  assert.doesNotMatch(authDevicesSrc, /host-add-passkey-btn/);
   const helpersSrc = readFileSync(
     join(REPO_ROOT, "dev/client/web-chat/src/oysterun/OysterunZeroTrustAuthHelpers.ts"),
     "utf8"
   );
+  assert.match(helpersSrc, /getWebAuthnPasskeyAvailability/);
   assert.match(helpersSrc, /isRawIpHostname/);
   assert.match(helpersSrc, /127\.0\.0\.1/);
 });

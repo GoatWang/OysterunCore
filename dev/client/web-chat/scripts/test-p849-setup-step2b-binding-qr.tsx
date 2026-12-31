@@ -225,6 +225,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
 
   try {
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
 
     const syncCalls = fetchLog.filter(isStep2bAccountSyncRequest);
     const loginCalls = fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token');
@@ -237,7 +238,11 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     const img = document.getElementById('setup-pair-qr-image') as HTMLImageElement | null;
     assert.ok(img, 'T1: Binding QR image must render');
     assert.equal(img.getAttribute('src'), BIND_QR_SVG, 'T1: Must render Account Binding QR SVG, not legacy Login QR');
-    assert.match(document.body.textContent || '', /single-use, 10 min/i, 'T1: Must render 10-minute single-use Binding QR copy');
+    assert.match(
+      document.body.textContent || '',
+      /Allow future sign-ins with phone unlock|This sign-in only/i,
+      'T1: Must render P901 unified QR sign-in mode copy'
+    );
   } finally {
     await app.unmount();
   }
@@ -289,6 +294,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     cutoverActive = true;
     await clickById('setup-choose-phone-btn');
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
 
     assert.equal(
       fetchLog.filter((r) => r.pathname === '/auth/pairing-qr' || r.pathname === '/auth/bootstrap-token').length,
@@ -369,6 +375,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
   try {
     // 3a. Enter while eligible_bound -> Login QR (no ownership change).
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(
       (document.getElementById('setup-pair-qr-image') as HTMLImageElement | null)?.getAttribute('src'),
       LOGIN_QR_SVG,
@@ -380,6 +387,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     mode = 'cutover_unbound';
     await clickById('setup-pair-back-btn');
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(
       (document.getElementById('setup-pair-qr-image') as HTMLImageElement | null)?.getAttribute('src'),
       BIND_QR_SVG,
@@ -423,6 +431,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
     const loginBeforeDown = fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length;
     const bindBeforeDown = fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length;
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(
       document.querySelector('[data-oysterun-setup-pair-state]')?.getAttribute('data-oysterun-setup-pair-state'),
       'error',
@@ -469,6 +478,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
   });
   try {
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 1, 'T4a: Disabled enforcement + remote_ready must preserve Pairing QR');
     assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 0);
     assert.equal(fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length, 0);
@@ -497,6 +507,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
   });
   try {
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length, 1, 'T4b: Disabled enforcement + local_only must still issue Binding QR');
     assert.equal(fetchLog.filter((r) => r.pathname === '/auth/bootstrap-token').length, 0);
   } finally {
@@ -542,6 +553,7 @@ const isStep2bAccountSyncRequest = (req: FetchRecord) =>
       'T5: Step 2 and Step 2A Back/entry must make ZERO account sync or QR calls'
     );
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(fetchLog.filter((r) => r.pathname === '/setup/phone-pair/start').length, 1);
     assert.equal(
       (document.getElementById('setup-pair-qr-image') as HTMLImageElement | null)?.getAttribute('src'),
@@ -663,6 +675,7 @@ for (const tc of [
   });
   try {
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(
       document.querySelector('[data-oysterun-setup-pair-state]')?.getAttribute('data-oysterun-setup-pair-state'),
       'error',
@@ -722,10 +735,12 @@ for (const tc of [
   try {
     // First enter starts a slow sync that would eventually resolve as eligible_bound.
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.ok(resolveFirstSync, 'T7: first sync request must be pending');
     // User goes Back and re-enters Step 2B after cutover.
     await clickById('setup-pair-back-btn');
     await clickById('setup-phone-next-btn');
+    await clickById('setup-pair-generate-btn');
     assert.equal(
       (document.getElementById('setup-pair-qr-image') as HTMLImageElement | null)?.getAttribute('src'),
       BIND_QR_SVG,

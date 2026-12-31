@@ -379,6 +379,7 @@ try {
 
     try {
       await clickById('setup-phone-next-btn');
+      await clickById('setup-pair-generate-btn');
 
       // Single heading & exact single primary sentence (Owner 1049861/1049852)
       const h1s = [...document.querySelectorAll('h1')];
@@ -494,6 +495,7 @@ try {
         'T4: Back returns to Step 2A'
       );
       await clickById('setup-phone-next-btn');
+      await clickById('setup-pair-generate-btn');
       assert.equal(
         document.querySelector('[data-oysterun-setup-pair-state]')?.getAttribute('data-oysterun-setup-pair-state'),
         'remote_ready',
@@ -576,6 +578,7 @@ try {
 
     try {
       await clickById('setup-phone-next-btn');
+      await clickById('setup-pair-generate-btn');
       assert.equal(
         document.getElementById('setup-pair-remote-url'),
         null,
@@ -659,6 +662,7 @@ try {
 
     try {
       await clickById('setup-phone-next-btn');
+      await clickById('setup-pair-generate-btn');
       // In waiting_scan, non-remote_ready heading and footer Open Oysterun button remain intact
       assert.equal(
         document.querySelector('[data-oysterun-setup-pair-state]')?.getAttribute('data-oysterun-setup-pair-state'),
@@ -718,6 +722,7 @@ try {
     });
     try {
       await clickById('setup-phone-next-btn');
+      await clickById('setup-pair-generate-btn');
       assert.equal(document.getElementById('setup-pair-remote-url')?.textContent?.trim(), expectedCanonical);
       assert.equal(
         document.getElementById('setup-pair-open-remote-link')?.getAttribute('href'),

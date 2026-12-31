@@ -117,7 +117,8 @@ try {
   assert.equal(getWebAuthnPasskeyAvailability('https://h-abc123.tunnel.oysterun.com').supported, true);
   assert.equal(getWebAuthnPasskeyAvailability('https://mybox.example.com').supported, true);
 
-  // Mount real AuthorizedDevicesSection at http://127.0.0.1:8802 -> Add Passkey MUST be disabled + plain hint!
+  // P901 (Owner 1059819 A): AuthorizedDevicesSection hides Web Passkey UI (+ Add Passkey & unavailable hint)
+  // across both 127.0.0.1 and localhost while preserving Active devices refresh & empty state.
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -125,28 +126,32 @@ try {
     root.render(React.createElement(AuthorizedDevicesSection, { disabled: false }));
   });
   await flush();
-  const addBtnIp = document.getElementById('host-add-passkey-btn') as HTMLButtonElement | null;
-  assert.ok(addBtnIp, 'Add Passkey button must render');
-  assert.equal(addBtnIp.disabled, true, 'Add Passkey MUST be disabled on 127.0.0.1');
-  const hintIp = document.querySelector('[data-testid="host-add-passkey-unavailable-hint"]');
-  assert.ok(hintIp, 'Plain explanation hint must render on 127.0.0.1');
-  assert.match(hintIp.textContent || '', /127\.0\.0\.1|localhost/i);
+  assert.equal(document.getElementById('host-add-passkey-btn'), null, 'P901 hides Add Passkey button');
+  assert.equal(
+    document.querySelector('[data-testid="host-add-passkey-unavailable-hint"]'),
+    null,
+    'P901 hides Passkey unavailable hint'
+  );
+  assert.ok(document.getElementById('host-devices-refresh-btn'), 'Refresh icon button remains available');
+  assert.equal(
+    document.querySelector('[data-testid="host-authorized-devices-empty"]')?.textContent,
+    'No authorized devices'
+  );
 
   await act(async () => {
     root.unmount();
   });
 
-  // Switch JSDOM URL to http://localhost:8802 -> Add Passkey MUST be enabled!
+  // Switch JSDOM URL to http://localhost:8802 -> Passkey UI remains hidden; empty state & refresh remain intact.
   dom.reconfigure({ url: 'http://localhost:8802/app/settings' });
   const rootLocal = createRoot(container);
   await act(async () => {
     rootLocal.render(React.createElement(AuthorizedDevicesSection, { disabled: false }));
   });
   await flush();
-  const addBtnLocal = document.getElementById('host-add-passkey-btn') as HTMLButtonElement | null;
-  assert.ok(addBtnLocal);
-  assert.equal(addBtnLocal.disabled, false, 'Add Passkey MUST be enabled on http://localhost');
+  assert.equal(document.getElementById('host-add-passkey-btn'), null);
   assert.equal(document.querySelector('[data-testid="host-add-passkey-unavailable-hint"]'), null);
+  assert.ok(document.getElementById('host-devices-refresh-btn'));
   await act(async () => {
     rootLocal.unmount();
   });

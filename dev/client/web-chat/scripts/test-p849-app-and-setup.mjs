@@ -633,7 +633,8 @@ test("P849 Web T5: OysterunSetupSurface Step 2B and OysterunHostAuthBoundary rev
   assert.match(setupSrc, /\/setup\/phone-pair\/status\?bind_code=/);
   assert.match(setupSrc, /Account bound, connecting remote…/);
   assert.match(setupSrc, /Generate New QR Code/);
-  assert.match(setupSrc, /Sign in on this computer instead/);
+  // P901 removed "Sign in on this computer instead" from Step 2B (phone-first QR only).
+  assert.doesNotMatch(setupSrc, /Sign in on this computer instead/);
 
   const boundarySrc = readFileSync(
     join(chatDir, "src/oysterun/OysterunHostAuthBoundary.tsx"),

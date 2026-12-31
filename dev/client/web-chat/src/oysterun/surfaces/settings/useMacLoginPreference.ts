@@ -125,7 +125,7 @@ function deriveInlineStatus(
     (snapshot.approval === 'requires_approval' || snapshot.effective === 'pending_approval')
   ) {
     return {
-      text: 'Saved. macOS approval is still required on this Mac before automatic login start takes effect.',
+      text: 'Needs macOS approval',
       warning: false,
     };
   }

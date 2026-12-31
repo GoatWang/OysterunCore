@@ -376,7 +376,11 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
     });
     await flush();
 
-    // Auto-expanded when configured + dual-mode dropdowns visible!
+    // P901: Self-Hosted stays collapsed by default; expand to inspect dual-mode dropdown & pills.
+    await act(async () => {
+      (document.getElementById('host-self-hosted-disclosure-btn') as HTMLButtonElement).click();
+    });
+    await flush();
     assert.ok(document.getElementById('host-self-hosted-dual-mode-prefs'), 'U3: Dual-mode dropdowns must render');
     assert.equal(document.getElementById('host-self-hosted-ios-pill')?.textContent, '✓ iPhone: Registered');
 
@@ -385,7 +389,7 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
     await act(async () => { unbindBtn.click(); });
     await flush();
     const unbindOverlay = document.querySelector('[data-testid="host-account-unbind-overlay"]');
-    assert.match(unbindOverlay?.textContent || '', /Self-Hosted access.*continue unaffected/i);
+    assert.match(unbindOverlay?.textContent || '', /Self-hosted access stays on/i);
     (document.getElementById('host-account-unbind-cancel-btn') as HTMLButtonElement).click();
     await flush();
 
@@ -540,6 +544,8 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
     await flush();
     await act(async () => { (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click(); });
     await flush();
+    await act(async () => { (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click(); });
+    await flush();
     assert.equal(fetchLog.filter((r) => r.pathname === '/dev/preferences/account').length, 0, 'U5: direct_pair must make 0 Cloud account sync calls');
     assert.ok(document.querySelector('[data-testid="setup-http-pairing-qr-confirm-overlay"]'), 'U5: direct_pair HTTP must show Pair over HTTP? overlay');
     await act(async () => {
@@ -691,8 +697,17 @@ function basePreferences(overrides: Record<string, unknown> = {}) {
       assert.ok(disclosure, `U7 (${mode}): self-hosted disclosure must render`);
       assert.equal(
         disclosure.getAttribute('data-oysterun-self-hosted-expanded'),
+        'false',
+        `U7 (${mode}): saved self-hosted config stays collapsed by default (P901)`
+      );
+      await act(async () => {
+        (document.getElementById('host-self-hosted-disclosure-btn') as HTMLButtonElement).click();
+      });
+      await flush();
+      assert.equal(
+        disclosure.getAttribute('data-oysterun-self-hosted-expanded'),
         'true',
-        `U7 (${mode}): saved self-hosted config must auto-expand disclosure`
+        `U7 (${mode}): self-hosted disclosure expands on click`
       );
       const urlInput = document.getElementById('host-self-hosted-url-input') as HTMLInputElement;
       const sitesInput = document.getElementById('host-self-hosted-sites-url-input') as HTMLInputElement;

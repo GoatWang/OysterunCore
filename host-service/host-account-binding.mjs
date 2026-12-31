@@ -538,6 +538,70 @@ export async function pollHostBindCodeStatus({
   };
 }
 
+export async function cancelHostAccountBind({
+  bindCode,
+  fetchFn = globalThis.fetch,
+  timeoutMs = HOST_ACCOUNT_SYNC_TIMEOUT_MS,
+} = {}) {
+  const normalizedCode = normalizeString(bindCode);
+  if (!normalizedCode) {
+    throw createHostAccountError("bind_code_missing", "bind_code is required.", 400);
+  }
+  const ctx = resolveHostAccountCloudContext();
+  if (!ctx.hostId || !ctx.deviceToken) {
+    throw createHostAccountError(
+      "host_cloud_registration_required",
+      "This Host is not registered with Oysterun Cloud yet.",
+      409
+    );
+  }
+
+  let response;
+  try {
+    response = await guardedCloudFetch(
+      fetchFn,
+      buildCloudUrl(ctx.backendUrl, "/v1/account/bind/cancel", ctx.stage),
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ctx.deviceToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ bind_code: normalizedCode }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+  } catch (err) {
+    if (err instanceof CloudIsolationGuardError) throw err;
+    throw createHostAccountError(
+      "cloud_unreachable",
+      `Could not reach Oysterun Cloud to cancel the binding QR code: ${err?.message || err}`,
+      503
+    );
+  }
+
+  const payload = await parseCloudJson(response);
+  if (!response.ok) {
+    const parsed = extractCloudError(
+      payload,
+      `Cloud rejected bind cancel request (HTTP ${response.status}).`,
+      response
+    );
+    throw createHostAccountError(
+      parsed.code,
+      parsed.message,
+      response.status >= 400 && response.status < 600 ? response.status : 502,
+      parsed.extra
+    );
+  }
+
+  return {
+    status: normalizeString(payload.status) || "cancelled",
+    host_id: normalizeString(payload.host_id) || ctx.hostId,
+    bind_code: normalizedCode,
+  };
+}
+
 export const HOST_ACCOUNT_SYNC_TIMEOUT_MS = 10_000;
 
 export const HOST_BINDING_ELIGIBILITY_AWARE_HEADER =

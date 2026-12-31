@@ -122,15 +122,15 @@ function validateSelfHostedDraftUrls(rawUrl: string, rawSitesUrl: string): {
     }
     return { origin: parsed.origin, error: '' };
   };
-  const dash = parseOrigin(rawUrl, 'Dashboard URL');
+  const dash = parseOrigin(rawUrl, 'App URL');
   if (dash.error) return { valid: false, error: dash.error, normalizedUrl: null, normalizedSitesUrl: null };
   const sites = parseOrigin(rawSitesUrl, 'Websites URL');
   if (sites.error) return { valid: false, error: sites.error, normalizedUrl: null, normalizedSitesUrl: null };
   if (sites.origin && !dash.origin) {
-    return { valid: false, error: 'Enter a Dashboard URL before setting a Websites URL.', normalizedUrl: null, normalizedSitesUrl: null };
+    return { valid: false, error: 'Enter an App URL before setting a Websites URL.', normalizedUrl: null, normalizedSitesUrl: null };
   }
   if (dash.origin && sites.origin && dash.origin === sites.origin) {
-    return { valid: false, error: 'Websites URL must be a different origin from Dashboard URL.', normalizedUrl: null, normalizedSitesUrl: null };
+    return { valid: false, error: 'Websites URL must be a different origin from App URL.', normalizedUrl: null, normalizedSitesUrl: null };
   }
   return { valid: true, error: '', normalizedUrl: dash.origin, normalizedSitesUrl: sites.origin };
 }
@@ -217,7 +217,7 @@ type Preferences = {
   host_address?: string; custom_host_url?: string; self_hosted_dashboard_url?: string | null;
   self_hosted?: SelfHostedPreferencesState | null;
   website_sharing_available?: boolean;
-  managed_tunnel_enabled?: boolean; remote_runtime_enabled?: boolean;
+  managed_tunnel_enabled?: boolean; remote_access_setup_completed_once?: boolean; remote_runtime_enabled?: boolean;
   remote_state?: string | null;
   managed_tunnel_status?: string; managed_tunnel_status_reason?: string; managed_tunnel_status_detail?: string;
   managed_tunnel_quota?: {
@@ -271,6 +271,9 @@ type LoginQr = {
   qr_payload_compact_text?: string;
   qr_payload_compact?: unknown;
   host_url?: string;
+  target_kind?: string;
+  enrollment_id?: string;
+  allow_device_key?: boolean;
   expires_at?: string;
 };
 const isProviderRowUpdatable = (row?: ProviderUpdateRow | null): boolean =>
@@ -726,7 +729,7 @@ const reconcileDebugDraftAfterSave = (
 };
 
 function Field({ label, children, full = false, labelId, valueId, hidden = false, valueClass = '' }: {
-  label: string; children: React.ReactNode; full?: boolean; labelId?: string; valueId?: string; hidden?: boolean; valueClass?: string;
+  label: React.ReactNode; children: React.ReactNode; full?: boolean; labelId?: string; valueId?: string; hidden?: boolean; valueClass?: string;
 }) {
   return <>
     <div id={labelId} className={`kv-label${full ? ' settings-row-full-label' : ''}${hidden ? ' hidden' : ''}`}>{label}</div>
@@ -753,21 +756,23 @@ export function buildHostPreferencesTocItems(options: {
   debugOptionsVisible: boolean;
 }): HostPreferencesTocItem[] {
   const items: HostPreferencesTocItem[] = [
-    { id: HOST_PREFERENCES_ACCOUNT_SECTION_ID, label: 'Account & Remote', group: 'host-management' },
+    { id: 'host-preferences-connection-section', label: 'Connection', group: 'host-management' },
+    { id: HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID, label: 'Authorized Devices', group: 'host-management', sub: true },
+    { id: 'host-preferences-local-section', label: 'Local Access', group: 'host-management', sub: true },
+    { id: 'host-preferences-remote-section', label: 'Remote Access', group: 'host-management', sub: true },
+    { id: 'host-preferences-pairing-qr-section', label: 'Pairing QR code', group: 'host-management', sub: true },
   ];
   if (options.folderAccessVisible) {
     items.push({
       id: 'host-folder-access-card',
-      label: 'macOS Folder Access',
+      label: 'macOS Folder Permissions',
       group: 'host-management',
       conditional: 'folder-access',
       tag: 'macOS',
     });
   }
   items.push(
-    { id: 'host-preferences-connection-section', label: 'Connection & QR', group: 'host-management' },
-    { id: HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID, label: 'Authorized Devices', group: 'host-management' },
-    { id: 'host-preferences-identity-section', label: 'Host Identity & Folder', group: 'host-management' },
+    { id: 'host-preferences-identity-section', label: 'Host Settings', group: 'host-management' },
     { id: HOST_PREFERENCES_UPDATE_SECTION_ID, label: 'Update', group: 'host-management' },
     { id: 'host-notification-card', label: 'Notification', group: 'host-management' },
     { id: 'host-preferences-voice-input-section', label: 'Voice Input', group: 'advanced-ai' },
@@ -1004,6 +1009,10 @@ export function HostPreferencesSurface() {
   const [error, setError] = useState('');
   // P781: the Relay refused the Preferences read because the Oysterun traffic is used up.
   const [trafficLimited, setTrafficLimited] = useState(false);
+  // P901 (Owner 1059666 A): routine Pairing QR defaults to unchecked (one-time sign-in).
+  const [allowKey, setAllowKey] = useState(false);
+  const [qrGeneratedOnce, setQrGeneratedOnce] = useState(false);
+  const lastReplacedQrEnrollmentIdRef = useRef<string | null>(null);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
   const [pendingHttpQrTargetUrl, setPendingHttpQrTargetUrl] = useState<string | null>(null);
   const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
@@ -1399,7 +1408,7 @@ export function HostPreferencesSurface() {
         '';
       setSelfHostedVerifiedText(verifiedSummary ? `✓ ${verifiedSummary}` : '');
       if (!selfHostedUserToggledRef.current) {
-        setSelfHostedExpanded(Boolean(shData?.self_hosted_configured || shData?.self_hosted_url));
+        setSelfHostedExpanded(false);
       }
     },
     []
@@ -2053,22 +2062,60 @@ export function HostPreferencesSurface() {
     preferences?.self_hosted?.self_hosted_enabled && clean(preferences?.self_hosted?.self_hosted_url)
   );
   const selfHostedDualModeActive = !isLocalOnly && selfHostedActiveSaved;
+  const suspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
+    preferences?.managed_tunnel_status_reason || ''
+  );
   const managedQrCandidate =
-    !isLocalOnly
+    !isLocalOnly && managedStatus === 'ready' && !suspended
       ? clean(preferences?.custom_host_url) ||
-        (managedStatus === 'ready'
-          ? clean(preferences?.host_address) || clean(preferences?.managed_endpoint)
-          : '')
+        clean(preferences?.host_address) ||
+        clean(preferences?.managed_endpoint)
       : '';
-  const selfHostedQrCandidate =
-    selfHostedActiveSaved
-      ? clean(preferences?.self_hosted?.self_hosted_url)
+  const selfHostedQrCandidate = selfHostedActiveSaved
+    ? clean(preferences?.self_hosted?.self_hosted_url)
+    : preferences?.self_hosted
+      ? ''
       : clean(preferences?.self_hosted_dashboard_url);
-  const pairingQrCandidates =
-    selfHostedDualModeActive && preferences?.self_hosted?.self_hosted_qr_target_preference === 'managed_tunnel'
-      ? [managedQrCandidate, selfHostedQrCandidate, typeof window !== 'undefined' ? window.location.origin : '']
-      : [selfHostedQrCandidate, managedQrCandidate, typeof window !== 'undefined' ? window.location.origin : ''];
-  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl(pairingQrCandidates);
+  const prefersRelay =
+    selfHostedDualModeActive &&
+    preferences?.self_hosted?.self_hosted_qr_target_preference === 'managed_tunnel';
+  const pairingQrTargetUrl = resolvePhoneReachablePairingUrl(
+    prefersRelay ? [managedQrCandidate] : [selfHostedQrCandidate, managedQrCandidate]
+  );
+  const expectedPairingQrTargetKind: 'managed_tunnel' | 'self_hosted' | undefined = prefersRelay
+    ? 'managed_tunnel'
+    : selfHostedQrCandidate && pairingQrTargetUrl === selfHostedQrCandidate
+      ? 'self_hosted'
+      : managedQrCandidate && pairingQrTargetUrl === managedQrCandidate
+        ? 'managed_tunnel'
+        : undefined;
+  const showQrSetupHint = Boolean(
+    preferences &&
+      !loading &&
+      !error &&
+      preferences.account?.bound === false &&
+      !pairingQrTargetUrl &&
+      !preferences.self_hosted?.self_hosted_configured &&
+      !preferences.self_hosted?.self_hosted_enabled &&
+      !selfHostedDirty &&
+      isLocalOnly &&
+      !persistedRemoteEnabled &&
+      !suspended
+  );
+  const qrStatus =
+    pairingQrTargetUrl || showQrSetupHint || selfHostedDirty
+      ? ''
+      : loading
+        ? 'Checking…'
+        : error
+          ? 'Could not load remote settings'
+          : suspended
+            ? 'Relay suspended'
+            : managedStatus === 'pending'
+              ? 'Waiting for Remote Access…'
+              : isLocalOnly && preferences?.account?.bound && !persistedRemoteEnabled
+                ? 'Remote access is off'
+                : 'Remote access unavailable';
   useEffect(() => {
     // P852 security: if the resolved Pairing QR target changes while the HTTP confirmation overlay
     // is open (e.g. saved URL changed or toggle switched), invalidate prior consent immediately.
@@ -2076,17 +2123,67 @@ export function HostPreferencesSurface() {
       setPendingHttpQrTargetUrl(null);
     }
   }, [pendingHttpQrTargetUrl, pairingQrTargetUrl]);
-  const directAccessStatus = qrError || (pairingQrTargetUrl
-    ? `Pairs a phone to ${pairingQrTargetUrl} with a 10-minute single-use hardware-key enrollment QR.`
-    : 'Phone pairing requires a phone-reachable address. Turn on Remote Access or Self-Hosted Access above, or open this Host via a LAN address.');
+  const cancelPairingQrOnHost = async (enrollmentId: string) => {
+    try {
+      await requestOysterunSessionSurface('/auth/pairing-qr/cancel', {
+        method: 'POST',
+        body: JSON.stringify({ enrollment_id: enrollmentId }),
+      });
+    } catch (reason) {
+      showOysterunShellNotice(
+        errorText(reason, {
+          fallback:
+            'Could not invalidate the previous QR code on the Host. Check your connection and try again.',
+        }),
+        { error: true }
+      );
+    }
+  };
+  const handleAllowKeyToggle = (nextChecked: boolean) => {
+    const previousEnrollmentId = clean(qr?.enrollment_id);
+    setAllowKey(nextChecked);
+    if (qr) {
+      setQrGeneratedOnce(true);
+      setQr(null);
+      setQrError('');
+      if (previousEnrollmentId) {
+        if (!nextChecked) {
+          // P901 R6 (Owner 1059908 A): unchecking immediately invalidates the unused QR on Host.
+          lastReplacedQrEnrollmentIdRef.current = null;
+          void cancelPairingQrOnHost(previousEnrollmentId);
+        } else {
+          lastReplacedQrEnrollmentIdRef.current = previousEnrollmentId;
+        }
+      }
+    }
+  };
   const performGenerateQr = async () => {
     if (qrLoading) return;
+    const replaceId = clean(qr?.enrollment_id) || lastReplacedQrEnrollmentIdRef.current;
+    lastReplacedQrEnrollmentIdRef.current = null;
     setQrLoading(true); setQrError(''); setQr(null);
-    try { setQr(await requestOysterunSessionSurface<LoginQr>('/auth/pairing-qr', { method: 'POST', body: '{}' })); setRestartStatus(''); }
-    catch (reason) { setQrError(errorText(reason)); setQr(null); } finally { setQrLoading(false); }
+    try {
+      const generated = await requestOysterunSessionSurface<LoginQr>('/auth/pairing-qr', {
+        method: 'POST',
+        body: JSON.stringify({
+          allow_device_key: allowKey,
+          ...(pairingQrTargetUrl ? { expected_target_url: pairingQrTargetUrl } : {}),
+          ...(expectedPairingQrTargetKind ? { expected_target_kind: expectedPairingQrTargetKind } : {}),
+          ...(replaceId ? { replace_enrollment_id: replaceId } : {}),
+        }),
+      });
+      setQr(generated);
+      setQrGeneratedOnce(true);
+      setRestartStatus('');
+    } catch (reason) {
+      setQrError(errorText(reason));
+      setQr(null);
+    } finally {
+      setQrLoading(false);
+    }
   };
   const generateQr = () => {
-    if (qrLoading) return;
+    if (qrLoading || selfHostedDirty || !pairingQrTargetUrl) return;
     if (isNonLoopbackHttpUrl(pairingQrTargetUrl)) {
       setPendingHttpQrTargetUrl(pairingQrTargetUrl);
       return;
@@ -2179,7 +2276,7 @@ export function HostPreferencesSurface() {
     if (disabled || selfHostedTesting) return;
     if (!selfHostedValidation.valid || !selfHostedValidation.normalizedUrl) {
       showOysterunShellNotice(
-        selfHostedValidation.error || 'Enter a Dashboard URL to test.',
+        selfHostedValidation.error || 'Enter an App URL to test.',
         { error: true }
       );
       return;
@@ -2861,7 +2958,7 @@ export function HostPreferencesSurface() {
   const showToc = !(trafficLimited && !loaded);
   const tocItems = buildHostPreferencesTocItems({ folderAccessVisible, debugOptionsVisible });
   const tocIdsKey = tocItems.map((item) => item.id).join(',');
-  const [activeSectionId, setActiveSectionId] = useState<string>(HOST_PREFERENCES_ACCOUNT_SECTION_ID);
+  const [activeSectionId, setActiveSectionId] = useState<string>('host-preferences-connection-section');
   const [tocOpen, setTocOpen] = useState<boolean>(false);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const tocPanelRef = useRef<HTMLElement | null>(null);
@@ -2892,7 +2989,7 @@ export function HostPreferencesSurface() {
       const entries = resolveVisibleTargets();
       if (!entries.length) return;
       const boxRect = scrollBox.getBoundingClientRect();
-      const markerY = boxRect.top + Math.min(Math.max(96, boxRect.height * 0.26), 220);
+      const markerY = boxRect.top + (scrollBox.clientWidth >= TOC_WIDE_MIN_CONTENT_WIDTH ? 32 : 82);
       const atBottom = scrollBox.scrollHeight > scrollBox.clientHeight + 4
         && scrollBox.scrollTop + scrollBox.clientHeight >= scrollBox.scrollHeight - 4;
       let selected = entries[0].id;
@@ -3046,9 +3143,7 @@ export function HostPreferencesSurface() {
   });
   const hasRemoteOffPersistenceWarning =
     isAccountBound && !runtimeRemoteEnabled && persistedRemoteEnabled;
-  const isRemoteSuspended = ['account_suspended', 'host_abuse_suspended', 'connectivity_route_suspended'].includes(
-    preferences?.managed_tunnel_status_reason || ''
-  );
+  const isRemoteSuspended = suspended;
   const lastPersistenceWarningNotifiedRef = useRef(false);
   useEffect(() => {
     if (hasRemoteOffPersistenceWarning) {
@@ -3065,7 +3160,7 @@ export function HostPreferencesSurface() {
   }, [hasRemoteOffPersistenceWarning]);
   const REMOTE_ACCESS_ACCOUNT_REQUIRED_NOTICE_KEY = 'host-remote-access-account-required';
   const REMOTE_ACCESS_ACCOUNT_REQUIRED_MESSAGE =
-    'Bind an Apple or Google account in Account & Remote above to enable Remote Access.';
+    'Bind an Apple or Google account to enable Remote Access.';
   const isAccountConfirmedUnbound = preferences?.account?.bound === false;
   const remoteAccessUnboundBlocked =
     loaded && !disabled && !remoteAccessSaving && isAccountConfirmedUnbound;
@@ -3148,6 +3243,10 @@ export function HostPreferencesSurface() {
       } else {
         await refreshPreferencesPreservingDrafts();
       }
+      // P901 (Owner 1059666 A): toggling Remote Access off/on clears stale QR and defaults checkbox unchecked.
+      setAllowKey(false);
+      setQr(null);
+      setQrError('');
       const sharedWebsitesNote =
         nextEnabled && Number(result?.existing_shared_websites_count || 0) > 0
           ? ' Existing shared websites on this Host are now also reachable via Managed Tunnel.'
@@ -3177,7 +3276,7 @@ export function HostPreferencesSurface() {
     : isRemoteSuspended
       ? 'Suspended'
       : isLocalOnly
-        ? 'Off (Local only)'
+        ? 'Off'
         : managedStatus === 'ready'
           ? 'On (Ready)'
           : managedStatus === 'pending'
@@ -3186,7 +3285,7 @@ export function HostPreferencesSurface() {
   // A1 (Owner 2026-12-25): keep Suspended and persistence/error warnings directly visible inline;
   // move the three non-error helper descriptions (Off unbound, Off local-only, Connecting…) into an ⓘ popover.
   const remoteAccessInfoHint = !isAccountBound
-    ? 'Bind an Apple or Google account in Account & Remote above to enable Remote Access.'
+    ? 'Bind an Apple or Google account to enable Remote Access.'
     : isRemoteSuspended || hasRemoteOffPersistenceWarning
       ? ''
       : isLocalOnly
@@ -3206,7 +3305,7 @@ export function HostPreferencesSurface() {
         : isLocalOnly
           ? ''
           : managedStatus === 'ready'
-            ? 'This Host is reachable remotely through its Managed Endpoint.'
+            ? ''
             : managedStatus === 'pending'
               ? ''
               : managedStatusHint || 'Remote access is currently unavailable.';
@@ -3254,15 +3353,18 @@ export function HostPreferencesSurface() {
   const lastAppliedHashRef = useRef('');
   useEffect(() => {
     if (!loaded) return undefined;
-    const targetId = clean(location.hash).replace(/^#/, '');
+    const hashId = clean(location.hash).replace(/^#/, '');
+    const targetId = [HOST_PREFERENCES_ACCOUNT_SECTION_ID, 'host-self-hosted-section'].includes(hashId)
+      ? 'host-preferences-remote-section'
+      : hashId;
     if (!targetId) {
       lastAppliedHashRef.current = '';
       return undefined;
     }
-    if (lastAppliedHashRef.current === targetId) return undefined;
+    if (lastAppliedHashRef.current === hashId) return undefined;
     const target = document.getElementById(targetId);
     if (!target) return undefined;
-    lastAppliedHashRef.current = targetId;
+    lastAppliedHashRef.current = hashId;
     setActiveSectionId(targetId);
     scrollSpyLockUntilRef.current = Date.now() + 900;
     let rafId = 0;
@@ -3292,11 +3394,6 @@ export function HostPreferencesSurface() {
     };
   }, [loaded, location.hash, scrollToTocTarget]);
   const providerUpdateRowOf = (id: ProviderId) => providerUpdates?.rows?.find((row) => row.id === id) || null;
-  const qrPayload = qr
-    ? qr.qr_payload_compact_text
-      || (qr.qr_payload ? JSON.stringify(qr.qr_payload) : '')
-      || (qr.qr_payload_compact ? JSON.stringify(qr.qr_payload_compact) : '')
-    : '';
 
   return <SharedHostFrame title="Host Preferences" backPath="/app/sessions" chatTitle>
     <section
@@ -3329,7 +3426,7 @@ export function HostPreferencesSurface() {
                 <span className="hp-toc-summary-label">On this page</span>
               </span>
               <span className="hp-toc-current" id="host-preferences-toc-current">
-                {activeTocItem?.label || 'Account'}
+                {activeTocItem?.label || 'Connection'}
               </span>
               <OysterunChevron variant="dropdown" size={16} expanded={tocOpen} className="hp-toc-chevron" />
             </button>
@@ -3387,106 +3484,97 @@ export function HostPreferencesSurface() {
         {trafficLimited && !loaded ? <Section title={OYSTERUN_TRAFFIC_LIMIT_TITLE} role="alert" data-oysterun-host-preferences-traffic-limit="oysterun"><Field label="Managed Relay" full><div className="value-stack"><div id="host-preferences-traffic-limit-text">{OYSTERUN_TRAFFIC_LIMIT_TEXT}<TrafficLimitIncreaseLine bucket="oysterun" hostUrl={getOysterunTrafficLimitHostUrl()} /></div></div></Field></Section> : null}
         <div className={`host-preferences-table-stack settings-list-stack${trafficLimited && !loaded ? ' hidden' : ''}`} data-oysterun-p75-shared-settings-list="host-preferences" data-oysterun-p848-layered="true">
           <p className="hp-section-group-heading" id="host-preferences-group-host-management" data-oysterun-section-group="host-management">Host Management</p>
-          <HostAccountSection
-            account={preferences?.account ?? null}
+          <p id="host-preferences-connection-section" className="hp-section-group-heading">Connection</p>
+          <AuthorizedDevicesSection
             disabled={disabled}
-            localOnly={isLocalOnly}
-            selfHostedActive={selfHostedActiveSaved}
-            onEnableRemote={openRemoteSetup}
-            onAccountChanged={(next) => {
-              const boundChanged = Boolean(preferences?.account?.bound) !== Boolean(next.bound);
-              setPreferences((prev) => (prev ? { ...prev, account: next } : prev));
-              if (boundChanged) void refreshPreferencesPreservingDrafts();
-            }}
-            titleInfo={renderInfo(
-              HOST_PREFERENCES_ACCOUNT_SECTION_ID,
-              'Account & Remote',
-              <p>
-                {preferences?.account?.bound
-                  ? 'Enables passwordless sign-in, website sharing, and multi-device Host access.'
-                  : 'Use Oysterun locally without an account, or enable Remote Access to pair your phone, share websites, and access this Host from anywhere.'}
-              </p>
+            info={renderInfo(
+              HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
+              'Authorized Devices',
+              <p>Pair your phone under Pairing QR code. Select a device to see its details. Use the trash button to revoke access.</p>
             )}
           />
-          <div id="host-folder-access-card" className={`table-panel${folderAccessVisible ? '' : ' hidden'}`}>
-            <div className="table-title">
-              <div className="table-title-main">
-                <span className="hp-title-with-info">
-                  <strong>macOS Folder Access</strong>
-                  {renderInfo(
-                    'host-folder-access-card',
-                    'macOS Folder Access',
-                    <p>Optional. Enable if macOS blocks file access in Desktop, Documents, Downloads, or external disks.</p>
-                  )}
-                </span>
-              </div>
-            </div>
-            <div className="kv-table"><div className="kv-label">Action</div><div className="kv-value">
-              <button className="btn-primary" type="button" id="host-open-permissions-btn" disabled={disabled} onClick={() => void requestOysterunSessionSurface('/dev/open-permissions-settings', { method: 'POST', body: '{}' }).then(() => showOysterunShellNotice('System Settings opened'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not open System Settings', { error: true, durationMs: 3200 }))}>Open System Settings</button>
-            </div></div>
-          </div>
+          <Section id="host-preferences-local-section" title="Local Access">
+            <Field label="Local address (this computer)"><div className="settings-copy-url-control"><input id="host-preferences-local-url" type="url" readOnly disabled value={preferences?.local_url || ''} placeholder={preferences?.local_url ? '' : '--'} data-oysterun-p75-copyable-url-control="local-url" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-preferences-local-url-copy-btn" type="button" disabled={!preferences?.local_url} onClick={() => void copyValue(clean(preferences?.local_url), 'Local URL')}>Copy</button></div></Field>
+          </Section>
           <Section
-            id="host-preferences-connection-section"
-            title="Connection & QR"
+            id="host-preferences-remote-section"
+            title="Remote Access"
             info={renderInfo(
-              'host-preferences-connection-section',
-              'Connection & QR',
+              'host-preferences-remote-section',
+              'Remote Access',
               <>
                 <p>Managed Relay Usage tracks Bootstrap and TURN egress for the current UTC billing month.{' '}<a href={MANAGED_RELAY_USAGE_DOC_URL} target="_blank" rel="noreferrer">More info<ExternalLinkIcon /></a></p>
-                <p>Restart Host restarts only Oysterun, and all existing Sessions will be auto-restored.</p>
+                <p>Use Oysterun Relay with a bound account, or use your own domain without an account.</p>
+                <p>Local, LAN, and remote owner_only websites work without an account. Bind an Apple or Google account to share password or public websites.</p>
               </>
             )}
           >
-            <Field label="Local address (this computer)"><div className="settings-copy-url-control"><input id="host-preferences-local-url" type="url" readOnly disabled value={preferences?.local_url || ''} placeholder={preferences?.local_url ? '' : '--'} data-oysterun-p75-copyable-url-control="local-url" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-preferences-local-url-copy-btn" type="button" disabled={!preferences?.local_url} onClick={() => void copyValue(clean(preferences?.local_url), 'Local URL')}>Copy</button></div></Field>
-            <Field label="Remote Access" valueClass="settings-checkbox-row-value">
-              <div className="value-stack" data-oysterun-remote-access-row={isAccountBound ? (isLocalOnly ? 'bound-off' : 'bound-on') : 'unbound'}>
-                <div className="toggle-row">
-                  <span>
-                    <span className="hp-title-with-info">
-                      <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
-                      {remoteAccessInfoHint
-                        ? renderInfo(
-                            'host-remote-access-status',
-                            `Remote Access (${remoteAccessStatusLabel})`,
-                            <p>{remoteAccessInfoHint}</p>
-                          )
-                        : null}
+            {isAccountBound ? (
+              <Field labelId={HOST_PREFERENCES_ACCOUNT_SECTION_ID} label="Oysterun Relay" valueClass="settings-checkbox-row-value">
+                <div className="value-stack" data-oysterun-remote-access-row={isAccountBound ? (isLocalOnly ? 'bound-off' : 'bound-on') : 'unbound'}>
+                  <div className="toggle-row">
+                    <span>
+                      <span className="hp-title-with-info">
+                        <strong id="host-remote-access-status">{remoteAccessStatusLabel}</strong>
+                        {remoteAccessInfoHint
+                          ? renderInfo(
+                              'host-remote-access-status',
+                              `Remote Access (${remoteAccessStatusLabel})`,
+                              <p>{remoteAccessInfoHint}</p>
+                            )
+                          : null}
+                      </span>
+                      {remoteAccessInlineHint ? (
+                        <div className={`field-hint${isRemoteSuspended || hasRemoteOffPersistenceWarning ? ' field-warning' : ''}`} id="host-remote-access-hint">
+                          {remoteAccessInlineHint}
+                        </div>
+                      ) : null}
                     </span>
-                    {remoteAccessInlineHint ? (
-                      <div className={`field-hint${isRemoteSuspended || hasRemoteOffPersistenceWarning ? ' field-warning' : ''}`} id="host-remote-access-hint">
-                        {remoteAccessInlineHint}
-                      </div>
-                    ) : null}
-                  </span>
-                  <OysterunSwitch
-                    id="host-remote-access-toggle"
-                    aria-label="Remote Access"
-                    checked={isAccountBound && !isLocalOnly}
-                    disabled={disabled || remoteAccessSaving || (!isAccountBound && !remoteAccessUnboundBlocked)}
-                    aria-disabled={remoteAccessUnboundBlocked ? 'true' : undefined}
-                    data-oysterun-unbound-blocked={remoteAccessUnboundBlocked ? 'true' : undefined}
-                    onKeyDown={
-                      remoteAccessUnboundBlocked
-                        ? (event) => {
-                            if (event.key === 'Enter') {
-                              event.preventDefault();
-                              notifyRemoteAccessAccountRequired();
+                    <OysterunSwitch
+                      id="host-remote-access-toggle"
+                      aria-label="Oysterun Relay"
+                      checked={isAccountBound && !isLocalOnly}
+                      disabled={disabled || remoteAccessSaving || (!isAccountBound && !remoteAccessUnboundBlocked)}
+                      aria-disabled={remoteAccessUnboundBlocked ? 'true' : undefined}
+                      data-oysterun-unbound-blocked={remoteAccessUnboundBlocked ? 'true' : undefined}
+                      onKeyDown={
+                        remoteAccessUnboundBlocked
+                          ? (event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                notifyRemoteAccessAccountRequired();
+                              }
                             }
-                          }
-                        : undefined
-                    }
-                    onChange={(event) => void toggleRemoteAccess(event.target.checked)}
-                  />
+                          : undefined
+                      }
+                      onChange={(event) => void toggleRemoteAccess(event.target.checked)}
+                    />
+                  </div>
                 </div>
-              </div>
-            </Field>
+              </Field>
+            ) : null}
+            <HostAccountSection
+              account={preferences?.account ?? null}
+              disabled={disabled}
+              localOnly={isLocalOnly}
+              selfHostedActive={selfHostedActiveSaved}
+              managedEndpoint={managedEndpoint || null}
+              onEnableRemote={openRemoteSetup}
+              onAccountChanged={(next) => {
+                const boundChanged = Boolean(preferences?.account?.bound) !== Boolean(next.bound);
+                setPreferences((prev) => (prev ? { ...prev, account: next } : prev));
+                if (boundChanged) void refreshPreferencesPreservingDrafts();
+              }}
+              checking={loading}
+              readFailed={Boolean(error)}
+            />
             {!isLocalOnly ? (
               <>
                 <Field label="Oysterun Managed Endpoint"><div className="settings-copy-url-control"><input id="host-managed-endpoint" type="url" readOnly disabled value={preferences?.managed_endpoint || ''} placeholder={preferences?.managed_endpoint ? '' : '--'} data-oysterun-p037-managed-endpoint="host-preferences" /><button className="btn-primary btn-compact settings-copy-url-btn" id="host-managed-endpoint-copy-btn" type="button" disabled={!preferences?.managed_endpoint} onClick={() => void copyValue(managedEndpoint, 'Managed Endpoint')}>Copy</button></div></Field>
-                {preferences?.managed_tunnel_enabled === true && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} restoredDraft={restoredCustomAddress} onDraftChange={handleCustomAddressDraftChange} /></Field> : null}
+                {preferences?.managed_tunnel_enabled === true && managedStatus === 'ready' && managedEndpoint ? <Field label="Custom address"><ManagedCustomAddressField managedEndpoint={managedEndpoint} refreshKey={preferences} disabled={disabled} onCopy={(value, label) => void copyValue(value, label)} restoredDraft={restoredCustomAddress} onDraftChange={handleCustomAddressDraftChange} /></Field> : null}
                 <Field label="Managed Tunnel Status"><div className="value-stack"><div id="host-managed-tunnel-status">{managedStatus === 'ready' ? 'Ready' : managedStatus === 'denied' ? 'Denied' : managedStatus === 'pending' ? 'Pending' : 'Disabled'}</div><div className="field-hint" id="host-managed-tunnel-status-hint">{managedStatusHint}</div></div></Field>
                 <Field label="Managed Relay Usage"><div className="value-stack"><div id="host-managed-relay-usage">{managedQuotaSplit.length ? managedQuotaSplit.map((line) => <div key={line}>{line}</div>) : managedQuotaUsage}</div><div className={`field-hint${['warning', 'relay_suspended'].includes(managedQuota?.state || '') || ['warning', 'site_suspended'].includes(managedQuota?.site?.state || '') ? ' field-warning' : ''}`} id="host-managed-relay-usage-status">{managedQuotaStatus}</div></div></Field>
-                <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Connection Diagnostics</span></summary><div className="detail-content value-stack">
+                <Field label="Diagnostics" labelId="host-managed-tunnel-diagnostics-label" valueId="host-managed-tunnel-diagnostics-value"><details className="detail-card compact-detail" data-oysterun-p037-managed-tunnel-diagnostics="owner"><summary><OysterunChevron variant="inline" size={16} /><span>Network Diagnostics</span></summary><div className="detail-content value-stack">
                   {diagnosticRows.map(([label, key, value]) => <div className="meta-text" key={key}>{label}:<strong id={`host-managed-diagnostics-${key}`}>{value}</strong></div>)}
                   <div id="host-managed-diagnostics-error" className="field-hint">{diagnosticsLoading ? 'Loading connection diagnostics...' : ''}</div>
                   <div className="toolbar">
@@ -3515,14 +3603,14 @@ export function HostPreferencesSurface() {
                     }}
                   >
                     <OysterunChevron variant="inline" size={16} expanded={selfHostedExpanded} />
-                    <span>Self-Hosted HTTPS Domain / Fixed IP</span>
+                    <span>Self-Hosted Domain / Fixed IP</span>
                   </button>
                   {renderInfo(
                     'host-self-hosted-info',
-                    'Self-Hosted HTTPS Domain / Fixed IP',
+                    'Self-Hosted Domain / Fixed IP',
                     <>
                       <p>
-                        Use your own HTTPS reverse proxy or fixed IP to reach this Host and share websites without an Oysterun account or Managed Tunnel.
+                        Use your domain or fixed IP without an Oysterun account. Turning this off immediately blocks self-hosted traffic.
                       </p>
                       <p>
                         <a href={SELF_HOSTED_GUIDE_URL} target="_blank" rel="noreferrer">
@@ -3537,9 +3625,6 @@ export function HostPreferencesSurface() {
                     <div className="toggle-row">
                       <span>
                         <strong>Enable Self-Hosted Access</strong>
-                        <div className="field-hint">
-                          Works independently of Managed Tunnel; turning off immediately refuses self-hosted traffic.
-                        </div>
                       </span>
                       <OysterunSwitch
                         id="host-self-hosted-enabled-toggle"
@@ -3560,9 +3645,24 @@ export function HostPreferencesSurface() {
                       />
                     </div>
                     <div className="hp-self-hosted-field">
-                      <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-url-input">
-                        Dashboard HTTPS URL
-                      </label>
+                      <div className="hp-title-with-info">
+                        <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-url-input">
+                          App URL
+                        </label>
+                        {renderInfo(
+                          'host-self-hosted-app-url-info',
+                          'App URL',
+                          <>
+                            <p>Enter the address used by the Oysterun App and web browser. Use HTTP or HTTPS with a domain or fixed IP. HTTPS is recommended.</p>
+                            <p>https://desk.example<br />http://desk.example:8080</p>
+                            <p>HTTP is unencrypted. Others could steal your password or session.</p>
+                            <p>Forward to http://127.0.0.1:{selfHostedServerState?.local_port || 8802}.</p>
+                          </>
+                        )}
+                      </div>
+                      {/^http:\/\//i.test(selfHostedUrlDraft.trim()) ? (
+                        <div className="field-hint field-warning">Unencrypted HTTP · Password and session at risk</div>
+                      ) : null}
                       <div className="settings-copy-url-control">
                         <input
                           id="host-self-hosted-url-input"
@@ -3580,19 +3680,26 @@ export function HostPreferencesSurface() {
                           id="host-self-hosted-url-copy-btn"
                           type="button"
                           disabled={!selfHostedUrlDraft.trim()}
-                          onClick={() => void copyValue(selfHostedUrlDraft.trim(), 'Self-Hosted Dashboard URL')}
+                          onClick={() => void copyValue(selfHostedUrlDraft.trim(), 'Self-Hosted App URL')}
                         >
                           Copy
                         </button>
                       </div>
-                      <div className="field-hint">
-                        Forward to <code>http://127.0.0.1:{selfHostedServerState?.local_port || 8802}</code> (or enter a fixed-IP <code>http://</code> URL).
-                      </div>
                     </div>
                     <div className="hp-self-hosted-field">
-                      <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-sites-url-input">
-                        Websites HTTPS URL (optional)
-                      </label>
+                      <div className="hp-title-with-info">
+                        <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-sites-url-input">
+                          Websites URL (optional)
+                        </label>
+                        {renderInfo(
+                          'host-self-hosted-sites-url-info',
+                          'Websites URL',
+                          <>
+                            <p>For shared websites, use a different domain or port from the App URL. HTTP and HTTPS work with a domain or fixed IP. HTTPS is recommended. HTTP traffic is unencrypted.</p>
+                            <p>Forward to http://127.0.0.1:{selfHostedServerState?.site_port || 8803}.</p>
+                          </>
+                        )}
+                      </div>
                       <div className="settings-copy-url-control">
                         <input
                           id="host-self-hosted-sites-url-input"
@@ -3615,9 +3722,6 @@ export function HostPreferencesSurface() {
                           Copy
                         </button>
                       </div>
-                      <div className="field-hint">
-                        Separate origin for shared <code>/sites/</code> websites (forward to <code>http://127.0.0.1:{selfHostedServerState?.site_port || 8803}</code>). Must differ from Dashboard URL.
-                      </div>
                     </div>
                     {!isLocalOnly && selfHostedEnabledDraft && Boolean(selfHostedUrlDraft.trim()) ? (
                       <div
@@ -3635,24 +3739,6 @@ export function HostPreferencesSurface() {
                             disabled={disabled || selfHostedSaving || selfHostedClearing}
                             onChange={(event) =>
                               setSelfHostedAgentPrefDraft(
-                                event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
-                              )
-                            }
-                          >
-                            <option value="self_hosted">Self-Hosted</option>
-                            <option value="managed_tunnel">Managed Tunnel</option>
-                          </select>
-                        </div>
-                        <div className="hp-self-hosted-field">
-                          <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-qr-target-pref">
-                            Pairing QR target
-                          </label>
-                          <select
-                            id="host-self-hosted-qr-target-pref"
-                            value={selfHostedQrPrefDraft}
-                            disabled={disabled || selfHostedSaving || selfHostedClearing}
-                            onChange={(event) =>
-                              setSelfHostedQrPrefDraft(
                                 event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
                               )
                             }
@@ -3772,7 +3858,158 @@ export function HostPreferencesSurface() {
                 ) : null}
               </div>
             </Field>
-            <Field label="Pairing QR code"><div className="value-stack"><button className="btn-primary settings-row-action-btn" type="button" id="host-login-qr-btn" data-testid="host-pairing-qr-btn" disabled={disabled || qrLoading || !pairingQrTargetUrl} onClick={() => generateQr()}>{qrLoading ? 'Generating...' : 'Generate Pairing QR'}</button><div className="field-hint" id="host-direct-access-status">{directAccessStatus}</div><div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel"><img alt="Oysterun pairing QR code" id="host-login-qr-image" className="host-login-qr-image" src={qr?.qr_svg_data_uri || undefined} /><div className="field-hint">QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.{qr?.host_url ? ` Target: ${qr.host_url}` : ''}</div><textarea id="host-login-qr-payload" readOnly rows={3} value={qrPayload} /></div></div></Field>
+          </Section>
+          <Section
+            id="host-preferences-pairing-qr-section"
+            title="Pairing QR code"
+            info={renderInfo(
+              'host-pairing-qr-info',
+              'Pairing QR code',
+              <>
+                <p>Scan with the Oysterun App to sign in to this Host. Each code works once and expires in 10 minutes.</p>
+                <p><strong>Use phone unlock for future sign-ins</strong></p>
+                <p>This saves a device key on the phone that scans the code. To sign in again, use your phone’s unlock method or your Host password. Leave this unchecked to sign in just once.</p>
+              </>
+            )}
+          >
+            <Field label="Phone sign-in" valueId="host-pairing-qr-value" full>
+              <div className="value-stack">
+                {selfHostedDualModeActive && managedQrCandidate ? (
+                  <div className="hp-self-hosted-field">
+                    <label className="hp-self-hosted-field-label" htmlFor="host-self-hosted-qr-target-pref">
+                      Pairing QR target
+                    </label>
+                    <select
+                      id="host-self-hosted-qr-target-pref"
+                      style={{ minHeight: 44 }}
+                      value={selfHostedQrPrefDraft}
+                      disabled={disabled || selfHostedSaving || selfHostedClearing}
+                      onChange={(event) => {
+                        const prevId = clean(qr?.enrollment_id);
+                        if (prevId) lastReplacedQrEnrollmentIdRef.current = prevId;
+                        setQr(null);
+                        setSelfHostedQrPrefDraft(
+                          event.target.value === 'managed_tunnel' ? 'managed_tunnel' : 'self_hosted'
+                        );
+                      }}
+                    >
+                      <option value="self_hosted">
+                        Self-Hosted ({clean(preferences?.self_hosted?.self_hosted_url) || 'configured'})
+                      </option>
+                      <option value="managed_tunnel">Managed Tunnel</option>
+                    </select>
+                  </div>
+                ) : null}
+                {selfHostedDirty ? (
+                  <span className="field-hint" id="host-pairing-save-first-hint">
+                    Save Self-Hosted changes first
+                  </span>
+                ) : null}
+                <label
+                  className="toggle-row"
+                  style={{ minHeight: 44, cursor: 'pointer', justifyContent: 'flex-start', gap: 10 }}
+                >
+                  <input
+                    type="checkbox"
+                    id="host-pairing-qr-allow-key"
+                    data-testid="host-pairing-qr-allow-key"
+                    checked={allowKey}
+                    disabled={disabled || qrLoading}
+                    onChange={(event) => handleAllowKeyToggle(event.target.checked)}
+                    style={{ width: 20, height: 20, flexShrink: 0, accentColor: '#903e19' }}
+                  />
+                  <strong>Use phone unlock for future sign-ins</strong>
+                </label>
+                <button
+                  style={{ minHeight: 44 }}
+                  className="btn-primary settings-row-action-btn"
+                  type="button"
+                  id="host-login-qr-btn"
+                  data-testid="host-pairing-qr-btn"
+                  aria-describedby={
+                    showQrSetupHint
+                      ? 'host-pairing-remote-hint'
+                      : qrStatus || qrError
+                        ? 'host-direct-access-status'
+                        : undefined
+                  }
+                  disabled={disabled || qrLoading || !pairingQrTargetUrl || selfHostedDirty}
+                  onClick={() => generateQr()}
+                >
+                  {qrLoading
+                    ? 'Generating...'
+                    : qrGeneratedOnce
+                      ? 'Generate New QR Code'
+                      : 'Generate Pairing QR'}
+                </button>
+                {showQrSetupHint ? (
+                  <div
+                    className="field-hint field-warning"
+                    id="host-pairing-remote-hint"
+                    style={{ color: '#b3261e', fontSize: 14, lineHeight: 1.4 }}
+                  >
+                    Set up remote access to generate a QR code.
+                  </div>
+                ) : null}
+                {(qrError || qrStatus) && !showQrSetupHint ? (
+                  <div className="field-hint field-warning" id="host-direct-access-status">
+                    {qrError || qrStatus}
+                  </div>
+                ) : null}
+                <div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel">
+                  <img
+                    alt="Oysterun pairing QR code"
+                    id="host-login-qr-image"
+                    className="host-login-qr-image"
+                    src={qr?.qr_svg_data_uri || undefined}
+                  />
+                  <div className="field-hint" data-testid="host-login-qr-meta">
+                    <strong id="host-login-qr-mode">
+                      {(qr?.allow_device_key ?? allowKey)
+                        ? 'Allow future sign-ins with phone unlock'
+                        : 'This sign-in only'}
+                    </strong>
+                    <br />
+                    QR expires at <span id="host-login-qr-expires">{qr?.expires_at || '--'}</span>.
+                    {qr?.host_url ? ` Target: ${qr.host_url}` : ''}
+                  </div>
+                </div>
+              </div>
+            </Field>
+          </Section>
+          <div id="host-folder-access-card" className={`table-panel${folderAccessVisible ? '' : ' hidden'}`}>
+            <div className="table-title">
+              <div className="table-title-main">
+                <span className="hp-title-with-info">
+                  <strong>macOS Folder Permissions</strong>
+                  {renderInfo(
+                    'host-folder-access-card',
+                    'macOS Folder Permissions',
+                    <p>Optional. Enable if macOS blocks file access in Desktop, Documents, Downloads, or external disks.</p>
+                  )}
+                </span>
+              </div>
+            </div>
+            <div className="kv-table"><div className="kv-label">Action</div><div className="kv-value">
+              <button className="btn-primary" type="button" id="host-open-permissions-btn" disabled={disabled} onClick={() => void requestOysterunSessionSurface('/dev/open-permissions-settings', { method: 'POST', body: '{}' }).then(() => showOysterunShellNotice('System Settings opened'), (reason) => showOysterunShellNotice(errorText(reason) || 'Could not open System Settings', { error: true, durationMs: 3200 }))}>Open System Settings</button>
+            </div></div>
+          </div>
+          <Section
+            id="host-preferences-identity-section"
+            title="Host Settings"
+            info={renderInfo(
+              'host-preferences-identity-section',
+              'Host Settings',
+              <>
+                <p><strong>Host Display Name:</strong> Identifies this Host across your devices.</p>
+                <p><strong>Default Browse Root (Project Root):</strong> Top-level folder where your projects live on this Host. Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates.</p>
+                <p>Restart Host restarts only Oysterun, and all existing Sessions will be auto-restored.</p>
+              </>
+            )}
+          >
+            <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
+            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft('folder-picker'); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
+            <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
             {macLogin.supported ? (
               <Field label="Mac login" valueClass="settings-checkbox-row-value">
                 <div className="value-stack" data-oysterun-mac-login-row={macLogin.snapshot?.effective || 'loading'}>
@@ -3810,37 +4047,13 @@ export function HostPreferencesSurface() {
             ) : null}
             <Field label="Restart Host"><div className="value-stack host-restart-action"><button className="btn-primary settings-row-action-btn" type="button" id="host-restart-btn" disabled={disabled || restartLoading || lifecycle.running || updateConfirmation || Boolean(lifecycle.handoff) || restartBlockedByUpdate || !preferences?.host_restart_supported || dirty} onClick={restartHost}>Restart Host</button><div className="field-hint" id="host-restart-status" role="status" aria-live="polite">{restartStatusCopy}</div>{restartRecoveryVisible ? <><button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-diagnostics-btn" disabled={disabled || recoveryDiagnosticLoading || lifecycle.running} onClick={() => void downloadRecoveryDiagnostic()}>{recoveryDiagnosticLoading ? 'Preparing summary...' : 'Download diagnostic summary'}</button>{recoveryPromptText ? <button className="btn-ghost btn-compact p442-diagnostic-row-action" type="button" id="host-restart-recovery-prompt-btn" onClick={copyRecoveryPrompt}>Copy recovery prompt</button> : null}<div className="field-hint" id="host-restart-recovery-status" role="status" aria-live="polite">{recoveryDiagnosticStatus}</div></> : null}</div></Field>
           </Section>
-          <AuthorizedDevicesSection
-            disabled={disabled}
-            info={renderInfo(
-              HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID,
-              'Authorized Devices',
-              <p>Phones paired via QR and browser Passkeys authenticate directly with this Host without relying on Cloud signing keys.</p>
-            )}
-          />
-          <Section
-            id="host-preferences-identity-section"
-            title="Host Identity & Folder"
-            info={renderInfo(
-              'host-preferences-identity-section',
-              'Host Identity & Folder',
-              <>
-                <p><strong>Host Display Name:</strong> Identifies this Host across your devices.</p>
-                <p><strong>Default Browse Root (Project Root):</strong> Top-level folder where your projects live on this Host. Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates.</p>
-              </>
-            )}
-          >
-            <Field label="Host Display Name"><div className="value-stack"><input id="host-display-name" type="text" value={draft.displayName} disabled={disabled} placeholder="oysterun-MyHost" onChange={(event) => patch({ displayName: event.target.value })} /></div></Field>
-            <Field label="Default Browse Root"><div className="value-stack"><div className="control-cell folder-path-control-cell"><input id="host-default-browse-path" type="text" value={draft.defaultBrowsePath} disabled={disabled} onChange={(event) => patch({ defaultBrowsePath: event.target.value })} /><button id="host-default-browse-path-picker" className="icon-btn folder-picker-btn" type="button" aria-label="Choose folder" title="Choose Folder" disabled={disabled} onClick={() => { rememberDraft('folder-picker'); navigate(`/app/folder-picker?${new URLSearchParams({ target: 'host-default-browse-path', path: draft.defaultBrowsePath, return_path: '/app/settings' })}`); }}>📁</button></div></div></Field>
-            <Field label="Active Config File" full><div className="mono-path settings-plain-path" id="host-preferences-config-path">{preferences?.config_path || '--'}</div></Field>
-          </Section>
           <Section
             id={HOST_PREFERENCES_UPDATE_SECTION_ID}
             title="Update"
             info={renderInfo(
               HOST_PREFERENCES_UPDATE_SECTION_ID,
               'Update',
-              <p>Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Connection &amp; QR.</p>
+              <p>Check for new Oysterun releases and update with automatic Session restore. To restart without updating, use Restart Host under Host Settings.</p>
             )}
             pill={update?.update_available === true ? <span className="pill hp-pill-amber" id="host-update-available-pill">Update available</span> : undefined}
           >
@@ -3885,7 +4098,7 @@ export function HostPreferencesSurface() {
                   )}
                 </span>
               </div>
-              {showNotificationStatePill ? (
+              {showNotificationStatePill && notification.state !== 'blocked' ? (
                 <span className={`pill browser-notification-pill browser-notification-pill-${notification.state}`} id="host-notification-state-pill">{notificationCopy.label}</span>
               ) : null}
             </div>
@@ -3907,8 +4120,8 @@ export function HostPreferencesSurface() {
               <div className="kv-value settings-checkbox-row-value"><label className="toggle-row browser-notification-sound-row"><span><strong>Sound notification on app</strong></span><OysterunSwitch id="host-notification-app-sound-toggle" checked={draft.notificationSoundAppEnabled} disabled={disabled} onChange={(event) => patch({ notificationSoundAppEnabled: event.target.checked })} /></label></div>
               <div className="kv-label">Actions</div>
               <div className="kv-value"><div className="toolbar browser-notification-actions">
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-recheck-btn" disabled={disabled} onClick={recheckNotifications}>Re-check</button>
-                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-test-btn" onClick={() => void sendTestNotification()}>Send test notification</button>
+                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-recheck-btn" style={{ minHeight: 44 }} disabled={disabled} onClick={recheckNotifications}>Re-check</button>
+                <button className="btn-primary p442-primary-row-action" type="button" id="host-notification-test-btn" style={{ minHeight: 44 }} onClick={() => void sendTestNotification()}>Send test notification</button>
                 <button className={`btn-primary${canOpenManagedEndpoint ? '' : ' hidden'}`} type="button" id="host-notification-open-managed-endpoint-btn" onClick={() => { if (!/^https:\/\//i.test(managedEndpoint)) { showOysterunShellNotice('A healthy HTTPS Managed Endpoint is unavailable.', { error: true }); return; } window.open(new URL(`${window.location.pathname}${window.location.search}${window.location.hash}`, `${managedEndpoint.replace(/\/+$/, '')}/`).toString(), '_blank', 'noopener'); }}>Open Managed Endpoint</button>
                 <button className={`btn-ghost btn-compact p442-diagnostic-row-action host-notification-diagnostic-row${notificationDiagnosticsVisible ? '' : ' hidden'}`} type="button" id="host-notification-copy-debug-btn" onClick={() => void copyNotificationDebugInfo()}>Copy Debug Info</button>
               </div></div>
@@ -3968,7 +4181,11 @@ export function HostPreferencesSurface() {
             titleInfo={renderInfo(
               HOST_PREFERENCES_SKILLS_SECTION_ID,
               'Oysterun Skills',
-              <p>Oysterun Skills teach AI agents how to use this Host. Updates only top-level project folders under Default Browse Root that already have Skills installed.{' '}<a href={OYSTERUN_SKILLS_TUTORIAL_URL} target="_blank" rel="noreferrer">More info<ExternalLinkIcon /></a></p>
+              <>
+                <p>Oysterun Skills teach AI agents how to use this Host.</p>
+                <p>To install them, turn on <strong>Install/Overwrite Oysterun Skills</strong> when you start a Session.</p>
+                <p><strong>Update all</strong> only updates existing Oysterun Skills in top-level project folders under Default Browse Root.{' '}<a href={OYSTERUN_SKILLS_TUTORIAL_URL} target="_blank" rel="noreferrer">More info<ExternalLinkIcon /></a></p>
+              </>
             )}
           />
           <Section

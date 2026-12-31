@@ -213,7 +213,7 @@ export function OysterunSkillsSection({ skills, titleInfo }: { skills: SkillsMod
   } else {
     const count = status?.updatable || 0;
     action = <button className="btn-primary" type="button" id="host-oysterun-skills-action-btn" disabled={!count} onClick={() => void skills.updateAll()}>{count ? `Update all (${count})` : 'Update all'}</button>;
-    if (status && !anyInstalled) hint = 'Oysterun Skills are installed when you start a Session with “Install Oysterun Skills” checked.';
+    if (status && !anyInstalled) hint = 'Oysterun Skills are installed when you start a Session with “Install/Overwrite Oysterun Skills” checked.';
   }
   if (finished && !running && !(finishedError && !finishedUpdated.length && !finishedFailed.length)) {
     const skipped = finishedSkipped.map((entry) => `${entry.folder.split('/').pop()} (${aiName(entry.providers)})`).join(', ');

@@ -981,11 +981,26 @@ function readServiceControlToken(configDir) {
 
           const freshDisclosure = freshPage.locator("#host-self-hosted-section");
           await freshDisclosure.waitFor({ state: "visible", timeout: 15_000 });
+          // Wait for /dev/preferences hydration to finish before expanding disclosure.
+          await freshPage.waitForFunction(
+            () => {
+              const el = document.getElementById("host-display-name");
+              return Boolean(el && !el.disabled && el.value.trim().length > 0);
+            },
+            { timeout: 10_000 }
+          );
+          // P901: Self-Hosted disclosure stays collapsed by default; expand to verify hydrated saved URLs.
+          assert.equal(
+            await freshDisclosure.getAttribute("data-oysterun-self-hosted-expanded"),
+            "false",
+            `Fresh ${label}px sign-in keeps self-hosted disclosure collapsed by default (P901)`
+          );
+          await freshPage.locator("#host-self-hosted-disclosure-btn").click();
           await freshPage.locator("#host-self-hosted-panel").waitFor({ state: "visible", timeout: 10_000 });
           assert.equal(
             await freshDisclosure.getAttribute("data-oysterun-self-hosted-expanded"),
             "true",
-            `Fresh ${label}px sign-in must auto-expand saved self-hosted disclosure`
+            `Fresh ${label}px sign-in expands saved self-hosted disclosure on click`
           );
           assert.equal(
             await freshPage.locator("#host-self-hosted-url-input").inputValue(),

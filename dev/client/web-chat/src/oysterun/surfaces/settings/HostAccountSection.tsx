@@ -101,10 +101,12 @@ type Props = {
   disabled?: boolean;
   localOnly?: boolean;
   selfHostedActive?: boolean;
+  managedEndpoint?: string | null;
   onEnableRemote?: () => void;
   onAccountChanged?: (next: HostAccountSummary) => void;
   bindRuntime?: HostAccountBindRuntime;
-  titleInfo?: React.ReactNode;
+  checking?: boolean;
+  readFailed?: boolean;
 };
 
 export const HOST_PREFERENCES_ACCOUNT_SECTION_ID = 'host-preferences-account-section';
@@ -175,10 +177,12 @@ export function HostAccountSection({
   disabled = false,
   localOnly = false,
   selfHostedActive = false,
+  managedEndpoint = null,
   onEnableRemote,
   onAccountChanged,
   bindRuntime = defaultBindRuntime,
-  titleInfo,
+  checking = false,
+  readFailed = false,
 }: Props) {
   const [localAccount, setLocalAccount] = useState<HostAccountSummary | null>(account ?? null);
   const [binding, setBinding] = useState(false);
@@ -371,8 +375,21 @@ export function HostAccountSection({
   }, [bindRuntime, completeBindWithHost, setBindingState, unlockAndSyncPendingBind]);
 
   const current = localAccount ?? { bound: false, cloud_registered: false };
-  const isBound = current.bound === true;
+  const isBound = current.bound === true && account?.bound === true;
   const busy = disabled || binding || unbinding;
+  const isConnectedViaManagedOrigin = (() => {
+    if (typeof window === 'undefined' || !window.location?.origin) return false;
+    const hostname = String(window.location.hostname || '').toLowerCase();
+    if (hostname.endsWith('.tunnel.oysterun.com')) return true;
+    if (managedEndpoint) {
+      try {
+        return new URL(managedEndpoint).origin === window.location.origin;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  })();
 
   const startBind = async () => {
     deepLinkSettledRef.current = false;
@@ -447,77 +464,66 @@ export function HostAccountSection({
 
   return (
     <>
-      <section
-        className="table-panel"
-        id={HOST_PREFERENCES_ACCOUNT_SECTION_ID}
-        data-oysterun-host-account-section={isBound ? 'bound' : 'unbound'}
-      >
-        <div className="table-title">
-          <div className="table-title-main">
-            <span className="hp-title-with-info">
-              <strong>Account &amp; Remote</strong>
-              {titleInfo}
-            </span>
-            {!isBound ? (
-              <span className="pill" id="host-account-status-pill">
-                {localOnly ? 'Local only' : 'Unbound'}
-              </span>
-            ) : null}
-          </div>
-          {!titleInfo ? (
-            <div className="table-copy">
-              {isBound
-                ? 'This Host is bound to your Oysterun account for passwordless sign-in, website sharing, and multi-device access.'
-                : 'Bind this Host to your Apple or Google account for passwordless Host sign-in, sharing websites (password or public), and managing multiple Hosts across devices.'}
+      {isBound ? (
+        <>
+          <div className="kv-label">Account</div>
+          <div className="kv-value">
+            <div className="value-stack">
+              <div id="host-account-provider">
+                <strong>{providerSignedInLabel(current.bound_provider)}</strong>
+              </div>
+              {current.bound_email_display ? (
+                <div className="mono-path" id="host-account-email" style={{ textAlign: 'left' }}>
+                  {current.bound_email_display}
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-        <div className="kv-table">
-          {isBound ? (
-            <>
-              <div className="kv-label">Account</div>
-              <div className="kv-value">
-                <div className="value-stack">
-                  <div id="host-account-provider">
-                    <strong>{providerSignedInLabel(current.bound_provider)}</strong>
-                  </div>
-                  {current.bound_email_display ? (
-                    <div className="mono-path" id="host-account-email">
-                      {current.bound_email_display}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-              <div className="kv-label">Bound At</div>
-              <div className="kv-value">
-                <div id="host-account-claimed-at">{formatClaimedAt(current.claimed_at)}</div>
-              </div>
-              <div className="kv-label">Actions</div>
-              <div className="kv-value">
-                <div className="toolbar">
-                  <button
-                    className="btn-ghost"
-                    type="button"
-                    id="host-account-unbind-btn"
-                    disabled={busy}
-                    onClick={() => setUnbindConfirmOpen(true)}
-                  >
-                    {unbinding ? 'Unbinding...' : 'Unbind Account'}
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="kv-label">Oysterun Account</div>
-              <div className="kv-value">
-                <div className="value-stack">
-                  {!titleInfo ? (
-                    <div className="field-hint" id="host-account-unbound-hint">
-                      Not bound. Local, LAN, and remote <code>owner_only</code> websites work without an account; bind an Apple or Google account to share <code>password</code> or <code>public</code> websites.
-                    </div>
-                  ) : null}
-                  <div className="toolbar">
+          </div>
+          <div className="kv-label">Bound At</div>
+          <div className="kv-value">
+            <div id="host-account-claimed-at">{formatClaimedAt(current.claimed_at)}</div>
+          </div>
+          <div className="kv-label">Actions</div>
+          <div className="kv-value">
+            <div className="toolbar" style={{ width: '100%' }}>
+              <button
+                className="btn-ghost"
+                type="button"
+                id="host-account-unbind-btn"
+                disabled={busy}
+                onClick={() => setUnbindConfirmOpen(true)}
+              >
+                {unbinding ? 'Unbinding...' : 'Unbind this Host'}
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="kv-label" id={HOST_PREFERENCES_ACCOUNT_SECTION_ID}>Oysterun Relay</div>
+          <div className="kv-value">
+            <div className="value-stack">
+              {checking || readFailed || account?.bound !== false || localAccount?.bound !== false ? (
+                <span role="status" data-testid="host-account-status-text">
+                  {checking
+                    ? 'Checking…'
+                    : readFailed
+                      ? 'Could not load account'
+                      : 'Account status unavailable'}
+                </span>
+              ) : (
+                <div className="toolbar" style={{ width: '100%' }}>
+                  {localOnly && onEnableRemote ? (
+                    <button
+                      className="btn-primary settings-row-action-btn"
+                      type="button"
+                      id="host-account-enable-remote-btn"
+                      disabled={busy}
+                      onClick={onEnableRemote}
+                    >
+                      Setup Remote Access
+                    </button>
+                  ) : (
                     <button
                       className="btn-primary settings-row-action-btn"
                       type="button"
@@ -531,57 +537,42 @@ export function HostAccountSection({
                           ? 'Sign in to Enable Remote'
                           : 'Bind this Host'}
                     </button>
-                    {localOnly && onEnableRemote ? (
-                      <button
-                        className="btn-ghost settings-row-action-btn"
-                        type="button"
-                        id="host-account-enable-remote-btn"
-                        disabled={busy}
-                        onClick={onEnableRemote}
-                      >
-                        Enable Remote Access (Phone QR)
-                      </button>
-                    ) : null}
-                  </div>
+                  )}
                 </div>
-              </div>
-            </>
-          )}
-        </div>
-      </section>
+              )}
+            </div>
+          </div>
+        </>
+      )}
       <OysterunOverlay
         open={unbindConfirmOpen}
-        title="Unbind Account?"
+        title="Unbind this Host?"
         labelledBy="host-account-unbind-overlay-title"
         testId="host-account-unbind-overlay"
         actions={[
-          {
-            label: unbinding ? 'Unbinding...' : 'Unbind Account',
-            kind: 'danger',
-            disabled: unbinding,
-            onClick: () => void confirmUnbind(),
-            buttonProps: { id: 'host-account-unbind-confirm-btn' },
-          },
           {
             label: 'Cancel',
             kind: 'secondary',
             disabled: unbinding,
             onClick: () => setUnbindConfirmOpen(false),
-            buttonProps: { id: 'host-account-unbind-cancel-btn' },
+            buttonProps: { autoFocus: true, id: 'host-account-unbind-cancel-btn' },
+          },
+          {
+            label: unbinding ? 'Unbinding...' : 'Unbind this Host',
+            kind: 'danger',
+            disabled: unbinding,
+            onClick: () => void confirmUnbind(),
+            buttonProps: { id: 'host-account-unbind-confirm-btn' },
           },
         ]}
       >
-        <p>
-          {selfHostedActive ? (
-            <>
-              Managed Tunnel and Managed-channel <code>password</code> or <code>public</code> website sharing will stop immediately. Your <strong>Self-Hosted access</strong>, local files, chats, and local Host password will continue unaffected.
-            </>
-          ) : (
-            <>
-              External remote access, Managed Tunnel, and any <code>password</code> or <code>public</code> website sharing will stop immediately, and this Host will return to <strong>Local only</strong> mode. Your local files, chats, and local Host password stay untouched.
-            </>
-          )}
-        </p>
+        <p>Managed remote access will stop. Your account, files, chats, Host password and authorized devices will stay.</p>
+        {isConnectedViaManagedOrigin ? (
+          <p data-testid="host-account-unbind-managed-disconnect-warning">
+            You are currently connected through a Managed remote address. Unbinding will disconnect this browser tab immediately; reopen Oysterun locally on this computer.
+          </p>
+        ) : null}
+        {selfHostedActive ? <p>Self-hosted access stays on.</p> : null}
       </OysterunOverlay>
     </>
   );

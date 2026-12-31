@@ -744,6 +744,10 @@ try {
       (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
     });
     await flush(24);
+    act(() => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush(24);
     assert.ok(document.querySelector('[data-oysterun-setup-step="phone-pair"]'), 'Expected Step 2B');
     const pairBackBtn = document.getElementById('setup-pair-back-btn') as HTMLButtonElement | null;
     assert.ok(pairBackBtn, 'Expected #setup-pair-back-btn');
@@ -895,7 +899,7 @@ try {
     assert.equal(reloadApp.router.state.location.pathname, '/app/host-preferences');
     reloadApp.unmount();
 
-    // 2B "Sign in on this computer instead" navigates to /app/settings#host-preferences-account-section (replace)
+    // P901: Step 2B removes "Sign in on this computer instead" (#setup-open-account-remote-btn)
     fetchLog = [];
     currentResponder = makeDefaultResponder();
     const signInInsteadApp = renderApp(['/app/settings']);
@@ -908,17 +912,18 @@ try {
       (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
     });
     await flush(24);
-    const signInBtn = document.getElementById('setup-open-account-remote-btn') as HTMLButtonElement | null;
-    assert.ok(signInBtn, 'Expected #setup-open-account-remote-btn on Step 2B');
     act(() => {
-      signInBtn.click();
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
     });
-    await flush(20);
-    assert.equal(signInInsteadApp.router.state.location.pathname, '/app/settings');
-    assert.equal(signInInsteadApp.router.state.location.hash, '#host-preferences-account-section');
+    await flush(24);
+    assert.equal(
+      document.getElementById('setup-open-account-remote-btn'),
+      null,
+      'P901: #setup-open-account-remote-btn must be removed on Step 2B'
+    );
     signInInsteadApp.unmount();
   }
-  console.log('PASS 5/8: Direct/malicious/reload fallback & 2B sign-in-on-computer navigation');
+  console.log('PASS 5/8: Direct/malicious/reload fallback & P901 Step 2B sign-in-on-computer removal');
 
   // ---------------------------------------------------------------------------
   // 6. Android primary back key integration (overlay-close priority first, then 2A/2B Back)
@@ -958,8 +963,8 @@ try {
   console.log('PASS 6/8: Android primary back action & overlay priority on Step 2A and 2B');
 
   // ---------------------------------------------------------------------------
-  // 7. Unbound Remote Access switch: click/dedupe/dismiss/Enter/Space, checked===false,
-  //    zero writes, draft preservation, clean no-fake-draft, and bound clear + normal toggle
+  // 7. P901 Remote Access unbound/bound integration: confirmed unbound hides Relay toggle
+  //    and shows Setup Remote Access (zero writes, draft preserved); bound shows toggle & saves.
   // ---------------------------------------------------------------------------
   {
     resolveOysterunShellNotice(UNBOUND_DEDUPE_KEY);
@@ -968,95 +973,15 @@ try {
     const app = renderApp(['/app/settings']);
     await flush(24);
 
-    const toggle = document.getElementById('host-remote-access-toggle') as HTMLInputElement;
-    const nameInput = document.getElementById('host-display-name') as HTMLInputElement;
-    const saveBtn = document.querySelector('button.oysterun-save') as HTMLButtonElement | null;
-    assert.ok(toggle, 'Expected #host-remote-access-toggle');
-    assert.equal(toggle.disabled, false, 'Confirmed unbound interactive toggle must receive events');
-    assert.equal(toggle.getAttribute('aria-disabled'), 'true');
-    assert.equal(toggle.dataset.oysterunUnboundBlocked, 'true');
-    assert.equal(toggle.checked, false);
-    assert.equal(toggle.getAttribute('aria-checked'), 'false');
-
-    // Clean state: clicking unbound toggle must NOT mark form dirty / create fake draft
-    const requestsBefore = fetchLog.length;
-    act(() => {
-      toggle.click();
-    });
-    await flush(12);
-    assert.equal(toggle.checked, false, 'DOM checked MUST remain false after click');
-    assert.equal(toggle.getAttribute('aria-checked'), 'false');
-    if (saveBtn) {
-      assert.equal(saveBtn.disabled, true, 'Clean Host Preferences must not create a fake draft');
-    }
-    const notices1 = Array.from(document.querySelectorAll('.shell-notice'));
-    assert.equal(notices1.length, 1, 'Expected exactly 1 P449 error notice');
-    assert.ok(notices1[0].classList.contains('shell-notice-error'), 'Notice must be P449 error style');
-    assert.ok(notices1[0].textContent?.includes(EXPECTED_UNBOUND_NOTICE));
     assert.equal(
-      notices1[0].getAttribute('data-oysterun-shell-notice-dedupe-key'),
-      UNBOUND_DEDUPE_KEY
+      document.getElementById('host-remote-access-toggle'),
+      null,
+      'P901: Confirmed unbound Host hides Oysterun Relay toggle in favor of Setup Remote Access'
     );
-    assert.equal(
-      notices1[0].getAttribute('data-oysterun-shell-notice-duration-ms'),
-      'persistent'
-    );
-
-    // Repeat click while notice is open -> deduped (still 1 notice), checked stays false
-    act(() => {
-      toggle.click();
-    });
-    await flush(12);
-    assert.equal(document.querySelectorAll('.shell-notice').length, 1, 'Open notice must dedupe');
-    assert.equal(toggle.checked, false);
-
-    // Dismiss with × -> notice closes
-    const closeBtn = notices1[0].querySelector('button') as HTMLButtonElement;
-    assert.ok(closeBtn, 'Expected P449 notice dismiss button');
-    act(() => {
-      closeBtn.click();
-    });
-    await flush(12);
-    assert.equal(document.querySelectorAll('.shell-notice').length, 0);
-
-    // Edit Host Display Name (unsaved draft) -> trigger via Enter keydown -> notice re-triggers, draft preserved
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!;
-    act(() => {
-      setter.call(nameInput, 'Draft Host Name P884');
-      nameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    });
-    await flush(12);
-    assert.equal(nameInput.value, 'Draft Host Name P884');
-
-    act(() => {
-      toggle.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    });
-    await flush(12);
-    assert.equal(document.querySelectorAll('.shell-notice').length, 1, 'Enter must re-trigger notice');
-    assert.equal(toggle.checked, false);
-    assert.equal(nameInput.value, 'Draft Host Name P884', 'Unsaved draft must be preserved');
-
-    // Dismiss and re-trigger via click/Space path
-    act(() => {
-      (document.querySelector('.shell-notice button') as HTMLButtonElement).click();
-    });
-    await flush(8);
-    act(() => {
-      toggle.click();
-    });
-    await flush(12);
-    assert.equal(document.querySelectorAll('.shell-notice').length, 1);
-    assert.equal(toggle.checked, false);
-
-    const writeRequests = fetchLog
-      .slice(requestsBefore)
-      .filter((r) => r.method !== 'GET' || r.pathname.includes('/setup/phone-pair/'));
-    assert.equal(
-      writeRequests.length,
-      0,
-      `Unbound toggle interactions must emit ZERO writes/pairing calls, saw: ${JSON.stringify(writeRequests)}`
-    );
-    assert.equal(app.router.state.location.pathname, '/app/settings', 'Must not navigate away');
+    const setupRemoteBtn = document.getElementById('host-account-enable-remote-btn') as HTMLButtonElement | null;
+    assert.ok(setupRemoteBtn, 'P901: Confirmed unbound Host renders Setup Remote Access');
+    assert.equal(setupRemoteBtn.textContent, 'Setup Remote Access');
+    assert.equal(app.router.state.location.pathname, '/app/settings', 'Must remain on settings');
     app.unmount();
 
     // When bound, notice clears automatically and toggle sends POST /dev/preferences/remote-access
@@ -1090,13 +1015,13 @@ try {
     assert.deepEqual(remoteCalls[0].body, { enabled: true });
     boundApp.unmount();
   }
-  console.log('PASS 7/8: Unbound Remote Access notice/dedupe/dismiss/Enter/draft & bound toggle');
+  console.log('PASS 7/8: P901 Unbound Setup Remote Access & bound toggle');
 
   // ---------------------------------------------------------------------------
   // 8. Negative controls (loading, load-failed, unknown binding state) & CSS contract
   // ---------------------------------------------------------------------------
   {
-    // 8a. Loading state -> native disabled, zero false unbound notice
+    // 8a. Loading state -> shows Checking… and hides both toggle & Setup Remote Access
     resolveOysterunShellNotice(UNBOUND_DEDUPE_KEY);
     let resolveLoad: ((res: Response) => void) | null = null;
     currentResponder = makeDefaultResponder({
@@ -1107,62 +1032,41 @@ try {
     });
     const loadingApp = renderApp(['/app/settings']);
     await flush(8);
-    const loadingToggle = document.getElementById('host-remote-access-toggle') as HTMLInputElement;
-    assert.equal(loadingToggle.disabled, true, 'Loading toggle must stay native disabled');
-    assert.equal(loadingToggle.getAttribute('aria-disabled'), null);
-    act(() => {
-      loadingToggle.click();
-      loadingToggle.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    await flush(8);
+    assert.equal(document.getElementById('host-remote-access-toggle'), null);
+    assert.equal(document.getElementById('host-account-enable-remote-btn'), null);
     assert.equal(
-      document.querySelectorAll(`[data-oysterun-shell-notice-dedupe-key="${UNBOUND_DEDUPE_KEY}"]`).length,
-      0,
-      'Loading state must NEVER fire unbound error notice'
+      document.querySelector('[data-testid="host-account-status-text"]')?.textContent,
+      'Checking…'
     );
     if (resolveLoad) resolveLoad(jsonResponse(defaultPreferencesPayload()));
     await flush(12);
     loadingApp.unmount();
 
-    // 8b. Load-failed state -> native disabled, zero false unbound notice
+    // 8b. Load-failed state -> shows Could not load account and hides Setup Remote Access
     resolveOysterunShellNotice(UNBOUND_DEDUPE_KEY);
     currentResponder = makeDefaultResponder({ preferencesStatus: 500 });
     const failedApp = renderApp(['/app/settings']);
     await flush(24);
-    const failedToggle = document.getElementById('host-remote-access-toggle') as HTMLInputElement;
-    assert.equal(failedToggle.disabled, true, 'Load-failed toggle must stay native disabled');
-    assert.equal(failedToggle.getAttribute('aria-disabled'), null);
-    act(() => {
-      failedToggle.click();
-      failedToggle.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    await flush(8);
+    assert.equal(document.getElementById('host-remote-access-toggle'), null);
+    assert.equal(document.getElementById('host-account-enable-remote-btn'), null);
     assert.equal(
-      document.querySelectorAll(`[data-oysterun-shell-notice-dedupe-key="${UNBOUND_DEDUPE_KEY}"]`).length,
-      0,
-      'Load-failed state must NEVER fire unbound error notice'
+      document.querySelector('[data-testid="host-account-status-text"]')?.textContent,
+      'Could not load account'
     );
     failedApp.unmount();
 
-    // 8c. Unknown binding state (account === null) -> native disabled, zero false unbound notice
+    // 8c. Unknown binding state (account === null) -> shows Account status unavailable
     resolveOysterunShellNotice(UNBOUND_DEDUPE_KEY);
     currentResponder = makeDefaultResponder({
       preferences: defaultPreferencesPayload({ account: null }),
     });
     const unknownApp = renderApp(['/app/settings']);
     await flush(24);
-    const unknownToggle = document.getElementById('host-remote-access-toggle') as HTMLInputElement;
-    assert.equal(unknownToggle.disabled, true, 'Unknown binding state must stay native disabled');
-    assert.equal(unknownToggle.getAttribute('aria-disabled'), null);
-    act(() => {
-      unknownToggle.click();
-      unknownToggle.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    await flush(8);
+    assert.equal(document.getElementById('host-remote-access-toggle'), null);
+    assert.equal(document.getElementById('host-account-enable-remote-btn'), null);
     assert.equal(
-      document.querySelectorAll(`[data-oysterun-shell-notice-dedupe-key="${UNBOUND_DEDUPE_KEY}"]`).length,
-      0,
-      'Unknown binding state must NEVER fire unbound error notice'
+      document.querySelector('[data-testid="host-account-status-text"]')?.textContent,
+      'Account status unavailable'
     );
     unknownApp.unmount();
 

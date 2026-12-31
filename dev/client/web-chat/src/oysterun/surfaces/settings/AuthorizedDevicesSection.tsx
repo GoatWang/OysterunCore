@@ -1,14 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { OysterunChevron, OysterunRefreshIcon } from '../../OysterunControls';
 import { requestOysterunSessionSurface } from '../../OysterunHostClient';
 import { OysterunOverlay } from '../../OysterunOverlay';
 import { showOysterunShellNotice } from '../../OysterunShellNotice';
 import { oysterunHostActionErrorText } from '../../oysterunUserError';
-import {
-  buildWebAuthnPublicKeyCreationOptions,
-  defaultBrowserPasskeyLabel,
-  getWebAuthnPasskeyAvailability,
-  serializeWebAuthnAttestationCredential,
-} from '../../OysterunZeroTrustAuthHelpers';
 
 export const HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID =
   'host-preferences-authorized-devices-section';
@@ -28,6 +23,9 @@ export type AuthorizedDeviceItem = {
 
 type DevicesResponse = {
   devices?: AuthorizedDeviceItem[];
+  passkey_registration_supported?: boolean;
+  passkey_rp_id?: string | null;
+  permanent_origin?: string | null;
 };
 
 function formatDeviceTimestamp(raw?: string | null): string {
@@ -41,6 +39,13 @@ function formatDeviceTimestamp(raw?: string | null): string {
   }
 }
 
+function formatAuthorizedDeviceLabel(device: AuthorizedDeviceItem): string {
+  if (device.type === 'webauthn_passkey') {
+    return String(device.label || 'Browser access').replace(/\bpasskey\b/gi, 'Browser access');
+  }
+  return String(device.label || 'Mobile App');
+}
+
 export function AuthorizedDevicesSection({
   disabled,
   info,
@@ -51,18 +56,25 @@ export function AuthorizedDevicesSection({
   const [devices, setDevices] = useState<AuthorizedDeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [passkeyAdding, setPasskeyAdding] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [pendingRevoke, setPendingRevoke] = useState<AuthorizedDeviceItem | null>(null);
+  const [expandedId, setExpandedId] = useState<string>('');
 
   const loadDevices = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const payload = await requestOysterunSessionSurface<DevicesResponse>('/auth/devices?include_revoked=1', {
+      const payload = await requestOysterunSessionSurface<DevicesResponse>('/auth/devices', {
         method: 'GET',
       });
-      setDevices(Array.isArray(payload?.devices) ? payload.devices : []);
+      setDevices(
+        Array.isArray(payload?.devices)
+          ? payload.devices.map((device) => ({
+              ...device,
+              label: formatAuthorizedDeviceLabel(device),
+            }))
+          : []
+      );
     } catch (reason) {
       setError(oysterunHostActionErrorText(reason, 'Could not load authorized devices.'));
     } finally {
@@ -73,60 +85,6 @@ export function AuthorizedDevicesSection({
   useEffect(() => {
     void loadDevices();
   }, [loadDevices]);
-
-  const addPasskey = async () => {
-    if (disabled || passkeyAdding) return;
-    const availability = getWebAuthnPasskeyAvailability();
-    if (!availability.supported) {
-      showOysterunShellNotice(
-        availability.reason ||
-          'Passkey registration requires HTTPS or http://localhost in a WebAuthn-capable browser.',
-        { error: true }
-      );
-      return;
-    }
-    setPasskeyAdding(true);
-    try {
-      const optionsPayload = await requestOysterunSessionSurface<{
-        ceremony_id?: string;
-        publicKey?: Parameters<typeof buildWebAuthnPublicKeyCreationOptions>[0];
-      }>('/auth/passkey/register/options', {
-        method: 'POST',
-        body: JSON.stringify({ label: defaultBrowserPasskeyLabel() }),
-      });
-      if (!optionsPayload?.ceremony_id || !optionsPayload?.publicKey) {
-        throw new Error('Host did not return Passkey registration options.');
-      }
-      const created = (await navigator.credentials.create({
-        publicKey: buildWebAuthnPublicKeyCreationOptions(optionsPayload.publicKey),
-      })) as PublicKeyCredential | null;
-      if (!created) {
-        throw new Error('Passkey creation was cancelled.');
-      }
-      const label = defaultBrowserPasskeyLabel();
-      const serialized = serializeWebAuthnAttestationCredential(created);
-      await requestOysterunSessionSurface('/auth/passkey/register/verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          ceremony_id: optionsPayload.ceremony_id,
-          credential_id: serialized.rawId || serialized.id,
-          client_data_json: serialized.response.clientDataJSON,
-          attestation_object: serialized.response.attestationObject,
-          label,
-        }),
-      });
-      await loadDevices();
-      showOysterunShellNotice(`Passkey "${label}" added for this Host.`);
-    } catch (reason) {
-      const msg =
-        reason instanceof Error && reason.name === 'NotAllowedError'
-          ? 'Passkey registration was cancelled or timed out.'
-          : oysterunHostActionErrorText(reason, 'Could not add Passkey.');
-      showOysterunShellNotice(msg, { error: true });
-    } finally {
-      setPasskeyAdding(false);
-    }
-  };
 
   const confirmRevoke = async () => {
     if (!pendingRevoke || revokingId) return;
@@ -158,140 +116,164 @@ export function AuthorizedDevicesSection({
   };
 
   const activeDevices = devices.filter((item) => item.status === 'active');
-  const revokedDevices = devices.filter((item) => item.status !== 'active');
-  const passkeyAvailability = getWebAuthnPasskeyAvailability();
-  const passkeySupported = passkeyAvailability.supported;
 
   return (
     <section
-      className="settings-section"
+      className="table-panel"
       id={HOST_PREFERENCES_AUTHORIZED_DEVICES_SECTION_ID}
       data-testid="host-authorized-devices-section"
     >
-      <div className="settings-section-head">
-        <div>
-          <h3 className="hp-title-with-info">
-            <span>Authorized Devices</span>
+      <div className="table-title">
+        <div className="table-title-main">
+          <span className="hp-title-with-info">
+            <strong>Authorized Devices</strong>
             {info}
-          </h3>
-          <p className="field-hint">
-            Hardware-backed phones and Passkeys allowed to sign in to this Host directly. Revoking a
-            device immediately signs out that device and any browser sessions it approved.
-          </p>
+          </span>
         </div>
       </div>
       <div className="kv-table">
-        <div className="kv-label">Passkey</div>
-        <div className="kv-value">
-          <div className="value-stack">
-            <div className="toolbar">
+        <div className="kv-label settings-row-full-label">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+            <span>Active devices</span>
+            <div
+              className="toolbar"
+              style={{
+                flexWrap: 'nowrap',
+                gap: 0,
+                margin: '-12px -12px -6px 0',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+              }}
+            >
               <button
                 type="button"
-                id="host-add-passkey-btn"
-                data-testid="host-add-passkey-btn"
-                className="btn-primary settings-row-action-btn"
-                disabled={disabled || passkeyAdding || !passkeySupported}
-                onClick={() => void addPasskey()}
-              >
-                {passkeyAdding ? 'Adding Passkey...' : 'Add Passkey'}
-              </button>
-              <button
-                type="button"
+                className="icon-btn"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 0,
+                  minWidth: 44,
+                  minHeight: 44,
+                  background: 'transparent',
+                  border: 0,
+                  boxShadow: 'none',
+                  borderRadius: 0,
+                  color: '#88411f',
+                }}
                 id="host-devices-refresh-btn"
-                className="btn-ghost btn-compact"
-                disabled={loading || Boolean(revokingId)}
+                disabled={disabled || loading || Boolean(revokingId)}
+                aria-label="Refresh"
                 onClick={() => void loadDevices()}
               >
-                {loading ? 'Loading...' : 'Refresh'}
+                <OysterunRefreshIcon />
               </button>
             </div>
-            {!passkeySupported ? (
-              <div className="field-hint" data-testid="host-add-passkey-unavailable-hint">
-                {passkeyAvailability.reason ||
-                  'Open this Host over HTTPS or http://localhost in a WebAuthn-supported browser to add a Passkey.'}
-              </div>
-            ) : null}
           </div>
         </div>
-
-        <div className="kv-label">Active devices</div>
-        <div className="kv-value">
+        <div className="kv-value settings-row-full-value">
           <div className="value-stack" data-testid="host-authorized-devices-list">
             {error ? (
-              <div className="field-hint field-warning" role="alert">
+              <div role="alert" className="field-hint field-warning">
                 {error}
               </div>
-            ) : loading && activeDevices.length === 0 ? (
-              <div className="field-hint">Loading authorized devices...</div>
-            ) : activeDevices.length === 0 ? (
-              <div className="field-hint" data-testid="host-authorized-devices-empty">
-                No phones or Passkeys authorized yet. Generate a Pairing QR above or add a Passkey.
-              </div>
+            ) : null}
+            {loading && activeDevices.length === 0 ? (
+              <span role="status">Loading authorized devices...</span>
+            ) : error && activeDevices.length === 0 ? null : activeDevices.length === 0 ? (
+              <div data-testid="host-authorized-devices-empty">No authorized devices</div>
             ) : (
               activeDevices.map((device) => {
                 const isPhone = device.type === 'native_hardware_key';
+                const isExpanded = expandedId === device.credential_id;
+                const isRevokingThis = revokingId === device.credential_id;
                 const approvedBrowsers = Number(device.approved_browser_session_count || 0);
                 const activeSessions = Number(device.active_session_count || 0);
                 return (
                   <div
                     key={device.credential_id}
-                    className="detail-card compact-detail"
                     data-testid={`authorized-device-row-${device.credential_id}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                      padding: '10px 12px',
-                    }}
                   >
-                    <div className="value-stack" style={{ gap: '2px', minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <strong>{device.label}</strong>
-                        <span className="pill">
-                          {isPhone ? 'Phone App' : 'Passkey'}
-                        </span>
-                      </div>
-                      <div className="field-hint">
-                        Added {formatDeviceTimestamp(device.created_at)} · Last used{' '}
-                        {formatDeviceTimestamp(device.last_used_at)}
-                        {device.rp_id ? ` · RP ${device.rp_id}` : ''}
-                      </div>
-                      <div className="field-hint">
-                        {activeSessions} active session{activeSessions === 1 ? '' : 's'}
-                        {isPhone && approvedBrowsers > 0
-                          ? ` (${approvedBrowsers} phone-approved browser${approvedBrowsers === 1 ? '' : 's'})`
-                          : ''}
-                      </div>
+                    <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+                      <button
+                        type="button"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 44 }}
+                        className="btn-ghost btn-compact"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedId(isExpanded ? '' : device.credential_id)
+                        }
+                      >
+                        <svg
+                          width="17"
+                          height="17"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          aria-hidden="true"
+                        >
+                          {isPhone ? (
+                            <path d="M6 2h12v20H6zM10 19h4" />
+                          ) : (
+                            <path d="M12 12a6 6 0 1 0-3 3l7 7h4v-4h-3v-3h-2zM6 7h2" />
+                          )}
+                        </svg>
+                        <span>{device.label}</span>
+                        <OysterunChevron expanded={isExpanded} />
+                      </button>
+                      <button
+                        type="button"
+                        className={isRevokingThis ? 'btn-ghost btn-compact' : 'icon-btn'}
+                        style={
+                          isRevokingThis
+                            ? { minHeight: 44, width: 'auto', whiteSpace: 'nowrap', flexShrink: 0, marginTop: 6 }
+                            : { minHeight: 44, minWidth: 44 }
+                        }
+                        data-testid={`revoke-device-btn-${device.credential_id}`}
+                        disabled={disabled || Boolean(revokingId)}
+                        aria-label={`Revoke ${device.label}`}
+                        onClick={() => setPendingRevoke(device)}
+                      >
+                        {isRevokingThis ? (
+                          'Revoking...'
+                        ) : (
+                          <svg
+                            width="18"
+                            height="18"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+                          </svg>
+                        )}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="btn-danger btn-compact"
-                      data-testid={`revoke-device-btn-${device.credential_id}`}
-                      disabled={disabled || revokingId === device.credential_id}
-                      onClick={() => setPendingRevoke(device)}
-                    >
-                      {revokingId === device.credential_id ? 'Revoking...' : 'Revoke'}
-                    </button>
+                    {isExpanded ? (
+                      <div
+                        className="field-hint"
+                        data-testid={`authorized-device-details-${device.credential_id}`}
+                      >
+                        {isPhone
+                          ? 'Device Key'
+                          : device.type === 'webauthn_passkey'
+                            ? 'Browser access'
+                            : 'Device access'}{' '}
+                        · Created {formatDeviceTimestamp(device.created_at)} · Last used{' '}
+                        {formatDeviceTimestamp(device.last_used_at)} · Active sessions {activeSessions}
+                        {isPhone && approvedBrowsers > 0
+                          ? ` · Phone-approved browsers ${approvedBrowsers}`
+                          : ''}
+                        {device.rp_id ? ` · Domain ${device.rp_id}` : ''}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })
             )}
-
-            {revokedDevices.length > 0 ? (
-              <details className="detail-card compact-detail" data-testid="host-revoked-devices-details">
-                <summary>Revoked devices ({revokedDevices.length})</summary>
-                <div className="detail-content value-stack">
-                  {revokedDevices.map((device) => (
-                    <div key={device.credential_id} className="meta-text">
-                      <strong>{device.label}</strong> (
-                      {device.type === 'native_hardware_key' ? 'Phone App' : 'Passkey'}) — Revoked{' '}
-                      {formatDeviceTimestamp(device.revoked_at)}
-                    </div>
-                  ))}
-                </div>
-              </details>
-            ) : null}
           </div>
         </div>
       </div>
@@ -321,10 +303,13 @@ export function AuthorizedDevicesSection({
         ]}
       >
         <p>
-          Revoking <strong>{pendingRevoke?.label}</strong> immediately signs out this device and any
-          browser sessions it approved, closing active connections right away.
+          Revoking <strong>{pendingRevoke?.label}</strong> signs out sessions using this access
+          {pendingRevoke?.type === 'native_hardware_key'
+            ? ', including browsers approved by this phone'
+            : ''}
+          .
         </p>
-        <p>Other authorized phones and Passkeys will stay signed in.</p>
+        <p>Other devices keep their access.</p>
       </OysterunOverlay>
     </section>
   );

@@ -48,14 +48,17 @@ assert.match(authBoundarySrc, /setState\('setup'\)/, "AuthBoundary must allow un
 const hpSrc = readSrc("oysterun/surfaces/settings/HostPreferencesSurface.tsx");
 assert.match(hpSrc, /group: 'host-management'/, "TOC must include Host Management group");
 assert.match(hpSrc, /group: 'advanced-ai'/, "TOC must include Advanced & AI group");
-assert.match(hpSrc, /label: 'Account & Remote'/, "TOC must rename Account to Account & Remote");
-assert.match(hpSrc, /label: 'Connection & QR'/, "TOC must rename Connection to Connection & QR");
-assert.match(hpSrc, /label: 'Host Identity & Folder'/, "TOC must rename Host Identity to Host Identity & Folder");
+assert.match(hpSrc, /label: 'Connection'/, "TOC must include Connection group");
+assert.match(hpSrc, /label: 'Authorized Devices'/, "TOC must include Authorized Devices");
+assert.match(hpSrc, /label: 'Local Access'/, "TOC must include Local Access");
+assert.match(hpSrc, /label: 'Remote Access'/, "TOC must include Remote Access");
+assert.match(hpSrc, /label: 'Pairing QR code'/, "TOC must include Pairing QR code");
+assert.match(hpSrc, /label: 'Host Settings'/, "TOC must rename Host Identity to Host Settings (P901)");
 assert.match(hpSrc, /tocUpdateSectionIds\.add\(HOST_PREFERENCES_UPDATE_SECTION_ID\)/, "TOC must show update dot on Host Update");
 assert.match(hpSrc, /isLocalOnly/, "Host Preferences must conditionally hide remote-only rows in Local only");
-assert.match(hpSrc, /host-remote-access-toggle/, "Connection & QR must render the Remote Access switch");
+assert.match(hpSrc, /host-remote-access-toggle/, "Remote Access must render the Remote Access switch");
 assert.match(hpSrc, /\/dev\/preferences\/remote-access/, "Remote Access switch must call POST /dev/preferences/remote-access");
-assert.match(hpSrc, /Bind an Apple or Google account in Account & Remote above to enable Remote Access\./, "Unbound Host must guide owner to Account & Remote");
+assert.match(hpSrc, /Bind an Apple or Google account to enable Remote Access\./, "Unbound Host must explain account binding requirement");
 assert.match(hpSrc, /Only first-level project folders directly under Project Root can use Oysterun Website, Scheduler, and one-click Skills updates\./, "Host Preferences Project Root info must explain first-level Website, Scheduler, and one-click Skills updates");
 assert.doesNotMatch(hpSrc, /host-connection-enable-remote-btn/, "Redundant setup shortcut button in Connection & QR must be replaced by the Remote Access switch");
 assert.doesNotMatch(hpSrc, /Stop Oysterun Host|Stop Host/, "Web Host Preferences must NOT render a Stop Host button");
@@ -68,11 +71,10 @@ for (const m of subIndentMatches) {
   assert.equal(m[1], "23", `All .hp-toc-item-sub rules must keep 23px level-3 indent (got ${m[1]}px)`);
 }
 
-// 4. HostAccountSection supports Local only pill + clickable Enable Remote Access.
+// 4. HostAccountSection supports P901 integrated Remote Access actions (Setup Remote Access / Unbind this Host).
 const accountSrc = readSrc("oysterun/surfaces/settings/HostAccountSection.tsx");
-assert.match(accountSrc, /Account &amp; Remote|Account & Remote/, "Account section title must be Account & Remote");
-assert.match(accountSrc, /Local only/, "Account section must render Local only state");
-assert.match(accountSrc, /Enable Remote Access/, "Account section must offer clickable Enable Remote Access");
+assert.match(accountSrc, /Setup Remote Access/, "Account section must offer clickable Setup Remote Access");
+assert.match(accountSrc, /Unbind this Host/, "Account section must offer Unbind this Host when bound");
 
 // 5. ManagedCustomAddress stays on localhost/LAN and emits P449 notice instead of redirecting to remote URL.
 const customAddrSrc = readSrc("oysterun/surfaces/settings/ManagedCustomAddress.tsx");

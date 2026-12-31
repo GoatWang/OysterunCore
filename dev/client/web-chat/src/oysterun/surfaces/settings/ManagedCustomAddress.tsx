@@ -366,7 +366,7 @@ export function ManagedCustomAddressField({
             autoCorrect="off"
             spellCheck={false}
             maxLength={40}
-            placeholder={state?.custom_name || 'my-host'}
+            placeholder={state?.custom_name || 'alex-mac-4821'}
             value={name}
             disabled={fieldDisabled || changeLimited}
             onChange={(event) => setName(event.target.value.trim().toLowerCase())}
@@ -377,8 +377,8 @@ export function ManagedCustomAddressField({
         <div className="p584-custom-address-full" id="host-custom-name-full">
           <span className="p584-custom-address-full-label" id="host-custom-name-full-label">Full address:</span>{' '}
           <span className="p584-custom-address-url" id="host-custom-name-full-url">
-            <span className="p584-custom-address-name"><span className={shownName ? '' : 'p584-custom-address-example'}>{shownName || 'my-host'}</span></span>
-            <b className="p584-custom-address-domain">.{domain || '--'}</b>
+            <span className="p584-custom-address-name"><span className={shownName ? '' : 'p584-custom-address-example'}>{shownName || '--'}</span></span>
+            <b className="p584-custom-address-domain">{shownName ? `.${domain || '--'}` : ''}</b>
           </span>
         </div>
         <button className="btn-primary btn-compact settings-copy-url-btn p584-custom-address-copy" id="host-custom-name-copy-btn" type="button" disabled={!canCopy} onClick={() => onCopy(state?.custom_endpoint || '', 'Custom address')}>Copy</button>
