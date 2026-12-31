@@ -4847,11 +4847,13 @@ export async function ensureActiveOysterunHostPushMetadata(options: {
     if (!res.ok) return null;
     const data = (await res.json()) as Record<string, unknown> | null;
     if (!data || typeof data !== 'object') return null;
-    if (forceRefresh && data.push_metadata_verified === false) return null;
-    const responseHostId =
-      typeof data.host_id === 'string' && data.host_id.trim()
-        ? data.host_id.trim()
-        : cachedHostId;
+    // J01d strict fail-closed: on forceRefresh (refresh_push_metadata=1), require explicit
+    // push_metadata_verified === true AND non-empty host_id matching active hostId (never backfill
+    // missing host_id from cache), plus non-empty cloud_stage & registration_epoch.
+    if (forceRefresh && data.push_metadata_verified !== true) return null;
+    const rawRespHostId = typeof data.host_id === 'string' ? data.host_id.trim() : '';
+    if (forceRefresh && !rawRespHostId) return null;
+    const responseHostId = rawRespHostId || cachedHostId;
     if (!responseHostId) return null;
     if (cachedHostId && responseHostId !== cachedHostId) return null;
     const verifiedStage = normalizeVerifiedHostCloudStage(data.cloud_stage);

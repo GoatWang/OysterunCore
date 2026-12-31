@@ -22,6 +22,7 @@ function start({
   hostId = 'fixture-host',
   cloudStage = 'prod',
   registrationEpoch = 'ep_p667_fixture',
+  loginOptionsOverride = null,
 } = {}) {
   const d = new JSDOM(html, { url: 'https://bootstrap.invalid/index.html', runScripts: 'outside-only' });
   const w = d.window;
@@ -76,15 +77,18 @@ function start({
     fetches.push(path);
     if (path === '/auth/login-options') {
       assert.equal(new URL(String(url)).searchParams.get('refresh_push_metadata'), '1');
+      const payload = loginOptionsOverride
+        ? loginOptionsOverride
+        : {
+            host_id: hostId,
+            cloud_stage: cloudStage,
+            registration_epoch: registrationEpoch,
+            push_metadata_verified: true,
+          };
       return {
         ok: true,
         status: 200,
-        json: async () => ({
-          host_id: hostId,
-          cloud_stage: cloudStage,
-          registration_epoch: registrationEpoch,
-          push_metadata_verified: true,
-        }),
+        json: async () => payload,
       };
     }
     if (path === '/auth/app-handoff') {
@@ -178,5 +182,22 @@ test('a push naming a different Managed Host stays on the start screen', async (
     assert.equal(s.w.location.origin, 'https://bootstrap.invalid');
   } finally {
     s.d.window.close();
+  }
+});
+
+test('J01d: push tap fails closed when /auth/login-options omits host_id or push_metadata_verified', async () => {
+  for (const incomplete of [
+    { cloud_stage: 'prod', registration_epoch: 'ep_p667_fixture', push_metadata_verified: true },
+    { host_id: 'fixture-host', cloud_stage: 'prod', registration_epoch: 'ep_p667_fixture' },
+  ]) {
+    const s = start({ failingChecks: 0, loginOptionsOverride: incomplete });
+    try {
+      await s.settle();
+      assert.deepEqual(s.fetches, ['/auth/login-options'], 'must NOT call /auth/app-handoff when verification fields are omitted');
+      assert.equal(s.view().connect, true);
+      assert.equal(s.w.location.origin, 'https://bootstrap.invalid');
+    } finally {
+      s.d.window.close();
+    }
   }
 });

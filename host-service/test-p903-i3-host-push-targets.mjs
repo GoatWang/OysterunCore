@@ -333,18 +333,20 @@ const cloudServer = createServer((req, res) => {
         cloudMode === "all_off"
           ? cloudTargets.map((t) => ({ ...t, enabled: false }))
           : cloudTargets;
+      const body = {
+        contract_version: "v2",
+        cloud_stage: "prod",
+        host_id: cloudMode === "wrong_host_id" ? "second-test-host" : "host-p903-live",
+        registration_epoch: cloudEpoch,
+        policy_revision: cloudPolicyRevision,
+        rollout_mode: "switched_to_v2",
+        targets: list,
+      };
+      if (cloudMode === "missing_host_id") {
+        delete body.host_id;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          contract_version: "v2",
-          cloud_stage: "prod",
-          host_id: "host-p903-live",
-          registration_epoch: cloudEpoch,
-          policy_revision: cloudPolicyRevision,
-          rollout_mode: "switched_to_v2",
-          targets: list,
-        })
-      );
+      res.end(JSON.stringify(body));
       return;
     }
     if (req.method === "PATCH" && pathname === "/api/v2/notifications/targets") {
@@ -1200,6 +1202,47 @@ try {
     const recoveredData = await recoveredRes.json();
     assert.equal(recoveredData.registration_epoch, nextEpoch);
     assert.equal(recoveredData.push_metadata_verified, true);
+  });
+
+  await test("T11 (J01c): Cloud targets missing or mismatched host_id fails closed and NEVER pollutes push-targets.json", async () => {
+    const pushTargetsPath = join(configDir, "push-targets.json");
+    cloudMode = "normal";
+    const baselineRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(baselineRes.status, 200);
+    const baselineDisk = JSON.parse(readFileSync(pushTargetsPath, "utf8"));
+    assert.equal(baselineDisk.host_id, "host-p903-live");
+
+    // 1. Missing host_id in Cloud response -> fail closed (null / false) & preserve disk scope
+    cloudMode = "missing_host_id";
+    const missingHostRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(missingHostRes.status, 200);
+    const missingHostData = await missingHostRes.json();
+    assert.equal(missingHostData.registration_epoch, null, "J01c: missing host_id MUST return null registration_epoch");
+    assert.equal(missingHostData.push_metadata_verified, false, "J01c: missing host_id MUST return push_metadata_verified=false");
+    const diskAfterMissing = JSON.parse(readFileSync(pushTargetsPath, "utf8"));
+    assert.equal(diskAfterMissing.host_id, "host-p903-live", "J01c: missing host_id must preserve push-targets.json scope");
+
+    // 2. Mismatched host_id ("second-test-host") -> fail closed (null / false) & NEVER overwrite push-targets.json!
+    cloudMode = "wrong_host_id";
+    const wrongHostRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(wrongHostRes.status, 200);
+    const wrongHostData = await wrongHostRes.json();
+    assert.equal(wrongHostData.registration_epoch, null, "J01c: wrong host_id MUST return null registration_epoch");
+    assert.equal(wrongHostData.push_metadata_verified, false, "J01c: wrong host_id MUST return push_metadata_verified=false");
+    const diskAfterWrong = JSON.parse(readFileSync(pushTargetsPath, "utf8"));
+    assert.equal(
+      diskAfterWrong.host_id,
+      "host-p903-live",
+      "J01c: mismatched Cloud host_id must NEVER pollute push-targets.json"
+    );
+
+    // 3. Restore valid Cloud response -> recovers cleanly!
+    cloudMode = "normal";
+    const okRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.registration_epoch, cloudEpoch);
+    assert.equal(okData.push_metadata_verified, true);
   });
 } finally {
   hostProc.kill("SIGTERM");

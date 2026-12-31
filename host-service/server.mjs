@@ -20953,11 +20953,19 @@ const server = createServer(async (req, res) => {
         .getLoginOptionsPushMetadata({ forceRefresh: forcePushMetaRefresh })
         .catch(() => ({
           cloud_stage: hostPushTargetManager.resolveCloudDelivery()?.backendStage || null,
+          host_id: null,
           registration_epoch: forcePushMetaRefresh
             ? null
             : hostPushTargetManager.readState()?.registration_epoch || null,
           push_metadata_verified: false,
         }));
+      const pushMetaHostConsistent =
+        !pushMeta.host_id || !identity.host_id || pushMeta.host_id === identity.host_id;
+      const verifiedPushMeta =
+        pushMeta.push_metadata_verified === true &&
+        pushMetaHostConsistent &&
+        Boolean(pushMeta.cloud_stage) &&
+        Boolean(pushMeta.registration_epoch);
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -20972,8 +20980,8 @@ const server = createServer(async (req, res) => {
           host_fingerprint: identity.host_fingerprint,
           host_fingerprint_short: identity.host_fingerprint_short,
           cloud_stage: pushMeta.cloud_stage,
-          registration_epoch: pushMeta.registration_epoch,
-          push_metadata_verified: pushMeta.push_metadata_verified === true,
+          registration_epoch: verifiedPushMeta ? pushMeta.registration_epoch : null,
+          push_metadata_verified: verifiedPushMeta,
           passkey_available: passkeyPolicy.allowed,
           passkey_enrolled: hasPasskey,
           passkey_requires_custom_handoff: passkeyPolicy.requiresCustomHandoff === true,

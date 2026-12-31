@@ -191,6 +191,25 @@ function parseV2TargetsEnvelope(response, data) {
       error: "Cloud returned an incompatible push targets contract.",
     };
   }
+  const normalizedCloudStage = normalizeString(data.cloud_stage)?.toLowerCase() || "";
+  const normalizedHostId = normalizeString(data.host_id);
+  if (
+    !normalizedHostId ||
+    !(
+      normalizedCloudStage === "prod" ||
+      normalizedCloudStage === "beta" ||
+      normalizedCloudStage === "dev"
+    )
+  ) {
+    return {
+      ok: false,
+      update_required: false,
+      sync_error: true,
+      status_code: response.status,
+      code: "cloud_scope_mismatch",
+      error: "Cloud push targets response is missing required host_id or cloud_stage.",
+    };
+  }
   const normalizedTargets = [];
   const seen = new Set();
   for (const item of data.targets) {
@@ -215,8 +234,8 @@ function parseV2TargetsEnvelope(response, data) {
     status_code: response.status,
     snapshot: {
       contract_version: PUSH_TARGETS_CONTRACT_VERSION,
-      cloud_stage: normalizeString(data.cloud_stage) || "prod",
-      host_id: normalizeString(data.host_id) || null,
+      cloud_stage: normalizedCloudStage,
+      host_id: normalizedHostId,
       registration_epoch: data.registration_epoch.trim(),
       policy_revision: data.policy_revision,
       rollout_mode: normalizeString(data.rollout_mode) || "switched_to_v2",
@@ -432,29 +451,38 @@ export class HostPushTargetManager {
       };
     }
     const cloudStage = normalizeString(cloud.backendStage)?.toLowerCase() || null;
+    const expectedHostId = normalizeString(cloud.hostId);
     if (forceRefresh) {
-      // J01a strict fail-closed: on forceRefresh (refresh_push_metadata=1), ONLY an authoritative
-      // successful Cloud GET /api/v2/notifications/targets response may supply registration_epoch.
-      // NEVER fall back to stale disk or in-memory state on 503, non-200, timeout, error, or missing epoch!
+      // J01a + J01c strict fail-closed: on forceRefresh (refresh_push_metadata=1), ONLY an authoritative
+      // successful Cloud GET /api/v2/notifications/targets response with matching (host_id, cloud_stage)
+      // and valid non-empty registration_epoch may verify metadata.
+      // NEVER fall back to stale disk or in-memory state on 503, non-200, timeout, scope mismatch, or missing field!
       const rec = await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => ({ ok: false }));
       const recStage = normalizeString(rec?.cloud_stage)?.toLowerCase() || null;
-      const stageConsistent = !recStage || !cloudStage || recStage === cloudStage;
+      const recHostId = normalizeString(rec?.host_id);
+      const stageConsistent = Boolean(recStage && cloudStage && recStage === cloudStage);
+      const hostConsistent = Boolean(
+        recHostId && (!expectedHostId || recHostId === expectedHostId)
+      );
       const authoritativeEpoch =
         rec &&
         rec.ok === true &&
         stageConsistent &&
+        hostConsistent &&
         isValidEpoch(rec.registration_epoch)
           ? rec.registration_epoch.trim()
           : null;
       if (!authoritativeEpoch) {
         return {
           cloud_stage: cloudStage,
+          host_id: null,
           registration_epoch: null,
           push_metadata_verified: false,
         };
       }
       return {
         cloud_stage: cloudStage,
+        host_id: recHostId,
         registration_epoch: authoritativeEpoch,
         push_metadata_verified: true,
       };
@@ -462,28 +490,36 @@ export class HostPushTargetManager {
     const existing = this.readState();
     const cachedEpoch =
       existing.registration_epoch &&
-      (!existing.cloud_stage || !cloudStage || existing.cloud_stage === cloudStage)
+      (!existing.cloud_stage || !cloudStage || existing.cloud_stage === cloudStage) &&
+      (!expectedHostId || !existing.host_id || existing.host_id === expectedHostId)
         ? existing.registration_epoch
         : null;
     if (cachedEpoch) {
       return {
         cloud_stage: cloudStage,
+        host_id: existing.host_id || expectedHostId || null,
         registration_epoch: cachedEpoch,
         push_metadata_verified: true,
       };
     }
     const rec = await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => ({ ok: false }));
     const recStage = normalizeString(rec?.cloud_stage)?.toLowerCase() || null;
-    const stageConsistent = !recStage || !cloudStage || recStage === cloudStage;
+    const recHostId = normalizeString(rec?.host_id);
+    const stageConsistent = Boolean(recStage && cloudStage && recStage === cloudStage);
+    const hostConsistent = Boolean(
+      recHostId && (!expectedHostId || recHostId === expectedHostId)
+    );
     const freshEpoch =
       rec &&
       rec.ok === true &&
       stageConsistent &&
+      hostConsistent &&
       isValidEpoch(rec.registration_epoch)
         ? rec.registration_epoch.trim()
         : null;
     return {
       cloud_stage: cloudStage,
+      host_id: freshEpoch ? recHostId : null,
       registration_epoch: freshEpoch,
       push_metadata_verified: Boolean(freshEpoch),
     };
@@ -950,7 +986,39 @@ export class HostPushTargetManager {
     }
 
     const snapshot = parsed.snapshot;
-    const effectiveHostId = snapshot.host_id || cloud.hostId || null;
+    // J01c strict scope verification BEFORE any disk write or pending-revoke mutation:
+    // Cloud GET /api/v2/notifications/targets MUST return non-empty host_id and cloud_stage
+    // matching this Host's configured Cloud scope; otherwise fail closed without polluting push-targets.json!
+    const expectedHostId = normalizeString(cloud.hostId);
+    const expectedStage = normalizeString(cloud.backendStage)?.toLowerCase() || null;
+    if (
+      !snapshot.host_id ||
+      !snapshot.cloud_stage ||
+      (expectedHostId && snapshot.host_id !== expectedHostId) ||
+      (expectedStage && snapshot.cloud_stage !== expectedStage)
+    ) {
+      this.logger.warn?.(
+        "[push-targets] Cloud targets response scope mismatch; failing closed without writing state",
+        {
+          expected_host_id: expectedHostId || null,
+          response_host_id: snapshot.host_id || null,
+          expected_cloud_stage: expectedStage,
+          response_cloud_stage: snapshot.cloud_stage || null,
+        }
+      );
+      return {
+        ok: false,
+        cloud_configured: true,
+        cloud_reachable: true,
+        update_required: false,
+        sync_error: true,
+        status_code: 409,
+        reason: "cloud_scope_mismatch",
+        error: "Cloud push targets response scope does not match this Host.",
+        targets: [],
+      };
+    }
+    const effectiveHostId = snapshot.host_id;
 
     // Validate monotonic versions within the same (cloud_stage, host_id, registration_epoch).
     const existing = this.readState();

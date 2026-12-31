@@ -2587,7 +2587,7 @@
             if (
               data &&
               typeof data === 'object' &&
-              data.push_metadata_verified !== false &&
+              data.push_metadata_verified === true &&
               typeof data.host_id === 'string' &&
               data.host_id.trim() &&
               typeof cacheTrustedHostPushMetadata === 'function'
@@ -8370,16 +8370,18 @@
                 { forceRefresh: true }
               );
               if (!opts || typeof opts !== 'object') return null;
-              if (opts.push_metadata_verified === false) return null;
+              // J01d strict fail-closed: require explicit boolean push_metadata_verified === true
+              // AND non-empty host_id matching targetHost.hostId, plus non-empty cloud_stage & registration_epoch.
+              if (opts.push_metadata_verified !== true) return null;
               const respHostId = typeof opts.host_id === 'string' ? opts.host_id.trim() : '';
-              if (respHostId && respHostId !== targetHost.hostId) {
+              if (!respHostId || respHostId !== targetHost.hostId) {
                 return null;
               }
               const stage = normalizeTrustedHostCloudStage(opts.cloud_stage || opts.cloud_api_stage);
               const rawEpoch = typeof opts.registration_epoch === 'string' ? opts.registration_epoch.trim() : '';
               const epoch = rawEpoch && P903_REGISTRATION_EPOCH_RE.test(rawEpoch) ? rawEpoch : null;
               if (!stage || !epoch) return null;
-              cacheTrustedHostPushMetadata(targetHost.hostId, stage, epoch);
+              cacheTrustedHostPushMetadata(respHostId, stage, epoch);
               return { cloudStage: stage, registrationEpoch: epoch };
             } catch {
               return null;

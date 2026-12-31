@@ -748,6 +748,7 @@ try {
         host_id: 'host-p903-live',
         cloud_stage: 'dev',
         registration_epoch: 'ep_2b59d23531cf8c5b0ad354d5',
+        push_metadata_verified: true,
       });
     const bootstrapTapHelpers = new Function(
       'window',
@@ -890,6 +891,7 @@ try {
       host_id: 'host-p903-live',
       cloud_stage: 'dev',
       registration_epoch: 'ep_new_rotated_9999',
+      push_metadata_verified: true,
     });
     const rotatedAccept = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
       hostId: 'host-p903-live',
@@ -959,6 +961,27 @@ try {
     );
     assert.equal(unverifiedCloudDown.ok, false, 'J01a: push_metadata_verified=false / null epoch MUST fail closed');
     assert.equal(unverifiedCloudDown.reason, 'unverifiable_host_metadata');
+
+    // J01d: Bootstrap forced check MUST reject omitted host_id, blank host_id, omitted push_metadata_verified, or null flag!
+    for (const [label, badOpts] of [
+      ['absent_host_id', { cloud_stage: 'dev', registration_epoch: 'ep_new_rotated_9999', push_metadata_verified: true }],
+      ['blank_host_id', { host_id: '   ', cloud_stage: 'dev', registration_epoch: 'ep_new_rotated_9999', push_metadata_verified: true }],
+      ['absent_verified_flag', { host_id: 'host-p903-live', cloud_stage: 'dev', registration_epoch: 'ep_new_rotated_9999' }],
+      ['null_verified_flag', { host_id: 'host-p903-live', cloud_stage: 'dev', registration_epoch: 'ep_new_rotated_9999', push_metadata_verified: null }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      mockLoginOptionsResponder = async () => badOpts;
+      const res = await bootstrapTapHelpers.verifyNotificationTargetMetadata(
+        targetHostFixture,
+        {
+          hostId: 'host-p903-live',
+          cloudStage: 'dev',
+          registrationEpoch: 'ep_new_rotated_9999',
+        },
+        { forceRefresh: true }
+      );
+      assert.equal(res.ok, false, `J01d bootstrap MUST fail closed on ${label}`);
+      assert.equal(res.reason, 'unverifiable_host_metadata');
+    }
 
     // Cold cache + unreachable Host -> fail-closed!
     metaStore.clear();
@@ -1051,6 +1074,24 @@ try {
       });
       assert.equal(spaCloudDown.ok, false, 'J01a SPA: push_metadata_verified=false MUST fail closed');
       assert.equal(spaCloudDown.reason, 'unverifiable_host_metadata');
+
+      // J01d SPA: omitted host_id or omitted push_metadata_verified MUST fail closed (never backfill cached hostId)!
+      for (const [label, badSpaOpts] of [
+        ['spa_absent_host_id', { cloud_stage: 'dev', registration_epoch: 'ep_spa_rotated_e2', push_metadata_verified: true }],
+        ['spa_blank_host_id', { host_id: ' ', cloud_stage: 'dev', registration_epoch: 'ep_spa_rotated_e2', push_metadata_verified: true }],
+        ['spa_absent_verified_flag', { host_id: 'host-spa-j01', cloud_stage: 'dev', registration_epoch: 'ep_spa_rotated_e2' }],
+        ['spa_null_verified_flag', { host_id: 'host-spa-j01', cloud_stage: 'dev', registration_epoch: 'ep_spa_rotated_e2', push_metadata_verified: null }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        spaServerResponse = badSpaOpts;
+        const badSpaRes = await validateActiveHostRemotePushTap({
+          oysterun_host_id: 'host-spa-j01',
+          cloud_stage: 'dev',
+          registration_epoch: 'ep_spa_rotated_e2',
+          oysterun_route: '/app/sessions/s1/chat',
+        });
+        assert.equal(badSpaRes.ok, false, `J01d SPA MUST fail closed on ${label}`);
+        assert.equal(badSpaRes.reason, 'unverifiable_host_metadata');
+      }
 
       // Restore live E2 -> wrong stage beta still fast-rejected, live E2 accepted!
       spaServerResponse = {
