@@ -204,17 +204,19 @@ final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtoc
         guard let validated = OysterunNotificationTapValidator.validate(
             userInfo: userInfo,
             expectedCloudStage: nil,
-            minKnownEpoch: nil
+            expectedRegistrationEpoch: nil
         ) else {
             CAPLog.print("[oysterun-push] aborted invalid notification tap payload")
             return
         }
-        if let minKnown = OysterunAppAttestPlugin.knownRegistrationEpoch(
+        if let knownEpoch = OysterunAppAttestPlugin.knownRegistrationEpoch(
             hostId: validated.hostId,
             cloudStage: validated.cloudStage
-        ), let tapEpoch = validated.registrationEpoch, tapEpoch < minKnown {
-            CAPLog.print("[oysterun-push] aborted stale-epoch notification tap (\(tapEpoch) < \(minKnown))")
-            return
+        ), !knownEpoch.isEmpty {
+            guard let tapEpoch = validated.registrationEpoch, tapEpoch == knownEpoch else {
+                CAPLog.print("[oysterun-push] aborted stale/mismatched-epoch notification tap (\(validated.registrationEpoch ?? "nil") != \(knownEpoch))")
+                return
+            }
         }
         let activeUrl: URL? = Thread.isMainThread ? currentURL() : DispatchQueue.main.sync { currentURL() }
         let activeOrigin = OysterunAppOrigins.origin(of: activeUrl)

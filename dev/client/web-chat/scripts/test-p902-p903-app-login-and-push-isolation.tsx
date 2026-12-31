@@ -344,16 +344,22 @@ try {
       setOysterunHostSignedIn,
     } = await import('../src/oysterun/OysterunHostClient');
 
+    // J01: Opaque Cloud string registration_epoch (contract.json: 1..64 non-empty string, exact match)
+    const liveCloudEpoch = 'ep_2b59d23531cf8c5b0ad354d5';
+    const staleCloudEpoch = 'ep_000000000000000000000001';
     const validTap = validateOysterunNotificationTapPayload(
       {
-        oysterun_host_id: 'host-home-2',
-        cloud_stage: 'beta',
-        registration_epoch: 5,
-        oysterun_route: '/app/sessions/s-1/chat?focus=1',
+        oysterun_host_id: 'host-p903-live',
+        cloud_stage: 'dev',
+        registration_epoch: liveCloudEpoch,
+        oysterun_route: '/app/sessions/session-j/chat?focus=1',
       },
-      { expectedCloudStage: 'beta', minKnownEpoch: 4 }
+      { expectedCloudStage: 'dev', expectedRegistrationEpoch: liveCloudEpoch }
     );
     assert.equal(validTap.ok, true);
+    if (validTap.ok) {
+      assert.equal(validTap.registrationEpoch, liveCloudEpoch);
+    }
 
     // All 6 invalid_tap_routes from contract.json MUST be rejected!
     for (const badRoute of [
@@ -367,7 +373,7 @@ try {
       const res = validateOysterunNotificationTapPayload({
         oysterun_host_id: 'host-home-2',
         cloud_stage: 'prod',
-        registration_epoch: 1,
+        registration_epoch: liveCloudEpoch,
         oysterun_route: badRoute,
       });
       assert.equal(res.ok, false, `Invalid route must be rejected: ${badRoute}`);
@@ -385,7 +391,7 @@ try {
         {
           oysterun_host_id: 'host-home-2',
           cloud_stage: 'dev',
-          registration_epoch: 1,
+          registration_epoch: liveCloudEpoch,
           oysterun_route: '/app/sessions',
         },
         { expectedCloudStage: 'prod' }
@@ -397,14 +403,36 @@ try {
       validateOysterunNotificationTapPayload(
         {
           oysterun_host_id: 'host-home-2',
-          cloud_stage: 'prod',
-          registration_epoch: 2,
+          cloud_stage: 'dev',
+          registration_epoch: staleCloudEpoch,
           oysterun_route: '/app/sessions',
         },
-        { expectedCloudStage: 'prod', minKnownEpoch: 3 }
+        { expectedCloudStage: 'dev', expectedRegistrationEpoch: liveCloudEpoch }
       ).ok,
       false,
-      'Stale registration_epoch must be rejected'
+      'Stale/mismatched opaque registration_epoch must be rejected'
+    );
+    assert.equal(
+      validateOysterunNotificationTapPayload(
+        {
+          oysterun_host_id: 'host-home-2',
+          cloud_stage: 'dev',
+          oysterun_route: '/app/sessions',
+        },
+        { expectedCloudStage: 'dev', expectedRegistrationEpoch: liveCloudEpoch }
+      ).ok,
+      false,
+      'Missing registration_epoch when current epoch is known must be rejected'
+    );
+    assert.equal(
+      validateOysterunNotificationTapPayload({
+        oysterun_host_id: 'host-home-2',
+        cloud_stage: 'dev',
+        registration_epoch: 7 as unknown as string,
+        oysterun_route: '/app/sessions',
+      }).ok,
+      false,
+      'Non-string registration_epoch must be rejected'
     );
 
     // Native Credential Isolation & Zero Auto-Pairing in OysterunHostClient:
@@ -613,26 +641,28 @@ try {
     assert.match(bootstrapHtml, /enqueueBootstrapPendingLogout/);
     assert.match(bootstrapHtml, /flushBootstrapPendingLogouts/);
     assert.match(bootstrapHtml, /consumeNativePendingNotificationSwitch/);
-    // Seam #2: resolveBootstrapLocalInstallationId wired into ALL 3 device-key endpoints
-    // (QR enroll, authenticated session enroll, and /auth/verify-key) for Q3(b) B revocation sync.
+    // Seam #2 + J02: resolveBootstrapLocalInstallationId requires trusted Host cloud_stage
+    // and is wired into ALL 3 device-key endpoints with installation_id + installation_stage.
     assert.match(bootstrapHtml, /async function resolveBootstrapLocalInstallationId\s*\(/);
     assert.match(
       bootstrapHtml,
-      /async function enrollNativeHardwareKeyOnHost[\s\S]{0,2200}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*installationId/
+      /async function enrollNativeHardwareKeyOnHost[\s\S]{0,2400}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*resolvedInst\.installationId/
     );
     assert.match(
       bootstrapHtml,
-      /async function enrollNativeHardwareKeyWithAuthenticatedSession[\s\S]{0,2200}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*installationId/
+      /async function enrollNativeHardwareKeyWithAuthenticatedSession[\s\S]{0,2400}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*resolvedInst\.installationId/
     );
     assert.match(
       bootstrapHtml,
-      /async function loginWithNativeHardwareKey[\s\S]{0,3600}resolveBootstrapLocalInstallationId[\s\S]{0,900}\/auth\/verify-key[\s\S]{0,900}installation_id:\s*installationId/
+      /async function loginWithNativeHardwareKey[\s\S]{0,3800}resolveBootstrapLocalInstallationId[\s\S]{0,1000}\/auth\/verify-key[\s\S]{0,1000}installation_id:\s*resolvedInst\.installationId/
     );
 
-    // Behavioral execution check of Seam #2 helper: returns native installation_id when available,
-    // and resolves null without throwing (never blocking login) when native plugin fails/absent.
-    const helperStart = bootstrapHtml.indexOf('async function resolveBootstrapLocalInstallationId(');
-    const helperEnd = bootstrapHtml.indexOf('async function enrollNativeHardwareKeyOnHost(', helperStart);
+    // Behavioral execution check of Seam #2 + J02 helper:
+    // - Uses explicit trusted Host stage ('dev'/'beta'/'prod')
+    // - NEVER guesses/defaults to 'prod' when stage is missing/null/invalid (returns null)
+    // - Resolves null without throwing when plugin fails/absent
+    const helperStart = bootstrapHtml.indexOf('function normalizeTrustedHostCloudStage(');
+    const helperEnd = bootstrapHtml.indexOf('async function resolveTrustedStageForHostOrigin(', helperStart);
     assert.ok(helperStart > 0 && helperEnd > helperStart, 'resolveBootstrapLocalInstallationId helper exists');
     const helperSrc = bootstrapHtml.slice(helperStart, helperEnd);
     const makeHelper = (cap: unknown, localStorageMap = new Map<string, string>()) =>
@@ -646,7 +676,7 @@ try {
           localStorage: { getItem: (k: string) => localStorageMap.get(k) ?? null },
         },
         'https://api.oysterun.com'
-      ) as (stage?: string) => Promise<string | null>;
+      ) as (stage?: string | null) => Promise<{ installationId: string; cloudStage: string } | null>;
 
     const iosEnsureHelper = makeHelper({
       getPlatform: () => 'ios',
@@ -658,7 +688,24 @@ try {
         },
       },
     });
-    assert.equal(await iosEnsureHelper('beta'), 'inst-ios-beta');
+    assert.deepEqual(await iosEnsureHelper('dev'), {
+      installationId: 'inst-ios-dev',
+      cloudStage: 'dev',
+    });
+    assert.deepEqual(await iosEnsureHelper('beta'), {
+      installationId: 'inst-ios-beta',
+      cloudStage: 'beta',
+    });
+    assert.equal(
+      await iosEnsureHelper(null),
+      null,
+      'J02: missing trusted cloud_stage MUST return null instead of guessing prod'
+    );
+    assert.equal(
+      await iosEnsureHelper(''),
+      null,
+      'J02: empty trusted cloud_stage MUST return null instead of guessing prod'
+    );
 
     const androidEnsureHelper = makeHelper({
       getPlatform: () => 'android',
@@ -670,7 +717,10 @@ try {
         },
       },
     });
-    assert.equal(await androidEnsureHelper('prod'), 'inst-and-prod');
+    assert.deepEqual(await androidEnsureHelper('prod'), {
+      installationId: 'inst-and-prod',
+      cloudStage: 'prod',
+    });
 
     const failingPluginHelper = makeHelper({
       getPlatform: () => 'ios',
@@ -686,6 +736,193 @@ try {
       },
     });
     assert.equal(await failingPluginHelper('prod'), null, 'Plugin errors must resolve null without blocking login');
+
+    // J01 Bootstrap validator behavioral check with real Cloud ep_<hex> string:
+    const tapStart = bootstrapHtml.indexOf('const P903_NOTIFICATION_ROUTE_RE =');
+    const tapEnd = bootstrapHtml.indexOf('function resolveTrustedTargetForNotificationHostId(', tapStart);
+    assert.ok(tapStart > 0 && tapEnd > tapStart);
+    const validateBootstrapTap = new Function(
+      `${bootstrapHtml.slice(tapStart, tapEnd)}\nreturn validateBootstrapNotificationTapPayload;`
+    )() as (data: Record<string, unknown>, expectedEpoch?: string | null) => { ok: boolean; registrationEpoch?: string | null; reason?: string };
+    const bootOk = validateBootstrapTap(
+      {
+        oysterun_host_id: 'host-p903-live',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_2b59d23531cf8c5b0ad354d5',
+        oysterun_route: '/app/sessions/session-j/chat',
+      },
+      'ep_2b59d23531cf8c5b0ad354d5'
+    );
+    assert.equal(bootOk.ok, true, 'J01: bootstrap must accept Cloud opaque ep_<hex> string');
+    assert.equal(bootOk.registrationEpoch, 'ep_2b59d23531cf8c5b0ad354d5');
+    assert.equal(
+      validateBootstrapTap(
+        {
+          oysterun_host_id: 'host-p903-live',
+          cloud_stage: 'dev',
+          registration_epoch: 'ep_000000000000000000000001',
+          oysterun_route: '/app/sessions/session-j/chat',
+        },
+        'ep_2b59d23531cf8c5b0ad354d5'
+      ).ok,
+      false,
+      'J01: bootstrap must reject mismatched opaque registration_epoch'
+    );
+
+    // J03: Timeout (401 challenge_expired / 403 timeout) MUST NOT clear local native key index;
+    // ONLY explicit revocation codes (device_revoked, credential_revoked, device_not_authorized) clear it.
+    assert.match(bootstrapHtml, /const NATIVE_CREDENTIAL_CLEAR_CODES = new Set\(/);
+    const loginFnStart = bootstrapHtml.indexOf('const NATIVE_CREDENTIAL_CLEAR_CODES =');
+    const loginFnEnd = bootstrapHtml.indexOf('function closeBrowserApprovalOverlay(', loginFnStart);
+    assert.ok(loginFnStart > 0 && loginFnEnd > loginFnStart);
+    let clearedHosts: string[] = [];
+    let verifyResponse: { ok: boolean; status: number; body: Record<string, unknown> } = {
+      ok: false,
+      status: 401,
+      body: { code: 'challenge_expired', error: 'Challenge expired.' },
+    };
+    const runLoginWithKey = new Function(
+      'fetch',
+      'getDeviceKeyPlugin',
+      'readJson',
+      'clearNativeDeviceCredential',
+      'buildP851CanonicalPayload',
+      'utf8ToBase64',
+      'classifyNativeKeyErrorCode',
+      'resolveTrustedStageForHostOrigin',
+      'resolveBootstrapLocalInstallationId',
+      `${bootstrapHtml.slice(loginFnStart, loginFnEnd)}\nreturn loginWithNativeHardwareKey;`
+    )(
+      async (url: string) => {
+        if (url.endsWith('/auth/challenge')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              challenge_id: 'chl-1',
+              host_id: 'host-j03',
+              host_fingerprint: 'fp-1',
+              nonce: 'n-1',
+              expires_at_ms: Date.now() + 30_000,
+              canonical_payload: 'canon',
+              cloud_stage: 'dev',
+            }),
+          };
+        }
+        return {
+          ok: verifyResponse.ok,
+          status: verifyResponse.status,
+          json: async () => verifyResponse.body,
+        };
+      },
+      () => ({
+        signPayload: async () => ({ hardwareBacked: true, signatureBase64Url: 'sig-1' }),
+      }),
+      async (res: { json: () => Promise<unknown> }) => res.json(),
+      (hostId: string) => clearedHosts.push(hostId),
+      () => 'canon',
+      (s: string) => Buffer.from(s).toString('base64'),
+      () => '',
+      async () => 'dev',
+      async () => ({ installationId: 'inst-dev-a', cloudStage: 'dev' })
+    ) as (origin: string, hostId: string, credId: string) => Promise<string>;
+
+    // 1. 401 challenge_expired MUST keep key index intact (clearedHosts stays empty)
+    clearedHosts = [];
+    verifyResponse = { ok: false, status: 401, body: { code: 'challenge_expired', error: 'Challenge expired.' } };
+    await assert.rejects(runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'), (err: Error & { code?: string }) => {
+      assert.equal(err.code, 'challenge_expired');
+      return true;
+    });
+    assert.deepEqual(clearedHosts, [], 'J03: 401 challenge_expired must NEVER clear local key index');
+
+    // 2. 403 timeout / non-revocation error MUST keep key index intact
+    verifyResponse = { ok: false, status: 403, body: { code: 'request_timeout', error: 'Timed out' } };
+    await assert.rejects(runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'));
+    assert.deepEqual(clearedHosts, [], 'J03: 403 timeout must NEVER clear local key index');
+
+    // 3. Retry succeeds with fresh challenge once user unlocks in time
+    verifyResponse = { ok: true, status: 200, body: { token: 'dash-tok-ok' } };
+    assert.equal(await runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'), 'dash-tok-ok');
+
+    // 4. Explicit verified revocation (device_revoked) DOES clear local key index
+    verifyResponse = { ok: false, status: 401, body: { code: 'device_revoked', error: 'Revoked' } };
+    await assert.rejects(runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'), (err: Error & { code?: string }) => {
+      assert.equal(err.code, 'credential_revoked');
+      return true;
+    });
+    assert.deepEqual(clearedHosts, ['host-j03'], 'J03: explicit device_revoked MUST clear local key index');
+
+    // J04: Host list cards MUST use flex column + flex: 0 0 auto so 4..15 rows never squash
+    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*\{[\s\S]{0,160}display:\s*flex;[\s\S]{0,80}flex-direction:\s*column;/);
+    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*>\s*\*\s*\{[\s\S]{0,80}flex:\s*0\s+0\s+auto;/);
+    assert.match(bootstrapHtml, /\.my-host-card\s*\{[\s\S]{0,120}flex:\s*0\s+0\s+auto;/);
+
+    // J05: Workspace QR decoder bundles jsQR directly (decodes REAL approval QR with BarcodeDetector=undefined & window.jsQR=undefined)
+    const { decodeWorkspaceQrImageData } = await import('../src/oysterun/OysterunWorkspaceQrApproval');
+    assert.equal(typeof decodeWorkspaceQrImageData, 'function');
+    const origBarcode = (dom.window as unknown as Record<string, unknown>).BarcodeDetector;
+    const origWindowJsQr = (dom.window as unknown as Record<string, unknown>).jsQR;
+    (dom.window as unknown as Record<string, unknown>).BarcodeDetector = undefined;
+    (dom.window as unknown as Record<string, unknown>).jsQR = undefined;
+    try {
+      const { createRequire } = await import('node:module');
+      const reqRoot = createRequire(resolve(webChatDir, '../../../package.json'));
+      const QRCode = reqRoot('qrcode-terminal/vendor/QRCode/index.js');
+      const qrPayloadStr = JSON.stringify({
+        type: 'oysterun_browser_approval',
+        version: 1,
+        host_id: 'host-work-1',
+        transaction_id: 'tx-j05-real',
+        approval_secret: 'sec-j05-real',
+      });
+      const qr = new QRCode(-1, 1);
+      qr.addData(qrPayloadStr);
+      qr.make();
+      const scale = 6;
+      const margin = 4;
+      const n = qr.modules.length;
+      const size = (n + margin * 2) * scale;
+      const rgba = new Uint8ClampedArray(size * size * 4).fill(255);
+      for (let r = 0; r < n; r += 1) {
+        for (let c = 0; c < n; c += 1) {
+          if (!qr.modules[r][c]) continue;
+          for (let dy = 0; dy < scale; dy += 1) {
+            for (let dx = 0; dx < scale; dx += 1) {
+              const py = (r + margin) * scale + dy;
+              const px = (c + margin) * scale + dx;
+              const idx = (py * size + px) * 4;
+              rgba[idx] = 0;
+              rgba[idx + 1] = 0;
+              rgba[idx + 2] = 0;
+              rgba[idx + 3] = 255;
+            }
+          }
+        }
+      }
+      const decodedReal = decodeWorkspaceQrImageData(rgba, size, size);
+      assert.equal(
+        decodedReal,
+        qrPayloadStr,
+        'J05: bundled jsQR must decode real browser-approval QR with BarcodeDetector & window.jsQR both undefined'
+      );
+      const workspaceSrc = readFileSync(
+        resolve(webChatDir, 'src/oysterun/OysterunWorkspaceQrApproval.tsx'),
+        'utf8'
+      );
+      assert.match(workspaceSrc, /import jsQR from 'jsqr';/);
+      // J06: Workspace approval confirmation modal uses dedicated z-index above P449 notice rail (330)
+      assert.match(workspaceSrc, /backdropClassName="oysterun-workspace-approval-backdrop"/);
+      const workspaceCss = readFileSync(
+        resolve(webChatDir, 'src/oysterun/OysterunWorkspaceQrApproval.css'),
+        'utf8'
+      );
+      const zMatch = workspaceCss.match(/\.oysterun-overlay-backdrop\.oysterun-workspace-approval-backdrop[\s\S]{0,120}z-index:\s*(\d+)/);
+      assert.ok(zMatch && Number(zMatch[1]) > 330, 'J06: approval modal backdrop z-index must exceed notice rail (330)');
+    } finally {
+      (dom.window as unknown as Record<string, unknown>).BarcodeDetector = origBarcode;
+      (dom.window as unknown as Record<string, unknown>).jsQR = origWindowJsQr;
+    }
 
     // All 5 scan buttons use unified "Scan QR Code" (no legacy "Scan QR Code to Pair a Host").
     assert.doesNotMatch(bootstrapHtml, /Scan QR Code to Pair a Host/);

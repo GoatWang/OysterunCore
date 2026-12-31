@@ -362,13 +362,13 @@ public final class OysterunPushPresentation {
 
         public final String hostId;
         public final String cloudStage;
-        public final Integer registrationEpoch;
+        public final String registrationEpoch;
         public final String route;
 
         public ValidatedNotificationTap(
             String hostId,
             String cloudStage,
-            Integer registrationEpoch,
+            String registrationEpoch,
             String route
         ) {
             this.hostId = hostId;
@@ -376,6 +376,14 @@ public final class OysterunPushPresentation {
             this.registrationEpoch = registrationEpoch;
             this.route = route;
         }
+    }
+
+    private static final java.util.regex.Pattern REGISTRATION_EPOCH_PATTERN =
+        java.util.regex.Pattern.compile("^[^\\s\\x00-\\x1F\\x7F]{1,64}$");
+
+    public static boolean isValidRegistrationEpoch(String value) {
+        if (value == null || value.isEmpty() || value.length() > 64) return false;
+        return REGISTRATION_EPOCH_PATTERN.matcher(value).matches();
     }
 
     public static boolean isValidRelativeAppRoute(String route) {
@@ -396,7 +404,7 @@ public final class OysterunPushPresentation {
     public static ValidatedNotificationTap validateNotificationTap(
         Map<String, String> data,
         String expectedCloudStage,
-        Integer minKnownEpoch
+        String expectedRegistrationEpoch
     ) {
         if (data == null) return null;
         String hostId = data.get("oysterun_host_id");
@@ -418,15 +426,20 @@ public final class OysterunPushPresentation {
             }
         }
 
-        Integer registrationEpoch = null;
+        // P903 contract.json (lines 18-19, 32-41): registration_epoch is an opaque 1..64 char string
+        // (e.g. "ep_2b59d23531cf8c5b0ad354d5"), matched by exact string equality.
+        String registrationEpoch = null;
         String rawEpoch = data.get("registration_epoch");
-        if (rawEpoch != null && !rawEpoch.trim().isEmpty()) {
-            try {
-                int parsed = Integer.parseInt(rawEpoch.trim());
-                if (parsed < 0) return null;
-                if (minKnownEpoch != null && parsed < minKnownEpoch) return null;
-                registrationEpoch = parsed;
-            } catch (NumberFormatException ignored) {
+        if (rawEpoch != null) {
+            String trimmedEpoch = rawEpoch.trim();
+            if (!trimmedEpoch.isEmpty()) {
+                if (!isValidRegistrationEpoch(trimmedEpoch)) return null;
+                registrationEpoch = trimmedEpoch;
+            }
+        }
+        if (expectedRegistrationEpoch != null && !expectedRegistrationEpoch.trim().isEmpty()) {
+            String expected = expectedRegistrationEpoch.trim();
+            if (registrationEpoch == null || !expected.equals(registrationEpoch)) {
                 return null;
             }
         }

@@ -410,29 +410,77 @@ export class HostPushTargetManager {
     credentialId,
     installationId,
     registrationEpoch = null,
+    cloudStage = null,
+    stageVerified = false,
+    isInitialEnroll = false,
   }) {
     const normalizedCred = normalizeString(credentialId);
     const normalizedInst = normalizeString(installationId);
     if (!normalizedCred || !isValidInstallationId(normalizedInst)) {
       return { recorded: false };
     }
+    const normalizedStage = (() => {
+      const s = normalizeString(cloudStage)?.toLowerCase() || "";
+      return s === "prod" || s === "beta" || s === "dev" ? s : null;
+    })();
     let epoch = isValidEpoch(registrationEpoch) ? registrationEpoch.trim() : null;
-    if (!epoch) {
-      const current = this.readState();
-      epoch = current.registration_epoch || null;
-    }
+    let preserved = false;
+    let preservedInstallationId = null;
     await this.mutateState((state) => {
+      const effectiveEpoch = epoch || state.registration_epoch || null;
+      const existing = state.credential_installations[normalizedCred];
+      if (
+        existing &&
+        existing.installation_id &&
+        existing.installation_id !== normalizedInst &&
+        (!effectiveEpoch ||
+          !existing.registration_epoch ||
+          existing.registration_epoch === effectiveEpoch)
+      ) {
+        const targetsList = Array.isArray(state.targets) ? state.targets : [];
+        const existingInTargets = targetsList.some(
+          (t) => t && t.installation_id === existing.installation_id
+        );
+        const newInTargets = targetsList.some(
+          (t) => t && t.installation_id === normalizedInst
+        );
+        // J02 defensive guard: NEVER overwrite a valid existing mapping in the same epoch
+        // with an unverified or cross-stage installation_id. Only allow replacement when:
+        // (a) the new installation_id is itself verified in the current epoch's Cloud targets, OR
+        // (b) it is an explicit initial enroll / stage-verified write AND the old ID is no longer in targets.
+        const allowOverwrite =
+          newInTargets ||
+          (!existingInTargets && (stageVerified === true || isInitialEnroll === true));
+        if (!allowOverwrite) {
+          preserved = true;
+          preservedInstallationId = existing.installation_id;
+          return state;
+        }
+      }
       state.credential_installations[normalizedCred] = {
         installation_id: normalizedInst,
-        registration_epoch: epoch || state.registration_epoch || null,
+        registration_epoch: effectiveEpoch,
+        ...(normalizedStage ? { cloud_stage: normalizedStage } : {}),
         recorded_at: this.now().toISOString(),
       };
+      epoch = effectiveEpoch;
       return state;
     });
+    if (preserved) {
+      return {
+        recorded: false,
+        preserved_existing: true,
+        reason: "existing_mapping_protected",
+        credential_id: normalizedCred,
+        installation_id: preservedInstallationId,
+        registration_epoch: epoch,
+      };
+    }
     return {
       recorded: true,
       credential_id: normalizedCred,
       installation_id: normalizedInst,
+      ...(normalizedStage ? { cloud_stage: normalizedStage } : {}),
       registration_epoch: epoch,
     };
   }

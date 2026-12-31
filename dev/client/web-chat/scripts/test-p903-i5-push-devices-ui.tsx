@@ -272,7 +272,18 @@ try {
       if (req.pathname === '/devices/push/targets') return pendingTargets;
       return jsonResponse({});
     });
-    assert.equal(document.getElementById('host-push-devices-loading')?.textContent?.trim(), 'Loading…');
+    const waitForCondition = async (predicate: () => boolean, label: string, maxAttempts = 40) => {
+      for (let i = 0; i < maxAttempts; i += 1) {
+        if (predicate()) return;
+        await flush(4);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(predicate(), `Timed out waiting for: ${label}`);
+    };
+    await waitForCondition(
+      () => document.getElementById('host-push-devices-loading')?.textContent?.trim() === 'Loading…',
+      'Loading… state'
+    );
     resolveTargets(
       jsonResponse({
         contract_version: 'v2',
@@ -283,7 +294,17 @@ try {
         targets: [],
       })
     );
-    await flush();
+    await waitForCondition(
+      () =>
+        document.getElementById('host-push-devices-unavailable')?.textContent?.trim() ===
+          'Unavailable' &&
+        notices.some(
+          (n) =>
+            n.error === true &&
+            n.text === 'Could not load push devices. Reopen Host Preferences to try again.'
+        ),
+      'Unavailable state and exact pink P449 notice'
+    );
     assert.equal(document.getElementById('host-push-devices-unavailable')?.textContent?.trim(), 'Unavailable');
     assert.ok(
       notices.some(

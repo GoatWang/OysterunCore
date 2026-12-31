@@ -163,9 +163,9 @@ try {
   await page.getByRole("button", { name: "Open Oysterun" }).click();
   await expect(page.locator("#host-preferences-remote-section")).toBeVisible();
 
-  // 1. All 21 info buttons (P901 Connection 4-section layout + Host Settings incl. Mac login + Advanced & AI + Debug) have crisp P819 Option A 15px info.circle SVG buttons (no 24px gray circle, no Unicode ⓘ).
+  // 1. All 22 info buttons (P901 Connection 4-section layout + Host Settings incl. Mac login + P903 Push Devices + Advanced & AI + Debug) have crisp P819 Option A 15px info.circle SVG buttons (no 24px gray circle, no Unicode ⓘ).
   const infoButtons = page.locator("[data-oysterun-info-btn]");
-  await expect(infoButtons).toHaveCount(21);
+  await expect(infoButtons).toHaveCount(22);
   const allIconMetrics = await infoButtons.evaluateAll((buttons) =>
     buttons.map((btn) => {
       const svg = btn.querySelector("svg.hp-info-icon");
@@ -197,7 +197,11 @@ try {
       };
     })
   );
-  assert.equal(allIconMetrics.length, 21);
+  assert.equal(allIconMetrics.length, 22);
+  assert.ok(
+    allIconMetrics.some((m) => m.sectionId === "push-info"),
+    "P903-I5 Push Devices info button (data-oysterun-info-btn='push-info') must be present"
+  );
   for (const m of allIconMetrics) {
     assert.equal(m.hasUnicodeInfo, false, `${m.sectionId}: must not render Unicode ⓘ`);
     assert.equal(m.hasSvg, true, `${m.sectionId}: must render svg.hp-info-icon`);

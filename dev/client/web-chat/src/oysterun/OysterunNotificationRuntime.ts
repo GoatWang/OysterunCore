@@ -837,13 +837,14 @@ export function isOysterunNativePushEligibleForCurrentHost(): boolean {
 const P903_NOTIFICATION_ROUTE_RE =
   /^\/app(?:\/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$/;
 const P903_HOST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const P903_REGISTRATION_EPOCH_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
 
 export type ValidatedNotificationTapPayload =
   | {
       ok: true;
       hostId: string;
       cloudStage: 'prod' | 'beta' | 'dev';
-      registrationEpoch: number | null;
+      registrationEpoch: string | null;
       route: string;
     }
   | {
@@ -860,14 +861,16 @@ export type ValidatedNotificationTapPayload =
 
 /**
  * P903-I4 / N04 strict notification tap payload validator matching contract.json.
- * Rejects missing hostId, cross-stage payloads, stale epochs, absolute URLs,
+ * registration_epoch is an opaque 1..64 char string (e.g. "ep_2b59d23531cf8c5b0ad354d5")
+ * compared by exact string equality against expectedRegistrationEpoch.
+ * Rejects missing hostId, cross-stage payloads, stale/mismatched epochs, absolute URLs,
  * protocol-relative URLs, path traversal (..), backslashes, newlines, and non-/app routes.
  */
 export function validateOysterunNotificationTapPayload(
   rawData: Record<string, unknown> | null | undefined,
   options: {
     expectedCloudStage?: string | null;
-    minKnownEpoch?: number | null;
+    expectedRegistrationEpoch?: string | null;
   } = {}
 ): ValidatedNotificationTapPayload {
   const data = rawData && typeof rawData === 'object' ? rawData : {};
@@ -884,21 +887,25 @@ export function validateOysterunNotificationTapPayload(
     if (rawStage !== expected) return { ok: false, reason: 'stage_mismatch' };
   }
 
-  let registrationEpoch: number | null = null;
-  if (data.registration_epoch !== undefined && data.registration_epoch !== null && data.registration_epoch !== '') {
-    const parsedEpoch =
-      typeof data.registration_epoch === 'number'
-        ? data.registration_epoch
-        : Number.parseInt(String(data.registration_epoch), 10);
-    if (!Number.isInteger(parsedEpoch) || parsedEpoch < 0) {
+  let registrationEpoch: string | null = null;
+  if (data.registration_epoch !== undefined && data.registration_epoch !== null) {
+    if (typeof data.registration_epoch !== 'string') {
       return { ok: false, reason: 'invalid_registration_epoch' };
     }
-    registrationEpoch = parsedEpoch;
-    if (
-      typeof options.minKnownEpoch === 'number' &&
-      Number.isInteger(options.minKnownEpoch) &&
-      parsedEpoch < options.minKnownEpoch
-    ) {
+    const trimmedEpoch = data.registration_epoch.trim();
+    if (trimmedEpoch) {
+      if (!P903_REGISTRATION_EPOCH_RE.test(trimmedEpoch)) {
+        return { ok: false, reason: 'invalid_registration_epoch' };
+      }
+      registrationEpoch = trimmedEpoch;
+    }
+  }
+  const expectedEpoch =
+    typeof options.expectedRegistrationEpoch === 'string'
+      ? options.expectedRegistrationEpoch.trim()
+      : '';
+  if (expectedEpoch) {
+    if (!registrationEpoch || registrationEpoch !== expectedEpoch) {
       return { ok: false, reason: 'stale_registration_epoch' };
     }
   }

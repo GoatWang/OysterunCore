@@ -11,8 +11,29 @@
 // - Cancel / Approve / Decline returns straight to the active conversation without logging out.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import jsQR from 'jsqr';
 import { OysterunOverlay } from './OysterunOverlay';
 import { showOysterunShellNotice } from './OysterunShellNotice';
+import './OysterunWorkspaceQrApproval.css';
+
+export function decodeWorkspaceQrImageData(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): string {
+  if (!width || !height || !data?.length) return '';
+  const bundledResult = jsQR(data, width, height, { inversionAttempts: 'attemptBoth' });
+  if (bundledResult?.data) return bundledResult.data;
+  const globalJsQr = (
+    window as unknown as {
+      jsQR?: (d: Uint8ClampedArray, w: number, h: number, opts?: unknown) => { data?: string } | null;
+    }
+  ).jsQR;
+  if (typeof globalJsQr === 'function') {
+    return globalJsQr(data, width, height, { inversionAttempts: 'attemptBoth' })?.data || '';
+  }
+  return '';
+}
 
 type OysterunDeviceKeyBridge = {
   hasHostKey: (options: { hostId: string }) => Promise<{
@@ -472,9 +493,8 @@ export function OysterunWorkspaceQrApproval({
           // Fall back to jsQR if present.
         }
       }
-      const jsQr = (window as unknown as { jsQR?: (data: Uint8ClampedArray, w: number, h: number, opts?: unknown) => { data?: string } | null }).jsQR;
       const canvas = canvasRef.current;
-      if (typeof jsQr !== 'function' || !canvas) return '';
+      if (!canvas) return '';
       const width = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
       const height = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
       if (!width || !height) return '';
@@ -484,7 +504,7 @@ export function OysterunWorkspaceQrApproval({
       if (!ctx) return '';
       ctx.drawImage(source, 0, 0, width, height);
       const imageData = ctx.getImageData(0, 0, width, height);
-      return jsQr(imageData.data, width, height, { inversionAttempts: 'dontInvert' })?.data || '';
+      return decodeWorkspaceQrImageData(imageData.data, width, height);
     };
 
     void (async () => {
@@ -562,18 +582,19 @@ export function OysterunWorkspaceQrApproval({
         }
       }
       if (!decoded) {
-        const jsQr = (window as unknown as { jsQR?: (data: Uint8ClampedArray, w: number, h: number, opts?: unknown) => { data?: string } | null }).jsQR;
         const canvas = canvasRef.current;
-        if (typeof jsQr === 'function' && canvas && img.naturalWidth && img.naturalHeight) {
+        if (canvas && img.naturalWidth && img.naturalHeight) {
           canvas.width = img.naturalWidth;
           canvas.height = img.naturalHeight;
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           if (ctx) {
             ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight);
             const imageData = ctx.getImageData(0, 0, img.naturalWidth, img.naturalHeight);
-            decoded = jsQr(imageData.data, img.naturalWidth, img.naturalHeight, {
-              inversionAttempts: 'dontInvert',
-            })?.data || '';
+            decoded = decodeWorkspaceQrImageData(
+              imageData.data,
+              img.naturalWidth,
+              img.naturalHeight
+            );
           }
         }
       }
@@ -660,6 +681,7 @@ export function OysterunWorkspaceQrApproval({
         open
         title="Approve browser sign-in?"
         testId="oysterun-workspace-browser-approval-overlay"
+        backdropClassName="oysterun-workspace-approval-backdrop"
         actions={[
           {
             label: approvalBusy ? 'Approving…' : 'Approve Sign-In',

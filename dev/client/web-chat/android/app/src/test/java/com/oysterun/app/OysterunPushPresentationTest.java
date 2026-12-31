@@ -281,27 +281,40 @@ public class OysterunPushPresentationTest {
 
     @Test
     public void notificationTapValidatorEnforcesP903ContractAndRejectsAllInvalidRoutes() {
+        String liveEpoch = "ep_2b59d23531cf8c5b0ad354d5";
+        String staleEpoch = "ep_000000000000000000000001";
         Map<String, String> valid = new HashMap<>();
-        valid.put("oysterun_host_id", "host_home_mac");
-        valid.put("cloud_stage", "beta");
-        valid.put("registration_epoch", "4");
-        valid.put("oysterun_route", "/app/sessions/sess-1/chat?tab=main");
+        valid.put("oysterun_host_id", "host-p903-live");
+        valid.put("cloud_stage", "dev");
+        valid.put("registration_epoch", liveEpoch);
+        valid.put("oysterun_route", "/app/sessions/session-j/chat?tab=main");
         OysterunPushPresentation.ValidatedNotificationTap ok =
-            OysterunPushPresentation.validateNotificationTap(valid, "beta", 3);
+            OysterunPushPresentation.validateNotificationTap(valid, "dev", liveEpoch);
         assertTrue(ok != null);
-        assertEquals("host_home_mac", ok.hostId);
-        assertEquals("beta", ok.cloudStage);
-        assertEquals(Integer.valueOf(4), ok.registrationEpoch);
-        assertEquals("/app/sessions/sess-1/chat?tab=main", ok.route);
+        assertEquals("host-p903-live", ok.hostId);
+        assertEquals("dev", ok.cloudStage);
+        assertEquals(liveEpoch, ok.registrationEpoch);
+        assertEquals("/app/sessions/session-j/chat?tab=main", ok.route);
 
-        // Cross-stage and stale registration_epoch must fail closed.
-        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "prod", 3));
-        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "beta", 5));
+        // No expected epoch yet still validates opaque ep_<hex> string.
+        assertTrue(OysterunPushPresentation.validateNotificationTap(valid, "dev", null) != null);
+
+        // Cross-stage, mismatched/stale registration_epoch, oversized epoch, and missing epoch when known must fail closed.
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "prod", liveEpoch));
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(valid, "dev", staleEpoch));
+
+        Map<String, String> missingEpoch = new HashMap<>(valid);
+        missingEpoch.remove("registration_epoch");
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(missingEpoch, "dev", liveEpoch));
+
+        Map<String, String> oversizedEpoch = new HashMap<>(valid);
+        oversizedEpoch.put("registration_epoch", "e".repeat(65));
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(oversizedEpoch, "dev", null));
 
         // Missing oysterun_host_id must abort (never fall back to recent/first Host).
         Map<String, String> missingHost = new HashMap<>(valid);
         missingHost.remove("oysterun_host_id");
-        assertEquals(null, OysterunPushPresentation.validateNotificationTap(missingHost, "beta", 1));
+        assertEquals(null, OysterunPushPresentation.validateNotificationTap(missingHost, "dev", liveEpoch));
 
         // All 6 invalid_tap_routes from P903 contract.json must fail closed.
         String[] invalidRoutes = {
@@ -318,7 +331,7 @@ public class OysterunPushPresentationTest {
             assertEquals(
                 "Route must be rejected: " + badRoute,
                 null,
-                OysterunPushPresentation.validateNotificationTap(bad, "beta", 1)
+                OysterunPushPresentation.validateNotificationTap(bad, "dev", liveEpoch)
             );
         }
     }

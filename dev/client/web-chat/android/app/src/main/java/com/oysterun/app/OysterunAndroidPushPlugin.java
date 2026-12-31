@@ -46,22 +46,23 @@ public class OysterunAndroidPushPlugin extends Plugin {
     private volatile StandardIntegrityManager.StandardIntegrityTokenProvider cachedProvider;
     private volatile long cachedProjectNumber = -1L;
 
-    static Integer getKnownRegistrationEpoch(Context context, String hostId, String cloudStage) {
+    static String getKnownRegistrationEpoch(Context context, String hostId, String cloudStage) {
         if (context == null || hostId == null || hostId.trim().isEmpty()) return null;
-        String key = "epoch:" + normalizeStage(cloudStage) + ":" + hostId.trim();
+        String key = "epoch_str:" + normalizeStage(cloudStage) + ":" + hostId.trim();
         SharedPreferences p = context.getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
-        if (!p.contains(key)) return null;
-        return p.getInt(key, -1);
+        String raw = p.getString(key, null);
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        return OysterunPushPresentation.isValidRegistrationEpoch(trimmed) ? trimmed : null;
     }
 
-    private void recordRegistrationEpoch(String hostId, String cloudStage, int epoch) {
-        if (epoch < 0 || hostId == null || hostId.trim().isEmpty()) return;
-        String key = "epoch:" + normalizeStage(cloudStage) + ":" + hostId.trim();
+    private void recordRegistrationEpoch(String hostId, String cloudStage, String epoch) {
+        if (epoch == null || hostId == null || hostId.trim().isEmpty()) return;
+        String trimmed = epoch.trim();
+        if (!OysterunPushPresentation.isValidRegistrationEpoch(trimmed)) return;
+        String key = "epoch_str:" + normalizeStage(cloudStage) + ":" + hostId.trim();
         SharedPreferences p = getContext().getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
-        int current = p.getInt(key, -1);
-        if (epoch > current) {
-            p.edit().putInt(key, epoch).apply();
-        }
+        p.edit().putString(key, trimmed).apply();
     }
 
     private static String normalizeStage(String raw) {
@@ -313,8 +314,10 @@ public class OysterunAndroidPushPlugin extends Plugin {
                     return;
                 }
                 if (res.json.has("registration_epoch")) {
-                    int epoch = res.json.optInt("registration_epoch", -1);
-                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                    String epoch = res.json.optString("registration_epoch", "").trim();
+                    if (OysterunPushPresentation.isValidRegistrationEpoch(epoch)) {
+                        recordRegistrationEpoch(hostId, stage, epoch);
+                    }
                 }
                 JSObject resolved = JSObject.fromJSONObject(res.json);
                 if (!resolved.has("installation_id") || resolved.getString("installation_id", "").trim().isEmpty()) {
@@ -382,8 +385,10 @@ public class OysterunAndroidPushPlugin extends Plugin {
                     return;
                 }
                 if (res.json.has("registration_epoch")) {
-                    int epoch = res.json.optInt("registration_epoch", -1);
-                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                    String epoch = res.json.optString("registration_epoch", "").trim();
+                    if (OysterunPushPresentation.isValidRegistrationEpoch(epoch)) {
+                        recordRegistrationEpoch(hostId, stage, epoch);
+                    }
                 }
                 call.resolve(JSObject.fromJSONObject(res.json));
             } catch (Exception err) {
@@ -467,8 +472,10 @@ public class OysterunAndroidPushPlugin extends Plugin {
                     return;
                 }
                 if (res.json.has("registration_epoch")) {
-                    int epoch = res.json.optInt("registration_epoch", -1);
-                    if (epoch >= 0) recordRegistrationEpoch(hostId, stage, epoch);
+                    String epoch = res.json.optString("registration_epoch", "").trim();
+                    if (OysterunPushPresentation.isValidRegistrationEpoch(epoch)) {
+                        recordRegistrationEpoch(hostId, stage, epoch);
+                    }
                 }
                 call.resolve(JSObject.fromJSONObject(res.json));
             } catch (Exception err) {

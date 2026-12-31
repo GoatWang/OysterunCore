@@ -53,20 +53,26 @@ enum OysterunForegroundPushPresentation: Equatable {
 struct OysterunValidatedNotificationTap: Equatable {
     let hostId: String
     let cloudStage: String
-    let registrationEpoch: Int?
+    let registrationEpoch: String?
     let route: String
 }
 
 /// P903-I4 / N04: Strict pure notification tap validator (also unit-tested directly with swiftc).
 enum OysterunNotificationTapValidator {
     private static let hostIdPattern = #"^[A-Za-z0-9_-]{1,128}$"#
+    private static let epochPattern = #"^[^\s\u{0000}-\u{001F}\u{007F}]{1,64}$"#
     private static let routePattern =
         #"^/app(?:/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$"#
+
+    static func isValidRegistrationEpoch(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 64 else { return false }
+        return value.range(of: epochPattern, options: .regularExpression) != nil
+    }
 
     static func validate(
         userInfo: [AnyHashable: Any],
         expectedCloudStage: String? = nil,
-        minKnownEpoch: Int? = nil
+        expectedRegistrationEpoch: String? = nil
     ) -> OysterunValidatedNotificationTap? {
         let hostId = stringValue(userInfo["oysterun_host_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hostId.isEmpty,
@@ -86,26 +92,22 @@ enum OysterunNotificationTapValidator {
             return nil
         }
 
-        var registrationEpoch: Int? = nil
+        // P903 contract.json (lines 18-19, 32-41): registration_epoch is an opaque 1..64 char string
+        // (e.g. "ep_2b59d23531cf8c5b0ad354d5"), matched by exact string equality.
+        var registrationEpoch: String? = nil
         if let rawEpoch = userInfo["registration_epoch"], !(rawEpoch is NSNull) {
-            let parsed: Int?
-            if let intVal = rawEpoch as? Int {
-                parsed = intVal
-            } else if let numVal = rawEpoch as? NSNumber {
-                parsed = numVal.intValue
-            } else if let strVal = rawEpoch as? String {
-                let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
-                parsed = trimmed.isEmpty ? nil : Int(trimmed)
-            } else {
-                parsed = nil
+            guard let strVal = rawEpoch as? String else {
+                return nil
             }
-            if let epoch = parsed {
-                guard epoch >= 0 else { return nil }
-                if let known = minKnownEpoch, epoch < known {
-                    return nil
-                }
-                registrationEpoch = epoch
-            } else if !(rawEpoch is String && (rawEpoch as! String).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                guard isValidRegistrationEpoch(trimmed) else { return nil }
+                registrationEpoch = trimmed
+            }
+        }
+        if let expectedEpoch = expectedRegistrationEpoch?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !expectedEpoch.isEmpty {
+            guard let actualEpoch = registrationEpoch, actualEpoch == expectedEpoch else {
                 return nil
             }
         }

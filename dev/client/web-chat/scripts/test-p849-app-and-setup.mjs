@@ -609,10 +609,16 @@ test("P849 App T4: Layer-4 immediate revocation halts auto-reconnect loops, clea
   await app.finishColdStartPushReplay();
   await flush(50);
 
-  // Revoked Host must be removed from saved pairings, token cleared, push unregistered, My Hosts refreshed, ZERO 3000ms reconnect retries!
+  // Revoked Host must be removed from saved pairings, token cleared, My Hosts refreshed, ZERO 3000ms reconnect retries!
+  // P903-I4 / J07: Because the Account session is still signed in, global PushNotifications.unregister()
+  // MUST NOT be called here so push delivery for other valid Account Hosts stays intact.
   assert.deepEqual(app.getSavedPairings(), []);
   assert.ok(app.getClearedTokenOrigins().includes(revokedOrigin));
-  assert.ok(app.getPushUnregisterCalls() >= 1);
+  assert.equal(
+    app.getPushUnregisterCalls(),
+    0,
+    "Active Account session must NOT wipe global push registration when one Host is revoked"
+  );
   assert.ok(myHostsFetched >= 1, "My Hosts must be refreshed on revocation");
   assert.equal(
     app.scheduledTimers.filter((t) => !t.cleared && t.delay === 3000).length,
@@ -622,6 +628,50 @@ test("P849 App T4: Layer-4 immediate revocation halts auto-reconnect loops, clea
   assert.equal(app.el("p449-notice-slot").hidden, false);
   assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true);
   assert.match(app.el("status").textContent, /Local only|no longer bound/i);
+
+  // Separate check: when signed out with ZERO remaining Saved Hosts and ZERO Account session,
+  // revoking the last local Host DOES unregister global PushNotifications.
+  const localOnlyApp = mountBootstrap({
+    platform: "ios",
+    native: true,
+    session: null,
+    savedTargets: [
+      {
+        direct_host_url: revokedOrigin,
+        display_name: "Last Local Mac",
+        host_id: "h-revoked000000001",
+      },
+    ],
+    dashboardTokens: { [revokedOrigin]: "stale-dash-tok-local" },
+    responder: (url) => {
+      if (url.pathname.startsWith("/api/connectivity/listener-name/")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ host_id: "h-revoked000000001", origin: revokedOrigin }),
+        };
+      }
+      if (url.origin === revokedOrigin && url.pathname === "/auth/app-handoff") {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "X-Oysterun-Error-Code": "account_required_for_managed_tunnel" }),
+          json: async () => ({ code: "account_required_for_managed_tunnel", error: "Account binding required" }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => localOnlyApp.dom.window.close());
+  await localOnlyApp.finishColdStartPushReplay();
+  await flush(50);
+  assert.deepEqual(localOnlyApp.getSavedPairings(), []);
+  assert.ok(localOnlyApp.getClearedTokenOrigins().includes(revokedOrigin));
+  assert.ok(
+    localOnlyApp.getPushUnregisterCalls() >= 1,
+    "Revoking the last local Host with no active Account session MUST unregister push"
+  );
 });
 
 test("P849 Web T5: OysterunSetupSurface Step 2B and OysterunHostAuthBoundary revocation contracts", () => {
@@ -4999,7 +5049,7 @@ test("P849 Case1 c-16 T18: Post-bind queued/native write ownership prevents stal
     app.w.localStorage.setItem(ACCOUNT_SESSION_KEY, JSON.stringify(sessionB));
     app.el("account-bind-cancel-btn").click();
     await flush(80);
-    const openBtnB = app.w.document.querySelector('[data-host-action="open"]');
+    const openBtnB = app.w.document.querySelector('#my-hosts-list [data-host-action="open"]');
     assert.ok(openBtnB, "Session B must see Open button for same Host on My Hosts");
     openBtnB.click();
     await flush(120);

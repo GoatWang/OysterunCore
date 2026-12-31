@@ -105,15 +105,17 @@ public class MainActivity extends BridgeActivity {
             return true;
         }
 
-        Integer minKnownEpoch = OysterunAndroidPushPlugin.getKnownRegistrationEpoch(
+        String knownEpoch = OysterunAndroidPushPlugin.getKnownRegistrationEpoch(
             this,
             validated.hostId,
             validated.cloudStage
         );
-        if (minKnownEpoch != null && validated.registrationEpoch != null && validated.registrationEpoch < minKnownEpoch) {
-            Log.w(TAG, "aborted stale-epoch notification tap (" + validated.registrationEpoch + " < " + minKnownEpoch + ")");
-            stripPushExtras(intent);
-            return true;
+        if (knownEpoch != null && !knownEpoch.isEmpty()) {
+            if (validated.registrationEpoch == null || !knownEpoch.equals(validated.registrationEpoch)) {
+                Log.w(TAG, "aborted stale/mismatched-epoch notification tap (" + validated.registrationEpoch + " != " + knownEpoch + ")");
+                stripPushExtras(intent);
+                return true;
+            }
         }
 
         String currentUrl = bridge != null && bridge.getWebView() != null ? bridge.getWebView().getUrl() : "";

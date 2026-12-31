@@ -715,14 +715,17 @@
         }
       }
 
-      /* P805: My Host Card (single Open action) */
+      /* P805 / J04: My Host Card (flex column with natural card height so 4..15 rows never squash) */
       .my-hosts-list {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: 10px;
+        align-items: stretch;
       }
 
       .my-host-card {
         width: 100%;
+        flex: 0 0 auto;
         border-radius: 14px;
         border: 1px solid rgba(39, 28, 18, 0.16);
         background: #fff;
@@ -1225,9 +1228,15 @@
       }
 
       .host-list-scroll-box {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: 8px;
+        align-items: stretch;
         border-radius: 14px;
+      }
+
+      .host-list-scroll-box > * {
+        flex: 0 0 auto;
       }
 
       .host-list-scroll-box.is-scrollable {
@@ -2264,17 +2273,21 @@
           return expected;
         }
 
-        // P903-I3/I4 Seam #2: Best-effort local installation_id resolver for /auth/devices/enroll
-        // and /auth/verify-key so the Host can record credential_id -> installation_id for
-        // synchronized device-key + push revocation (Q3(b) B / FIX-12.revoke).
+        // P903-I3/I4 Seam #2 + J02: Best-effort stage-scoped local installation_id resolver
+        // for /auth/devices/enroll and /auth/verify-key so the Host can record
+        // credential_id -> installation_id for synchronized revocation (Q3(b) B / FIX-12.revoke).
+        // J02 HARD RULE: Requires an explicit trusted Host cloud_stage ('prod' | 'beta' | 'dev');
+        // NEVER guesses/defaults to 'prod' (if missing, returns null so we never overwrite with a cross-stage ID).
         // Never throws, never blocks login, and never triggers Host pairing.
-        async function resolveBootstrapLocalInstallationId(preferredStage) {
+        function normalizeTrustedHostCloudStage(rawStage) {
+          const s = typeof rawStage === 'string' ? rawStage.trim().toLowerCase() : '';
+          return s === 'prod' || s === 'beta' || s === 'dev' ? s : null;
+        }
+
+        async function resolveBootstrapLocalInstallationId(trustedHostStage) {
           try {
-            const rawStage = String(preferredStage || '').trim().toLowerCase();
-            const cloudStage =
-              rawStage === 'prod' || rawStage === 'beta' || rawStage === 'dev'
-                ? rawStage
-                : 'prod';
+            const cloudStage = normalizeTrustedHostCloudStage(trustedHostStage);
+            if (!cloudStage) return null;
             const sanitizeId = (val) => {
               const s = typeof val === 'string' ? val.trim() : '';
               return s && s.length <= 128 ? s : null;
@@ -2290,7 +2303,7 @@
                 .ensureInstallation({ cloudStage })
                 .catch(() => null);
               const ensuredId = sanitizeId(ensured?.installation_id);
-              if (ensuredId) return ensuredId;
+              if (ensuredId) return { installationId: ensuredId, cloudStage };
             }
             const cloudOrigin = String(ACCOUNT_CLOUD_ORIGIN || 'https://api.oysterun.com').replace(
               /\/+$/,
@@ -2310,7 +2323,7 @@
                 .loadIdentity({ key: identityKey })
                 .catch(() => null);
               const loadedId = extractIdFromRaw(loaded?.identity);
-              if (loadedId) return loadedId;
+              if (loadedId) return { installationId: loadedId, cloudStage };
             }
             if (
               cap &&
@@ -2324,17 +2337,24 @@
                   .nativePromise(pluginName, 'loadIdentity', { key: identityKey })
                   .catch(() => null);
                 const loadedId = extractIdFromRaw(loaded?.identity);
-                if (loadedId) return loadedId;
+                if (loadedId) return { installationId: loadedId, cloudStage };
               }
             }
             try {
               const localId = extractIdFromRaw(window.localStorage?.getItem(identityKey));
-              if (localId) return localId;
+              if (localId) return { installationId: localId, cloudStage };
             } catch {}
             return null;
           } catch {
             return null;
           }
+        }
+
+        async function resolveTrustedStageForHostOrigin(origin, hintStage, signal) {
+          const direct = normalizeTrustedHostCloudStage(hintStage);
+          if (direct) return direct;
+          const opts = await fetchHostZeroTrustLoginOptions(origin, signal);
+          return normalizeTrustedHostCloudStage(opts?.cloud_stage || opts?.cloud_api_stage);
         }
 
         async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
@@ -2370,9 +2390,12 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
-          const installationId = await resolveBootstrapLocalInstallationId(
-            enrollment?.cloud_api_stage || enrollment?.cloud_stage
+          const trustedStage = await resolveTrustedStageForHostOrigin(
+            origin,
+            enrollment?.cloud_stage || enrollment?.cloud_api_stage,
+            signal
           );
+          const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -2390,7 +2413,12 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
-              ...(installationId ? { installation_id: installationId } : {}),
+              ...(resolvedInst
+                ? {
+                    installation_id: resolvedInst.installationId,
+                    installation_stage: resolvedInst.cloudStage,
+                  }
+                : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2456,7 +2484,8 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
-          const installationId = await resolveBootstrapLocalInstallationId();
+          const trustedStage = await resolveTrustedStageForHostOrigin(origin, null, signal);
+          const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
           const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
             method: 'POST',
             signal,
@@ -2476,7 +2505,12 @@
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
               hardware_attestation_level: keyResult.backing || 'hardware',
-              ...(installationId ? { installation_id: installationId } : {}),
+              ...(resolvedInst
+                ? {
+                    installation_id: resolvedInst.installationId,
+                    installation_stage: resolvedInst.cloudStage,
+                  }
+                : {}),
             }),
           });
           const enrollData = await readJson(enrollRes);
@@ -2510,6 +2544,17 @@
           }
         }
 
+        // J03: ONLY explicit verified revocation/invalidation codes may clear the local
+        // device-key index. Timeouts (challenge_expired / 401/403 timeouts) MUST keep the key!
+        const NATIVE_CREDENTIAL_CLEAR_CODES = new Set([
+          'credential_revoked',
+          'device_revoked',
+          'device_not_authorized',
+          'key_invalidated',
+          'key_not_found',
+          'key_upgrade_required',
+        ]);
+
         async function loginWithNativeHardwareKey(origin, hostId, credentialId, signal) {
           const plugin = getDeviceKeyPlugin();
           if (!plugin) {
@@ -2526,13 +2571,18 @@
           });
           const challengeData = await readJson(challengeRes);
           if (!challengeRes.ok || !challengeData?.challenge_id) {
-            if (challengeRes.status === 401 || challengeData?.code === 'device_not_authorized') {
+            const challengeCode = String(challengeData?.code || '').trim();
+            if (NATIVE_CREDENTIAL_CLEAR_CODES.has(challengeCode)) {
               clearNativeDeviceCredential(hostId);
               const err = new Error(challengeData?.error || 'This phone key was revoked by the Host.');
               err.code = 'credential_revoked';
               throw err;
             }
-            throw new Error(challengeData?.error || `Could not obtain login challenge (HTTP ${challengeRes.status}).`);
+            const err = new Error(
+              challengeData?.error || `Could not obtain login challenge (HTTP ${challengeRes.status}).`
+            );
+            if (challengeCode) err.code = challengeCode;
+            throw err;
           }
           const canonical =
             challengeData.canonical_payload ||
@@ -2566,9 +2616,12 @@
             err.code = 'hardware_key_unavailable';
             throw err;
           }
-          const installationId = await resolveBootstrapLocalInstallationId(
-            challengeData?.cloud_api_stage || challengeData?.cloud_stage
+          const trustedStage = await resolveTrustedStageForHostOrigin(
+            origin,
+            challengeData?.cloud_stage || challengeData?.cloud_api_stage,
+            signal
           );
+          const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
           const verifyRes = await fetch(`${base}/auth/verify-key`, {
             method: 'POST',
             signal,
@@ -2579,23 +2632,31 @@
               host_id: challengeData.host_id || hostId,
               host_fingerprint: challengeData.host_fingerprint || '',
               signature_b64: signRes.signatureBase64Url,
-              ...(installationId ? { installation_id: installationId } : {}),
+              ...(resolvedInst
+                ? {
+                    installation_id: resolvedInst.installationId,
+                    installation_stage: resolvedInst.cloudStage,
+                  }
+                : {}),
             }),
           });
           const verifyData = await readJson(verifyRes);
           if (!verifyRes.ok || !verifyData?.token) {
-            if (
-              verifyData?.code === 'credential_revoked' ||
-              verifyData?.code === 'device_not_authorized' ||
-              verifyRes.status === 401 ||
-              verifyRes.status === 403
-            ) {
+            const verifyCode = String(verifyData?.code || '').trim();
+            if (NATIVE_CREDENTIAL_CLEAR_CODES.has(verifyCode)) {
               clearNativeDeviceCredential(hostId);
               const err = new Error(verifyData?.error || 'This phone key was revoked by the Host.');
-              err.code = verifyData?.code || 'credential_revoked';
+              err.code = 'credential_revoked';
               throw err;
             }
-            throw new Error(verifyData?.error || `Hardware key verification failed (HTTP ${verifyRes.status}).`);
+            if (verifyCode === 'challenge_expired') {
+              const err = new Error('Sign-in timed out. Try Use device key again, or sign in with your Host password.');
+              err.code = 'challenge_expired';
+              throw err;
+            }
+            const err = new Error(verifyData?.error || `Hardware key verification failed (HTTP ${verifyRes.status}).`);
+            if (verifyCode) err.code = verifyCode;
+            throw err;
           }
           return verifyData.token;
         }
@@ -4323,60 +4384,64 @@
           }
           if (savedHostsList) {
             savedHostsList.replaceChildren();
-            savedHostsList.classList.toggle('is-scrollable', targets.length >= 4);
-            for (const target of targets) {
-              const primaryUrl = String(target.custom_host_url || target.direct_host_url || '').trim();
-              const statusInfo = resolveHostListStatus(target.host_id || '', true);
-              const canOpen = Boolean(primaryUrl);
-              const card = document.createElement('div');
-              card.className = 'my-host-card';
-              card.dataset.hostUrl = target.direct_host_url;
-              if (target.host_id) card.dataset.hostId = target.host_id;
-              card.dataset.hostStatus = statusInfo.key;
+            if (savedHostsSection?.hidden) {
+              savedHostsList.classList.remove('is-scrollable');
+            } else {
+              savedHostsList.classList.toggle('is-scrollable', targets.length >= 4);
+              for (const target of targets) {
+                const primaryUrl = String(target.custom_host_url || target.direct_host_url || '').trim();
+                const statusInfo = resolveHostListStatus(target.host_id || '', true);
+                const canOpen = Boolean(primaryUrl);
+                const card = document.createElement('div');
+                card.className = 'my-host-card';
+                card.dataset.hostUrl = target.direct_host_url;
+                if (target.host_id) card.dataset.hostId = target.host_id;
+                card.dataset.hostStatus = statusInfo.key;
 
-              const openBtn = document.createElement('button');
-              openBtn.type = 'button';
-              openBtn.className = 'my-host-open-area';
-              openBtn.dataset.hostAction = 'open';
-              openBtn.disabled = !canOpen;
+                const openBtn = document.createElement('button');
+                openBtn.type = 'button';
+                openBtn.className = 'my-host-open-area';
+                openBtn.dataset.hostAction = 'open';
+                openBtn.disabled = !canOpen;
 
-              const meta = document.createElement('span');
-              meta.className = 'my-host-meta';
+                const meta = document.createElement('span');
+                meta.className = 'my-host-meta';
 
-              const nameRow = document.createElement('span');
-              nameRow.className = 'my-host-name-row';
-              const nameEl = document.createElement('span');
-              nameEl.className = 'my-host-name';
-              nameEl.textContent = target.display_name || primaryUrl;
-              const statusDot = document.createElement('span');
-              statusDot.className = `host-status-dot ${statusInfo.cssClass}`;
-              statusDot.textContent = statusInfo.label;
-              nameRow.append(nameEl, statusDot);
+                const nameRow = document.createElement('span');
+                nameRow.className = 'my-host-name-row';
+                const nameEl = document.createElement('span');
+                nameEl.className = 'my-host-name';
+                nameEl.textContent = target.display_name || primaryUrl;
+                const statusDot = document.createElement('span');
+                statusDot.className = `host-status-dot ${statusInfo.cssClass}`;
+                statusDot.textContent = statusInfo.label;
+                nameRow.append(nameEl, statusDot);
 
-              const urlEl = document.createElement('span');
-              urlEl.className = 'my-host-url';
-              urlEl.textContent = primaryUrl.replace(/^https?:\/\//, '');
-              meta.append(nameRow, urlEl);
+                const urlEl = document.createElement('span');
+                urlEl.className = 'my-host-url';
+                urlEl.textContent = primaryUrl.replace(/^https?:\/\//, '');
+                meta.append(nameRow, urlEl);
 
-              const goEl = document.createElement('span');
-              goEl.className = 'my-host-go';
-              goEl.textContent = 'Open →';
-              goEl.hidden = !canOpen;
+                const goEl = document.createElement('span');
+                goEl.className = 'my-host-go';
+                goEl.textContent = 'Open →';
+                goEl.hidden = !canOpen;
 
-              openBtn.append(meta, goEl);
-              openBtn.addEventListener('click', () => {
-                if (!canOpen) return;
-                void openSelectedHostTarget({
-                  hostId: target.host_id || '',
-                  displayName: target.display_name || primaryUrl,
-                  origin: primaryUrl,
-                  savedOrigin: target.direct_host_url,
-                  returnTo: 'saved',
-                  online: true,
+                openBtn.append(meta, goEl);
+                openBtn.addEventListener('click', () => {
+                  if (!canOpen) return;
+                  void openSelectedHostTarget({
+                    hostId: target.host_id || '',
+                    displayName: target.display_name || primaryUrl,
+                    origin: primaryUrl,
+                    savedOrigin: target.direct_host_url,
+                    returnTo: 'saved',
+                    online: true,
+                  });
                 });
-              });
-              card.append(openBtn);
-              savedHostsList.append(card);
+                card.append(openBtn);
+                savedHostsList.append(card);
+              }
             }
           }
           savedPanel.replaceChildren();
@@ -8049,8 +8114,9 @@
         const P903_NOTIFICATION_ROUTE_RE =
           /^\/app(?:\/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$/;
         const P903_HOST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+        const P903_REGISTRATION_EPOCH_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
 
-        function validateBootstrapNotificationTapPayload(rawData) {
+        function validateBootstrapNotificationTapPayload(rawData, expectedRegistrationEpoch = null) {
           const data = rawData && typeof rawData === 'object' ? rawData : {};
           const hostId = String(data.oysterun_host_id || '').trim();
           if (!hostId || !P903_HOST_ID_RE.test(hostId)) {
@@ -8060,20 +8126,25 @@
           if (cloudStage !== 'prod' && cloudStage !== 'beta' && cloudStage !== 'dev') {
             return { ok: false, reason: 'invalid_cloud_stage' };
           }
+          // P903 contract.json (lines 18-19, 32-41): registration_epoch is an opaque 1..64 char string
+          // (e.g. "ep_2b59d23531cf8c5b0ad354d5"), matched by exact string equality.
           let registrationEpoch = null;
-          if (
-            data.registration_epoch !== undefined &&
-            data.registration_epoch !== null &&
-            data.registration_epoch !== ''
-          ) {
-            const parsed =
-              typeof data.registration_epoch === 'number'
-                ? data.registration_epoch
-                : Number.parseInt(String(data.registration_epoch), 10);
-            if (!Number.isInteger(parsed) || parsed < 0) {
+          if (data.registration_epoch !== undefined && data.registration_epoch !== null) {
+            if (typeof data.registration_epoch !== 'string') {
               return { ok: false, reason: 'invalid_registration_epoch' };
             }
-            registrationEpoch = parsed;
+            const trimmedEpoch = data.registration_epoch.trim();
+            if (trimmedEpoch) {
+              if (!P903_REGISTRATION_EPOCH_RE.test(trimmedEpoch)) {
+                return { ok: false, reason: 'invalid_registration_epoch' };
+              }
+              registrationEpoch = trimmedEpoch;
+            }
+          }
+          const expectedEpoch =
+            typeof expectedRegistrationEpoch === 'string' ? expectedRegistrationEpoch.trim() : '';
+          if (expectedEpoch && (!registrationEpoch || registrationEpoch !== expectedEpoch)) {
+            return { ok: false, reason: 'stale_registration_epoch' };
           }
           const route =
             typeof data.oysterun_route === 'string' && data.oysterun_route

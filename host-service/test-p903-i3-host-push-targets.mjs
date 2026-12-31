@@ -27,7 +27,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { randomBytes, randomUUID, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, randomBytes, randomUUID, generateKeyPairSync, sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -953,6 +953,159 @@ try {
     assert.equal(oldData.status, "update_required");
     assert.equal(oldData.update_required, true);
     assert.equal(cloudV1Hits.length, 0, "ZERO hits to v1 /api/notifications/candidates across entire suite");
+  });
+
+  await test("T9 (J02): Auth endpoints expose trusted cloud_stage & cross-stage verify-key never overwrites valid mapping", async () => {
+    cloudMode = "normal";
+    // Restore both phones A and B enabled in Cloud targets
+    cloudTargets = cloudTargets.map((t) =>
+      t.installation_id === INST_A || t.installation_id === INST_B
+        ? { ...t, enabled: true, target_policy_version: t.target_policy_version + 1 }
+        : t
+    );
+    cloudPolicyRevision += 1;
+    const syncRes = await api("/devices/push/targets");
+    assert.equal(syncRes.status, 200);
+
+    // 1. GET /auth/login-options returns Host's verified cloud_stage
+    const loginOptsRes = await fetch(`${base}/auth/login-options`);
+    assert.equal(loginOptsRes.status, 200);
+    const loginOpts = await loginOptsRes.json();
+    assert.ok(
+      ["prod", "beta", "dev"].includes(loginOpts.cloud_stage),
+      `login-options must return verified cloud_stage, got: ${loginOpts.cloud_stage}`
+    );
+
+    // 2. Enroll phone A with INST_A and matching stage -> verify POST /auth/challenge returns cloud_stage
+    const qrRes = await api("/auth/pairing-qr", "POST", { allow_device_key: true });
+    assert.equal(qrRes.status, 201);
+    const qr = await qrRes.json();
+    const keyPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const spkiB64 = keyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const keyInfo = validateP256SpkiPublicKeyBase64(spkiB64);
+    const expiresAtMs = Date.parse(qr.expires_at);
+    const canonicalEnroll = buildCanonicalAuthPayload({
+      operation: "device-enrollment",
+      hostId: qr.host_id,
+      hostFingerprint: qr.host_fingerprint,
+      credentialId: keyInfo.keyFingerprint,
+      transactionId: qr.enrollment_id,
+      nonce: qr.qr_payload.enrollment_secret,
+      expiresAtMs,
+      extra: { public_key_fingerprint: keyInfo.keyFingerprint },
+    });
+    const enrollSig = sign("sha256", Buffer.from(canonicalEnroll, "utf8"), keyPair.privateKey).toString("base64");
+    const enrollRes = await fetch(`${base}/auth/devices/enroll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enrollment_id: qr.enrollment_id,
+        enrollment_secret: qr.qr_payload.enrollment_secret,
+        host_id: qr.host_id,
+        host_fingerprint: qr.host_fingerprint,
+        public_key_spki_b64: spkiB64,
+        signature_b64: enrollSig,
+        nonce: qr.qr_payload.enrollment_secret,
+        expires_at_ms: expiresAtMs,
+        label: "J02 iPhone A",
+        platform: "ios",
+        hardware_backed: true,
+        hardware_attestation_level: "secure_enclave",
+        installation_id: INST_A,
+        installation_stage: loginOpts.cloud_stage,
+      }),
+    });
+    assert.equal(enrollRes.status, 200, `J02 enroll failed: ${await enrollRes.clone().text()}`);
+    const enrollBody = await enrollRes.json();
+    assert.equal(enrollBody.cloud_stage, loginOpts.cloud_stage);
+
+    // 3. Issue challenge -> verify /auth/challenge exposes trusted cloud_stage
+    const chalRes = await fetch(`${base}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: enrollBody.credential_id }),
+    });
+    assert.equal(chalRes.status, 200);
+    const chalData = await chalRes.json();
+    assert.equal(chalData.cloud_stage, loginOpts.cloud_stage, "POST /auth/challenge must return Host cloud_stage");
+
+    // 4. Sign and call /auth/verify-key with an unverified/wrong-stage installation_id -> MUST NOT overwrite INST_A!
+    const wrongStage = loginOpts.cloud_stage === "prod" ? "dev" : "prod";
+    const verifySig = sign("sha256", Buffer.from(chalData.canonical_payload, "utf8"), keyPair.privateKey).toString("base64");
+    const verifyRes = await fetch(`${base}/auth/verify-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: chalData.challenge_id,
+        credential_id: enrollBody.credential_id,
+        host_id: chalData.host_id,
+        host_fingerprint: chalData.host_fingerprint,
+        signature_b64: verifySig,
+        installation_id: "inst-wrong-stage-spoof",
+        installation_stage: wrongStage,
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyBody = await verifyRes.json();
+    assert.equal(verifyBody.cloud_stage, loginOpts.cloud_stage);
+
+    // Also try without installation_stage (legacy client sending unknown cross-stage ID) -> MUST STILL protect INST_A!
+    const chal2Res = await fetch(`${base}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: enrollBody.credential_id }),
+    });
+    const chal2Data = await chal2Res.json();
+    const verify2Sig = sign("sha256", Buffer.from(chal2Data.canonical_payload, "utf8"), keyPair.privateKey).toString("base64");
+    const verify2Res = await fetch(`${base}/auth/verify-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: chal2Data.challenge_id,
+        credential_id: enrollBody.credential_id,
+        host_id: chal2Data.host_id,
+        host_fingerprint: chal2Data.host_fingerprint,
+        signature_b64: verify2Sig,
+        installation_id: "inst-unverified-other-stage",
+      }),
+    });
+    assert.equal(verify2Res.status, 200);
+
+    // 5. Revoke key -> MUST revoke INST_A on Cloud, and subsequent delivery sends ONLY INST_B!
+    const revokesBefore = cloudRevokes.length;
+    const revokeRes = await api(
+      `/auth/devices/${encodeURIComponent(enrollBody.credential_id)}/revoke`,
+      "POST",
+      {}
+    );
+    assert.equal(revokeRes.status, 200);
+    const revokeBody = await revokeRes.json();
+    assert.equal(revokeBody.push_revoke?.synced, true);
+    assert.equal(cloudRevokes.length, revokesBefore + 1);
+    assert.equal(
+      cloudRevokes[cloudRevokes.length - 1].installation_id,
+      INST_A,
+      "J02: revoked installation_id must remain INST_A (not overwritten by wrong-stage ID)"
+    );
+    assert.equal(
+      cloudTargets.find((t) => t.installation_id === INST_A)?.enabled,
+      false,
+      "INST_A must be disabled on Cloud after revoke"
+    );
+    assert.equal(
+      cloudTargets.find((t) => t.installation_id === INST_B)?.enabled,
+      true,
+      "INST_B must remain enabled"
+    );
+
+    const candidatesBefore = cloudCandidates.length;
+    const notifyRes = await api("/notifications/send", "POST", {
+      title: "J02 Check",
+      body: "Only B should receive",
+    });
+    assert.equal(notifyRes.status, 200);
+    assert.equal(cloudCandidates.length, candidatesBefore + 1);
+    assert.deepEqual(cloudCandidates[cloudCandidates.length - 1].target_installation_ids, [INST_B]);
   });
 } finally {
   hostProc.kill("SIGTERM");

@@ -22,21 +22,20 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private let appAttestKeyAccount = "oysterun-app-attest-key-id"
     private static let trustedCloudOrigin = "https://api.oysterun.com"
-    private static let epochDefaultsPrefix = "oysterun_push_reg_epoch:"
+    private static let epochDefaultsPrefix = "oysterun_push_reg_epoch_str:"
 
-    static func knownRegistrationEpoch(hostId: String, cloudStage: String) -> Int? {
+    static func knownRegistrationEpoch(hostId: String, cloudStage: String) -> String? {
         let key = "\(epochDefaultsPrefix)\(normalizeStage(cloudStage)):\(hostId)"
-        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
-        return UserDefaults.standard.integer(forKey: key)
+        guard let raw = UserDefaults.standard.string(forKey: key) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return OysterunNotificationTapValidator.isValidRegistrationEpoch(trimmed) ? trimmed : nil
     }
 
-    private static func recordRegistrationEpoch(_ epoch: Int, hostId: String, cloudStage: String) {
-        guard epoch >= 0, !hostId.isEmpty else { return }
+    private static func recordRegistrationEpoch(_ epoch: String, hostId: String, cloudStage: String) {
+        let trimmed = epoch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard OysterunNotificationTapValidator.isValidRegistrationEpoch(trimmed), !hostId.isEmpty else { return }
         let key = "\(epochDefaultsPrefix)\(normalizeStage(cloudStage)):\(hostId)"
-        let current = knownRegistrationEpoch(hostId: hostId, cloudStage: cloudStage) ?? -1
-        if epoch > current {
-            UserDefaults.standard.set(epoch, forKey: key)
-        }
+        UserDefaults.standard.set(trimmed, forKey: key)
     }
 
     private static func normalizeStage(_ raw: String?) -> String {
@@ -243,7 +242,7 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("Cloud push status failed (\(status)).")
                 return
             }
-            if let epoch = json["registration_epoch"] as? Int {
+            if let epoch = json["registration_epoch"] as? String {
                 Self.recordRegistrationEpoch(epoch, hostId: hostId, cloudStage: stage)
             }
             var responseJson = json
@@ -301,7 +300,7 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("Cloud push register failed (\(status)).")
                 return
             }
-            if let epoch = json["registration_epoch"] as? Int {
+            if let epoch = json["registration_epoch"] as? String {
                 Self.recordRegistrationEpoch(epoch, hostId: hostId, cloudStage: stage)
             }
             call.resolve(json)
@@ -369,7 +368,7 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
                         call.reject("Cloud host push pairing failed (\(status)).")
                         return
                     }
-                    if let epoch = json["registration_epoch"] as? Int {
+                    if let epoch = json["registration_epoch"] as? String {
                         Self.recordRegistrationEpoch(epoch, hostId: hostId, cloudStage: stage)
                     }
                     call.resolve(json)

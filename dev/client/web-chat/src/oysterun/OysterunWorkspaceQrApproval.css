@@ -1,0 +1,6 @@
+/* P902 / J06: Workspace browser-approval confirmation modal sits cleanly above the P449
+   page-top notice rail (z-index: 330) so a lingering error notice from an earlier rejected
+   QR never obscures the Host name, browser URL, or 4-digit verification code. */
+.oysterun-overlay-backdrop.oysterun-workspace-approval-backdrop {
+  z-index: 1400;
+}
