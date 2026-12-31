@@ -519,7 +519,9 @@ export function OysterunSetupSurface({
     [clearConfirmedCancel, recordUnconfirmedCancel]
   );
 
-  const refreshSetupStatusOnly = useCallback(async (): Promise<HostSetupStatusPayload | null> => {
+  const refreshSetupStatusOnly = useCallback(async (): Promise<
+    { ok: true; payload: HostSetupStatusPayload } | { ok: false }
+  > => {
     try {
       const qs = initToken ? `?init_token=${encodeURIComponent(initToken)}` : '';
       const response = await fetch(`/setup/status${qs}`, {
@@ -528,14 +530,25 @@ export function OysterunSetupSurface({
         headers: { Accept: 'application/json' },
         cache: 'no-store',
       });
-      if (!response.ok) return null;
+      if (!response.ok) return { ok: false };
       const payload = (await response.json()) as HostSetupStatusPayload;
       setStatus((prev) => (prev ? { ...prev, ...payload } : payload));
-      return payload;
+      return { ok: true, payload };
     } catch {
-      return null;
+      return { ok: false };
     }
   }, [initToken]);
+
+  const abortUnavailableDirectQrTarget = useCallback((message: string) => {
+    setPendingHttpPairUrl(null);
+    setStep2bQr(null);
+    setStep2bError('');
+    setStep2bState('idle');
+    showOysterunShellNotice(message, {
+      error: true,
+      dedupeKey: 'setup-pair-target-unavailable',
+    });
+  }, []);
 
   const issueDirectPairingQr = useCallback(
     async (
@@ -560,13 +573,22 @@ export function OysterunSetupSurface({
         typeof expectedTargetKind === 'string' && expectedTargetKind.trim()
           ? expectedTargetKind.trim()
           : null;
+      // P901 H09a (Fail-Closed): NEVER send POST /auth/pairing-qr from Setup without an explicit
+      // user-visible expected_target_url so another tab cannot silently enable HTTP without consent.
+      if (!trimmedExpectedUrl) {
+        if (gen !== step2bGenRef.current) return;
+        abortUnavailableDirectQrTarget(
+          'No phone-reachable remote address is available yet. Configure Remote Access or Self-Hosted access and try again.'
+        );
+        return;
+      }
       const loginResponse = await fetch('/auth/pairing-qr', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           allow_device_key: allowDeviceKey,
-          ...(trimmedExpectedUrl ? { expected_target_url: trimmedExpectedUrl } : {}),
+          expected_target_url: trimmedExpectedUrl,
           ...(trimmedExpectedKind ? { expected_target_kind: trimmedExpectedKind } : {}),
           ...(replaceEnrollmentIds.length > 0
             ? {
@@ -617,7 +639,7 @@ export function OysterunSetupSurface({
       setRegenerating(true);
       setStep2bState('waiting_scan');
     },
-    [cancelStep2bQrOnHost, clearConfirmedCancel, refreshSetupStatusOnly]
+    [abortUnavailableDirectQrTarget, cancelStep2bQrOnHost, clearConfirmedCancel, refreshSetupStatusOnly]
   );
 
   const abandonActiveStep2bQr = useCallback(() => {
@@ -710,13 +732,25 @@ export function OysterunSetupSurface({
     };
     try {
       if (isDirectPairIntent) {
-        let candidateTarget = confirmedHttpUrl || status?.remote_url || '';
+        let candidateTarget = (confirmedHttpUrl || status?.remote_url || '').trim();
         let candidateKind = status?.remote_target_kind || null;
         if (!candidateTarget) {
           const refreshed = await refreshSetupStatusOnly();
           if (gen !== step2bGenRef.current) return;
-          candidateTarget = refreshed?.remote_url || '';
-          candidateKind = refreshed?.remote_target_kind || candidateKind;
+          if (!refreshed.ok) {
+            abortUnavailableDirectQrTarget(
+              'Could not verify the current pairing target from this Host. Check your connection and try again.'
+            );
+            return;
+          }
+          candidateTarget = (refreshed.payload.remote_url || '').trim();
+          candidateKind = refreshed.payload.remote_target_kind || candidateKind;
+          if (!candidateTarget) {
+            abortUnavailableDirectQrTarget(
+              'No phone-reachable remote address is available yet. Configure Remote Access or Self-Hosted access and try again.'
+            );
+            return;
+          }
         }
         if (isNonLoopbackHttpUrl(candidateTarget) && confirmedHttpUrl !== candidateTarget) {
           setPendingHttpPairUrl(candidateTarget);
@@ -728,7 +762,7 @@ export function OysterunSetupSurface({
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
           replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
-          expectedTargetUrl: candidateTarget || null,
+          expectedTargetUrl: candidateTarget,
           expectedTargetKind: candidateKind,
         });
         return;
@@ -778,11 +812,29 @@ export function OysterunSetupSurface({
         return;
       }
       if (decision.action === 'login_qr') {
-        const freshTarget = syncData.remote_url || status?.remote_url || '';
-        const freshKind =
+        let freshTarget = (syncData.remote_url || status?.remote_url || '').trim();
+        let freshKind =
           syncData.remote_target_kind ||
           status?.remote_target_kind ||
           (syncData.remote_ready ? 'managed_tunnel' : null);
+        if (!freshTarget) {
+          const refreshed = await refreshSetupStatusOnly();
+          if (gen !== step2bGenRef.current) return;
+          if (!refreshed.ok) {
+            abortUnavailableDirectQrTarget(
+              'Could not verify the current pairing target from this Host. Check your connection and try again.'
+            );
+            return;
+          }
+          freshTarget = (refreshed.payload.remote_url || '').trim();
+          freshKind = refreshed.payload.remote_target_kind || freshKind;
+          if (!freshTarget) {
+            abortUnavailableDirectQrTarget(
+              'No phone-reachable remote address is available yet. Configure Remote Access or Self-Hosted access and try again.'
+            );
+            return;
+          }
+        }
         if (confirmedHttpUrl && freshTarget && confirmedHttpUrl !== freshTarget) {
           setPendingHttpPairUrl(null);
           setStep2bState('idle');
@@ -802,7 +854,7 @@ export function OysterunSetupSurface({
         await issueDirectPairingQr(gen, {
           allowDeviceKey: allowKey,
           replaceEnrollmentIds: Array.from(unconfirmedEnrollmentIdsRef.current),
-          expectedTargetUrl: freshTarget || null,
+          expectedTargetUrl: freshTarget,
           expectedTargetKind: freshKind,
         });
         return;
@@ -994,6 +1046,7 @@ export function OysterunSetupSurface({
       }
     }
   }, [
+    abortUnavailableDirectQrTarget,
     allowKey,
     cancelStep2bQrOnHost,
     clearConfirmedCancel,

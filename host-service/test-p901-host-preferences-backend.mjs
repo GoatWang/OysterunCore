@@ -1347,12 +1347,129 @@ try {
       assert.equal(qrResponses[2].json?.qr_payload?.host_url, "http://test.example:9443");
       await ctxA.close();
     }
+
+    // ── H09a: Real-Chromium Fail-Closed Empty/Failed Target Tests (all 3 failure timings + 2 controls) ──
+    {
+      // Disable self-hosted so /setup/status returns remote_url=null, remote_target_kind=null
+      await hostH08.api("/dev/self-hosted", {
+        method: "PUT",
+        body: { self_hosted_enabled: false, self_hosted_url: "http://test.example:8443" },
+      });
+      const ctxEmpty = await browserH08.newContext({ viewport: { width: 390, height: 844 } });
+      const pageEmpty = await ctxEmpty.newPage();
+      let postCount = 0;
+      const postPayloads = [];
+      pageEmpty.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/auth/pairing-qr" && req.method() === "POST") {
+          postCount += 1;
+        }
+      });
+      pageEmpty.on("response", async (res) => {
+        if (new URL(res.url()).pathname === "/auth/pairing-qr" && res.request().method() === "POST") {
+          const json = await res.json().catch(() => null);
+          postPayloads.push({ status: res.status(), json });
+        }
+      });
+
+      await pageEmpty.goto(`${hostH08.baseUrl}/app/setup?step=phone&intent=direct_pair`, { waitUntil: "domcontentloaded" });
+      await pageEmpty.locator("#oysterun-host-login-password").fill("p901-test-password");
+      await pageEmpty.getByRole("button", { name: "Open Oysterun" }).click();
+      await pageEmpty.locator("#setup-phone-next-btn").waitFor({ state: "visible", timeout: 10000 });
+      await pageEmpty.locator("#setup-phone-next-btn").click();
+      await pageEmpty.locator("#setup-pair-generate-btn").waitFor({ state: "visible", timeout: 10000 });
+
+      // Case 3a: GET /setup/status returns 200 with remote_url=null while Host stays disabled -> 0 POST /auth/pairing-qr!
+      await pageEmpty.locator("#setup-pair-generate-btn").click();
+      await pageEmpty.waitForTimeout(400);
+      assert.equal(postCount, 0, "H09a Case 3a: empty remote_url (still disabled) MUST send 0 POST /auth/pairing-qr");
+      assert.equal(await pageEmpty.locator("#setup-pair-qr-image").count(), 0);
+
+      // Case 1: GET /setup/status returns 200 with remote_url=null, delivery delayed while Tab B saves HTTP 9443 -> STILL 0 POST!
+      let releaseDelayedStatus;
+      let statusIntercepted;
+      const statusHeld = new Promise((r) => { statusIntercepted = r; });
+      const holdStatus = new Promise((r) => { releaseDelayedStatus = r; });
+      const delayedRouteHandler = async (route) => {
+        const resp = await route.fetch();
+        const body = await resp.text();
+        statusIntercepted();
+        await holdStatus;
+        await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+      };
+      await pageEmpty.route("**/setup/status*", delayedRouteHandler);
+      await pageEmpty.locator("#setup-pair-generate-btn").click();
+      await statusHeld;
+      // While the empty 200 response is held, Tab B enables HTTP 9443!
+      await hostH08.api("/dev/self-hosted", {
+        method: "PUT",
+        body: { self_hosted_enabled: true, self_hosted_url: "http://test.example:9443", self_hosted_qr_target_preference: "self_hosted" },
+      });
+      releaseDelayedStatus();
+      await pageEmpty.waitForTimeout(400);
+      await pageEmpty.unroute("**/setup/status*", delayedRouteHandler);
+      assert.equal(postCount, 0, "H09a Case 1: delayed empty 200 + concurrent HTTP 9443 save MUST send 0 POST /auth/pairing-qr");
+      assert.equal(await pageEmpty.locator("#setup-pair-qr-image").count(), 0);
+
+      // Case 2: GET /setup/status fails (HTTP 500) while HTTP 9443 is saved -> STILL 0 POST!
+      const failStatusHandler = async (route) => {
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "status unavailable" }) });
+      };
+      await pageEmpty.route("**/setup/status*", failStatusHandler);
+      await pageEmpty.locator("#setup-pair-generate-btn").click();
+      await pageEmpty.waitForTimeout(400);
+      await pageEmpty.unroute("**/setup/status*", failStatusHandler);
+      assert.equal(postCount, 0, "H09a Case 2: GET /setup/status 500 failure MUST send 0 POST /auth/pairing-qr");
+      assert.equal(await pageEmpty.locator("#setup-pair-qr-image").count(), 0);
+
+      // Case 4 (Control): Now allow normal GET /setup/status (which sees HTTP 9443) ->
+      // MUST show Pair over HTTP? for 9443; Cancel -> 0 POST; Continue anyway -> 1 POST 201 for 9443, redeemable once + replay 401!
+      await pageEmpty.locator("#setup-pair-generate-btn").click();
+      await pageEmpty.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]').waitFor({ state: "visible", timeout: 5000 });
+      assert.equal(await pageEmpty.locator('[data-testid="setup-http-pairing-qr-url"]').textContent(), "http://test.example:9443");
+      assert.equal(postCount, 0, "H09a Case 4: HTTP overlay open must still have 0 POST");
+      await pageEmpty.locator('[data-testid="setup-http-pairing-qr-cancel"]').click();
+      await pageEmpty.waitForTimeout(200);
+      assert.equal(postCount, 0, "H09a Case 4: Cancel must keep 0 POST");
+
+      await pageEmpty.locator("#setup-pair-generate-btn").click();
+      await pageEmpty.locator('[data-testid="setup-http-pairing-qr-confirm-overlay"]').waitFor({ state: "visible", timeout: 5000 });
+      await pageEmpty.locator('[data-testid="setup-http-pairing-qr-continue"]').click();
+      await pageEmpty.locator("#setup-pair-qr-image").waitFor({ state: "visible", timeout: 10000 });
+      assert.equal(postCount, 1, "H09a Case 4: Continue anyway must issue exactly 1 POST");
+      assert.equal(postPayloads.length, 1);
+      assert.equal(postPayloads[0].status, 201);
+      assert.equal(postPayloads[0].json?.qr_payload?.host_url, "http://test.example:9443");
+      const h09aPayload = postPayloads[0].json.qr_payload;
+      const redeemOnce = await hostH08.api("/auth/qr/redeem-one-time", {
+        method: "POST",
+        auth: false,
+        body: {
+          enrollment_id: h09aPayload.enrollment_id,
+          enrollment_secret: h09aPayload.enrollment_secret,
+          host_id: h09aPayload.host_id,
+          host_fingerprint: h09aPayload.host_fingerprint,
+        },
+      });
+      assert.equal(redeemOnce.status, 200, "H09a Case 4: issued QR must redeem once");
+      const redeemReplay = await hostH08.api("/auth/qr/redeem-one-time", {
+        method: "POST",
+        auth: false,
+        body: {
+          enrollment_id: h09aPayload.enrollment_id,
+          enrollment_secret: h09aPayload.enrollment_secret,
+          host_id: h09aPayload.host_id,
+          host_fingerprint: h09aPayload.host_fingerprint,
+        },
+      });
+      assert.equal(redeemReplay.status, 401, "H09a Case 4: replay must return 401");
+      await ctxEmpty.close();
+    }
   } finally {
     await browserH08?.close();
     await hostH08.stop();
   }
 
-  console.log("P901 Host backend verification suite PASS (T1..T6 + H01..H10 all green)");
+  console.log("P901 Host backend verification suite PASS (T1..T6 + H01..H10 + H09a all green)");
 } finally {
   if (host1) await host1.stop();
   if (host2) await host2.stop();

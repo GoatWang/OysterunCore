@@ -1014,10 +1014,170 @@ try {
     await act(async () => {
       rootH09.unmount();
     });
+
+    // H09a UI: Empty / failed /setup/status on BOTH direct_pair & login_qr branches MUST send 0 POST /auth/pairing-qr
+    // and emit P449 error notice while keeping retry available (and never breaking unbound bind_qr flow)!
+    let emptyMode: 'null_ok' | 'status_500' | 'status_network_err' | 'http_ready' = 'null_ok';
+    let loginQrEmptyBranch = false;
+    notices.length = 0;
+    fetchLog = [];
+    currentResponder = (req) => {
+      if (req.pathname === '/setup/status') {
+        if (emptyMode === 'status_network_err') {
+          throw new Error('Network unreachable');
+        }
+        if (emptyMode === 'status_500') {
+          return jsonResponse({ error: 'status unavailable' }, 500);
+        }
+        return jsonResponse({
+          initialized: true,
+          setup_required: false,
+          local_only: !loginQrEmptyBranch,
+          remote_state: loginQrEmptyBranch ? 'remote_ready' : 'local_only',
+          remote_ready: loginQrEmptyBranch,
+          remote_access_setup_completed_once: true,
+          local_origin: 'http://localhost:8802',
+          remote_url: emptyMode === 'http_ready' ? 'http://test.example:9443' : null,
+          remote_target_kind: emptyMode === 'http_ready' ? 'self_hosted' : null,
+          default_display_name: 'My Mac',
+          init_token_valid: false,
+        });
+      }
+      if (req.pathname === '/dev/preferences/account') {
+        return jsonResponse({
+          account: { bound: true, bound_email_display: 'owner@example.com' },
+          remote_eligible: true,
+          remote_ineligible_reason: null,
+          remote_state: 'remote_ready',
+          remote_ready: true,
+          remote_url: null,
+          remote_target_kind: null,
+        });
+      }
+      if (req.pathname === '/auth/pairing-qr' && req.method === 'POST') {
+        return jsonResponse(
+          {
+            status: 'pairing_qr_created',
+            enrollment_id: 'enr-h09a-ok',
+            allow_device_key: Boolean(req.body?.allow_device_key),
+            host_url: 'http://test.example:9443',
+            expires_at: '2026-12-31T01:00:00Z',
+            qr_svg_data_uri: 'data:image/svg+xml;base64,UVI=',
+          },
+          201
+        );
+      }
+      return jsonResponse({});
+    };
+
+    const rootH09a = createRoot(container);
+    await act(async () => {
+      rootH09a.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/app/setup?step=phone&intent=direct_pair'] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, { path: '/app/setup', element: React.createElement(OysterunSetupSurface) })
+          )
+        )
+      );
+    });
+    await flush();
+    await act(async () => {
+      (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    // 1. remote_url=null (200) -> 0 POST /auth/pairing-qr + P449 error notice
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 0, 'H09a UI: null remote_url must send 0 POST');
+    assert.ok(notices.some((n) => n.error), 'H09a UI: null remote_url must emit P449 error');
+
+    // 2. /setup/status 500 -> 0 POST /auth/pairing-qr
+    emptyMode = 'status_500';
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 0, 'H09a UI: status 500 must send 0 POST');
+
+    // 3. /setup/status network error -> 0 POST /auth/pairing-qr
+    emptyMode = 'status_network_err';
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 0, 'H09a UI: network error must send 0 POST');
+
+    // 4. Recovery: Host now returns http://test.example:9443 -> shows HTTP confirm overlay (0 POST), Continue anyway sends expected_target_url!
+    emptyMode = 'http_ready';
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length, 0, 'H09a UI: HTTP confirm overlay must send 0 POST before confirm');
+    assert.equal(document.querySelector('[data-testid="setup-http-pairing-qr-url"]')?.textContent, 'http://test.example:9443');
+    await act(async () => {
+      (document.querySelector('[data-testid="setup-http-pairing-qr-continue"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    const h09aPosts = fetchLog.filter((r) => r.pathname === '/auth/pairing-qr');
+    assert.equal(h09aPosts.length, 1);
+    assert.equal(h09aPosts[0]?.body?.expected_target_url, 'http://test.example:9443');
+    assert.equal(h09aPosts[0]?.body?.expected_target_kind, 'self_hosted');
+    await act(async () => {
+      rootH09a.unmount();
+    });
+
+    // 5. Shared login_qr branch with null remote_url in syncData & /setup/status -> 0 POST /auth/pairing-qr!
+    loginQrEmptyBranch = true;
+    emptyMode = 'null_ok';
+    fetchLog = [];
+    const rootLoginEmpty = createRoot(container);
+    await act(async () => {
+      rootLoginEmpty.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/app/setup?step=phone'] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, { path: '/app/setup', element: React.createElement(OysterunSetupSurface) })
+          )
+        )
+      );
+    });
+    await flush();
+    await act(async () => {
+      (document.getElementById('setup-phone-next-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    fetchLog = [];
+    await act(async () => {
+      (document.getElementById('setup-pair-generate-btn') as HTMLButtonElement).click();
+    });
+    await flush();
+    assert.equal(
+      fetchLog.filter((r) => r.pathname === '/auth/pairing-qr').length,
+      0,
+      'H09a UI: login_qr branch with empty remote_url must send 0 POST'
+    );
+    await act(async () => {
+      rootLoginEmpty.unmount();
+    });
     unsub();
   }
 
-  console.log('P901 Host Preferences & Setup UI suite PASS (U1..U5 all green)');
+  console.log('P901 Host Preferences & Setup UI suite PASS (U1..U5 + H09a all green)');
 } catch (err) {
   const e = err as Error & { actual?: unknown; expected?: unknown };
   process.stderr.write(
