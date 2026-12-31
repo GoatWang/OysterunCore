@@ -71,6 +71,18 @@ function parseCloudErrorCode(response, data) {
   return null;
 }
 
+function hasTargetInState(state, installationId) {
+  if (!installationId || !state?.targets) return false;
+  if (Array.isArray(state.targets)) {
+    return state.targets.some((t) => t && t.installation_id === installationId);
+  }
+  if (isPlainObject(state.targets)) {
+    const entry = state.targets[installationId];
+    return Boolean(entry && entry.installation_id === installationId);
+  }
+  return false;
+}
+
 function createEmptyState() {
   return {
     schema_version: PUSH_TARGETS_SCHEMA_VERSION,
@@ -240,12 +252,16 @@ function normalizePersistedState(raw) {
     for (const [credId, entry] of Object.entries(raw.credential_installations)) {
       const normalizedCred = normalizeString(credId);
       const instId = normalizeString(entry?.installation_id);
+      const instStage = normalizeString(entry?.cloud_stage)?.toLowerCase() || "";
       if (normalizedCred && isValidInstallationId(instId)) {
         state.credential_installations[normalizedCred] = {
           installation_id: instId,
           registration_epoch: isValidEpoch(entry?.registration_epoch)
             ? entry.registration_epoch.trim()
             : null,
+          ...(instStage === "prod" || instStage === "beta" || instStage === "dev"
+            ? { cloud_stage: instStage }
+            : {}),
           recorded_at: normalizeString(entry?.recorded_at) || null,
         };
       }
@@ -406,6 +422,31 @@ export class HostPushTargetManager {
     };
   }
 
+  async getLoginOptionsPushMetadata({ forceRefresh = false } = {}) {
+    const cloud = this.resolveCloudDelivery();
+    if (!cloud) {
+      return { cloud_stage: null, registration_epoch: null };
+    }
+    const cloudStage = normalizeString(cloud.backendStage)?.toLowerCase() || null;
+    const existing = this.readState();
+    const cachedEpoch =
+      existing.registration_epoch &&
+      (!existing.cloud_stage || !cloudStage || existing.cloud_stage === cloudStage)
+        ? existing.registration_epoch
+        : null;
+    if (!forceRefresh && cachedEpoch) {
+      return { cloud_stage: cloudStage, registration_epoch: cachedEpoch };
+    }
+    await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => null);
+    const refreshed = this.readState();
+    const freshEpoch =
+      refreshed.registration_epoch &&
+      (!refreshed.cloud_stage || !cloudStage || refreshed.cloud_stage === cloudStage)
+        ? refreshed.registration_epoch
+        : null;
+    return { cloud_stage: cloudStage, registration_epoch: freshEpoch };
+  }
+
   async recordCredentialInstallationMapping({
     credentialId,
     installationId,
@@ -423,12 +464,43 @@ export class HostPushTargetManager {
       const s = normalizeString(cloudStage)?.toLowerCase() || "";
       return s === "prod" || s === "beta" || s === "dev" ? s : null;
     })();
+    const cloud = this.resolveCloudDelivery();
+    const preState = this.readState();
+    const preExisting = preState.credential_installations[normalizedCred];
+    const isChangingExisting = Boolean(
+      preExisting &&
+        preExisting.installation_id &&
+        preExisting.installation_id !== normalizedInst
+    );
+    const preTargetsCount = isPlainObject(preState.targets)
+      ? Object.keys(preState.targets).length
+      : Array.isArray(preState.targets)
+        ? preState.targets.length
+        : 0;
+    const preHasNew = hasTargetInState(preState, normalizedInst);
+    let reconcileChecked = false;
+    if (cloud && (isChangingExisting || preTargetsCount === 0 || (!isInitialEnroll && !preHasNew))) {
+      const rec = await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => ({ ok: false }));
+      reconcileChecked = Boolean(rec && rec.ok);
+    }
+
     let epoch = isValidEpoch(registrationEpoch) ? registrationEpoch.trim() : null;
     let preserved = false;
+    let rejectedReason = null;
     let preservedInstallationId = null;
     await this.mutateState((state) => {
       const effectiveEpoch = epoch || state.registration_epoch || null;
+      const stateStage =
+        normalizeString(state.cloud_stage)?.toLowerCase() ||
+        (cloud?.backendStage ? String(cloud.backendStage).toLowerCase() : null);
+      const stageMatches =
+        !normalizedStage || !stateStage || normalizedStage === stateStage;
       const existing = state.credential_installations[normalizedCred];
+      const existingInTargets = existing?.installation_id
+        ? hasTargetInState(state, existing.installation_id)
+        : false;
+      const newInTargets = hasTargetInState(state, normalizedInst);
+
       if (
         existing &&
         existing.installation_id &&
@@ -437,26 +509,43 @@ export class HostPushTargetManager {
           !existing.registration_epoch ||
           existing.registration_epoch === effectiveEpoch)
       ) {
-        const targetsList = Array.isArray(state.targets) ? state.targets : [];
-        const existingInTargets = targetsList.some(
-          (t) => t && t.installation_id === existing.installation_id
-        );
-        const newInTargets = targetsList.some(
-          (t) => t && t.installation_id === normalizedInst
-        );
-        // J02 defensive guard: NEVER overwrite a valid existing mapping in the same epoch
-        // with an unverified or cross-stage installation_id. Only allow replacement when:
-        // (a) the new installation_id is itself verified in the current epoch's Cloud targets, OR
-        // (b) it is an explicit initial enroll / stage-verified write AND the old ID is no longer in targets.
-        const allowOverwrite =
-          newInTargets ||
-          (!existingInTargets && (stageVerified === true || isInitialEnroll === true));
+        // J02 strict guard:
+        // If existing.installation_id is STILL present in current-epoch Cloud targets (object map),
+        // NEVER overwrite it unless normalizedInst is ALSO verified in current-epoch Cloud targets
+        // AND matches this Host's verified cloud_stage!
+        // Even for same-stage (e.g. dev) verify-key, an unregistered/foreign installation_id
+        // can NEVER replace a valid registered mapping.
+        const allowOverwrite = existingInTargets
+          ? Boolean(newInTargets && stageMatches && stageVerified === true)
+          : cloud
+            ? Boolean(
+                stageMatches &&
+                  ((newInTargets && stageVerified === true) ||
+                    (reconcileChecked && isInitialEnroll === true))
+              )
+            : Boolean(stageMatches && isInitialEnroll === true);
         if (!allowOverwrite) {
           preserved = true;
+          rejectedReason = "existing_mapping_protected";
           preservedInstallationId = existing.installation_id;
           return state;
         }
+      } else if (!existing && !isInitialEnroll) {
+        // Non-initial verify-key must not create a mapping to an unregistered or cross-stage ID.
+        if (!stageMatches || (cloud && !newInTargets)) {
+          preserved = true;
+          rejectedReason = !stageMatches
+            ? "stage_mismatch"
+            : "unregistered_installation_id";
+          return state;
+        }
+      } else if (!stageMatches) {
+        preserved = true;
+        rejectedReason = "stage_mismatch";
+        preservedInstallationId = existing?.installation_id || null;
+        return state;
       }
+
       state.credential_installations[normalizedCred] = {
         installation_id: normalizedInst,
         registration_epoch: effectiveEpoch,
@@ -469,8 +558,8 @@ export class HostPushTargetManager {
     if (preserved) {
       return {
         recorded: false,
-        preserved_existing: true,
-        reason: "existing_mapping_protected",
+        preserved_existing: Boolean(preservedInstallationId),
+        reason: rejectedReason || "existing_mapping_protected",
         credential_id: normalizedCred,
         installation_id: preservedInstallationId,
         registration_epoch: epoch,
@@ -731,6 +820,7 @@ export class HostPushTargetManager {
   async reconcileWithCloud({
     clearUncertainAfterReconcile = false,
     skipRevokeFlush = false,
+    timeoutMs = 0,
   } = {}) {
     const cloud = this.resolveCloudDelivery();
     if (!cloud) {
@@ -764,6 +854,10 @@ export class HostPushTargetManager {
     let response;
     let data = null;
     try {
+      const abortSignal =
+        Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
+          ? AbortSignal.timeout(timeoutMs)
+          : undefined;
       response = await this.fetchImpl(
         buildCloudApiUrl(
           cloud.backendUrl,
@@ -776,6 +870,7 @@ export class HostPushTargetManager {
             Authorization: `Bearer ${cloud.deviceToken}`,
             Accept: "application/json",
           },
+          ...(abortSignal ? { signal: abortSignal } : {}),
         }
       );
       try {

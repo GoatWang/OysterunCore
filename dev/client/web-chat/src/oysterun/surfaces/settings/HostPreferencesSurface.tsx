@@ -211,6 +211,8 @@ type PushTargetsApiResponse = {
   cloud_reachable?: boolean;
   update_required?: boolean;
   sync_error?: boolean;
+  cloud_stage?: string | null;
+  host_id?: string | null;
   registration_epoch?: string | null;
   policy_revision?: number | null;
   rollout_mode?: string | null;
@@ -1166,13 +1168,17 @@ export function HostPreferencesSurface() {
     Record<string, { desired: boolean; version: number; operationId: string }>
   >({});
   const pushTargetsLoadSeqRef = useRef(0);
+  const pushTargetsInitialNoticePendingRef = useRef(false);
   const applyPushTargetsResponse = useCallback(
     (
       payload: PushTargetsApiResponse | null | undefined,
       options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}
     ) => {
       const preserveDrafts = options.preserveDrafts === true;
-      const suppressErrorNotice = options.suppressErrorNotice === true;
+      const hadPendingInitialNotice = pushTargetsInitialNoticePendingRef.current;
+      pushTargetsInitialNoticePendingRef.current = false;
+      const suppressErrorNotice =
+        options.suppressErrorNotice === true && !hadPendingInitialNotice;
       if (
         payload?.update_required === true ||
         payload?.status === 'update_required'
@@ -1213,8 +1219,25 @@ export function HostPreferencesSurface() {
       const serverPendingRevoke = new Set(
         Array.isArray(payload.pending_revoke_ids) ? payload.pending_revoke_ids : []
       );
+      const resolvedEpoch = clean(payload.registration_epoch) || null;
+      const resolvedHostId =
+        clean(payload.host_id) ||
+        (typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+          ? OysterunHostClient.getActiveOysterunHostId()
+          : '');
+      if (
+        resolvedHostId &&
+        typeof OysterunHostClient.setActiveOysterunHostIdentity === 'function' &&
+        (payload.cloud_stage || resolvedEpoch)
+      ) {
+        OysterunHostClient.setActiveOysterunHostIdentity(
+          resolvedHostId,
+          payload.cloud_stage ?? undefined,
+          resolvedEpoch ?? undefined
+        );
+      }
       setPushTargetsMode('ready');
-      setPushTargetsEpoch(clean(payload.registration_epoch) || null);
+      setPushTargetsEpoch(resolvedEpoch);
       setPushTargets(nextTargets);
       setPushUncertainIds(() => {
         const map: Record<string, boolean> = {};
@@ -1251,6 +1274,9 @@ export function HostPreferencesSurface() {
       const seq = ++pushTargetsLoadSeqRef.current;
       if (!options.preserveDrafts) {
         setPushTargetsMode('loading');
+      }
+      if (options.suppressErrorNotice !== true) {
+        pushTargetsInitialNoticePendingRef.current = true;
       }
       try {
         const payload = await requestOysterunSessionSurface<PushTargetsApiResponse>(
@@ -1709,6 +1735,7 @@ export function HostPreferencesSurface() {
           setLoading(false);
           void loadDiagnostics(fresh.managed_endpoint || null);
           void loadProviders();
+          void loadPushTargets({ preserveDrafts: false });
           return;
         }
         if (previousBaseline) {
@@ -1724,7 +1751,7 @@ export function HostPreferencesSurface() {
         if (forInitialLoad && mountedRef.current) setLoading(false);
       }
     },
-    [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders]
+    [consumeRememberedDraft, hydrateSelfHostedFromPreferences, loadDiagnostics, loadProviders, loadPushTargets]
   );
   const refreshPreferencesPreservingDrafts = useCallback(async () => {
     if (!mountedRef.current) return;

@@ -17,12 +17,34 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getPushStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "registerPushToken", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "issueHostScopedPushProof", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "pairHostPush", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "pairHostPush", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "syncTrustedHostPushMetadata", returnType: CAPPluginReturnPromise)
     ]
 
     private let appAttestKeyAccount = "oysterun-app-attest-key-id"
     private static let trustedCloudOrigin = "https://api.oysterun.com"
     private static let epochDefaultsPrefix = "oysterun_push_reg_epoch_str:"
+    private static let hostStageDefaultsPrefix = "oysterun_push_host_stage:"
+    private static let hostEpochDefaultsPrefix = "oysterun_push_host_epoch:"
+
+    static func knownHostPushMetadata(hostId: String) -> (cloudStage: String?, registrationEpoch: String?)? {
+        let cleanHost = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHost.isEmpty else { return nil }
+        let rawStage = UserDefaults.standard.string(forKey: "\(hostStageDefaultsPrefix)\(cleanHost)")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let stage: String? = (rawStage == "prod" || rawStage == "beta" || rawStage == "dev") ? rawStage : nil
+        let rawEpoch = UserDefaults.standard.string(forKey: "\(hostEpochDefaultsPrefix)\(cleanHost)")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var epoch: String? = (rawEpoch != nil && OysterunNotificationTapValidator.isValidRegistrationEpoch(rawEpoch!))
+            ? rawEpoch
+            : nil
+        if epoch == nil, let s = stage {
+            epoch = knownRegistrationEpoch(hostId: cleanHost, cloudStage: s)
+        }
+        if stage == nil && epoch == nil { return nil }
+        return (cloudStage: stage, registrationEpoch: epoch)
+    }
 
     static func knownRegistrationEpoch(hostId: String, cloudStage: String) -> String? {
         let key = "\(epochDefaultsPrefix)\(normalizeStage(cloudStage)):\(hostId)"
@@ -31,11 +53,40 @@ public class OysterunAppAttestPlugin: CAPPlugin, CAPBridgedPlugin {
         return OysterunNotificationTapValidator.isValidRegistrationEpoch(trimmed) ? trimmed : nil
     }
 
+    static func recordHostPushMetadata(hostId: String, cloudStage: String?, registrationEpoch: String?) {
+        let cleanHost = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHost.isEmpty else { return }
+        let rawStage = (cloudStage ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let validStage = rawStage == "prod" || rawStage == "beta" || rawStage == "dev"
+        let trimmedEpoch = (registrationEpoch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let validEpoch = OysterunNotificationTapValidator.isValidRegistrationEpoch(trimmedEpoch)
+        if validStage {
+            UserDefaults.standard.set(rawStage, forKey: "\(hostStageDefaultsPrefix)\(cleanHost)")
+        }
+        if validEpoch {
+            UserDefaults.standard.set(trimmedEpoch, forKey: "\(hostEpochDefaultsPrefix)\(cleanHost)")
+            if validStage {
+                UserDefaults.standard.set(trimmedEpoch, forKey: "\(epochDefaultsPrefix)\(rawStage):\(cleanHost)")
+            }
+        }
+    }
+
     private static func recordRegistrationEpoch(_ epoch: String, hostId: String, cloudStage: String) {
-        let trimmed = epoch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard OysterunNotificationTapValidator.isValidRegistrationEpoch(trimmed), !hostId.isEmpty else { return }
-        let key = "\(epochDefaultsPrefix)\(normalizeStage(cloudStage)):\(hostId)"
-        UserDefaults.standard.set(trimmed, forKey: key)
+        recordHostPushMetadata(hostId: hostId, cloudStage: cloudStage, registrationEpoch: epoch)
+    }
+
+    @objc func syncTrustedHostPushMetadata(_ call: CAPPluginCall) {
+        guard let hostId = call.getString("hostId")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !hostId.isEmpty else {
+            call.reject("hostId is required.")
+            return
+        }
+        Self.recordHostPushMetadata(
+            hostId: hostId,
+            cloudStage: call.getString("cloudStage"),
+            registrationEpoch: call.getString("registrationEpoch")
+        )
+        call.resolve(["ok": true])
     }
 
     private static func normalizeStage(_ raw: String?) -> String {

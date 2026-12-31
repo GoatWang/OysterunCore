@@ -46,6 +46,43 @@ public class OysterunAndroidPushPlugin extends Plugin {
     private volatile StandardIntegrityManager.StandardIntegrityTokenProvider cachedProvider;
     private volatile long cachedProjectNumber = -1L;
 
+    static final class KnownHostPushMetadata {
+        final String cloudStage;
+        final String registrationEpoch;
+
+        KnownHostPushMetadata(String cloudStage, String registrationEpoch) {
+            this.cloudStage = cloudStage;
+            this.registrationEpoch = registrationEpoch;
+        }
+    }
+
+    static KnownHostPushMetadata getKnownHostPushMetadata(Context context, String hostId) {
+        if (context == null || hostId == null || hostId.trim().isEmpty()) return null;
+        String cleanHost = hostId.trim();
+        SharedPreferences p = context.getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
+        String rawStage = p.getString("host_stage:" + cleanHost, null);
+        String stage = null;
+        if (rawStage != null) {
+            String s = rawStage.trim().toLowerCase(java.util.Locale.ROOT);
+            if ("prod".equals(s) || "beta".equals(s) || "dev".equals(s)) {
+                stage = s;
+            }
+        }
+        String rawEpoch = p.getString("host_epoch:" + cleanHost, null);
+        String epoch = null;
+        if (rawEpoch != null) {
+            String trimmed = rawEpoch.trim();
+            if (OysterunPushPresentation.isValidRegistrationEpoch(trimmed)) {
+                epoch = trimmed;
+            }
+        }
+        if (epoch == null && stage != null) {
+            epoch = getKnownRegistrationEpoch(context, cleanHost, stage);
+        }
+        if (stage == null && epoch == null) return null;
+        return new KnownHostPushMetadata(stage, epoch);
+    }
+
     static String getKnownRegistrationEpoch(Context context, String hostId, String cloudStage) {
         if (context == null || hostId == null || hostId.trim().isEmpty()) return null;
         String key = "epoch_str:" + normalizeStage(cloudStage) + ":" + hostId.trim();
@@ -56,13 +93,45 @@ public class OysterunAndroidPushPlugin extends Plugin {
         return OysterunPushPresentation.isValidRegistrationEpoch(trimmed) ? trimmed : null;
     }
 
-    private void recordRegistrationEpoch(String hostId, String cloudStage, String epoch) {
-        if (epoch == null || hostId == null || hostId.trim().isEmpty()) return;
-        String trimmed = epoch.trim();
-        if (!OysterunPushPresentation.isValidRegistrationEpoch(trimmed)) return;
-        String key = "epoch_str:" + normalizeStage(cloudStage) + ":" + hostId.trim();
+    private void recordHostPushMetadata(String hostId, String cloudStage, String epoch) {
+        if (hostId == null || hostId.trim().isEmpty()) return;
+        String cleanHost = hostId.trim();
+        String rawStage = cloudStage == null ? "" : cloudStage.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean validStage = "prod".equals(rawStage) || "beta".equals(rawStage) || "dev".equals(rawStage);
+        String trimmedEpoch = epoch == null ? "" : epoch.trim();
+        boolean validEpoch = OysterunPushPresentation.isValidRegistrationEpoch(trimmedEpoch);
+        if (!validStage && !validEpoch) return;
         SharedPreferences p = getContext().getSharedPreferences(EPOCH_PREFS, Context.MODE_PRIVATE);
-        p.edit().putString(key, trimmed).apply();
+        SharedPreferences.Editor editor = p.edit();
+        if (validStage) {
+            editor.putString("host_stage:" + cleanHost, rawStage);
+        }
+        if (validEpoch) {
+            editor.putString("host_epoch:" + cleanHost, trimmedEpoch);
+            if (validStage) {
+                editor.putString("epoch_str:" + rawStage + ":" + cleanHost, trimmedEpoch);
+            }
+        }
+        editor.apply();
+    }
+
+    private void recordRegistrationEpoch(String hostId, String cloudStage, String epoch) {
+        recordHostPushMetadata(hostId, cloudStage, epoch);
+    }
+
+    @PluginMethod
+    public void syncTrustedHostPushMetadata(PluginCall call) {
+        String hostId = call.getString("hostId", "").trim();
+        if (hostId.isEmpty()) {
+            call.reject("hostId is required.");
+            return;
+        }
+        String cloudStage = call.getString("cloudStage", null);
+        String registrationEpoch = call.getString("registrationEpoch", null);
+        recordHostPushMetadata(hostId, cloudStage, registrationEpoch);
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        call.resolve(out);
     }
 
     private static String normalizeStage(String raw) {

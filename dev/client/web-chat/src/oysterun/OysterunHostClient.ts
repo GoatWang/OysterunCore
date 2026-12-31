@@ -4655,6 +4655,11 @@ type OysterunNativeIsolatedPushPlugin = {
     purpose?: 'managed' | 'push_only';
     allowUpgradeFromPushOnly?: boolean;
   }) => Promise<unknown>;
+  syncTrustedHostPushMetadata?: (options: {
+    hostId: string;
+    cloudStage?: string | null;
+    registrationEpoch?: string | null;
+  }) => Promise<unknown>;
 };
 
 type OysterunAppAttestPlugin = OysterunNativeIsolatedPushPlugin & {
@@ -4705,7 +4710,22 @@ const androidPushCapabilityListeners = new Set<(capable: boolean) => void>();
 let activeAndroidHostId = '';
 let activeVerifiedHostId = '';
 let activeVerifiedCloudStage: 'prod' | 'beta' | 'dev' = 'prod';
+let activeVerifiedCloudStageKnown = false;
+let activeVerifiedRegistrationEpoch: string | null = null;
 let androidRouteSyncBindCount = 0;
+
+const OYSTERUN_VALID_EPOCH_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
+
+function normalizeVerifiedHostCloudStage(rawStage: unknown): 'prod' | 'beta' | 'dev' | null {
+  const s = typeof rawStage === 'string' ? rawStage.trim().toLowerCase() : '';
+  return s === 'prod' || s === 'beta' || s === 'dev' ? s : null;
+}
+
+function normalizeVerifiedHostEpoch(rawEpoch: unknown): string | null {
+  if (typeof rawEpoch !== 'string') return null;
+  const trimmed = rawEpoch.trim();
+  return OYSTERUN_VALID_EPOCH_RE.test(trimmed) ? trimmed : null;
+}
 
 export function getActiveOysterunHostId(): string {
   return oysterunHostSignedOut ? '' : activeVerifiedHostId || activeAndroidHostId;
@@ -4715,10 +4735,135 @@ export function getActiveOysterunCloudStage(): 'prod' | 'beta' | 'dev' {
   return activeVerifiedCloudStage;
 }
 
-export function setActiveOysterunHostIdentity(hostId: string, cloudStage?: string | null): void {
-  activeVerifiedHostId = String(hostId || '').trim();
+export function getActiveOysterunVerifiedCloudStage(): 'prod' | 'beta' | 'dev' | null {
+  return activeVerifiedCloudStageKnown ? activeVerifiedCloudStage : null;
+}
+
+export function getActiveOysterunRegistrationEpoch(): string | null {
+  return oysterunHostSignedOut ? null : activeVerifiedRegistrationEpoch;
+}
+
+function syncActiveHostPushMetadataToNative(
+  hostId: string,
+  cloudStage: 'prod' | 'beta' | 'dev' | null,
+  registrationEpoch: string | null
+): void {
+  if (!hostId || (!cloudStage && !registrationEpoch)) return;
+  try {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        getPlatform?: () => string;
+        Plugins?: Record<string, OysterunNativeIsolatedPushPlugin | undefined>;
+      };
+    }).Capacitor;
+    const platform = cap?.getPlatform?.();
+    const plugin =
+      platform === 'android'
+        ? cap?.Plugins?.OysterunAndroidPush
+        : platform === 'ios'
+          ? cap?.Plugins?.OysterunAppAttest
+          : null;
+    if (plugin && typeof plugin.syncTrustedHostPushMetadata === 'function') {
+      void plugin
+        .syncTrustedHostPushMetadata({
+          hostId,
+          ...(cloudStage ? { cloudStage } : {}),
+          ...(registrationEpoch ? { registrationEpoch } : {}),
+        })
+        .catch(() => undefined);
+    }
+  } catch {
+    /* ignore native sync errors in non-Capacitor runtimes */
+  }
+}
+
+export function setActiveOysterunHostIdentity(
+  hostId: string,
+  cloudStage?: string | null,
+  registrationEpoch?: string | null
+): void {
+  const cleanHost = String(hostId || '').trim();
+  if (cleanHost) {
+    if (activeVerifiedHostId && activeVerifiedHostId !== cleanHost) {
+      activeVerifiedCloudStageKnown = false;
+      activeVerifiedRegistrationEpoch = null;
+    }
+    activeVerifiedHostId = cleanHost;
+  }
+  let syncedStage: 'prod' | 'beta' | 'dev' | null = null;
   if (cloudStage !== undefined) {
-    activeVerifiedCloudStage = normalizeOysterunCloudStage(cloudStage);
+    const parsedStage = normalizeVerifiedHostCloudStage(cloudStage);
+    if (parsedStage) {
+      activeVerifiedCloudStage = parsedStage;
+      activeVerifiedCloudStageKnown = true;
+      syncedStage = parsedStage;
+    }
+  }
+  let syncedEpoch: string | null = null;
+  if (registrationEpoch !== undefined) {
+    const parsedEpoch = normalizeVerifiedHostEpoch(registrationEpoch);
+    if (parsedEpoch) {
+      activeVerifiedRegistrationEpoch = parsedEpoch;
+      syncedEpoch = parsedEpoch;
+    }
+  }
+  const effectiveHost = activeVerifiedHostId || activeAndroidHostId;
+  if (effectiveHost && (syncedStage || syncedEpoch)) {
+    syncActiveHostPushMetadataToNative(
+      effectiveHost,
+      syncedStage || (activeVerifiedCloudStageKnown ? activeVerifiedCloudStage : null),
+      syncedEpoch || activeVerifiedRegistrationEpoch
+    );
+  }
+}
+
+export async function ensureActiveOysterunHostPushMetadata(options: {
+  forceRefresh?: boolean;
+} = {}): Promise<{
+  hostId: string;
+  cloudStage: 'prod' | 'beta' | 'dev';
+  registrationEpoch: string;
+} | null> {
+  const forceRefresh = options.forceRefresh === true;
+  const cachedHostId = getActiveOysterunHostId();
+  const cachedStage = getActiveOysterunVerifiedCloudStage();
+  const cachedEpoch = getActiveOysterunRegistrationEpoch();
+  if (!forceRefresh && cachedHostId && cachedStage && cachedEpoch) {
+    return {
+      hostId: cachedHostId,
+      cloudStage: cachedStage,
+      registrationEpoch: cachedEpoch,
+    };
+  }
+  try {
+    const path = forceRefresh
+      ? '/auth/login-options?refresh_push_metadata=1'
+      : '/auth/login-options';
+    const res = await fetch(path, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown> | null;
+    if (!data || typeof data !== 'object') return null;
+    const responseHostId =
+      typeof data.host_id === 'string' && data.host_id.trim()
+        ? data.host_id.trim()
+        : cachedHostId;
+    if (!responseHostId) return null;
+    if (cachedHostId && responseHostId !== cachedHostId) return null;
+    const verifiedStage = normalizeVerifiedHostCloudStage(data.cloud_stage);
+    const verifiedEpoch = normalizeVerifiedHostEpoch(data.registration_epoch);
+    setActiveOysterunHostIdentity(responseHostId, verifiedStage, verifiedEpoch);
+    if (!verifiedStage || !verifiedEpoch) return null;
+    return {
+      hostId: responseHostId,
+      cloudStage: verifiedStage,
+      registrationEpoch: verifiedEpoch,
+    };
+  } catch {
+    return null;
   }
 }
 let unbindAndroidRouteSyncImpl: (() => void) | null = null;

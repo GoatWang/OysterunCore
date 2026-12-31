@@ -127,6 +127,75 @@ enum OysterunNotificationTapValidator {
         )
     }
 
+    struct NativeTapDecision: Equatable {
+        let accepted: Bool
+        let requiresMetadataVerification: Bool
+        let validated: OysterunValidatedNotificationTap?
+        let rejectionReason: String?
+    }
+
+    /// J01: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
+    /// - Warm cache: rejects mismatched stage, mismatched epoch, or missing epoch immediately.
+    /// - Cold cache: requires non-empty valid epoch and marks requiresMetadataVerification=true
+    ///   so bootstrap/SPA verifies against Host /auth/login-options fail-closed before UI handoff.
+    static func evaluateTap(
+        userInfo: [AnyHashable: Any],
+        knownCloudStage: String?,
+        knownRegistrationEpoch: String?
+    ) -> NativeTapDecision {
+        guard let syntax = validate(
+            userInfo: userInfo,
+            expectedCloudStage: nil,
+            expectedRegistrationEpoch: nil
+        ) else {
+            return NativeTapDecision(
+                accepted: false,
+                requiresMetadataVerification: false,
+                validated: nil,
+                rejectionReason: "invalid_payload"
+            )
+        }
+        guard let tapEpoch = syntax.registrationEpoch, !tapEpoch.isEmpty else {
+            return NativeTapDecision(
+                accepted: false,
+                requiresMetadataVerification: false,
+                validated: nil,
+                rejectionReason: "missing_registration_epoch"
+            )
+        }
+        let normKnownStage = (knownCloudStage ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let hasKnownStage = normKnownStage == "prod" || normKnownStage == "beta" || normKnownStage == "dev"
+        let normKnownEpoch = (knownRegistrationEpoch ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasKnownEpoch = !normKnownEpoch.isEmpty && isValidRegistrationEpoch(normKnownEpoch)
+
+        if hasKnownStage && normKnownStage != syntax.cloudStage {
+            return NativeTapDecision(
+                accepted: false,
+                requiresMetadataVerification: false,
+                validated: nil,
+                rejectionReason: "cloud_stage_mismatch"
+            )
+        }
+        if hasKnownEpoch && normKnownEpoch != tapEpoch {
+            return NativeTapDecision(
+                accepted: false,
+                requiresMetadataVerification: false,
+                validated: nil,
+                rejectionReason: "stale_registration_epoch"
+            )
+        }
+        let fullyVerifiedLocally = hasKnownStage && hasKnownEpoch
+        return NativeTapDecision(
+            accepted: true,
+            requiresMetadataVerification: !fullyVerifiedLocally,
+            validated: syntax,
+            rejectionReason: nil
+        )
+    }
+
     static func isValidRelativeAppRoute(_ route: String) -> Bool {
         guard !route.isEmpty,
               !route.contains("://"),
@@ -166,6 +235,7 @@ enum OysterunBridgeGatePolicy {
         "getPushStatus",
         "registerPushToken",
         "issueHostScopedPushProof",
+        "syncTrustedHostPushMetadata",
     ]
     static let hostAllowedDeviceKeyMethods: Set<String> = [
         "isHardwareKeySupported",

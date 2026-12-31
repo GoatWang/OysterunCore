@@ -386,16 +386,18 @@ public class OysterunPushPresentationTest {
         }
 
         // Host-scoped push methods allowed ONLY for own bound hostId, refused for foreign hostId.
-        assertTrue(
-            OysterunPushPresentation.isPluginCallAllowed(
-                workOrigin, true, "OysterunAndroidPush", "getPushStatus", "", "host-work", startScreen, connected, hostMap
-            )
-        );
-        assertFalse(
-            OysterunPushPresentation.isPluginCallAllowed(
-                workOrigin, true, "OysterunAndroidPush", "getPushStatus", "", "host-home", startScreen, connected, hostMap
-            )
-        );
+        for (String scopedMethod : new String[] { "getPushStatus", "syncTrustedHostPushMetadata" }) {
+            assertTrue(
+                OysterunPushPresentation.isPluginCallAllowed(
+                    workOrigin, true, "OysterunAndroidPush", scopedMethod, "", "host-work", startScreen, connected, hostMap
+                )
+            );
+            assertFalse(
+                OysterunPushPresentation.isPluginCallAllowed(
+                    workOrigin, true, "OysterunAndroidPush", scopedMethod, "", "host-home", startScreen, connected, hostMap
+                )
+            );
+        }
 
         // Subframe calls always refused.
         assertFalse(
@@ -403,5 +405,52 @@ public class OysterunPushPresentationTest {
                 workOrigin, false, "OysterunDeviceKey", "signPayload", "", "host-work", startScreen, connected, hostMap
             )
         );
+    }
+
+    @Test
+    public void nativeTapDecisionEnforcesWarmCacheStageEpochAndColdCacheVerificationFlag() {
+        String liveEpoch = "ep_591d81633165c1503fe9da1c";
+        Map<String, String> devPayload = new HashMap<>();
+        devPayload.put("oysterun_host_id", "host-home-1");
+        devPayload.put("cloud_stage", "dev");
+        devPayload.put("registration_epoch", liveEpoch);
+        devPayload.put("oysterun_route", "/app/sessions/s-1/chat");
+
+        // 1. Warm cache exact match -> accepted without requiring remote verification
+        OysterunPushPresentation.NativeTapDecision warmOk =
+            OysterunPushPresentation.evaluateNativeNotificationTap(devPayload, "dev", liveEpoch);
+        assertTrue(warmOk.accepted);
+        assertFalse(warmOk.requiresMetadataVerification);
+        assertEquals(liveEpoch, warmOk.validated.registrationEpoch);
+
+        // 2. Warm cache wrong stage (beta tap for dev Host) -> REJECTED immediately
+        Map<String, String> betaPayload = new HashMap<>(devPayload);
+        betaPayload.put("cloud_stage", "beta");
+        OysterunPushPresentation.NativeTapDecision wrongStage =
+            OysterunPushPresentation.evaluateNativeNotificationTap(betaPayload, "dev", liveEpoch);
+        assertFalse(wrongStage.accepted);
+        assertEquals("cloud_stage_mismatch", wrongStage.rejectionReason);
+
+        // 3. Warm cache stale epoch -> REJECTED immediately
+        Map<String, String> stalePayload = new HashMap<>(devPayload);
+        stalePayload.put("registration_epoch", "ep_000000000000000000000001");
+        OysterunPushPresentation.NativeTapDecision staleEpoch =
+            OysterunPushPresentation.evaluateNativeNotificationTap(stalePayload, "dev", liveEpoch);
+        assertFalse(staleEpoch.accepted);
+        assertEquals("stale_registration_epoch", staleEpoch.rejectionReason);
+
+        // 4. Missing epoch -> REJECTED even on cold cache
+        Map<String, String> missingEpochPayload = new HashMap<>(devPayload);
+        missingEpochPayload.remove("registration_epoch");
+        OysterunPushPresentation.NativeTapDecision missingEpoch =
+            OysterunPushPresentation.evaluateNativeNotificationTap(missingEpochPayload, null, null);
+        assertFalse(missingEpoch.accepted);
+        assertEquals("missing_registration_epoch", missingEpoch.rejectionReason);
+
+        // 5. Cold cache (knownStage/knownEpoch null) with valid payload -> accepted ONLY with requiresMetadataVerification=true
+        OysterunPushPresentation.NativeTapDecision coldCheck =
+            OysterunPushPresentation.evaluateNativeNotificationTap(devPayload, null, null);
+        assertTrue(coldCheck.accepted);
+        assertTrue(coldCheck.requiresMetadataVerification);
     }
 }

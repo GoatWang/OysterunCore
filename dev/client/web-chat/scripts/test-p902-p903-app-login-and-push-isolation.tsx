@@ -737,13 +737,74 @@ try {
     });
     assert.equal(await failingPluginHelper('prod'), null, 'Plugin errors must resolve null without blocking login');
 
-    // J01 Bootstrap validator behavioral check with real Cloud ep_<hex> string:
+    // J01 Bootstrap validator & cold/warm cache trusted metadata verification (with real Cloud ep_<hex> string):
     const tapStart = bootstrapHtml.indexOf('const P903_NOTIFICATION_ROUTE_RE =');
     const tapEnd = bootstrapHtml.indexOf('function resolveTrustedTargetForNotificationHostId(', tapStart);
     assert.ok(tapStart > 0 && tapEnd > tapStart);
-    const validateBootstrapTap = new Function(
-      `${bootstrapHtml.slice(tapStart, tapEnd)}\nreturn validateBootstrapNotificationTapPayload;`
-    )() as (data: Record<string, unknown>, expectedEpoch?: string | null) => { ok: boolean; registrationEpoch?: string | null; reason?: string };
+    const metaStore = new Map<string, string>();
+    const nativeSynced: Array<{ hostId: string; cloudStage?: string; registrationEpoch?: string }> = [];
+    let mockLoginOptionsResponder: (origin: string, opts?: { forceRefresh?: boolean }) => Promise<Record<string, unknown> | null> =
+      async () => ({
+        host_id: 'host-p903-live',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_2b59d23531cf8c5b0ad354d5',
+      });
+    const bootstrapTapHelpers = new Function(
+      'window',
+      'normalizeTrustedHostCloudStage',
+      'fetchHostZeroTrustLoginOptions',
+      `${bootstrapHtml.slice(tapStart, tapEnd)}
+      return {
+        validateBootstrapNotificationTapPayload,
+        verifyNotificationTargetMetadata,
+        cacheTrustedHostPushMetadata,
+        readCachedTrustedHostPushMetadata,
+      };`
+    )(
+      {
+        localStorage: {
+          getItem: (k: string) => metaStore.get(k) ?? null,
+          setItem: (k: string, v: string) => metaStore.set(k, v),
+        },
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        Capacitor: {
+          getPlatform: () => 'ios',
+          Plugins: {
+            OysterunAppAttest: {
+              syncTrustedHostPushMetadata: async (p: {
+                hostId: string;
+                cloudStage?: string;
+                registrationEpoch?: string;
+              }) => {
+                nativeSynced.push(p);
+                return { ok: true };
+              },
+            },
+          },
+        },
+      },
+      (raw: unknown) => {
+        const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+        return s === 'prod' || s === 'beta' || s === 'dev' ? s : null;
+      },
+      async (origin: string, _sig?: unknown, opts?: { forceRefresh?: boolean }) =>
+        mockLoginOptionsResponder(origin, opts)
+    ) as {
+      validateBootstrapNotificationTapPayload: (
+        data: Record<string, unknown>,
+        expected?: string | Record<string, unknown> | null
+      ) => { ok: boolean; registrationEpoch?: string | null; reason?: string };
+      verifyNotificationTargetMetadata: (
+        targetHost: { hostId: string; origin: string },
+        validated: { hostId: string; cloudStage: string; registrationEpoch: string | null },
+        options?: { forceRefresh?: boolean }
+      ) => Promise<{ ok: boolean; reason?: string; cloudStage?: string; registrationEpoch?: string }>;
+      cacheTrustedHostPushMetadata: (hostId: string, stage?: string | null, epoch?: string | null) => void;
+      readCachedTrustedHostPushMetadata: (hostId: string) => { cloudStage: string | null; registrationEpoch: string | null } | null;
+    };
+
+    const validateBootstrapTap = bootstrapTapHelpers.validateBootstrapNotificationTapPayload;
     const bootOk = validateBootstrapTap(
       {
         oysterun_host_id: 'host-p903-live',
@@ -768,6 +829,149 @@ try {
       false,
       'J01: bootstrap must reject mismatched opaque registration_epoch'
     );
+    assert.equal(
+      validateBootstrapTap(
+        {
+          oysterun_host_id: 'host-p903-live',
+          cloud_stage: 'dev',
+          oysterun_route: '/app/sessions/session-j/chat',
+        },
+        { requireEpoch: true }
+      ).ok,
+      false,
+      'J01: bootstrap must reject missing registration_epoch when requireEpoch=true'
+    );
+
+    // Cold cache (empty localStorage): queries Host /auth/login-options -> accepts matching dev+epoch,
+    // rejects wrong stage (beta), rejects wrong epoch, rejects unreachable/no-epoch Host!
+    const targetHostFixture = { hostId: 'host-p903-live', origin: 'https://home.tunnel.oysterun.com' };
+    metaStore.clear();
+    const coldOk = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_2b59d23531cf8c5b0ad354d5',
+    });
+    assert.equal(coldOk.ok, true, 'J01: cold cache must verify via /auth/login-options and accept matching dev+epoch');
+    assert.equal(
+      bootstrapTapHelpers.readCachedTrustedHostPushMetadata('host-p903-live')?.registrationEpoch,
+      'ep_2b59d23531cf8c5b0ad354d5',
+      'J01: cold-cache verification must populate warm cache'
+    );
+    assert.ok(
+      nativeSynced.some(
+        (s) =>
+          s.hostId === 'host-p903-live' &&
+          s.cloudStage === 'dev' &&
+          s.registrationEpoch === 'ep_2b59d23531cf8c5b0ad354d5'
+      ),
+      'J01: caching metadata must also sync to native plugin'
+    );
+
+    // Warm cache: wrong stage (beta) -> rejected fail-closed!
+    const warmWrongStage = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'beta',
+      registrationEpoch: 'ep_2b59d23531cf8c5b0ad354d5',
+    });
+    assert.equal(warmWrongStage.ok, false);
+    assert.equal(warmWrongStage.reason, 'cloud_stage_mismatch');
+
+    // Warm cache: stale epoch -> refreshes Host once, still rejected fail-closed!
+    const warmStaleEpoch = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_stale_0000000000000001',
+    });
+    assert.equal(warmStaleEpoch.ok, false);
+    assert.equal(warmStaleEpoch.reason, 'stale_registration_epoch');
+
+    // Host rotated epoch to ep_new_rotated -> refresh picks up new epoch, rejects old epoch!
+    mockLoginOptionsResponder = async () => ({
+      host_id: 'host-p903-live',
+      cloud_stage: 'dev',
+      registration_epoch: 'ep_new_rotated_9999',
+    });
+    const rotatedAccept = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_new_rotated_9999',
+    });
+    assert.equal(rotatedAccept.ok, true, 'J01: rotated epoch must be accepted after refresh');
+    const postLoginOldEpoch = await bootstrapTapHelpers.verifyNotificationTargetMetadata(
+      targetHostFixture,
+      {
+        hostId: 'host-p903-live',
+        cloudStage: 'dev',
+        registrationEpoch: 'ep_2b59d23531cf8c5b0ad354d5',
+      },
+      { forceRefresh: true }
+    );
+    assert.equal(postLoginOldEpoch.ok, false, 'J01: post-login forceRefresh must reject old epoch after rotation');
+
+    // Cold cache + unreachable Host -> fail-closed!
+    metaStore.clear();
+    mockLoginOptionsResponder = async () => null;
+    const unreachableFail = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_new_rotated_9999',
+    });
+    assert.equal(unreachableFail.ok, false);
+    assert.equal(unreachableFail.reason, 'unverifiable_host_metadata');
+
+    // Cold cache + Host returning no registration_epoch -> fail-closed!
+    mockLoginOptionsResponder = async () => ({
+      host_id: 'host-p903-live',
+      cloud_stage: 'dev',
+      registration_epoch: null,
+    });
+    const noEpochFail = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_new_rotated_9999',
+    });
+    assert.equal(noEpochFail.ok, false);
+    assert.equal(noEpochFail.reason, 'unverifiable_host_metadata');
+
+    // SPA validateActiveHostRemotePushTap: verifies BOTH cloudStage & registrationEpoch fail-closed!
+    const origGlobalFetchForJ01 = globalThis.fetch;
+    try {
+      const { setActiveOysterunHostIdentity } = await import('../src/oysterun/OysterunHostClient');
+      const { validateActiveHostRemotePushTap } = await import('../src/oysterun/OysterunNotificationRuntime');
+      setActiveOysterunHostIdentity('host-spa-j01', null, null);
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            host_id: 'host-spa-j01',
+            cloud_stage: 'dev',
+            registration_epoch: 'ep_spa_live_1234',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+      const spaOk = await validateActiveHostRemotePushTap({
+        oysterun_host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_live_1234',
+        oysterun_route: '/app/sessions/s1/chat',
+      });
+      assert.equal(spaOk.ok, true, 'J01 SPA: cold cache must verify via /auth/login-options and accept match');
+      const spaWrongStage = await validateActiveHostRemotePushTap({
+        oysterun_host_id: 'host-spa-j01',
+        cloud_stage: 'beta',
+        registration_epoch: 'ep_spa_live_1234',
+        oysterun_route: '/app/sessions/s1/chat',
+      });
+      assert.equal(spaWrongStage.ok, false, 'J01 SPA: wrong stage beta must be rejected');
+      const spaWrongEpoch = await validateActiveHostRemotePushTap({
+        oysterun_host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_stale_0000',
+        oysterun_route: '/app/sessions/s1/chat',
+      });
+      assert.equal(spaWrongEpoch.ok, false, 'J01 SPA: stale epoch must be rejected');
+    } finally {
+      globalThis.fetch = origGlobalFetchForJ01;
+    }
 
     // J03: Timeout (401 challenge_expired / 403 timeout) MUST NOT clear local native key index;
     // ONLY explicit revocation codes (device_revoked, credential_revoked, device_not_authorized) clear it.
@@ -853,10 +1057,16 @@ try {
     });
     assert.deepEqual(clearedHosts, ['host-j03'], 'J03: explicit device_revoked MUST clear local key index');
 
-    // J04: Host list cards MUST use flex column + flex: 0 0 auto so 4..15 rows never squash
-    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*\{[\s\S]{0,160}display:\s*flex;[\s\S]{0,80}flex-direction:\s*column;/);
-    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*>\s*\*\s*\{[\s\S]{0,80}flex:\s*0\s+0\s+auto;/);
-    assert.match(bootstrapHtml, /\.my-host-card\s*\{[\s\S]{0,120}flex:\s*0\s+0\s+auto;/);
+    // J04: Host list cards MUST use flex column + flex: 0 0 auto + minmax(0, 1fr) + full wrapping (no nowrap/ellipsis truncation)
+    assert.match(bootstrapHtml, /\.section\s*\{[\s\S]{0,120}grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*\{[\s\S]{0,180}display:\s*flex;[\s\S]{0,80}flex-direction:\s*column;/);
+    assert.match(bootstrapHtml, /\.host-list-scroll-box\s*>\s*\*\s*\{[\s\S]{0,120}flex:\s*0\s+0\s+auto;/);
+    assert.match(bootstrapHtml, /\.my-host-card\s*\{[\s\S]{0,160}flex:\s*0\s+0\s+auto;/);
+    assert.match(bootstrapHtml, /\.my-host-open-area\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;/);
+    assert.match(bootstrapHtml, /\.my-host-name\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+    assert.match(bootstrapHtml, /\.my-host-url\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+    assert.doesNotMatch(bootstrapHtml, /\.my-host-name\s*\{[^}]*white-space:\s*nowrap/);
+    assert.doesNotMatch(bootstrapHtml, /\.my-host-url\s*\{[^}]*white-space:\s*nowrap/);
 
     // J05: Workspace QR decoder bundles jsQR directly (decodes REAL approval QR with BarcodeDetector=undefined & window.jsQR=undefined)
     const { decodeWorkspaceQrImageData } = await import('../src/oysterun/OysterunWorkspaceQrApproval');

@@ -257,43 +257,59 @@ async function test(name: string, fn: () => Promise<void>) {
 try {
   // ── 1. Loading…, Update required, Unavailable (+ pink notice), Self-Hosted Unavailable ──
   await test('U1: Loading…, Unavailable (+ pink notice + Self-Hosted Unavailable), Update required, No push devices', async () => {
-    // Loading state (unresolved GET /devices/push/targets)
-    let resolveTargets!: (res: Response) => void;
-    const pendingTargets = new Promise<Response>((resolve) => {
-      resolveTargets = resolve;
+    // Loading state (unresolved GET /devices/push/targets — each request gets a fresh Response body!)
+    let releaseTargets!: () => void;
+    const targetsGate = new Promise<void>((resolve) => {
+      releaseTargets = resolve;
     });
+    const unavailablePayload = {
+      contract_version: 'v2',
+      status: 'unavailable',
+      cloud_configured: true,
+      cloud_reachable: false,
+      sync_error: true,
+      targets: [],
+    };
+    const u1Timeline: string[] = [];
     const viewLoading = await mountSettings((req) => {
+      u1Timeline.push(`req:${req.method}:${req.pathname}`);
       if (req.pathname === '/dev/preferences') return jsonResponse(basePreferences());
       if (req.pathname === '/dev/preferences/account') return jsonResponse({ account: basePreferences().account });
       if (req.pathname === '/providers') return jsonResponse({ providers: [] });
       if (req.pathname === '/sessions/provider-updates') return jsonResponse({ report: null });
       if (req.pathname === '/auth/devices') return jsonResponse({ devices: [] });
       if (req.pathname === '/skills/status') return jsonResponse({ folders: [], totals: {} });
-      if (req.pathname === '/devices/push/targets') return pendingTargets;
+      if (req.pathname === '/devices/push/targets') {
+        return targetsGate.then(() => {
+          u1Timeline.push('res:/devices/push/targets:unavailable');
+          return jsonResponse(unavailablePayload);
+        });
+      }
       return jsonResponse({});
     });
-    const waitForCondition = async (predicate: () => boolean, label: string, maxAttempts = 40) => {
+    const waitForCondition = async (predicate: () => boolean, label: string, maxAttempts = 80) => {
       for (let i = 0; i < maxAttempts; i += 1) {
         if (predicate()) return;
         await flush(4);
         await new Promise((r) => setTimeout(r, 15));
       }
-      assert.ok(predicate(), `Timed out waiting for: ${label}`);
+      const diag = {
+        timeline: u1Timeline,
+        loadingEl: document.getElementById('host-push-devices-loading')?.textContent?.trim() ?? null,
+        unavailableEl: document.getElementById('host-push-devices-unavailable')?.textContent?.trim() ?? null,
+        notices: [...notices],
+      };
+      assert.ok(predicate(), `Timed out waiting for: ${label}; diag=${JSON.stringify(diag)}`);
     };
+    // Wait until BOTH Loading… DOM AND actual GET /devices/push/targets request have fired!
     await waitForCondition(
-      () => document.getElementById('host-push-devices-loading')?.textContent?.trim() === 'Loading…',
-      'Loading… state'
+      () =>
+        document.getElementById('host-push-devices-loading')?.textContent?.trim() === 'Loading…' &&
+        fetchLog.some((r) => r.pathname === '/devices/push/targets'),
+      'Loading… state and initial GET /devices/push/targets dispatch'
     );
-    resolveTargets(
-      jsonResponse({
-        contract_version: 'v2',
-        status: 'unavailable',
-        cloud_configured: true,
-        cloud_reachable: false,
-        sync_error: true,
-        targets: [],
-      })
-    );
+    u1Timeline.push('dom:loading_and_dispatched');
+    releaseTargets();
     await waitForCondition(
       () =>
         document.getElementById('host-push-devices-unavailable')?.textContent?.trim() ===
@@ -305,6 +321,7 @@ try {
         ),
       'Unavailable state and exact pink P449 notice'
     );
+    u1Timeline.push('dom:unavailable_and_notice');
     assert.equal(document.getElementById('host-push-devices-unavailable')?.textContent?.trim(), 'Unavailable');
     assert.ok(
       notices.some(
@@ -326,6 +343,49 @@ try {
       'Self-Hosted Phone Notifications must show Unavailable when Cloud is unreachable'
     );
     await viewLoading.unmount();
+
+    // Overlapping background resync (e.g. visibility/foreground event) while initial Loading… is in flight
+    // MUST NOT suppress the initial pink P449 Unavailable error notice!
+    let releaseRaceGate!: () => void;
+    const raceGate = new Promise<void>((resolve) => {
+      releaseRaceGate = resolve;
+    });
+    const viewResyncRace = await mountSettings((req) => {
+      if (req.pathname === '/dev/preferences') return jsonResponse(basePreferences());
+      if (req.pathname === '/dev/preferences/account') return jsonResponse({ account: basePreferences().account });
+      if (req.pathname === '/providers') return jsonResponse({ providers: [] });
+      if (req.pathname === '/sessions/provider-updates') return jsonResponse({ report: null });
+      if (req.pathname === '/auth/devices') return jsonResponse({ devices: [] });
+      if (req.pathname === '/skills/status') return jsonResponse({ folders: [], totals: {} });
+      if (req.pathname === '/devices/push/targets') {
+        return raceGate.then(() => jsonResponse(unavailablePayload));
+      }
+      return jsonResponse({});
+    });
+    await waitForCondition(
+      () =>
+        document.getElementById('host-push-devices-loading')?.textContent?.trim() === 'Loading…' &&
+        fetchLog.some((r) => r.pathname === '/devices/push/targets'),
+      'Resync race initial GET /devices/push/targets dispatch'
+    );
+    // Trigger foreground visibility change (fires useOysterunSettingsResync -> suppressErrorNotice: true)
+    await act(async () => {
+      document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    });
+    await flush(4);
+    releaseRaceGate();
+    await waitForCondition(
+      () =>
+        document.getElementById('host-push-devices-unavailable')?.textContent?.trim() ===
+          'Unavailable' &&
+        notices.some(
+          (n) =>
+            n.error === true &&
+            n.text === 'Could not load push devices. Reopen Host Preferences to try again.'
+        ),
+      'Resync race still delivers Unavailable + exact pink P449 notice'
+    );
+    await viewResyncRace.unmount();
 
     // Update required
     const viewOld = await mountSettings((req) => {

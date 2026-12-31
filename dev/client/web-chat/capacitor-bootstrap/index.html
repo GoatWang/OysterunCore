@@ -48,6 +48,8 @@
 
       .panel {
         width: min(100%, 430px);
+        min-width: 0;
+        max-width: 100%;
       }
 
       body[data-oysterun-bootstrap-surface='restore-check'] .panel {
@@ -76,6 +78,8 @@
 
       .section {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
         gap: 14px;
       }
 
@@ -715,16 +719,21 @@
         }
       }
 
-      /* P805 / J04: My Host Card (flex column with natural card height so 4..15 rows never squash) */
+      /* P805 / J04: My Host Card (flex column with natural card height so 4..15 rows never squash,
+         and strict min-width: 0 + full wrapping so long names/URLs never overflow 390px or truncate) */
       .my-hosts-list {
         display: flex;
         flex-direction: column;
         gap: 10px;
         align-items: stretch;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .my-host-card {
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
         flex: 0 0 auto;
         border-radius: 14px;
         border: 1px solid rgba(39, 28, 18, 0.16);
@@ -745,14 +754,16 @@
       .my-host-open-area {
         appearance: none;
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
         padding: 12px 14px;
         border: 0;
         border-radius: 0;
         background: transparent;
         color: inherit;
-        display: flex;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
-        justify-content: space-between;
         gap: 10px;
         text-align: left;
         cursor: pointer;
@@ -770,7 +781,9 @@
 
       .my-host-meta {
         min-width: 0;
+        max-width: 100%;
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 3px;
       }
 
@@ -779,15 +792,20 @@
         align-items: center;
         gap: 7px;
         flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .my-host-name {
         font-size: 15px;
         font-weight: 700;
+        line-height: 1.3;
         color: #271c12;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        min-width: 0;
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
 
       .host-status-dot {
@@ -815,15 +833,20 @@
         font-size: 12px;
         line-height: 1.4;
         color: #6c5d4e;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
 
       .my-host-url {
         font-size: 12px;
+        line-height: 1.35;
         color: #6c5d4e;
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        min-width: 0;
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
 
       .my-host-go {
@@ -1232,16 +1255,21 @@
         flex-direction: column;
         gap: 8px;
         align-items: stretch;
+        min-width: 0;
+        max-width: 100%;
         border-radius: 14px;
       }
 
       .host-list-scroll-box > * {
         flex: 0 0 auto;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .host-list-scroll-box.is-scrollable {
         max-height: 217px;
         overflow-y: auto;
+        overflow-x: hidden;
         -webkit-overflow-scrolling: touch;
         padding: 4px;
         border: 1px solid rgba(39, 28, 18, 0.12);
@@ -1281,6 +1309,8 @@
         font-size: 16px;
         font-weight: 760;
         color: #271c12;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
 
       .sign-in-host-url {
@@ -2435,6 +2465,13 @@
           ) {
             throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
           }
+          if (typeof cacheTrustedHostPushMetadata === 'function') {
+            cacheTrustedHostPushMetadata(
+              hostId,
+              enrollData?.cloud_stage || trustedStage,
+              enrollData?.registration_epoch
+            );
+          }
           saveNativeDeviceCredential(hostId, {
             credential_id: enrollData.credential_id,
             host_fingerprint: verifiedFingerprint || enrollment.host_fingerprint || null,
@@ -2523,6 +2560,13 @@
           if (hostFingerprint && verifiedFingerprint && hostFingerprint !== verifiedFingerprint) {
             throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
           }
+          if (typeof cacheTrustedHostPushMetadata === 'function') {
+            cacheTrustedHostPushMetadata(
+              hostId,
+              enrollData?.cloud_stage || trustedStage,
+              enrollData?.registration_epoch
+            );
+          }
           saveNativeDeviceCredential(hostId, {
             credential_id: enrollData.credential_id,
             host_fingerprint: verifiedFingerprint || hostFingerprint || null,
@@ -2531,14 +2575,29 @@
           return enrollData;
         }
 
-        async function fetchHostZeroTrustLoginOptions(origin, signal) {
+        async function fetchHostZeroTrustLoginOptions(origin, signal, options = {}) {
           try {
-            const resp = await fetch(`${origin.replace(/\/+$/, '')}/auth/login-options`, {
+            const suffix = options?.forceRefresh ? '?refresh_push_metadata=1' : '';
+            const resp = await fetch(`${origin.replace(/\/+$/, '')}/auth/login-options${suffix}`, {
               signal,
               headers: { Accept: 'application/json' },
             });
             if (!resp.ok) return null;
-            return await readJson(resp);
+            const data = await readJson(resp);
+            if (
+              data &&
+              typeof data === 'object' &&
+              typeof data.host_id === 'string' &&
+              data.host_id.trim() &&
+              typeof cacheTrustedHostPushMetadata === 'function'
+            ) {
+              cacheTrustedHostPushMetadata(
+                data.host_id.trim(),
+                data.cloud_stage || data.cloud_api_stage,
+                data.registration_epoch
+              );
+            }
+            return data;
           } catch {
             return null;
           }
@@ -2657,6 +2716,13 @@
             const err = new Error(verifyData?.error || `Hardware key verification failed (HTTP ${verifyRes.status}).`);
             if (verifyCode) err.code = verifyCode;
             throw err;
+          }
+          if (typeof cacheTrustedHostPushMetadata === 'function') {
+            cacheTrustedHostPushMetadata(
+              challengeData.host_id || hostId,
+              verifyData?.cloud_stage || challengeData?.cloud_stage || trustedStage,
+              verifyData?.registration_epoch || challengeData?.registration_epoch
+            );
           }
           return verifyData.token;
         }
@@ -7403,6 +7469,26 @@
             if (switchContext.targetHostId && hostId && switchContext.targetHostId !== hostId) {
               throw new Error('Signed-in Host identity does not match the notification target.');
             }
+            // J01 post-login re-verification: confirm the Host's current (cloud_stage, registration_epoch)
+            // STILL matches the notification tap BEFORE revoking originOrigin or navigating to targetRoute.
+            const postLoginMetaCheck = await verifyNotificationTargetMetadata(
+              {
+                hostId: switchContext.targetHostId || hostId,
+                origin: origin || switchContext.targetOrigin,
+              },
+              {
+                hostId: switchContext.targetHostId || hostId,
+                cloudStage: switchContext.cloudStage,
+                registrationEpoch: switchContext.registrationEpoch,
+              },
+              { forceRefresh: true }
+            );
+            if (!postLoginMetaCheck.ok) {
+              activeNotificationSwitchGen += 1;
+              activeNotificationSwitch = null;
+              await clearNativePendingNotificationSwitch();
+              throw new Error('This notification is no longer current for this Host.');
+            }
             // ONLY AFTER Home Mac auth succeeded: end Work Mac's old login (or queue offline logout).
             const oldOrigin = switchContext.originOrigin || '';
             if (oldOrigin && oldOrigin !== savedOrigin && oldOrigin !== origin) {
@@ -8115,9 +8201,81 @@
           /^\/app(?:\/[A-Za-z0-9._~:@!$&'()*+,;=-]+)*(?:\?[A-Za-z0-9._~:@!$&'()*+,;=/?%-]*)?$/;
         const P903_HOST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
         const P903_REGISTRATION_EPOCH_RE = /^[^\s\x00-\x1f\x7f]{1,64}$/;
+        const TRUSTED_HOST_PUSH_METADATA_STORAGE_KEY = 'oysterun-trusted-host-push-metadata-v1';
 
-        function validateBootstrapNotificationTapPayload(rawData, expectedRegistrationEpoch = null) {
+        function readTrustedHostPushMetadataMap() {
+          try {
+            const raw = window.localStorage?.getItem(TRUSTED_HOST_PUSH_METADATA_STORAGE_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+          } catch {
+            return {};
+          }
+        }
+
+        function readCachedTrustedHostPushMetadata(hostId) {
+          const cleanHost = typeof hostId === 'string' ? hostId.trim() : '';
+          if (!cleanHost) return null;
+          const map = readTrustedHostPushMetadataMap();
+          const entry = map[cleanHost];
+          if (!entry || typeof entry !== 'object') return null;
+          const stage = normalizeTrustedHostCloudStage(entry.cloud_stage);
+          const rawEpoch = typeof entry.registration_epoch === 'string' ? entry.registration_epoch.trim() : '';
+          const epoch = rawEpoch && P903_REGISTRATION_EPOCH_RE.test(rawEpoch) ? rawEpoch : null;
+          if (!stage && !epoch) return null;
+          return { cloudStage: stage, registrationEpoch: epoch };
+        }
+
+        function cacheTrustedHostPushMetadata(hostId, cloudStage, registrationEpoch) {
+          const cleanHost = typeof hostId === 'string' ? hostId.trim() : '';
+          if (!cleanHost) return;
+          const stage = normalizeTrustedHostCloudStage(cloudStage);
+          const rawEpoch = typeof registrationEpoch === 'string' ? registrationEpoch.trim() : '';
+          const epoch = rawEpoch && P903_REGISTRATION_EPOCH_RE.test(rawEpoch) ? rawEpoch : null;
+          if (!stage && !epoch) return;
+          try {
+            const map = readTrustedHostPushMetadataMap();
+            const prev = map[cleanHost] && typeof map[cleanHost] === 'object' ? map[cleanHost] : {};
+            const nextStage = stage || normalizeTrustedHostCloudStage(prev.cloud_stage);
+            const nextEpoch = epoch || (typeof prev.registration_epoch === 'string' && P903_REGISTRATION_EPOCH_RE.test(prev.registration_epoch.trim()) ? prev.registration_epoch.trim() : null);
+            map[cleanHost] = {
+              ...(nextStage ? { cloud_stage: nextStage } : {}),
+              ...(nextEpoch ? { registration_epoch: nextEpoch } : {}),
+              updated_at: new Date().toISOString(),
+            };
+            window.localStorage?.setItem(
+              TRUSTED_HOST_PUSH_METADATA_STORAGE_KEY,
+              JSON.stringify(map)
+            );
+          } catch {}
+          try {
+            const cap = window.Capacitor;
+            const platform = cap?.getPlatform?.();
+            const pushPlugin =
+              platform === 'android'
+                ? cap?.Plugins?.OysterunAndroidPush
+                : cap?.Plugins?.OysterunAppAttest;
+            if (pushPlugin && typeof pushPlugin.syncTrustedHostPushMetadata === 'function') {
+              void pushPlugin
+                .syncTrustedHostPushMetadata({
+                  hostId: cleanHost,
+                  ...(stage ? { cloudStage: stage } : {}),
+                  ...(epoch ? { registrationEpoch: epoch } : {}),
+                })
+                .catch(() => null);
+            }
+          } catch {}
+        }
+
+        function validateBootstrapNotificationTapPayload(rawData, expectedOrOptions = null) {
           const data = rawData && typeof rawData === 'object' ? rawData : {};
+          const opts =
+            typeof expectedOrOptions === 'string'
+              ? { expectedRegistrationEpoch: expectedOrOptions }
+              : expectedOrOptions && typeof expectedOrOptions === 'object'
+                ? expectedOrOptions
+                : {};
           const hostId = String(data.oysterun_host_id || '').trim();
           if (!hostId || !P903_HOST_ID_RE.test(hostId)) {
             return { ok: false, reason: 'missing_or_invalid_host_id' };
@@ -8125,6 +8283,10 @@
           const cloudStage = String(data.cloud_stage || '').trim().toLowerCase();
           if (cloudStage !== 'prod' && cloudStage !== 'beta' && cloudStage !== 'dev') {
             return { ok: false, reason: 'invalid_cloud_stage' };
+          }
+          const expectedStage = normalizeTrustedHostCloudStage(opts.expectedCloudStage);
+          if (expectedStage && cloudStage !== expectedStage) {
+            return { ok: false, reason: 'cloud_stage_mismatch' };
           }
           // P903 contract.json (lines 18-19, 32-41): registration_epoch is an opaque 1..64 char string
           // (e.g. "ep_2b59d23531cf8c5b0ad354d5"), matched by exact string equality.
@@ -8141,8 +8303,13 @@
               registrationEpoch = trimmedEpoch;
             }
           }
+          if (opts.requireEpoch === true && !registrationEpoch) {
+            return { ok: false, reason: 'missing_registration_epoch' };
+          }
           const expectedEpoch =
-            typeof expectedRegistrationEpoch === 'string' ? expectedRegistrationEpoch.trim() : '';
+            typeof opts.expectedRegistrationEpoch === 'string'
+              ? opts.expectedRegistrationEpoch.trim()
+              : '';
           if (expectedEpoch && (!registrationEpoch || registrationEpoch !== expectedEpoch)) {
             return { ok: false, reason: 'stale_registration_epoch' };
           }
@@ -8170,6 +8337,98 @@
             cloudStage,
             registrationEpoch,
             route,
+          };
+        }
+
+        // J01 fail-closed verification of (cloud_stage, registration_epoch) against trusted Host metadata.
+        // Uses warm cache when both values exist and match; queries trusted Host GET /auth/login-options
+        // on cold cache, epoch mismatch (in case Host rotated epoch), or forceRefresh.
+        // If either stage or epoch is missing, unverifiable, or mismatched -> returns { ok: false }.
+        async function verifyNotificationTargetMetadata(targetHost, validated, options = {}) {
+          const forceRefresh = options?.forceRefresh === true;
+          if (!targetHost?.hostId || !validated?.cloudStage || !validated?.registrationEpoch) {
+            return { ok: false, reason: 'missing_notification_metadata' };
+          }
+          const fetchAndCacheFromHost = async (refreshFlag) => {
+            if (!targetHost.origin) return null;
+            let controller = null;
+            let timer = null;
+            try {
+              if (typeof AbortController === 'function') {
+                controller = new AbortController();
+                timer = window.setTimeout(() => controller.abort(), 5000);
+              }
+              const opts = await fetchHostZeroTrustLoginOptions(
+                targetHost.origin,
+                controller ? controller.signal : undefined,
+                { forceRefresh: refreshFlag }
+              );
+              if (!opts || typeof opts !== 'object') return null;
+              const respHostId = typeof opts.host_id === 'string' ? opts.host_id.trim() : '';
+              if (respHostId && respHostId !== targetHost.hostId) {
+                return null;
+              }
+              const stage = normalizeTrustedHostCloudStage(opts.cloud_stage || opts.cloud_api_stage);
+              const rawEpoch = typeof opts.registration_epoch === 'string' ? opts.registration_epoch.trim() : '';
+              const epoch = rawEpoch && P903_REGISTRATION_EPOCH_RE.test(rawEpoch) ? rawEpoch : null;
+              if (stage || epoch) {
+                cacheTrustedHostPushMetadata(targetHost.hostId, stage, epoch);
+              }
+              if (!stage || !epoch) return null;
+              return { cloudStage: stage, registrationEpoch: epoch };
+            } catch {
+              return null;
+            } finally {
+              if (timer !== null) window.clearTimeout(timer);
+            }
+          };
+
+          if (!forceRefresh) {
+            const cached = readCachedTrustedHostPushMetadata(targetHost.hostId);
+            if (cached?.cloudStage && cached?.registrationEpoch) {
+              if (validated.cloudStage !== cached.cloudStage) {
+                return { ok: false, reason: 'cloud_stage_mismatch' };
+              }
+              if (validated.registrationEpoch === cached.registrationEpoch) {
+                return {
+                  ok: true,
+                  cloudStage: cached.cloudStage,
+                  registrationEpoch: cached.registrationEpoch,
+                };
+              }
+              // Cached epoch differs: check live Host once in case the Host rotated its epoch.
+              const liveAfterMismatch = await fetchAndCacheFromHost(true);
+              if (!liveAfterMismatch) {
+                return { ok: false, reason: 'stale_registration_epoch' };
+              }
+              if (validated.cloudStage !== liveAfterMismatch.cloudStage) {
+                return { ok: false, reason: 'cloud_stage_mismatch' };
+              }
+              if (validated.registrationEpoch !== liveAfterMismatch.registrationEpoch) {
+                return { ok: false, reason: 'stale_registration_epoch' };
+              }
+              return {
+                ok: true,
+                cloudStage: liveAfterMismatch.cloudStage,
+                registrationEpoch: liveAfterMismatch.registrationEpoch,
+              };
+            }
+          }
+
+          const live = await fetchAndCacheFromHost(forceRefresh);
+          if (!live) {
+            return { ok: false, reason: 'unverifiable_host_metadata' };
+          }
+          if (validated.cloudStage !== live.cloudStage) {
+            return { ok: false, reason: 'cloud_stage_mismatch' };
+          }
+          if (validated.registrationEpoch !== live.registrationEpoch) {
+            return { ok: false, reason: 'stale_registration_epoch' };
+          }
+          return {
+            ok: true,
+            cloudStage: live.cloudStage,
+            registrationEpoch: live.registrationEpoch,
           };
         }
 
@@ -8212,13 +8471,16 @@
         }
 
         async function openCrossHostNotificationSwitchUI(switchPayload) {
-          const validated = validateBootstrapNotificationTapPayload({
-            oysterun_host_id: switchPayload?.targetHostId || switchPayload?.oysterun_host_id,
-            cloud_stage: switchPayload?.cloudStage || switchPayload?.cloud_stage,
-            registration_epoch:
-              switchPayload?.registrationEpoch ?? switchPayload?.registration_epoch,
-            oysterun_route: switchPayload?.targetRoute || switchPayload?.oysterun_route,
-          });
+          const validated = validateBootstrapNotificationTapPayload(
+            {
+              oysterun_host_id: switchPayload?.targetHostId || switchPayload?.oysterun_host_id,
+              cloud_stage: switchPayload?.cloudStage || switchPayload?.cloud_stage,
+              registration_epoch:
+                switchPayload?.registrationEpoch ?? switchPayload?.registration_epoch,
+              oysterun_route: switchPayload?.targetRoute || switchPayload?.oysterun_route,
+            },
+            { requireEpoch: true }
+          );
           if (!validated.ok) {
             await clearNativePendingNotificationSwitch();
             return false;
@@ -8226,6 +8488,15 @@
           const targetHost = resolveTrustedTargetForNotificationHostId(validated.hostId);
           if (!targetHost) {
             // N04: Unknown / revoked Host MUST abort without falling back to recent/first/current Host.
+            await clearNativePendingNotificationSwitch();
+            return false;
+          }
+          // J01 fail-closed: verify BOTH cloud_stage and registration_epoch against trusted Host metadata
+          // (warm cache or live GET /auth/login-options) BEFORE opening the Q8 switch UI!
+          const metaCheck = await verifyNotificationTargetMetadata(targetHost, validated, {
+            forceRefresh: switchPayload?.requiresMetadataVerification === true,
+          });
+          if (!metaCheck.ok) {
             await clearNativePendingNotificationSwitch();
             return false;
           }
@@ -8305,9 +8576,9 @@
         async function handlePushTapRoute(event, navigationClaim) {
           const data = event?.notification?.data || {};
           if (!bootstrapNavigation.isCurrent(navigationClaim)) return;
-          // P903-I4 / N04: Strictly validate oysterun_host_id, cloud_stage, registration_epoch,
+          // P903-I4 / N04 / J01: Strictly validate oysterun_host_id, cloud_stage, registration_epoch,
           // and relative /app route BEFORE doing anything. NEVER fall back to loadSavedTarget()!
-          const validated = validateBootstrapNotificationTapPayload(data);
+          const validated = validateBootstrapNotificationTapPayload(data, { requireEpoch: true });
           if (!validated.ok) {
             recordCapacitorBootstrapDiagnostic('https://invalid.local', 'push_route_rejected_invalid_payload', {
               reason: validated.reason,
@@ -8324,6 +8595,19 @@
               'This notification belongs to a Host that is not paired on this phone.',
               'error'
             );
+            return;
+          }
+          // J01 fail-closed: verify (cloud_stage, registration_epoch) against trusted Host metadata
+          // (warm cache or live GET /auth/login-options) BEFORE restoring session or opening Sign in to Host!
+          const metaCheck = await verifyNotificationTargetMetadata(targetHost, validated);
+          if (!bootstrapNavigation.isCurrent(navigationClaim)) return;
+          if (!metaCheck.ok) {
+            recordCapacitorBootstrapDiagnostic(
+              targetHost.savedOrigin || targetHost.origin,
+              'push_route_rejected_invalid_payload',
+              { reason: metaCheck.reason }
+            );
+            showConnectSurfaceForSavedRestoreDecision('push_route_rejected_invalid_payload', '', '');
             return;
           }
           try {

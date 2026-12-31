@@ -200,8 +200,9 @@ final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtoc
 
     func didReceive(response: UNNotificationResponse) {
         let userInfo = response.notification.request.content.userInfo
-        // P903-I4 / N04: Strictly validate tap payload BEFORE WebView/Capacitor plugin sees it.
-        guard let validated = OysterunNotificationTapValidator.validate(
+        // P903-I4 / N04 / J01: Strictly validate tap payload against per-host cached (stage, epoch)
+        // BEFORE WebView/Capacitor plugin sees it.
+        guard let syntaxOnly = OysterunNotificationTapValidator.validate(
             userInfo: userInfo,
             expectedCloudStage: nil,
             expectedRegistrationEpoch: nil
@@ -209,14 +210,15 @@ final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtoc
             CAPLog.print("[oysterun-push] aborted invalid notification tap payload")
             return
         }
-        if let knownEpoch = OysterunAppAttestPlugin.knownRegistrationEpoch(
-            hostId: validated.hostId,
-            cloudStage: validated.cloudStage
-        ), !knownEpoch.isEmpty {
-            guard let tapEpoch = validated.registrationEpoch, tapEpoch == knownEpoch else {
-                CAPLog.print("[oysterun-push] aborted stale/mismatched-epoch notification tap (\(validated.registrationEpoch ?? "nil") != \(knownEpoch))")
-                return
-            }
+        let known = OysterunAppAttestPlugin.knownHostPushMetadata(hostId: syntaxOnly.hostId)
+        let decision = OysterunNotificationTapValidator.evaluateTap(
+            userInfo: userInfo,
+            knownCloudStage: known?.cloudStage,
+            knownRegistrationEpoch: known?.registrationEpoch
+        )
+        guard decision.accepted, let validated = decision.validated else {
+            CAPLog.print("[oysterun-push] aborted notification tap (\(decision.rejectionReason ?? "invalid"), tapStage=\(syntaxOnly.cloudStage), tapEpoch=\(syntaxOnly.registrationEpoch ?? "nil"))")
+            return
         }
         let activeUrl: URL? = Thread.isMainThread ? currentURL() : DispatchQueue.main.sync { currentURL() }
         let activeOrigin = OysterunAppOrigins.origin(of: activeUrl)
@@ -232,6 +234,7 @@ final class OysterunPushPresentationHandler: NSObject, NotificationHandlerProtoc
                     "targetRoute": validated.route,
                     "cloudStage": validated.cloudStage,
                     "registrationEpoch": validated.registrationEpoch as Any,
+                    "requiresMetadataVerification": decision.requiresMetadataVerification,
                     "originHostId": activeHostId,
                     "originOrigin": activeOrigin,
                     "originUrl": activeUrl?.absoluteString ?? "",

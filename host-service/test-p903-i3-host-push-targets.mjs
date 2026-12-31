@@ -967,13 +967,18 @@ try {
     const syncRes = await api("/devices/push/targets");
     assert.equal(syncRes.status, 200);
 
-    // 1. GET /auth/login-options returns Host's verified cloud_stage
+    // 1. GET /auth/login-options returns Host's verified cloud_stage AND current registration_epoch
     const loginOptsRes = await fetch(`${base}/auth/login-options`);
     assert.equal(loginOptsRes.status, 200);
     const loginOpts = await loginOptsRes.json();
     assert.ok(
       ["prod", "beta", "dev"].includes(loginOpts.cloud_stage),
       `login-options must return verified cloud_stage, got: ${loginOpts.cloud_stage}`
+    );
+    assert.equal(
+      loginOpts.registration_epoch,
+      cloudEpoch,
+      `login-options must return current registration_epoch (${cloudEpoch}), got: ${loginOpts.registration_epoch}`
     );
 
     // 2. Enroll phone A with INST_A and matching stage -> verify POST /auth/challenge returns cloud_stage
@@ -1071,6 +1076,31 @@ try {
     });
     assert.equal(verify2Res.status, 200);
 
+    // Also try SAME stage with an unregistered installation_id (exact Astra Group J r2 J02 counterexample!)
+    // Even with matching cloud_stage (stageVerified=true), an installation_id NOT registered in
+    // current-epoch Cloud targets MUST NEVER overwrite existing valid INST_A!
+    const chal3Res = await fetch(`${base}/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential_id: enrollBody.credential_id }),
+    });
+    const chal3Data = await chal3Res.json();
+    const verify3Sig = sign("sha256", Buffer.from(chal3Data.canonical_payload, "utf8"), keyPair.privateKey).toString("base64");
+    const verify3Res = await fetch(`${base}/auth/verify-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: chal3Data.challenge_id,
+        credential_id: enrollBody.credential_id,
+        host_id: chal3Data.host_id,
+        host_fingerprint: chal3Data.host_fingerprint,
+        signature_b64: verify3Sig,
+        installation_id: "cccccccc-3333-4333-8333-cccccccccccc",
+        installation_stage: loginOpts.cloud_stage,
+      }),
+    });
+    assert.equal(verify3Res.status, 200);
+
     // 5. Revoke key -> MUST revoke INST_A on Cloud, and subsequent delivery sends ONLY INST_B!
     const revokesBefore = cloudRevokes.length;
     const revokeRes = await api(
@@ -1105,6 +1135,33 @@ try {
     });
     assert.equal(notifyRes.status, 200);
     assert.equal(cloudCandidates.length, candidatesBefore + 1);
+    assert.deepEqual(cloudCandidates[cloudCandidates.length - 1].target_installation_ids, [INST_B]);
+
+    // Session completion outlet MUST also deliver ONLY INST_B (never revoked INST_A)!
+    const j02SessionDispatcher = new ApnsCompleteMessageDispatcher({
+      configDir,
+      getHostConfig: () => ({
+        backend_url: cloudUrl,
+        device_token: deviceToken,
+        host_id: "host-p903-live",
+        notification_sound_app_enabled: true,
+      }),
+      getSession: () => ({ sessionName: "J02 Session" }),
+      logger: { log() {}, warn() {} },
+    });
+    const beforeJ02Session = cloudCandidates.length;
+    const j02SessionRes = await j02SessionDispatcher.dispatchNotifiableProviderOutputNotificationCandidate({
+      key: "j02-sess-key-1",
+      matrixEventId: "$j02-ev-1",
+      matrixRoomId: "!r:localhost",
+      sessionId: "sess-j02",
+      title: "J02 Session",
+      body: "Only B should receive",
+      url: "/app/sessions/sess-j02/chat",
+      semanticType: "message.assistant",
+    });
+    assert.equal(j02SessionRes.ok, true);
+    assert.equal(cloudCandidates.length, beforeJ02Session + 1);
     assert.deepEqual(cloudCandidates[cloudCandidates.length - 1].target_installation_ids, [INST_B]);
   });
 } finally {

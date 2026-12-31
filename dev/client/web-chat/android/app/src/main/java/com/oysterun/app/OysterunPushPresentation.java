@@ -342,7 +342,8 @@ public final class OysterunPushPresentation {
                 java.util.Arrays.asList(
                     "getPushStatus",
                     "registerPushToken",
-                    "issueHostScopedPushProof"
+                    "issueHostScopedPushProof",
+                    "syncTrustedHostPushMetadata"
                 )
             )
         );
@@ -452,6 +453,61 @@ public final class OysterunPushPresentation {
             return null;
         }
         return new ValidatedNotificationTap(hostId, cloudStage, registrationEpoch, route);
+    }
+
+    public static final class NativeTapDecision {
+
+        public final boolean accepted;
+        public final boolean requiresMetadataVerification;
+        public final ValidatedNotificationTap validated;
+        public final String rejectionReason;
+
+        public NativeTapDecision(
+            boolean accepted,
+            boolean requiresMetadataVerification,
+            ValidatedNotificationTap validated,
+            String rejectionReason
+        ) {
+            this.accepted = accepted;
+            this.requiresMetadataVerification = requiresMetadataVerification;
+            this.validated = validated;
+            this.rejectionReason = rejectionReason;
+        }
+    }
+
+    /**
+     * J01: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
+     * - When warm cache exists (knownStage and/or knownEpoch present), strictly enforces BOTH stage and epoch;
+     *   mismatched stage, mismatched epoch, or missing epoch when known -> REJECTED immediately.
+     * - When cold cache (missing stage or epoch), requires valid non-empty epoch in payload and marks
+     *   requiresMetadataVerification=true so bootstrap/SPA verifies against Host /auth/login-options fail-closed.
+     */
+    public static NativeTapDecision evaluateNativeNotificationTap(
+        Map<String, String> data,
+        String knownCloudStage,
+        String knownRegistrationEpoch
+    ) {
+        ValidatedNotificationTap syntax = validateNotificationTap(data, null, null);
+        if (syntax == null) {
+            return new NativeTapDecision(false, false, null, "invalid_payload");
+        }
+        if (syntax.registrationEpoch == null || syntax.registrationEpoch.isEmpty()) {
+            return new NativeTapDecision(false, false, null, "missing_registration_epoch");
+        }
+        String normKnownStage = knownCloudStage == null ? "" : knownCloudStage.trim().toLowerCase(Locale.ROOT);
+        boolean hasKnownStage =
+            "prod".equals(normKnownStage) || "beta".equals(normKnownStage) || "dev".equals(normKnownStage);
+        String normKnownEpoch = knownRegistrationEpoch == null ? "" : knownRegistrationEpoch.trim();
+        boolean hasKnownEpoch = !normKnownEpoch.isEmpty() && isValidRegistrationEpoch(normKnownEpoch);
+
+        if (hasKnownStage && !normKnownStage.equals(syntax.cloudStage)) {
+            return new NativeTapDecision(false, false, null, "cloud_stage_mismatch");
+        }
+        if (hasKnownEpoch && !normKnownEpoch.equals(syntax.registrationEpoch)) {
+            return new NativeTapDecision(false, false, null, "stale_registration_epoch");
+        }
+        boolean fullyVerifiedLocally = hasKnownStage && hasKnownEpoch;
+        return new NativeTapDecision(true, !fullyVerifiedLocally, syntax, null);
     }
 
     /**

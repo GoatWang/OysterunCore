@@ -2245,7 +2245,7 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
   assert.match(capHtml, /fetchHostZeroTrustLoginOptions/);
   {
     const fnStart = capHtml.indexOf("function assertEnrollmentHostIdentityMatches(");
-    const fnEnd = capHtml.indexOf("async function fetchHostZeroTrustLoginOptions(", fnStart);
+    const fnEnd = capHtml.indexOf("const NATIVE_CREDENTIAL_CLEAR_CODES =", fnStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart);
     const savedCreds = [];
     const fakePhone = generateEcP256Device();
@@ -2256,10 +2256,11 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         `const {
           getDeviceKeyPlugin, pemPublicKeyToSpkiBase64, sha256HexOfBase64, parseUtcTimestampMs,
           buildP851CanonicalPayload, utf8ToBase64, fetch, readJson, defaultNativeDeviceLabel,
-          window, saveNativeDeviceCredential, randomBase64UrlNonce
+          window, saveNativeDeviceCredential, randomBase64UrlNonce, ACCOUNT_CLOUD_ORIGIN,
+          cacheTrustedHostPushMetadata
         } = deps;
         ${capHtml.slice(fnStart, fnEnd)}
-        return { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession };`
+        return { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession, fetchHostZeroTrustLoginOptions };`
       )({
         getDeviceKeyPlugin: () => ({
           ensureHostKey: async () => ({ hardwareBacked: true, publicKeyPem: fakePem, backing: "secure_enclave" }),
@@ -2270,12 +2271,27 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         parseUtcTimestampMs: (v) => Date.parse(v),
         buildP851CanonicalPayload: () => "canonical",
         utf8ToBase64: (s) => Buffer.from(s, "utf8").toString("base64"),
-        fetch: async () => ({ ok: true, status: 200, json: async () => responsePayload }),
+        fetch: async (reqUrl) => {
+          if (String(reqUrl).includes("/auth/login-options")) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                host_id: "host-EXPECTED",
+                cloud_stage: "dev",
+                registration_epoch: "ep_p851_t13_test",
+              }),
+            };
+          }
+          return { ok: true, status: 200, json: async () => responsePayload };
+        },
         readJson: async (r) => r.json(),
         defaultNativeDeviceLabel: () => "Test iPhone",
         window: { Capacitor: { getPlatform: () => "ios" } },
         saveNativeDeviceCredential: (h, c) => savedCreds.push({ h, c }),
         randomBase64UrlNonce: () => "nonce-test-123",
+        ACCOUNT_CLOUD_ORIGIN: "https://api.oysterun.com",
+        cacheTrustedHostPushMetadata: () => {},
       });
 
     // Negative controls: conflicting top-level, conflicting nested, explicit null/undefined/blank/non-string in either slot, missing both

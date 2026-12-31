@@ -1528,7 +1528,11 @@ function LoginScreen({
         const provider =
           data.provider === 'apple' || data.provider === 'google' ? data.provider : null;
         if (typeof data.host_id === 'string' && data.host_id.trim()) {
-          setActiveOysterunHostIdentity(data.host_id.trim());
+          setActiveOysterunHostIdentity(
+            data.host_id.trim(),
+            typeof data.cloud_stage === 'string' ? data.cloud_stage : undefined,
+            typeof data.registration_epoch === 'string' ? data.registration_epoch : undefined
+          );
         }
         const passkeyEnrolled = data.passkey_enrolled === true || data.passkey_available === true && (Number(data.passkey_count) || 0) > 0;
         const requiresCustomHandoff = data.passkey_requires_custom_handoff === true;

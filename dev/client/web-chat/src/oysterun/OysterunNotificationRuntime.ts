@@ -855,6 +855,7 @@ export type ValidatedNotificationTapPayload =
         | 'invalid_cloud_stage'
         | 'stage_mismatch'
         | 'invalid_registration_epoch'
+        | 'missing_registration_epoch'
         | 'stale_registration_epoch'
         | 'invalid_route';
     };
@@ -871,6 +872,7 @@ export function validateOysterunNotificationTapPayload(
   options: {
     expectedCloudStage?: string | null;
     expectedRegistrationEpoch?: string | null;
+    requireRegistrationEpoch?: boolean;
   } = {}
 ): ValidatedNotificationTapPayload {
   const data = rawData && typeof rawData === 'object' ? rawData : {};
@@ -899,6 +901,9 @@ export function validateOysterunNotificationTapPayload(
       }
       registrationEpoch = trimmedEpoch;
     }
+  }
+  if (options.requireRegistrationEpoch === true && !registrationEpoch) {
+    return { ok: false, reason: 'missing_registration_epoch' };
   }
   const expectedEpoch =
     typeof options.expectedRegistrationEpoch === 'string'
@@ -1403,74 +1408,123 @@ export function openOysterunSessionNotificationInPage(target: {
   return inPageNotificationOpener?.(target) === true;
 }
 
+export async function validateActiveHostRemotePushTap(
+  data: Record<string, unknown> | null | undefined
+): Promise<
+  | { ok: true; validated: Extract<ValidatedNotificationTapPayload, { ok: true }> }
+  | { ok: false; reason: string; targetHostId?: string; activeHostId?: string | null }
+> {
+  const syntax = validateOysterunNotificationTapPayload(data, {
+    requireRegistrationEpoch: true,
+  });
+  if (!syntax.ok) {
+    return { ok: false, reason: syntax.reason };
+  }
+  const activeHostId = OysterunHostClient.getActiveOysterunHostId();
+  if (!activeHostId || syntax.hostId !== activeHostId) {
+    return {
+      ok: false,
+      reason: 'cross_host',
+      targetHostId: syntax.hostId,
+      activeHostId: activeHostId || null,
+    };
+  }
+  let meta = await OysterunHostClient.ensureActiveOysterunHostPushMetadata({ forceRefresh: false });
+  if (!meta) {
+    return { ok: false, reason: 'unverifiable_host_metadata' };
+  }
+  let strict = validateOysterunNotificationTapPayload(data, {
+    expectedCloudStage: meta.cloudStage,
+    expectedRegistrationEpoch: meta.registrationEpoch,
+    requireRegistrationEpoch: true,
+  });
+  if (!strict.ok && strict.reason === 'stale_registration_epoch') {
+    // Re-check Host /auth/login-options once in case the Host rotated its epoch since cache write.
+    const refreshed = await OysterunHostClient.ensureActiveOysterunHostPushMetadata({
+      forceRefresh: true,
+    });
+    if (!refreshed) {
+      return { ok: false, reason: 'unverifiable_host_metadata' };
+    }
+    meta = refreshed;
+    strict = validateOysterunNotificationTapPayload(data, {
+      expectedCloudStage: meta.cloudStage,
+      expectedRegistrationEpoch: meta.registrationEpoch,
+      requireRegistrationEpoch: true,
+    });
+  }
+  if (!strict.ok) {
+    return { ok: false, reason: strict.reason };
+  }
+  return { ok: true, validated: strict };
+}
+
 export async function bindOysterunNativeRemotePushNotificationActions(): Promise<void> {
   await ensureAndroidPushCapabilitiesChecked();
   if (oysterunPushActionBound || !isOysterunNativePushRuntime()) return;
   oysterunPushActionBound = true;
   try {
     await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
-      const data = (event?.notification?.data || {}) as Record<string, unknown>;
-      // P903-I4 / N04: strictly validate tap payload (hostId, cloudStage, registrationEpoch,
-      // and /app relative route) BEFORE navigating inside the current Host SPA.
-      const activeHostId = OysterunHostClient.getActiveOysterunHostId();
-      const activeCloudStage = OysterunHostClient.getActiveOysterunCloudStage();
-      const validated = validateOysterunNotificationTapPayload(data, {
-        expectedCloudStage: activeCloudStage,
-      });
-      if (!validated.ok) {
+      void (async () => {
+        const data = (event?.notification?.data || {}) as Record<string, unknown>;
+        // P903-I4 / N04 / J01: strictly validate tap payload (hostId, cloudStage,
+        // registrationEpoch against trusted Host metadata, and /app relative route)
+        // fail-closed BEFORE navigating inside the current Host SPA.
+        const check = await validateActiveHostRemotePushTap(data);
+        if (!check.ok) {
+          if (check.reason === 'cross_host') {
+            recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+              navigation_source: 'web_chat_capacitor_remote_push_action',
+              navigation_method: 'aborted_cross_host',
+              target_host_id: check.targetHostId || null,
+              active_host_id: check.activeHostId || null,
+            });
+          } else {
+            recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+              navigation_source: 'web_chat_capacitor_remote_push_action',
+              navigation_method: 'aborted_invalid_payload',
+              reason: check.reason,
+            });
+          }
+          return;
+        }
+        const validated = check.validated;
+        const url = validated.route;
+        const sessionId = getSessionChatUrlSessionId(url);
+        const dataSessionId =
+          typeof data.host_session_id === 'string'
+            ? data.host_session_id
+            : typeof data.oysterun_session_id === 'string'
+              ? data.oysterun_session_id
+              : '';
+        const focusEventId =
+          typeof data.focus_event_id === 'string'
+            ? data.focus_event_id
+            : typeof data.oysterun_focus_event_id === 'string'
+              ? data.oysterun_focus_event_id
+              : '';
+        if (
+          sessionId &&
+          (!dataSessionId || dataSessionId === sessionId) &&
+          openOysterunSessionNotificationInPage({
+            sessionId,
+            focusEventId,
+          })
+        ) {
+          recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
+            navigation_source: 'web_chat_capacitor_remote_push_action',
+            navigation_method: 'in_page_session_transition',
+            target: url,
+          });
+          return;
+        }
         recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
           navigation_source: 'web_chat_capacitor_remote_push_action',
-          navigation_method: 'aborted_invalid_payload',
-          reason: validated.reason,
-        });
-        return;
-      }
-      // Cross-Host tap MUST NEVER navigate inside the current Work Mac SPA!
-      // Native interception handles Q8 cross-Host switch before WebView; abort here fail-closed.
-      if (!activeHostId || validated.hostId !== activeHostId) {
-        recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
-          navigation_source: 'web_chat_capacitor_remote_push_action',
-          navigation_method: 'aborted_cross_host',
-          target_host_id: validated.hostId,
-          active_host_id: activeHostId || null,
-        });
-        return;
-      }
-      const url = validated.route;
-      const sessionId = getSessionChatUrlSessionId(url);
-      const dataSessionId =
-        typeof data.host_session_id === 'string'
-          ? data.host_session_id
-          : typeof data.oysterun_session_id === 'string'
-            ? data.oysterun_session_id
-            : '';
-      const focusEventId =
-        typeof data.focus_event_id === 'string'
-          ? data.focus_event_id
-          : typeof data.oysterun_focus_event_id === 'string'
-            ? data.oysterun_focus_event_id
-            : '';
-      if (
-        sessionId &&
-        (!dataSessionId || dataSessionId === sessionId) &&
-        openOysterunSessionNotificationInPage({
-          sessionId,
-          focusEventId,
-        })
-      ) {
-        recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
-          navigation_source: 'web_chat_capacitor_remote_push_action',
-          navigation_method: 'in_page_session_transition',
+          navigation_method: 'in_app',
           target: url,
         });
-        return;
-      }
-      recordOysterunRouteCNavigationDiagnostic('notification_navigation', {
-        navigation_source: 'web_chat_capacitor_remote_push_action',
-        navigation_method: 'in_app',
-        target: url,
-      });
-      openOysterunAppPath(url, { replace: true });
+        openOysterunAppPath(url, { replace: true });
+      })();
     });
   } catch (err) {
     oysterunPushActionBound = false;

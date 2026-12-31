@@ -97,26 +97,37 @@ public class MainActivity extends BridgeActivity {
             if (val != null) data.put(key, String.valueOf(val));
         }
 
-        OysterunPushPresentation.ValidatedNotificationTap validated =
+        OysterunPushPresentation.ValidatedNotificationTap syntaxOnly =
             OysterunPushPresentation.validateNotificationTap(data, null, null);
-        if (validated == null) {
+        if (syntaxOnly == null) {
             Log.w(TAG, "aborted invalid notification tap payload");
             stripPushExtras(intent);
             return true;
         }
 
-        String knownEpoch = OysterunAndroidPushPlugin.getKnownRegistrationEpoch(
-            this,
-            validated.hostId,
-            validated.cloudStage
-        );
-        if (knownEpoch != null && !knownEpoch.isEmpty()) {
-            if (validated.registrationEpoch == null || !knownEpoch.equals(validated.registrationEpoch)) {
-                Log.w(TAG, "aborted stale/mismatched-epoch notification tap (" + validated.registrationEpoch + " != " + knownEpoch + ")");
-                stripPushExtras(intent);
-                return true;
-            }
+        OysterunAndroidPushPlugin.KnownHostPushMetadata known =
+            OysterunAndroidPushPlugin.getKnownHostPushMetadata(this, syntaxOnly.hostId);
+        OysterunPushPresentation.NativeTapDecision decision =
+            OysterunPushPresentation.evaluateNativeNotificationTap(
+                data,
+                known != null ? known.cloudStage : null,
+                known != null ? known.registrationEpoch : null
+            );
+        if (!decision.accepted || decision.validated == null) {
+            Log.w(
+                TAG,
+                "aborted notification tap (" +
+                    decision.rejectionReason +
+                    ", tapStage=" +
+                    syntaxOnly.cloudStage +
+                    ", tapEpoch=" +
+                    syntaxOnly.registrationEpoch +
+                    ")"
+            );
+            stripPushExtras(intent);
+            return true;
         }
+        OysterunPushPresentation.ValidatedNotificationTap validated = decision.validated;
 
         String currentUrl = bridge != null && bridge.getWebView() != null ? bridge.getWebView().getUrl() : "";
         String activeOrigin = originOrEmpty(currentUrl);
@@ -134,6 +145,7 @@ public class MainActivity extends BridgeActivity {
                     if (validated.registrationEpoch != null) {
                         pending.put("registrationEpoch", validated.registrationEpoch);
                     }
+                    pending.put("requiresMetadataVerification", decision.requiresMetadataVerification);
                     pending.put("originHostId", activeHostId);
                     pending.put("originOrigin", activeOrigin);
                     pending.put("originUrl", currentUrl == null ? "" : currentUrl);

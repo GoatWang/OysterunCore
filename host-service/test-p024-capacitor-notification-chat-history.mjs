@@ -54,11 +54,11 @@ assert.doesNotMatch(
 // on any warm React page, and still replaces the document on cold action without the root opener.
 assert.match(
   webChatNotificationRuntimeSource,
-  /validateOysterunNotificationTapPayload[\s\S]{0,1800}oysterun_route[\s\S]{0,200}data\.url/
+  /validateOysterunNotificationTapPayload[\s\S]{0,2400}oysterun_route[\s\S]{0,200}data\.url/
 );
 assert.match(
   webChatNotificationRuntimeSource,
-  /pushNotificationActionPerformed[\s\S]{0,900}validateOysterunNotificationTapPayload\(data[\s\S]{0,1600}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
+  /pushNotificationActionPerformed[\s\S]{0,900}validate(?:ActiveHostRemotePushTap|OysterunNotificationTapPayload)\(data[\s\S]{0,2000}openOysterunSessionNotificationInPage\([\s\S]{0,700}openOysterunAppPath\(url, \{ replace: true \}\)/
 );
 assert.match(
   webChatNotificationRuntimeSource,
@@ -96,7 +96,7 @@ assert.equal(
 );
 assert.match(
   capacitorBootstrapSource,
-  /validateBootstrapNotificationTapPayload[\s\S]{0,2000}route\.includes\(':\/\/'\)/
+  /validateBootstrapNotificationTapPayload[\s\S]{0,3200}route\.includes\(':\/\/'\)/
 );
 assert.match(
   capacitorBootstrapSource,

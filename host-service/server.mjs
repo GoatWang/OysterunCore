@@ -20948,7 +20948,13 @@ const server = createServer(async (req, res) => {
       const hasPasskey = passkeyPolicy.allowed
         ? zeroTrustAuth.hasActivePasskeyForOrigin(originCtx)
         : false;
-      const verifiedCloudStage = hostPushTargetManager.resolveCloudDelivery()?.backendStage || null;
+      const forcePushMetaRefresh = url.searchParams.get("refresh_push_metadata") === "1";
+      const pushMeta = await hostPushTargetManager
+        .getLoginOptionsPushMetadata({ forceRefresh: forcePushMetaRefresh })
+        .catch(() => ({
+          cloud_stage: hostPushTargetManager.resolveCloudDelivery()?.backendStage || null,
+          registration_epoch: hostPushTargetManager.readState()?.registration_epoch || null,
+        }));
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -20962,7 +20968,8 @@ const server = createServer(async (req, res) => {
           host_display_name: identity.host_display_name,
           host_fingerprint: identity.host_fingerprint,
           host_fingerprint_short: identity.host_fingerprint_short,
-          cloud_stage: verifiedCloudStage,
+          cloud_stage: pushMeta.cloud_stage,
+          registration_epoch: pushMeta.registration_epoch,
           passkey_available: passkeyPolicy.allowed,
           passkey_enrolled: hasPasskey,
           passkey_requires_custom_handoff: passkeyPolicy.requiresCustomHandoff === true,
@@ -21080,6 +21087,7 @@ const server = createServer(async (req, res) => {
           `[push-targets] rejected mismatched installation_stage on enroll (${enrollInstallationStage} != ${verifiedCloudStage})`
         );
       }
+      const enrollPushState = hostPushTargetManager.readState();
       issueDashboardLoginSession(res, {
         source: "native_hardware_key",
         credentialId: enrolled.credential_id,
@@ -21089,6 +21097,7 @@ const server = createServer(async (req, res) => {
           credential_id: enrolled.credential_id,
           device: enrolled.device,
           cloud_stage: verifiedCloudStage,
+          registration_epoch: enrollPushState?.registration_epoch || null,
           host_identity: zeroTrustAuth.getHostIdentitySummary(),
         },
       });
@@ -21135,9 +21144,11 @@ const server = createServer(async (req, res) => {
         return respond(res, issued.status, { error: issued.error, code: issued.code });
       }
       const verifiedCloudStage = hostPushTargetManager.resolveCloudDelivery()?.backendStage || null;
+      const challengeRegistrationEpoch = hostPushTargetManager.readState()?.registration_epoch || null;
       return respond(res, 200, {
         ...issued,
         cloud_stage: verifiedCloudStage,
+        registration_epoch: challengeRegistrationEpoch,
       });
     }
 
@@ -21180,6 +21191,7 @@ const server = createServer(async (req, res) => {
           `[push-targets] rejected mismatched installation_stage on verify-key (${verifyInstallationStage} != ${verifiedCloudStage})`
         );
       }
+      const verifyPushState = hostPushTargetManager.readState();
       issueDashboardLoginSession(res, {
         source: "native_hardware_key",
         credentialId: verified.credential_id,
@@ -21190,6 +21202,7 @@ const server = createServer(async (req, res) => {
           credential_id: verified.credential_id,
           device: verified.device,
           cloud_stage: verifiedCloudStage,
+          registration_epoch: verifyPushState?.registration_epoch || null,
         },
       });
       return;

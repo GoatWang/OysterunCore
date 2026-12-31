@@ -16,7 +16,13 @@ const navigation = readFileSync(join(chat, 'capacitor-bootstrap/oysterun-capacit
 const HOST = 'https://h-task.tunnel.oysterun.com';
 const ROUTE = '/app/sessions/s-1';
 
-function start({ failingChecks = 1, route = ROUTE, hostId = 'fixture-host', cloudStage = 'prod' } = {}) {
+function start({
+  failingChecks = 1,
+  route = ROUTE,
+  hostId = 'fixture-host',
+  cloudStage = 'prod',
+  registrationEpoch = 'ep_p667_fixture',
+} = {}) {
   const d = new JSDOM(html, { url: 'https://bootstrap.invalid/index.html', runScripts: 'outside-only' });
   const w = d.window;
   const timers = [];
@@ -46,6 +52,7 @@ function start({ failingChecks = 1, route = ROUTE, hostId = 'fixture-host', clou
                     url: route,
                     oysterun_host_id: hostId,
                     cloud_stage: cloudStage,
+                    registration_epoch: registrationEpoch,
                   },
                 },
               })
@@ -78,6 +85,15 @@ function start({ failingChecks = 1, route = ROUTE, hostId = 'fixture-host', clou
     throw new Error(`unexpected fetch ${path}`);
   };
   w.localStorage.setItem('oysterun.stage1.host_target.v1', JSON.stringify([{ direct_host_url: HOST, display_name: 'Task', host_id: 'fixture-host' }]));
+  w.localStorage.setItem(
+    'oysterun-trusted-host-push-metadata-v1',
+    JSON.stringify({
+      'fixture-host': {
+        cloud_stage: 'prod',
+        registration_epoch: 'ep_p667_fixture',
+      },
+    })
+  );
   w.eval(navigation);
   w.eval([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1]);
   const settle = async () => {
