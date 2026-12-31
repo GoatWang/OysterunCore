@@ -2587,6 +2587,7 @@
             if (
               data &&
               typeof data === 'object' &&
+              data.push_metadata_verified !== false &&
               typeof data.host_id === 'string' &&
               data.host_id.trim() &&
               typeof cacheTrustedHostPushMetadata === 'function'
@@ -8340,16 +8341,21 @@
           };
         }
 
-        // J01 fail-closed verification of (cloud_stage, registration_epoch) against trusted Host metadata.
-        // Uses warm cache when both values exist and match; queries trusted Host GET /auth/login-options
-        // on cold cache, epoch mismatch (in case Host rotated epoch), or forceRefresh.
-        // If either stage or epoch is missing, unverifiable, or mismatched -> returns { ok: false }.
-        async function verifyNotificationTargetMetadata(targetHost, validated, options = {}) {
-          const forceRefresh = options?.forceRefresh === true;
+        // J01 / J01a / J01b fail-closed verification of (cloud_stage, registration_epoch) against trusted Host metadata.
+        // Warm cache may fast-reject an obvious stage mismatch, but NEVER bypasses a live authoritative
+        // GET /auth/login-options?refresh_push_metadata=1 check before opening Q8 UI or navigating!
+        // If Host is offline/503/timed out, push_metadata_verified===false, epoch is missing, or either
+        // stage/epoch mismatches -> returns { ok: false } fail-closed.
+        async function verifyNotificationTargetMetadata(targetHost, validated, _options = {}) {
           if (!targetHost?.hostId || !validated?.cloudStage || !validated?.registrationEpoch) {
             return { ok: false, reason: 'missing_notification_metadata' };
           }
-          const fetchAndCacheFromHost = async (refreshFlag) => {
+          // Warm cache fast-reject for obvious stage mismatch only (never used to allow without live refresh).
+          const cached = readCachedTrustedHostPushMetadata(targetHost.hostId);
+          if (cached?.cloudStage && validated.cloudStage !== cached.cloudStage) {
+            return { ok: false, reason: 'cloud_stage_mismatch' };
+          }
+          const fetchAndCacheFromHost = async () => {
             if (!targetHost.origin) return null;
             let controller = null;
             let timer = null;
@@ -8361,9 +8367,10 @@
               const opts = await fetchHostZeroTrustLoginOptions(
                 targetHost.origin,
                 controller ? controller.signal : undefined,
-                { forceRefresh: refreshFlag }
+                { forceRefresh: true }
               );
               if (!opts || typeof opts !== 'object') return null;
+              if (opts.push_metadata_verified === false) return null;
               const respHostId = typeof opts.host_id === 'string' ? opts.host_id.trim() : '';
               if (respHostId && respHostId !== targetHost.hostId) {
                 return null;
@@ -8371,10 +8378,8 @@
               const stage = normalizeTrustedHostCloudStage(opts.cloud_stage || opts.cloud_api_stage);
               const rawEpoch = typeof opts.registration_epoch === 'string' ? opts.registration_epoch.trim() : '';
               const epoch = rawEpoch && P903_REGISTRATION_EPOCH_RE.test(rawEpoch) ? rawEpoch : null;
-              if (stage || epoch) {
-                cacheTrustedHostPushMetadata(targetHost.hostId, stage, epoch);
-              }
               if (!stage || !epoch) return null;
+              cacheTrustedHostPushMetadata(targetHost.hostId, stage, epoch);
               return { cloudStage: stage, registrationEpoch: epoch };
             } catch {
               return null;
@@ -8383,39 +8388,7 @@
             }
           };
 
-          if (!forceRefresh) {
-            const cached = readCachedTrustedHostPushMetadata(targetHost.hostId);
-            if (cached?.cloudStage && cached?.registrationEpoch) {
-              if (validated.cloudStage !== cached.cloudStage) {
-                return { ok: false, reason: 'cloud_stage_mismatch' };
-              }
-              if (validated.registrationEpoch === cached.registrationEpoch) {
-                return {
-                  ok: true,
-                  cloudStage: cached.cloudStage,
-                  registrationEpoch: cached.registrationEpoch,
-                };
-              }
-              // Cached epoch differs: check live Host once in case the Host rotated its epoch.
-              const liveAfterMismatch = await fetchAndCacheFromHost(true);
-              if (!liveAfterMismatch) {
-                return { ok: false, reason: 'stale_registration_epoch' };
-              }
-              if (validated.cloudStage !== liveAfterMismatch.cloudStage) {
-                return { ok: false, reason: 'cloud_stage_mismatch' };
-              }
-              if (validated.registrationEpoch !== liveAfterMismatch.registrationEpoch) {
-                return { ok: false, reason: 'stale_registration_epoch' };
-              }
-              return {
-                ok: true,
-                cloudStage: liveAfterMismatch.cloudStage,
-                registrationEpoch: liveAfterMismatch.registrationEpoch,
-              };
-            }
-          }
-
-          const live = await fetchAndCacheFromHost(forceRefresh);
+          const live = await fetchAndCacheFromHost();
           if (!live) {
             return { ok: false, reason: 'unverifiable_host_metadata' };
           }
@@ -8491,10 +8464,10 @@
             await clearNativePendingNotificationSwitch();
             return false;
           }
-          // J01 fail-closed: verify BOTH cloud_stage and registration_epoch against trusted Host metadata
-          // (warm cache or live GET /auth/login-options) BEFORE opening the Q8 switch UI!
+          // J01b fail-closed: ALWAYS verify BOTH cloud_stage and registration_epoch live via
+          // GET /auth/login-options?refresh_push_metadata=1 BEFORE opening the Q8 switch UI!
           const metaCheck = await verifyNotificationTargetMetadata(targetHost, validated, {
-            forceRefresh: switchPayload?.requiresMetadataVerification === true,
+            forceRefresh: true,
           });
           if (!metaCheck.ok) {
             await clearNativePendingNotificationSwitch();

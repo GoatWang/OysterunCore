@@ -476,11 +476,11 @@ public final class OysterunPushPresentation {
     }
 
     /**
-     * J01: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
-     * - When warm cache exists (knownStage and/or knownEpoch present), strictly enforces BOTH stage and epoch;
-     *   mismatched stage, mismatched epoch, or missing epoch when known -> REJECTED immediately.
-     * - When cold cache (missing stage or epoch), requires valid non-empty epoch in payload and marks
-     *   requiresMetadataVerification=true so bootstrap/SPA verifies against Host /auth/login-options fail-closed.
+     * J01 / J01b: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
+     * - Warm cache may ONLY fast-reject obvious stage/epoch mismatches immediately at native layer.
+     * - Even when warm cache matches (or on cold cache), ALWAYS returns requiresMetadataVerification=true
+     *   so bootstrap/SPA performs a live authoritative GET /auth/login-options?refresh_push_metadata=1 check
+     *   before displaying Q8 switch UI or navigating into a session.
      */
     public static NativeTapDecision evaluateNativeNotificationTap(
         Map<String, String> data,
@@ -506,8 +506,8 @@ public final class OysterunPushPresentation {
         if (hasKnownEpoch && !normKnownEpoch.equals(syntax.registrationEpoch)) {
             return new NativeTapDecision(false, false, null, "stale_registration_epoch");
         }
-        boolean fullyVerifiedLocally = hasKnownStage && hasKnownEpoch;
-        return new NativeTapDecision(true, !fullyVerifiedLocally, syntax, null);
+        // J01b: Always require live authoritative verification before allowing Q8 UI or navigation.
+        return new NativeTapDecision(true, true, syntax, null);
     }
 
     /**

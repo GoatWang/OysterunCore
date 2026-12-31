@@ -908,6 +908,58 @@ try {
     );
     assert.equal(postLoginOldEpoch.ok, false, 'J01: post-login forceRefresh must reject old epoch after rotation');
 
+    // J01b: Warm cache STILL holding old epoch E1 while Host rotated to E2 -> MUST perform live
+    // forceRefresh=true check and REJECT stale E1 (never trust matching warm cache blindly!)
+    bootstrapTapHelpers.cacheTrustedHostPushMetadata('host-p903-live', 'dev', 'ep_2b59d23531cf8c5b0ad354d5');
+    let j01bRefreshCalls = 0;
+    mockLoginOptionsResponder = async (_origin, opts) => {
+      if (opts?.forceRefresh) j01bRefreshCalls += 1;
+      return {
+        host_id: 'host-p903-live',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_new_rotated_9999',
+        push_metadata_verified: true,
+      };
+    };
+    const warmCachedOldE1Rejected = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_2b59d23531cf8c5b0ad354d5',
+    });
+    assert.equal(warmCachedOldE1Rejected.ok, false, 'J01b: warm cache matching stale E1 MUST be rejected when Host rotated to E2');
+    assert.equal(warmCachedOldE1Rejected.reason, 'stale_registration_epoch');
+    assert.equal(j01bRefreshCalls, 1, 'J01b: warm cache match MUST still issue live forceRefresh=true query');
+
+    // J01b: Warm cache matching E2 when Host is offline/503/unverified -> MUST reject fail-closed!
+    bootstrapTapHelpers.cacheTrustedHostPushMetadata('host-p903-live', 'dev', 'ep_new_rotated_9999');
+    mockLoginOptionsResponder = async () => null;
+    const warmOfflineFail = await bootstrapTapHelpers.verifyNotificationTargetMetadata(targetHostFixture, {
+      hostId: 'host-p903-live',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_new_rotated_9999',
+    });
+    assert.equal(warmOfflineFail.ok, false, 'J01b: warm cache match MUST fail closed when Host is offline');
+    assert.equal(warmOfflineFail.reason, 'unverifiable_host_metadata');
+
+    // J01a: Host returns push_metadata_verified=false (e.g. Cloud 503) -> MUST fail closed!
+    mockLoginOptionsResponder = async () => ({
+      host_id: 'host-p903-live',
+      cloud_stage: 'dev',
+      registration_epoch: null,
+      push_metadata_verified: false,
+    });
+    const unverifiedCloudDown = await bootstrapTapHelpers.verifyNotificationTargetMetadata(
+      targetHostFixture,
+      {
+        hostId: 'host-p903-live',
+        cloudStage: 'dev',
+        registrationEpoch: 'ep_new_rotated_9999',
+      },
+      { forceRefresh: true }
+    );
+    assert.equal(unverifiedCloudDown.ok, false, 'J01a: push_metadata_verified=false / null epoch MUST fail closed');
+    assert.equal(unverifiedCloudDown.reason, 'unverifiable_host_metadata');
+
     // Cold cache + unreachable Host -> fail-closed!
     metaStore.clear();
     mockLoginOptionsResponder = async () => null;
@@ -933,32 +985,84 @@ try {
     assert.equal(noEpochFail.ok, false);
     assert.equal(noEpochFail.reason, 'unverifiable_host_metadata');
 
-    // SPA validateActiveHostRemotePushTap: verifies BOTH cloudStage & registrationEpoch fail-closed!
+    // J01a/J01b SPA validateActiveHostRemotePushTap: ALWAYS live-refreshes refresh_push_metadata=1
+    // even when warm cache matches E1; rejects rotated E2 or Cloud 503/unverified, accepts live E2!
     const origGlobalFetchForJ01 = globalThis.fetch;
     try {
       const { setActiveOysterunHostIdentity } = await import('../src/oysterun/OysterunHostClient');
       const { validateActiveHostRemotePushTap } = await import('../src/oysterun/OysterunNotificationRuntime');
-      setActiveOysterunHostIdentity('host-spa-j01', null, null);
-      globalThis.fetch = (async () =>
-        new Response(
-          JSON.stringify({
-            host_id: 'host-spa-j01',
-            cloud_stage: 'dev',
-            registration_epoch: 'ep_spa_live_1234',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )) as typeof fetch;
+      setActiveOysterunHostIdentity('host-spa-j01', 'dev', 'ep_spa_live_1234');
+      let spaFetchUrls: string[] = [];
+      let spaServerResponse: Record<string, unknown> = {
+        host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_live_1234',
+        push_metadata_verified: true,
+      };
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        spaFetchUrls.push(String(input));
+        return new Response(JSON.stringify(spaServerResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
       const spaOk = await validateActiveHostRemotePushTap({
         oysterun_host_id: 'host-spa-j01',
         cloud_stage: 'dev',
         registration_epoch: 'ep_spa_live_1234',
         oysterun_route: '/app/sessions/s1/chat',
       });
-      assert.equal(spaOk.ok, true, 'J01 SPA: cold cache must verify via /auth/login-options and accept match');
+      assert.equal(spaOk.ok, true, 'J01b SPA: live refresh match must accept');
+      assert.ok(
+        spaFetchUrls.some((u) => u.includes('refresh_push_metadata=1')),
+        'J01b SPA: even on warm cache match, MUST call /auth/login-options?refresh_push_metadata=1'
+      );
+
+      // Warm cache still has ep_spa_live_1234, Host rotated to ep_spa_rotated_e2 -> MUST REJECT E1!
+      spaFetchUrls = [];
+      spaServerResponse = {
+        host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_rotated_e2',
+        push_metadata_verified: true,
+      };
+      const spaWarmRotated = await validateActiveHostRemotePushTap({
+        oysterun_host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_live_1234',
+        oysterun_route: '/app/sessions/s1/chat',
+      });
+      assert.equal(spaWarmRotated.ok, false, 'J01b SPA: warm cache E1 MUST be rejected when Host rotated to E2');
+      assert.equal(spaWarmRotated.reason, 'stale_registration_epoch');
+
+      // J01a SPA: Host reports push_metadata_verified=false (Cloud 503) -> MUST reject fail-closed!
+      spaServerResponse = {
+        host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: null,
+        push_metadata_verified: false,
+      };
+      const spaCloudDown = await validateActiveHostRemotePushTap({
+        oysterun_host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_rotated_e2',
+        oysterun_route: '/app/sessions/s1/chat',
+      });
+      assert.equal(spaCloudDown.ok, false, 'J01a SPA: push_metadata_verified=false MUST fail closed');
+      assert.equal(spaCloudDown.reason, 'unverifiable_host_metadata');
+
+      // Restore live E2 -> wrong stage beta still fast-rejected, live E2 accepted!
+      spaServerResponse = {
+        host_id: 'host-spa-j01',
+        cloud_stage: 'dev',
+        registration_epoch: 'ep_spa_rotated_e2',
+        push_metadata_verified: true,
+      };
       const spaWrongStage = await validateActiveHostRemotePushTap({
         oysterun_host_id: 'host-spa-j01',
         cloud_stage: 'beta',
-        registration_epoch: 'ep_spa_live_1234',
+        registration_epoch: 'ep_spa_rotated_e2',
         oysterun_route: '/app/sessions/s1/chat',
       });
       assert.equal(spaWrongStage.ok, false, 'J01 SPA: wrong stage beta must be rejected');
@@ -972,6 +1076,102 @@ try {
     } finally {
       globalThis.fetch = origGlobalFetchForJ01;
     }
+
+    // J01a direct behavioral check on real finalizeSignInAndNavigate:
+    // When post-login live refresh_push_metadata=1 returns unverifiable (Cloud 503 / epoch rotated),
+    // finalizeSignInAndNavigate MUST throw, clear pending switch, and make ZERO /auth/logout,
+    // ZERO clearDashboardToken, and ZERO /auth/app-handoff calls!
+    const finStart = bootstrapHtml.indexOf('async function finalizeSignInAndNavigate(');
+    const finEnd = bootstrapHtml.indexOf('async function connectWithQrPayload(', finStart);
+    assert.ok(finStart > 0 && finEnd > finStart);
+    const j01aEvents: string[] = [];
+    const runFinalizeHarness = new Function(
+      'deps',
+      `let activeNotificationSwitch = deps.initialSwitch;
+      let activeNotificationSwitchGen = 1;
+      let activeSignInTarget = { hostId: 'host-home' };
+      const {
+        verifyNotificationTargetMetadata, clearNativePendingNotificationSwitch,
+        loadDashboardToken, clearDashboardToken, fetch, enqueueBootstrapPendingLogout,
+        persistDashboardTokenForLogin, saveTarget, requestAppDashboardHandoff,
+        allowAppHostOrigin, buildAppUrl, setStatus, window
+      } = deps;
+      ${bootstrapHtml.slice(finStart, finEnd)}
+      return { finalizeSignInAndNavigate, getActiveSwitch: () => activeNotificationSwitch };`
+    );
+    const switchFixture = {
+      switchId: 'sw-j01a-1',
+      targetHostId: 'host-home',
+      targetOrigin: 'https://home.example.test',
+      targetRoute: '/app/sessions/session-j/chat',
+      cloudStage: 'dev',
+      registrationEpoch: 'ep_old_e1',
+      originHostId: 'host-work',
+      originOrigin: 'https://work.example.test',
+      originToken: 'work-tok-alive',
+    };
+    const finHarness = runFinalizeHarness({
+      initialSwitch: switchFixture,
+      verifyNotificationTargetMetadata: async () => {
+        j01aEvents.push('verify:unverifiable');
+        return { ok: false, reason: 'unverifiable_host_metadata' };
+      },
+      clearNativePendingNotificationSwitch: async () => {
+        j01aEvents.push('clearPending');
+      },
+      loadDashboardToken: async () => {
+        j01aEvents.push('loadOldToken');
+        return { token: 'work-tok-alive' };
+      },
+      clearDashboardToken: async () => {
+        j01aEvents.push('clearOldToken');
+      },
+      fetch: async (u: string) => {
+        j01aEvents.push(`fetch:${u}`);
+        return { ok: true, status: 200 };
+      },
+      enqueueBootstrapPendingLogout: async () => {
+        j01aEvents.push('enqueueLogout');
+      },
+      persistDashboardTokenForLogin: async () => {
+        j01aEvents.push('persistNewToken');
+      },
+      saveTarget: async () => {
+        j01aEvents.push('saveTarget');
+      },
+      requestAppDashboardHandoff: async () => {
+        j01aEvents.push('handoff');
+        return { code: 'h-1', target_path: '/app/sessions/session-j/chat' };
+      },
+      allowAppHostOrigin: async () => {
+        j01aEvents.push('allowOrigin');
+      },
+      buildAppUrl: () => 'https://home.example.test/app',
+      setStatus: () => {},
+      window: { location: { replace: () => j01aEvents.push('replace'), assign: () => j01aEvents.push('assign') } },
+    }) as {
+      finalizeSignInAndNavigate: (args: Record<string, unknown>) => Promise<boolean>;
+      getActiveSwitch: () => unknown;
+    };
+    await assert.rejects(
+      () =>
+        finHarness.finalizeSignInAndNavigate({
+          origin: 'https://home.example.test',
+          savedOrigin: 'https://home.example.test',
+          token: 'home-tok',
+          hostId: 'host-home',
+          displayName: 'Home Mac',
+          switchContext: switchFixture,
+          switchGen: 1,
+        }),
+      /no longer current/
+    );
+    assert.equal(finHarness.getActiveSwitch(), null, 'J01a: activeNotificationSwitch must be cleared');
+    assert.deepEqual(
+      j01aEvents,
+      ['verify:unverifiable', 'clearPending'],
+      'J01a: MUST NOT call /auth/logout, clearDashboardToken, or /auth/app-handoff when post-login refresh fails!'
+    );
 
     // J03: Timeout (401 challenge_expired / 403 timeout) MUST NOT clear local native key index;
     // ONLY explicit revocation codes (device_revoked, credential_revoked, device_not_authorized) clear it.

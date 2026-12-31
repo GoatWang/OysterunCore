@@ -1429,30 +1429,23 @@ export async function validateActiveHostRemotePushTap(
       activeHostId: activeHostId || null,
     };
   }
-  let meta = await OysterunHostClient.ensureActiveOysterunHostPushMetadata({ forceRefresh: false });
+  // J01b: Warm cache may fast-reject an obvious stage mismatch, but NEVER bypasses a live
+  // authoritative refresh (GET /auth/login-options?refresh_push_metadata=1) before allowing navigation.
+  const cachedStage = OysterunHostClient.getActiveOysterunVerifiedCloudStage();
+  if (cachedStage && syntax.cloudStage !== cachedStage) {
+    return { ok: false, reason: 'stage_mismatch' };
+  }
+  const meta = await OysterunHostClient.ensureActiveOysterunHostPushMetadata({
+    forceRefresh: true,
+  });
   if (!meta) {
     return { ok: false, reason: 'unverifiable_host_metadata' };
   }
-  let strict = validateOysterunNotificationTapPayload(data, {
+  const strict = validateOysterunNotificationTapPayload(data, {
     expectedCloudStage: meta.cloudStage,
     expectedRegistrationEpoch: meta.registrationEpoch,
     requireRegistrationEpoch: true,
   });
-  if (!strict.ok && strict.reason === 'stale_registration_epoch') {
-    // Re-check Host /auth/login-options once in case the Host rotated its epoch since cache write.
-    const refreshed = await OysterunHostClient.ensureActiveOysterunHostPushMetadata({
-      forceRefresh: true,
-    });
-    if (!refreshed) {
-      return { ok: false, reason: 'unverifiable_host_metadata' };
-    }
-    meta = refreshed;
-    strict = validateOysterunNotificationTapPayload(data, {
-      expectedCloudStage: meta.cloudStage,
-      expectedRegistrationEpoch: meta.registrationEpoch,
-      requireRegistrationEpoch: true,
-    });
-  }
   if (!strict.ok) {
     return { ok: false, reason: strict.reason };
   }

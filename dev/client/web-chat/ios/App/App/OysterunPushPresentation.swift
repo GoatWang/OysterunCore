@@ -134,10 +134,11 @@ enum OysterunNotificationTapValidator {
         let rejectionReason: String?
     }
 
-    /// J01: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
-    /// - Warm cache: rejects mismatched stage, mismatched epoch, or missing epoch immediately.
-    /// - Cold cache: requires non-empty valid epoch and marks requiresMetadataVerification=true
-    ///   so bootstrap/SPA verifies against Host /auth/login-options fail-closed before UI handoff.
+    /// J01 / J01b: Evaluate a native notification tap against per-host cached (knownCloudStage, knownRegistrationEpoch).
+    /// - Warm cache may ONLY fast-reject obvious stage/epoch mismatches immediately at native layer.
+    /// - Even when warm cache matches (or on cold cache), ALWAYS returns requiresMetadataVerification=true
+    ///   so bootstrap/SPA verifies live against Host GET /auth/login-options?refresh_push_metadata=1 fail-closed
+    ///   before displaying Q8 switch UI or navigating into a session.
     static func evaluateTap(
         userInfo: [AnyHashable: Any],
         knownCloudStage: String?,
@@ -187,10 +188,10 @@ enum OysterunNotificationTapValidator {
                 rejectionReason: "stale_registration_epoch"
             )
         }
-        let fullyVerifiedLocally = hasKnownStage && hasKnownEpoch
+        // J01b: Always require live authoritative verification before allowing Q8 UI or navigation.
         return NativeTapDecision(
             accepted: true,
-            requiresMetadataVerification: !fullyVerifiedLocally,
+            requiresMetadataVerification: true,
             validated: syntax,
             rejectionReason: nil
         )

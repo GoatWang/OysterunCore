@@ -74,6 +74,19 @@ function start({
       return { ok: true, status: 204, json: async () => ({}) };
     }
     fetches.push(path);
+    if (path === '/auth/login-options') {
+      assert.equal(new URL(String(url)).searchParams.get('refresh_push_metadata'), '1');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          host_id: hostId,
+          cloud_stage: cloudStage,
+          registration_epoch: registrationEpoch,
+          push_metadata_verified: true,
+        }),
+      };
+    }
     if (path === '/auth/app-handoff') {
       assert.equal(options.headers['X-Oysterun-Paired-Host'], 'fixture-host');
       checks += 1;
@@ -129,7 +142,7 @@ test('notification tap, one failed sign-in check: the App retries and opens the 
     connect: false,
   });
   await s.runRetry();
-  assert.deepEqual(s.fetches, ['/auth/app-handoff', '/auth/app-handoff']);
+  assert.deepEqual(s.fetches, ['/auth/login-options', '/auth/app-handoff', '/auth/login-options', '/auth/app-handoff']);
   assert.ok(s.stages.includes('push_route_before_dashboard_navigation'), 'the notification target opens');
   assert.equal(s.retryTimer(), undefined, 'no further retry after it opened');
   s.d.window.close();

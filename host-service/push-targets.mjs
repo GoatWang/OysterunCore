@@ -425,26 +425,68 @@ export class HostPushTargetManager {
   async getLoginOptionsPushMetadata({ forceRefresh = false } = {}) {
     const cloud = this.resolveCloudDelivery();
     if (!cloud) {
-      return { cloud_stage: null, registration_epoch: null };
+      return {
+        cloud_stage: null,
+        registration_epoch: null,
+        push_metadata_verified: false,
+      };
     }
     const cloudStage = normalizeString(cloud.backendStage)?.toLowerCase() || null;
+    if (forceRefresh) {
+      // J01a strict fail-closed: on forceRefresh (refresh_push_metadata=1), ONLY an authoritative
+      // successful Cloud GET /api/v2/notifications/targets response may supply registration_epoch.
+      // NEVER fall back to stale disk or in-memory state on 503, non-200, timeout, error, or missing epoch!
+      const rec = await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => ({ ok: false }));
+      const recStage = normalizeString(rec?.cloud_stage)?.toLowerCase() || null;
+      const stageConsistent = !recStage || !cloudStage || recStage === cloudStage;
+      const authoritativeEpoch =
+        rec &&
+        rec.ok === true &&
+        stageConsistent &&
+        isValidEpoch(rec.registration_epoch)
+          ? rec.registration_epoch.trim()
+          : null;
+      if (!authoritativeEpoch) {
+        return {
+          cloud_stage: cloudStage,
+          registration_epoch: null,
+          push_metadata_verified: false,
+        };
+      }
+      return {
+        cloud_stage: cloudStage,
+        registration_epoch: authoritativeEpoch,
+        push_metadata_verified: true,
+      };
+    }
     const existing = this.readState();
     const cachedEpoch =
       existing.registration_epoch &&
       (!existing.cloud_stage || !cloudStage || existing.cloud_stage === cloudStage)
         ? existing.registration_epoch
         : null;
-    if (!forceRefresh && cachedEpoch) {
-      return { cloud_stage: cloudStage, registration_epoch: cachedEpoch };
+    if (cachedEpoch) {
+      return {
+        cloud_stage: cloudStage,
+        registration_epoch: cachedEpoch,
+        push_metadata_verified: true,
+      };
     }
-    await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => null);
-    const refreshed = this.readState();
+    const rec = await this.reconcileWithCloud({ timeoutMs: 4000 }).catch(() => ({ ok: false }));
+    const recStage = normalizeString(rec?.cloud_stage)?.toLowerCase() || null;
+    const stageConsistent = !recStage || !cloudStage || recStage === cloudStage;
     const freshEpoch =
-      refreshed.registration_epoch &&
-      (!refreshed.cloud_stage || !cloudStage || refreshed.cloud_stage === cloudStage)
-        ? refreshed.registration_epoch
+      rec &&
+      rec.ok === true &&
+      stageConsistent &&
+      isValidEpoch(rec.registration_epoch)
+        ? rec.registration_epoch.trim()
         : null;
-    return { cloud_stage: cloudStage, registration_epoch: freshEpoch };
+    return {
+      cloud_stage: cloudStage,
+      registration_epoch: freshEpoch,
+      push_metadata_verified: Boolean(freshEpoch),
+    };
   }
 
   async recordCredentialInstallationMapping({

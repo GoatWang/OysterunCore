@@ -4847,6 +4847,7 @@ export async function ensureActiveOysterunHostPushMetadata(options: {
     if (!res.ok) return null;
     const data = (await res.json()) as Record<string, unknown> | null;
     if (!data || typeof data !== 'object') return null;
+    if (forceRefresh && data.push_metadata_verified === false) return null;
     const responseHostId =
       typeof data.host_id === 'string' && data.host_id.trim()
         ? data.host_id.trim()
@@ -4855,8 +4856,8 @@ export async function ensureActiveOysterunHostPushMetadata(options: {
     if (cachedHostId && responseHostId !== cachedHostId) return null;
     const verifiedStage = normalizeVerifiedHostCloudStage(data.cloud_stage);
     const verifiedEpoch = normalizeVerifiedHostEpoch(data.registration_epoch);
-    setActiveOysterunHostIdentity(responseHostId, verifiedStage, verifiedEpoch);
     if (!verifiedStage || !verifiedEpoch) return null;
+    setActiveOysterunHostIdentity(responseHostId, verifiedStage, verifiedEpoch);
     return {
       hostId: responseHostId,
       cloudStage: verifiedStage,

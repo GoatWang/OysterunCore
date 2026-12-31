@@ -20953,7 +20953,10 @@ const server = createServer(async (req, res) => {
         .getLoginOptionsPushMetadata({ forceRefresh: forcePushMetaRefresh })
         .catch(() => ({
           cloud_stage: hostPushTargetManager.resolveCloudDelivery()?.backendStage || null,
-          registration_epoch: hostPushTargetManager.readState()?.registration_epoch || null,
+          registration_epoch: forcePushMetaRefresh
+            ? null
+            : hostPushTargetManager.readState()?.registration_epoch || null,
+          push_metadata_verified: false,
         }));
       res.writeHead(200, {
         "Content-Type": "application/json",
@@ -20970,6 +20973,7 @@ const server = createServer(async (req, res) => {
           host_fingerprint_short: identity.host_fingerprint_short,
           cloud_stage: pushMeta.cloud_stage,
           registration_epoch: pushMeta.registration_epoch,
+          push_metadata_verified: pushMeta.push_metadata_verified === true,
           passkey_available: passkeyPolicy.allowed,
           passkey_enrolled: hasPasskey,
           passkey_requires_custom_handoff: passkeyPolicy.requiresCustomHandoff === true,

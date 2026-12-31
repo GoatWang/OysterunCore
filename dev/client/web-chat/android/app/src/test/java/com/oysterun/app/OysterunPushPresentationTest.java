@@ -416,11 +416,12 @@ public class OysterunPushPresentationTest {
         devPayload.put("registration_epoch", liveEpoch);
         devPayload.put("oysterun_route", "/app/sessions/s-1/chat");
 
-        // 1. Warm cache exact match -> accepted without requiring remote verification
+        // 1. J01b: Warm cache exact match -> accepted, AND STILL requiresMetadataVerification=true
+        // so downstream performs live GET /auth/login-options?refresh_push_metadata=1 before Q8/navigation!
         OysterunPushPresentation.NativeTapDecision warmOk =
             OysterunPushPresentation.evaluateNativeNotificationTap(devPayload, "dev", liveEpoch);
         assertTrue(warmOk.accepted);
-        assertFalse(warmOk.requiresMetadataVerification);
+        assertTrue(warmOk.requiresMetadataVerification);
         assertEquals(liveEpoch, warmOk.validated.registrationEpoch);
 
         // 2. Warm cache wrong stage (beta tap for dev Host) -> REJECTED immediately

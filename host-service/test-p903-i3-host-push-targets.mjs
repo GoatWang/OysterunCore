@@ -287,7 +287,7 @@ let cloudTargets = [
   makeTarget(INST_B, { enabled: false, target_policy_version: 3 }),
 ];
 let cloudPolicyRevision = 4;
-const cloudEpoch = "ep_live_test_1";
+let cloudEpoch = "ep_live_test_1";
 const cloudCandidates = [];
 const cloudPatches = [];
 const cloudRevokes = [];
@@ -1163,6 +1163,43 @@ try {
     assert.equal(j02SessionRes.ok, true);
     assert.equal(cloudCandidates.length, beforeJ02Session + 1);
     assert.deepEqual(cloudCandidates[cloudCandidates.length - 1].target_installation_ids, [INST_B]);
+  });
+
+  await test("T10 (J01a): GET /auth/login-options?refresh_push_metadata=1 fails closed on Cloud 503/offline (never returns stale disk epoch)", async () => {
+    cloudMode = "normal";
+    const freshRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(freshRes.status, 200);
+    const freshData = await freshRes.json();
+    assert.equal(freshData.registration_epoch, cloudEpoch);
+    assert.equal(freshData.push_metadata_verified, true);
+
+    // Rotate epoch on Cloud to E2 while simulating Cloud 503/offline on next Host reconcile
+    const nextEpoch = "ep_j01a_rotated_e2";
+    cloudEpoch = nextEpoch;
+    cloudPolicyRevision = 1;
+    cloudMode = "offline";
+
+    const downRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(downRes.status, 200);
+    const downData = await downRes.json();
+    assert.equal(
+      downData.registration_epoch,
+      null,
+      "J01a: refresh_push_metadata=1 MUST return null registration_epoch when Cloud is 503/offline (never stale disk E1!)"
+    );
+    assert.equal(
+      downData.push_metadata_verified,
+      false,
+      "J01a: refresh_push_metadata=1 MUST set push_metadata_verified=false when Cloud is unreachable"
+    );
+
+    // Restore Cloud -> refresh_push_metadata=1 immediately returns authoritative E2!
+    cloudMode = "normal";
+    const recoveredRes = await fetch(`${base}/auth/login-options?refresh_push_metadata=1`);
+    assert.equal(recoveredRes.status, 200);
+    const recoveredData = await recoveredRes.json();
+    assert.equal(recoveredData.registration_epoch, nextEpoch);
+    assert.equal(recoveredData.push_metadata_verified, true);
   });
 } finally {
   hostProc.kill("SIGTERM");
