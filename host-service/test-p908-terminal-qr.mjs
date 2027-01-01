@@ -355,7 +355,7 @@ test("P908 Term T4: runCliAccountBind resize listener prints same QR once on res
           return new Response(
             JSON.stringify({
               bind_code: SAMPLE_BIND_CODE,
-              login_url: "https://api.oysterun.com/account/bind?bind_code=bind-p908",
+              login_url: `https://api.oysterun.com/account/bind?bind_code=${SAMPLE_BIND_CODE}`,
               expires_at: new Date(Date.now() + 600_000).toISOString(),
               expires_in_seconds: 600,
               qr_payload: SAMPLE_BIND_PAYLOAD,
@@ -366,11 +366,15 @@ test("P908 Term T4: runCliAccountBind resize listener prints same QR once on res
         if (url.includes("/setup/phone-pair/status")) {
           pollCountA += 1;
           if (pollCountA === 1) {
-            // Confirm no QR yet before resize, and guidance mentions 86x45 without secrets.
-            const before = ttyA.getOutput();
-            assert.equal(before.includes(ANSI_WHITE_ON_BLACK), false);
-            assert.match(before, /86×45/);
-            assert.equal(before.includes(SAMPLE_ENROLLMENT_SECRET), false);
+            // Confirm no QR yet before resize, guidance mentions 86x45 and local Setup,
+            // and FULL stdout+stderr contains NEITHER raw bind_code NOR enrollment_secret (V3).
+            const beforeAll = `${ttyA.getOutput()}\n${stderrA.getOutput()}`;
+            assert.equal(beforeAll.includes(ANSI_WHITE_ON_BLACK), false);
+            assert.match(beforeAll, /86×45/);
+            assert.match(beforeAll, /http:\/\/localhost:4499\/app\/setup/);
+            assert.equal(beforeAll.includes("Option 2"), false, "Must not mention missing Option 2");
+            assert.equal(beforeAll.includes(SAMPLE_BIND_CODE), false, "Must not leak raw bind_code on 80x24 TTY");
+            assert.equal(beforeAll.includes(SAMPLE_ENROLLMENT_SECRET), false, "Must not leak enrollment_secret on 80x24 TTY");
             assert.equal(ttyA.listenerCount("resize"), 1);
             // Resize terminal wide enough and emit twice to prove one-shot render.
             ttyA.columns = 120;
@@ -406,14 +410,65 @@ test("P908 Term T4: runCliAccountBind resize listener prints same QR once on res
       encodeQrWirePayload(SAMPLE_BIND_PAYLOAD)
     );
 
-    // Case B: Cancelled while still undersized -> listener detached, later resize does nothing.
-    const ttyB = createSyntheticTty({ isTTY: true, columns: 80, rows: 24 });
-    const stderrB = createSyntheticTty({ isTTY: false });
-    const resultB = await runCliAccountBind({
+    // Case B: Cancelled while still undersized (85x45, NO_COLOR/TERM=dumb) -> zero bind_code/secret, listener detached.
+    for (const caseSpec of [
+      { label: "85x45", columns: 85, rows: 45, env: {}, expectResize: true },
+      { label: "NO_COLOR=1", columns: 120, rows: 65, env: { NO_COLOR: "1" }, expectResize: false },
+      { label: "TERM=dumb", columns: 120, rows: 65, env: { TERM: "dumb" }, expectResize: false },
+    ]) {
+      const ttyB = createSyntheticTty({ isTTY: true, columns: caseSpec.columns, rows: caseSpec.rows });
+      const stderrB = createSyntheticTty({ isTTY: false });
+      const resultB = await runCliAccountBind({
+        port: 4499,
+        configDir,
+        stdout: ttyB,
+        stderr: stderrB,
+        env: caseSpec.env,
+        skipAppDownloadPrompt: true,
+        pollIntervalMs: 50,
+        fetchFn: async (url) => {
+          if (url.endsWith("/health")) {
+            return new Response(
+              JSON.stringify({ status: "ok", host_local_ready: true, local_host_id: SAMPLE_HOST_ID }),
+              { status: 200 }
+            );
+          }
+          if (url.endsWith("/setup/phone-pair/start")) {
+            return new Response(
+              JSON.stringify({
+                bind_code: SAMPLE_BIND_CODE,
+                login_url: `https://api.oysterun.com/account/bind?bind_code=${SAMPLE_BIND_CODE}`,
+                expires_at: new Date(Date.now() + 600_000).toISOString(),
+                expires_in_seconds: 600,
+                qr_payload: SAMPLE_BIND_PAYLOAD,
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify({ status: "cancelled" }), { status: 200 });
+        },
+      });
+      assert.equal(resultB.status, "cancelled", caseSpec.label);
+      assert.equal(ttyB.listenerCount("resize"), 0, caseSpec.label);
+      const allB = `${ttyB.getOutput()}\n${stderrB.getOutput()}`;
+      assert.equal(allB.includes(ANSI_WHITE_ON_BLACK), false, `${caseSpec.label}: must not emit QR`);
+      assert.equal(allB.includes(SAMPLE_BIND_CODE), false, `${caseSpec.label}: must not leak raw bind_code`);
+      assert.equal(allB.includes(SAMPLE_ENROLLMENT_SECRET), false, `${caseSpec.label}: must not leak enrollment_secret`);
+      assert.equal(allB.includes("Option 2"), false, `${caseSpec.label}: must not reference Option 2`);
+      ttyB.columns = 120;
+      ttyB.rows = 65;
+      ttyB.emit("resize");
+      assert.equal(ttyB.getOutput().includes(ANSI_WHITE_ON_BLACK), false, `${caseSpec.label}: late resize after cancel must not render`);
+    }
+
+    // Case C: Large TTY (120x65) preserves Option 2 login_url + Option 1 ANSI QR.
+    const ttyC = createSyntheticTty({ isTTY: true, columns: 120, rows: 65 });
+    const stderrC = createSyntheticTty({ isTTY: false });
+    const resultC = await runCliAccountBind({
       port: 4499,
       configDir,
-      stdout: ttyB,
-      stderr: stderrB,
+      stdout: ttyC,
+      stderr: stderrC,
       env: {},
       skipAppDownloadPrompt: true,
       pollIntervalMs: 50,
@@ -428,7 +483,7 @@ test("P908 Term T4: runCliAccountBind resize listener prints same QR once on res
           return new Response(
             JSON.stringify({
               bind_code: SAMPLE_BIND_CODE,
-              login_url: "https://api.oysterun.com/account/bind?bind_code=bind-p908",
+              login_url: `https://api.oysterun.com/account/bind?bind_code=${SAMPLE_BIND_CODE}`,
               expires_at: new Date(Date.now() + 600_000).toISOString(),
               expires_in_seconds: 600,
               qr_payload: SAMPLE_BIND_PAYLOAD,
@@ -436,15 +491,24 @@ test("P908 Term T4: runCliAccountBind resize listener prints same QR once on res
             { status: 200 }
           );
         }
-        return new Response(JSON.stringify({ status: "cancelled" }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            status: "bound",
+            remote_ready: true,
+            remote_url: "https://h-xxxxxxxxxxxx.tunnel.oysterun.com",
+          }),
+          { status: 200 }
+        );
       },
     });
-    assert.equal(resultB.status, "cancelled");
-    assert.equal(ttyB.listenerCount("resize"), 0);
-    ttyB.columns = 120;
-    ttyB.rows = 65;
-    ttyB.emit("resize");
-    assert.equal(ttyB.getOutput().includes(ANSI_WHITE_ON_BLACK), false);
+    assert.equal(resultC.ok, true);
+    const outC = ttyC.getOutput();
+    assert.ok(outC.includes("Option 2"), "Large TTY must preserve Option 2");
+    assert.ok(outC.includes(`https://api.oysterun.com/account/bind?bind_code=${SAMPLE_BIND_CODE}`), "Large TTY must preserve browser link");
+    assert.equal(
+      decodeHalfBlockQrWithJsQr(outC, { expectAnsi: true, scale: 1 }).decodedText,
+      encodeQrWirePayload(SAMPLE_BIND_PAYLOAD)
+    );
   } finally {
     if (prevCfg === undefined) delete process.env.OYSTERUN_CONFIG_DIR;
     else process.env.OYSTERUN_CONFIG_DIR = prevCfg;

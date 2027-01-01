@@ -365,12 +365,48 @@ function formatSessionsUrl(baseUrl) {
 function printBindingInstructions({
   qrPayload,
   loginUrl,
+  port,
   print,
   printQr,
   stdout,
   env,
 }) {
+  const localSetupUrl = `http://localhost:${port}/app/setup`;
+  const undersizedFallback = `open ${localSetupUrl} on this computer or re-run 'oysterun bind' after resizing`;
+
+  let qrWireText = null;
+  let qrPlan = null;
+  if (qrPayload) {
+    qrWireText = encodeQrWirePayload(qrPayload, {
+      allowMinimalCliFixture: true,
+    });
+    if (printQr) {
+      qrPlan = { rendered: true, reason: "injected" };
+    } else {
+      qrPlan = planTerminalQrRender(qrWireText, {
+        stdout,
+        env,
+        reservedRows: 2,
+        fallbackAction: undersizedFallback,
+      });
+    }
+  }
+
   print("\n  Enable Remote Access & Pair Phone (valid 10 minutes, single-use)");
+
+  // P908 V3: When an interactive TTY cannot render the QR (too small, unknown size,
+  // NO_COLOR, TERM=dumb), do NOT emit Option 2's login_url (which carries raw bind_code)
+  // and do NOT reference a missing Option 2; emit only safe guidance.
+  if (qrPayload && qrPlan && !qrPlan.rendered) {
+    print(
+      "  Waiting for account binding & Managed Tunnel activation (press Ctrl+C to leave; binding still completes in the background)..."
+    );
+    if (qrPlan.guidance) {
+      print(`  ${qrPlan.guidance}`);
+    }
+    return { qrWireText, qrPlan };
+  }
+
   if (loginUrl) {
     print(
       "\n  Option 2 — Open in any browser (binds Cloud account only; does not pre-authorize phone or browser login):"
@@ -383,22 +419,13 @@ function printBindingInstructions({
   if (!qrPayload) {
     return { qrWireText: null, qrPlan: null };
   }
-  const qrWireText = encodeQrWirePayload(qrPayload, {
-    allowMinimalCliFixture: true,
-  });
   print("\n  Option 1 — Scan with the Oysterun Phone App:");
   print("  (Binds your account AND pairs this phone's hardware key in one scan)");
   if (printQr) {
     printQr(qrWireText);
-    return { qrWireText, qrPlan: { rendered: true, reason: "injected" } };
+    return { qrWireText, qrPlan };
   }
-  const qrPlan = renderTerminalQrWithPrint(qrWireText, {
-    print,
-    stdout,
-    env,
-    reservedRows: 2,
-    fallbackAction: "open Setup on this computer or use Option 2 above",
-  });
+  print(qrPlan.output.replace(/\n$/, ""));
   return { qrWireText, qrPlan };
 }
 
@@ -573,6 +600,7 @@ export async function runCliAccountBind({
     const { qrWireText, qrPlan } = printBindingInstructions({
       qrPayload,
       loginUrl,
+      port: resolvedPort,
       print: emitPrint,
       printQr,
       stdout,
@@ -604,12 +632,13 @@ export async function runCliAccountBind({
           stdout,
           env,
           reservedRows: 2,
-          fallbackAction: "open Setup on this computer or use Option 2 above",
+          fallbackAction: `open http://localhost:${resolvedPort}/app/setup on this computer or re-run 'oysterun bind' after resizing`,
         });
         if (!retryPlan.rendered) return;
         qrRenderedOnResize = true;
         detachResizeListener();
         emitPrint("\n  Option 1 — Scan with the Oysterun Phone App:");
+        emitPrint("  (Binds your account AND pairs this phone's hardware key in one scan)");
         emitPrint(retryPlan.output.replace(/\n$/, ""));
       };
       stdout.on("resize", onResize);

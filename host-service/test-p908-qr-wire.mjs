@@ -848,14 +848,14 @@ test("P908 T8: Web QR CSS targets and P800 container-query compatibility invaria
     "utf8"
   );
   assert.match(setupCss, /#setup-download-qr-image\s*\{\s*inline-size:\s*min\(100%,\s*231px\)/);
-  assert.match(setupCss, /#setup-pair-qr-image\s*\{\s*inline-size:\s*min\(100%,\s*504px\)/);
+  assert.match(setupCss, /#setup-pair-qr-image\s*\{\s*inline-size:\s*min\(100%,\s*504px,\s*calc\(100dvh - 35px\)\)/);
 
   const webStyles = readFileSync(
     new URL("dev/client/web/src/styles.css", REPO_ROOT),
     "utf8"
   );
   assert.match(webStyles, /\.host-login-qr-panel\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)/);
-  assert.match(webStyles, /\.host-login-qr-image\s*\{[\s\S]*?inline-size:\s*min\(100%,\s*504px\)/);
+  assert.match(webStyles, /\.host-login-qr-image\s*\{[\s\S]*?inline-size:\s*min\(100%,\s*504px,\s*calc\(100dvh - 120px\)\)/);
 
   const sharedFrame = readFileSync(
     new URL("dev/client/web-chat/src/oysterun/surfaces/shared/SharedHostFrame.tsx", REPO_ROOT),

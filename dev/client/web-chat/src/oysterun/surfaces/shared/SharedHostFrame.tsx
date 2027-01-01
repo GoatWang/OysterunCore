@@ -572,7 +572,7 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-btn::before {
   content: "";
   position: absolute;
-  inset: -12px;
+  inset: -12px 0 -12px -24px;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-btn svg {
   display: block;

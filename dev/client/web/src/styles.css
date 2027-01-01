@@ -2688,7 +2688,7 @@ pre {
 }
 
 .host-login-qr-image {
-  inline-size: min(100%, 504px);
+  inline-size: min(100%, 504px, calc(100dvh - 120px));
   max-inline-size: 100%;
   min-inline-size: 0;
   block-size: auto;
