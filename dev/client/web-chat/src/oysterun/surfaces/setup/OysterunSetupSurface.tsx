@@ -278,6 +278,9 @@ export function OysterunSetupSurface({
   const unconfirmedBindCodesRef = useRef<Set<string>>(new Set());
   const step2bInFlightRef = useRef(false);
   const [step2bQr, setStep2bQr] = useState<Step2bPairQrPayload | null>(null);
+  const [step2bQrRenderSeq, setStep2bQrRenderSeq] = useState(0);
+  const step2bQrImgRef = useRef<HTMLImageElement | null>(null);
+  const lastScrolledStep2bQrKeyRef = useRef<string | null>(null);
   const [step2bState, setStep2bState] = useState<Step2bPairState>('idle');
   const [step2bError, setStep2bError] = useState('');
   const [step2bBoundEmail, setStep2bBoundEmail] = useState<string | null>(null);
@@ -636,6 +639,7 @@ export function OysterunSetupSurface({
         host_display_name: loginData.host_display_name || null,
         remote_url: loginData.host_url || null,
       });
+      setStep2bQrRenderSeq((seq) => seq + 1);
       setRegenerating(true);
       setStep2bState('waiting_scan');
     },
@@ -939,6 +943,7 @@ export function OysterunSetupSurface({
         host_id: data.host_id || null,
         host_display_name: data.host_display_name || null,
       });
+      setStep2bQrRenderSeq((seq) => seq + 1);
       setRegenerating(true);
       setStep2bState('waiting_scan');
 
@@ -1123,6 +1128,63 @@ export function OysterunSetupSurface({
       showOysterunShellNotice(msg, { error: true });
     }
   };
+
+  const activeStep2bQrScrollKey =
+    step2bQr?.qr_svg_data_uri &&
+    step2bState !== 'cancelled' &&
+    step2bState !== 'expired' &&
+    step2bState !== 'remote_ready' &&
+    step2bState !== 'connecting_remote'
+      ? `${step2bQrRenderSeq}:${step2bQr.enrollment_id || ''}:${step2bQr.bind_code || ''}:${step2bQr.qr_svg_data_uri}`
+      : null;
+
+  const ensureStep2bQrVisibleOnce = useCallback((qrKey: string | null) => {
+    if (!qrKey || lastScrolledStep2bQrKeyRef.current === qrKey) return;
+    const img = step2bQrImgRef.current;
+    if (!img || typeof img.getBoundingClientRect !== 'function' || typeof window === 'undefined') return;
+    const rect = img.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pageEl =
+      typeof img.closest === 'function' ? (img.closest('.oysterun-setup-page') as HTMLElement | null) : null;
+    const containerRect =
+      pageEl && typeof pageEl.getBoundingClientRect === 'function' ? pageEl.getBoundingClientRect() : null;
+    const visTop = containerRect ? Math.max(0, containerRect.top) : 0;
+    const visBottom = containerRect ? Math.min(window.innerHeight, containerRect.bottom) : window.innerHeight;
+    const fullyVisible = rect.top >= visTop + 1 && rect.bottom <= visBottom - 1;
+    if (!fullyVisible) {
+      if (pageEl && typeof pageEl.scrollTo === 'function') {
+        const available = Math.max(0, visBottom - visTop);
+        const desiredTop = visTop + Math.max(4, (available - rect.height) / 2);
+        const nextTop = Math.max(0, pageEl.scrollTop + (rect.top - desiredTop));
+        pageEl.scrollTo({ top: nextTop, behavior: 'instant' as ScrollBehavior });
+      } else if (typeof img.scrollIntoView === 'function') {
+        img.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+      }
+    }
+    lastScrolledStep2bQrKeyRef.current = qrKey;
+  }, []);
+
+  useEffect(() => {
+    if (!activeStep2bQrScrollKey) {
+      lastScrolledStep2bQrKeyRef.current = null;
+      return undefined;
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+      ensureStep2bQrVisibleOnce(activeStep2bQrScrollKey);
+      return undefined;
+    }
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        ensureStep2bQrVisibleOnce(activeStep2bQrScrollKey);
+      });
+    });
+    return () => {
+      if (raf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
+      if (raf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
+    };
+  }, [activeStep2bQrScrollKey, ensureStep2bQrVisibleOnce]);
 
   const stepBadgeLabel =
     step === 'step1'
@@ -1643,9 +1705,11 @@ export function OysterunSetupSurface({
                 ) : step2bQr?.qr_svg_data_uri ? (
                   <div className="oysterun-setup-qr-box" data-oysterun-setup-pair-qr="true">
                     <img
+                      ref={step2bQrImgRef}
                       id="setup-pair-qr-image"
                       src={step2bQr.qr_svg_data_uri}
                       alt="Oysterun Host pairing QR code"
+                      onLoad={() => ensureStep2bQrVisibleOnce(activeStep2bQrScrollKey)}
                     />
                     <div
                       className="oysterun-setup-hint"

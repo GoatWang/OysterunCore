@@ -1075,6 +1075,9 @@ export function HostPreferencesSurface() {
   const qrFlowGenRef = useRef(0);
   const qrLoadingRef = useRef(false);
   const [qr, setQr] = useState<LoginQr | null>(null); const [qrLoading, setQrLoading] = useState(false); const [qrError, setQrError] = useState('');
+  const [qrRenderSeq, setQrRenderSeq] = useState(0);
+  const qrImgRef = useRef<HTMLImageElement | null>(null);
+  const lastScrolledQrKeyRef = useRef<string | null>(null);
   const [pendingHttpQrTargetUrl, setPendingHttpQrTargetUrl] = useState<string | null>(null);
   const [remoteAccessSaving, setRemoteAccessSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ManagedDiagnostics | null>(null);
@@ -2594,6 +2597,7 @@ export function HostPreferencesSurface() {
         return;
       }
       setQr(generated);
+      setQrRenderSeq((seq) => seq + 1);
       setQrGeneratedOnce(true);
       setRestartStatus('');
     } catch (reason) {
@@ -3397,6 +3401,76 @@ export function HostPreferencesSurface() {
       setActiveSectionId(tocItems[0].id);
     }
   }, [tocIdsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeQrScrollKey = qr?.qr_svg_data_uri
+    ? `${qrRenderSeq}:${qr.enrollment_id || ''}:${qr.qr_svg_data_uri}`
+    : null;
+
+  const ensurePairingQrVisibleOnce = useCallback(
+    (qrKey: string | null) => {
+      if (!qrKey || lastScrolledQrKeyRef.current === qrKey) return;
+      const img = qrImgRef.current;
+      if (!img || typeof img.getBoundingClientRect !== 'function' || typeof window === 'undefined') return;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const scrollBox = scrollContainerRef.current;
+      let visTop = 0;
+      let visBottom = window.innerHeight;
+      if (scrollBox && typeof scrollBox.getBoundingClientRect === 'function') {
+        const boxRect = scrollBox.getBoundingClientRect();
+        visTop = Math.max(visTop, boxRect.top);
+        visBottom = Math.min(visBottom, boxRect.bottom);
+      }
+      const tocPanel = tocPanelRef.current;
+      if (tocPanel && typeof tocPanel.getBoundingClientRect === 'function') {
+        const summary = tocPanel.querySelector('.hp-toc-summary') as HTMLElement | null;
+        const summaryVisible = Boolean(
+          summary && typeof window.getComputedStyle === 'function' && window.getComputedStyle(summary).display !== 'none'
+        );
+        if (summaryVisible) {
+          const tocRect = tocPanel.getBoundingClientRect();
+          if (tocRect.bottom > visTop && tocRect.bottom < visBottom * 0.5) {
+            visTop = Math.max(visTop, tocRect.bottom);
+          }
+        }
+      }
+      const fullyVisible = rect.top >= visTop + 1 && rect.bottom <= visBottom - 1;
+      if (!fullyVisible) {
+        if (scrollBox && typeof scrollBox.scrollTo === 'function') {
+          const available = Math.max(0, visBottom - visTop);
+          const desiredTop = visTop + Math.max(4, (available - rect.height) / 2);
+          const nextTop = Math.max(0, scrollBox.scrollTop + (rect.top - desiredTop));
+          scrollBox.scrollTo({ top: nextTop, behavior: 'instant' as ScrollBehavior });
+        } else if (typeof img.scrollIntoView === 'function') {
+          img.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+        }
+      }
+      lastScrolledQrKeyRef.current = qrKey;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!activeQrScrollKey) {
+      lastScrolledQrKeyRef.current = null;
+      return undefined;
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+      ensurePairingQrVisibleOnce(activeQrScrollKey);
+      return undefined;
+    }
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        ensurePairingQrVisibleOnce(activeQrScrollKey);
+      });
+    });
+    return () => {
+      if (raf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
+      if (raf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
+    };
+  }, [activeQrScrollKey, ensurePairingQrVisibleOnce]);
 
   const hasPairingQr = Boolean(qr);
   const wideTocMinWidth = hasPairingQr ? 600 : TOC_WIDE_MIN_CONTENT_WIDTH;
@@ -4420,10 +4494,12 @@ export function HostPreferencesSurface() {
                 ) : null}
                 <div className={`host-login-qr-panel${qr ? '' : ' hidden'}`} id="host-login-qr-panel">
                   <img
+                    ref={qrImgRef}
                     alt="Oysterun pairing QR code"
                     id="host-login-qr-image"
                     className="host-login-qr-image"
                     src={qr?.qr_svg_data_uri || undefined}
+                    onLoad={() => ensurePairingQrVisibleOnce(activeQrScrollKey)}
                   />
                   <div className="field-hint" data-testid="host-login-qr-meta">
                     <strong id="host-login-qr-mode">

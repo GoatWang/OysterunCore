@@ -544,13 +544,16 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-title-with-info {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-wrap {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-btn {
   position: relative;
@@ -558,21 +561,26 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
   border: 0;
   background: transparent;
   color: #82705d;
-  width: 20px;
-  height: 20px;
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  flex: 0 0 44px;
   border-radius: 999px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  flex-shrink: 0;
   transition: color 0.15s ease;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-btn::before {
   content: "";
   position: absolute;
-  inset: -12px 0 -12px -24px;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 999px;
+  pointer-events: none;
 }
 #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-info-btn svg {
   display: block;
