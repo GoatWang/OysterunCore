@@ -1869,6 +1869,9 @@
           <button id="browser-approval-decline-btn" class="secondary" type="button">
             Decline
           </button>
+          <button id="browser-approval-cancel-btn" class="secondary" type="button">
+            Cancel
+          </button>
         </div>
       </section>
     </div>
@@ -2073,11 +2076,13 @@
         const browserApprovalWarning = document.getElementById('browser-approval-warning');
         const browserApprovalApproveBtn = document.getElementById('browser-approval-approve-btn');
         const browserApprovalDeclineBtn = document.getElementById('browser-approval-decline-btn');
+        const browserApprovalCancelBtn = document.getElementById('browser-approval-cancel-btn');
         const httpPasswordConfirmOverlay = document.getElementById('http-password-confirm-overlay');
         const httpPasswordConfirmOriginEl = document.getElementById('http-password-confirm-origin');
         const httpPasswordConfirmCancelBtn = document.getElementById('http-password-confirm-cancel-btn');
         const httpPasswordConfirmContinueBtn = document.getElementById('http-password-confirm-continue-btn');
         let activeBrowserApprovalContext = null;
+        let browserApprovalGen = 0;
         let httpPasswordConfirmResolver = null;
         let oneTimeQrFallbackResolver = null;
         // P902: Shared Sign in to Host context + Q8 cross-Host notification switch state.
@@ -2750,6 +2755,7 @@
         }
 
         function closeBrowserApprovalOverlay() {
+          browserApprovalGen += 1;
           activeBrowserApprovalContext = null;
           if (browserApprovalOverlay) browserApprovalOverlay.hidden = true;
           if (browserApprovalWarning) {
@@ -2761,12 +2767,29 @@
             browserApprovalApproveBtn.textContent = 'Approve Sign-In';
           }
           if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = false;
+          if (browserApprovalCancelBtn) browserApprovalCancelBtn.disabled = false;
         }
+
+        const BROWSER_APPROVAL_TERMINAL_STATUSES = new Set([404, 409, 410]);
+        const BROWSER_APPROVAL_TERMINAL_CODES = new Set([
+          'approval_not_found',
+          'approval_expired',
+          'approval_already_decided',
+          'approval_already_redeemed',
+        ]);
 
         async function decideActiveBrowserApproval(decision) {
           const ctx = activeBrowserApprovalContext;
           if (!ctx) {
             closeBrowserApprovalOverlay();
+            return;
+          }
+          // S0-01: Pre-flight expiry check closes stale overlay immediately without prompting biometrics
+          // or trapping the user behind an expired approval modal. Device key stays intact.
+          const expiresAtMs = Number(ctx.expires_at_ms);
+          if (Number.isFinite(expiresAtMs) && expiresAtMs > 0 && Date.now() >= expiresAtMs) {
+            closeBrowserApprovalOverlay();
+            setStatus('Browser approval request expired. Scan the new QR code to try again.', 'error');
             return;
           }
           const plugin = getDeviceKeyPlugin();
@@ -2777,6 +2800,7 @@
             }
             return;
           }
+          const gen = browserApprovalGen;
           if (browserApprovalApproveBtn) browserApprovalApproveBtn.disabled = true;
           if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = true;
           try {
@@ -2799,6 +2823,9 @@
               promptTitle: decision === 'approve' ? 'Approve browser sign-in' : 'Decline browser sign-in',
               requireBiometric: true,
             });
+            if (gen !== browserApprovalGen || activeBrowserApprovalContext !== ctx) {
+              return;
+            }
             const decideRes = await fetch(`${ctx.origin.replace(/\/+$/, '')}/auth/browser-approval/decide`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -2813,7 +2840,30 @@
               }),
             });
             const decideData = await readJson(decideRes);
+            if (gen !== browserApprovalGen || activeBrowserApprovalContext !== ctx) {
+              return;
+            }
             if (!decideRes.ok) {
+              const decideCode = String(decideData?.code || '').trim().toLowerCase();
+              const isTerminalApprovalState =
+                BROWSER_APPROVAL_TERMINAL_STATUSES.has(decideRes.status) ||
+                BROWSER_APPROVAL_TERMINAL_CODES.has(decideCode);
+              if (isTerminalApprovalState) {
+                const isExpiredOrGone =
+                  decideRes.status === 410 ||
+                  decideRes.status === 404 ||
+                  decideCode === 'approval_expired' ||
+                  decideCode === 'approval_not_found';
+                const baseMsg = typeof decideData?.error === 'string' ? decideData.error.trim() : '';
+                const terminalMessage = isExpiredOrGone
+                  ? baseMsg
+                    ? `${baseMsg.replace(/\.$/, '')}. Scan the new QR code to try again.`
+                    : 'Browser approval request expired. Scan the new QR code to try again.'
+                  : baseMsg || 'Browser approval request is no longer active. Scan a new QR code if needed.';
+                closeBrowserApprovalOverlay();
+                setStatus(terminalMessage, 'error');
+                return;
+              }
               throw new Error(decideData?.error || `Browser approval failed (HTTP ${decideRes.status}).`);
             }
             closeBrowserApprovalOverlay();
@@ -2824,6 +2874,9 @@
               decision === 'approve' ? 'ok' : ''
             );
           } catch (err) {
+            if (gen !== browserApprovalGen || activeBrowserApprovalContext !== ctx) {
+              return;
+            }
             if (browserApprovalApproveBtn) browserApprovalApproveBtn.disabled = false;
             if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = false;
             if (browserApprovalWarning) {
@@ -2835,6 +2888,10 @@
 
         browserApprovalApproveBtn?.addEventListener('click', () => void decideActiveBrowserApproval('approve'));
         browserApprovalDeclineBtn?.addEventListener('click', () => void decideActiveBrowserApproval('decline'));
+        browserApprovalCancelBtn?.addEventListener('click', () => {
+          closeBrowserApprovalOverlay();
+          setStatus('Browser sign-in approval cancelled.');
+        });
         const ACCOUNT_PENDING_BIND_EXPIRED_KEY = 'oysterun.account.pending_bind_expired.v1';
         const ACCOUNT_PENDING_BIND_QR_TTL_MS = 10 * 60 * 1000;
         const BIND_REMOTE_READY_POLL_INTERVAL_MS = 1500;
@@ -7896,6 +7953,7 @@
               if (!verifiedBrowserOrigin || !verifiedCode) {
                 throw new Error('Host did not return a verified browser origin and 4-digit code.');
               }
+              browserApprovalGen += 1;
               activeBrowserApprovalContext = {
                 origin: verifiedHostOrigin,
                 host_id: summary.host_id || payload.hostId,
@@ -7907,6 +7965,16 @@
                 expires_at_ms: summary.expires_at_ms,
                 credential_id: savedCred.credential_id,
               };
+              if (browserApprovalWarning) {
+                browserApprovalWarning.hidden = true;
+                browserApprovalWarning.textContent = '';
+              }
+              if (browserApprovalApproveBtn) {
+                browserApprovalApproveBtn.disabled = false;
+                browserApprovalApproveBtn.textContent = 'Approve Sign-In';
+              }
+              if (browserApprovalDeclineBtn) browserApprovalDeclineBtn.disabled = false;
+              if (browserApprovalCancelBtn) browserApprovalCancelBtn.disabled = false;
               if (browserApprovalHostName) {
                 browserApprovalHostName.textContent = summary.host_display_name || payload.hostId;
               }
@@ -9536,7 +9604,21 @@
           if (document.visibilityState === 'visible') refreshMyHostsOnForeground();
         });
 
+        document.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape') return;
+          if (browserApprovalOverlay && !browserApprovalOverlay.hidden) {
+            event.preventDefault();
+            closeBrowserApprovalOverlay();
+            setStatus('Browser sign-in approval cancelled.');
+          }
+        });
+
         function handleAndroidBackButton() {
+          if (browserApprovalOverlay && !browserApprovalOverlay.hidden) {
+            closeBrowserApprovalOverlay();
+            setStatus('Browser sign-in approval cancelled.');
+            return true;
+          }
           if (oneTimeQrFallbackOverlay && !oneTimeQrFallbackOverlay.hidden) {
             finishOneTimeQrFallbackConfirm(false);
             return true;

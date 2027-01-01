@@ -112,6 +112,8 @@ function mountBootstrap({
 
   let appStateListener = null;
   let appUrlOpenListener = null;
+  let backListener = null;
+  let minimizeCalls = 0;
 
   w.Capacitor = {
     isNativePlatform: () => native,
@@ -121,9 +123,12 @@ function mountBootstrap({
         addListener: async (name, cb) => {
           if (name === 'appStateChange') appStateListener = cb;
           if (name === 'appUrlOpen') appUrlOpenListener = cb;
+          if (name === 'backButton') backListener = cb;
           return { remove() {} };
         },
-        minimizeApp: async () => {},
+        minimizeApp: async () => {
+          minimizeCalls += 1;
+        },
       },
       Browser: {
         open: async () => {},
@@ -272,6 +277,8 @@ function mountBootstrap({
       const raw = w.localStorage.getItem(ACCOUNT_PENDING_BIND_QR_KEY);
       return raw ? JSON.parse(raw) : null;
     },
+    triggerBack: () => backListener && backListener(),
+    getMinimizeCalls: () => minimizeCalls,
     triggerForeground: () => appStateListener && appStateListener({ isActive: true }),
     triggerAppUrlOpen: (url) => appUrlOpenListener && appUrlOpenListener({ url }),
     fireTimersWithDelay: (delay) => {
@@ -989,4 +996,319 @@ test('WFC-02 T5: My Hosts local-only saved row ALSO respects real /health reacha
   assert.equal(localCardOnline.dataset.hostStatus, 'device_key_saved');
   assert.equal(localCardOnline.querySelector('[data-host-action="open"]').disabled, false);
   assert.equal(localCardOnline.querySelector('.my-host-go').hidden, false);
+});
+
+test('S0-01 T6: Expired/terminal browser approval (404, 410, 409, and local expires_at_ms) auto-closes overlay, preserves device key, and allows immediate rescan & approval of a fresh QR', async (t) => {
+  const hostOrigin = 'https://desk.example:56571';
+  const hostId = 'host-s0-01-approval';
+  const hostFingerprint = 'fp-s0-01-approval';
+
+  const summaryByTx = {
+    'tx-404': {
+      transaction_id: 'tx-404',
+      host_id: hostId,
+      host_display_name: 'Studio Mac',
+      host_fingerprint: hostFingerprint,
+      origin: hostOrigin,
+      browser_label: 'Chrome on macOS',
+      verification_code: '1234',
+      nonce: 'nonce-404',
+      expires_at_ms: Date.now() + 60_000,
+    },
+    'tx-410': {
+      transaction_id: 'tx-410',
+      host_id: hostId,
+      host_display_name: 'Studio Mac',
+      host_fingerprint: hostFingerprint,
+      origin: hostOrigin,
+      browser_label: 'Chrome on macOS',
+      verification_code: '2345',
+      nonce: 'nonce-410',
+      expires_at_ms: Date.now() + 60_000,
+    },
+    'tx-409': {
+      transaction_id: 'tx-409',
+      host_id: hostId,
+      host_display_name: 'Studio Mac',
+      host_fingerprint: hostFingerprint,
+      origin: hostOrigin,
+      browser_label: 'Chrome on macOS',
+      verification_code: '3456',
+      nonce: 'nonce-409',
+      expires_at_ms: Date.now() + 60_000,
+    },
+    'tx-local-expired': {
+      transaction_id: 'tx-local-expired',
+      host_id: hostId,
+      host_display_name: 'Studio Mac',
+      host_fingerprint: hostFingerprint,
+      origin: hostOrigin,
+      browser_label: 'Chrome on macOS',
+      verification_code: '4567',
+      nonce: 'nonce-local-expired',
+      expires_at_ms: Date.now() - 1000,
+    },
+    'tx-fresh-ok': {
+      transaction_id: 'tx-fresh-ok',
+      host_id: hostId,
+      host_display_name: 'Studio Mac',
+      host_fingerprint: hostFingerprint,
+      origin: hostOrigin,
+      browser_label: 'Chrome on macOS',
+      verification_code: '5678',
+      nonce: 'nonce-fresh-ok',
+      expires_at_ms: Date.now() + 60_000,
+    },
+  };
+
+  const decideResponses = {
+    'tx-404': { status: 404, body: { code: 'approval_not_found', error: 'Browser approval request not found.' } },
+    'tx-410': { status: 410, body: { code: 'approval_expired', error: 'Browser approval request expired.' } },
+    'tx-409': { status: 409, body: { code: 'approval_already_decided', error: 'Browser approval already decided.' } },
+    'tx-fresh-ok': { status: 200, body: { ok: true, status: 'approved', transaction_id: 'tx-fresh-ok' } },
+  };
+
+  const makeApprovalQr = (txId) =>
+    JSON.stringify({
+      type: 'oysterun_browser_approval',
+      version: 2,
+      host_url: hostOrigin,
+      host_id: hostId,
+      transaction_id: txId,
+    });
+
+  const app = mountBootstrap({
+    platform: 'android',
+    native: true,
+    session: null,
+    savedTargets: [{ direct_host_url: hostOrigin, display_name: 'Studio Mac', host_id: hostId }],
+    nativeDeviceKeys: {
+      [hostId]: {
+        credential_id: 'dev_s0_key_1',
+        host_id: hostId,
+        host_fingerprint: hostFingerprint,
+      },
+    },
+    responder: (url, init) => {
+      if (url.origin === hostOrigin && url.pathname === '/health') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'ok' }) };
+      }
+      if (url.origin === hostOrigin && url.pathname === '/auth/browser-approval/summary') {
+        const txId = url.searchParams.get('transaction_id');
+        return { ok: true, status: 200, headers: new Headers(), json: async () => summaryByTx[txId] };
+      }
+      if (url.origin === hostOrigin && url.pathname === '/auth/browser-approval/decide') {
+        const body = JSON.parse(init.body);
+        const resp = decideResponses[body.transaction_id];
+        return {
+          ok: resp.status >= 200 && resp.status < 300,
+          status: resp.status,
+          headers: new Headers(),
+          json: async () => resp.body,
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush(40);
+
+  // 1. 404 approval_not_found -> overlay MUST close, device key preserved, clear retry status
+  app.setQrScanResult(makeApprovalQr('tx-404'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  assert.equal(app.el('browser-approval-code').textContent, '1234');
+  app.el('browser-approval-approve-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true, '404 MUST close approval overlay');
+  assert.match(app.el('status').textContent, /Scan the new QR code to try again/i);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_1', '404 MUST preserve device key');
+
+  // 2. 410 approval_expired -> overlay MUST close, device key preserved
+  app.setQrScanResult(makeApprovalQr('tx-410'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  app.el('browser-approval-approve-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true, '410 MUST close approval overlay');
+  assert.match(app.el('status').textContent, /expired.*Scan the new QR code/i);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_1');
+
+  // 3. 409 approval_already_decided -> overlay MUST close, device key preserved
+  app.setQrScanResult(makeApprovalQr('tx-409'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  app.el('browser-approval-decline-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true, '409 MUST close approval overlay');
+  assert.match(app.el('status').textContent, /already decided/i);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_1');
+
+  // 4. Local pre-flight expires_at_ms already passed -> closes immediately with ZERO signPayload or decide POST
+  const signsBeforeLocalExp = app.deviceKeyCalls.signPayload;
+  const decidesBeforeLocalExp = app.fetches.filter((f) => f.url.includes('/auth/browser-approval/decide')).length;
+  app.setQrScanResult(makeApprovalQr('tx-local-expired'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  app.el('browser-approval-approve-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true, 'Local expiry MUST close overlay');
+  assert.equal(app.deviceKeyCalls.signPayload, signsBeforeLocalExp, 'Local expiry MUST NOT trigger biometric signing');
+  assert.equal(
+    app.fetches.filter((f) => f.url.includes('/auth/browser-approval/decide')).length,
+    decidesBeforeLocalExp,
+    'Local expiry MUST NOT POST decide'
+  );
+  assert.match(app.el('status').textContent, /Browser approval request expired/i);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_1');
+
+  // 5. Immediate rescan of fresh QR -> succeeds cleanly without reload or DOM hack!
+  app.setQrScanResult(makeApprovalQr('tx-fresh-ok'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  assert.equal(app.el('browser-approval-code').textContent, '5678');
+  app.el('browser-approval-approve-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+  assert.equal(app.el('status').textContent, 'Browser sign-in approved.');
+  assert.equal(app.deviceKeyCalls.signPayload, signsBeforeLocalExp + 1);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_1');
+});
+
+test('S0-01 T7: Cancel button, Escape key, and Android Back always exit browser approval overlay without signing or clearing key, while normal Decline & retryable errors still work', async (t) => {
+  const hostOrigin = 'https://desk.example:56572';
+  const hostId = 'host-s0-01-exit';
+  const hostFingerprint = 'fp-s0-01-exit';
+  let decideMode = 'ok';
+  const decideBodies = [];
+
+  const makeApprovalQr = (txId) =>
+    JSON.stringify({
+      type: 'oysterun_browser_approval',
+      version: 2,
+      host_url: hostOrigin,
+      host_id: hostId,
+      transaction_id: txId,
+    });
+
+  const app = mountBootstrap({
+    platform: 'android',
+    native: true,
+    session: null,
+    savedTargets: [{ direct_host_url: hostOrigin, display_name: 'Studio Mac', host_id: hostId }],
+    nativeDeviceKeys: {
+      [hostId]: {
+        credential_id: 'dev_s0_key_2',
+        host_id: hostId,
+        host_fingerprint: hostFingerprint,
+      },
+    },
+    responder: (url, init) => {
+      if (url.origin === hostOrigin && url.pathname === '/health') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'ok' }) };
+      }
+      if (url.origin === hostOrigin && url.pathname === '/auth/browser-approval/summary') {
+        const txId = url.searchParams.get('transaction_id');
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            transaction_id: txId,
+            host_id: hostId,
+            host_display_name: 'Studio Mac',
+            host_fingerprint: hostFingerprint,
+            origin: hostOrigin,
+            browser_label: 'Safari on macOS',
+            verification_code: '9012',
+            nonce: `nonce-${txId}`,
+            expires_at_ms: Date.now() + 60_000,
+          }),
+        };
+      }
+      if (url.origin === hostOrigin && url.pathname === '/auth/browser-approval/decide') {
+        const body = JSON.parse(init.body);
+        decideBodies.push(body);
+        if (decideMode === 'server_error') {
+          return { ok: false, status: 500, headers: new Headers(), json: async () => ({ error: 'Temporary server error.' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ ok: true, status: 'declined' }) };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush(40);
+
+  // 1. Explicit Cancel button (#browser-approval-cancel-btn) closes without signing or clearing key
+  app.setQrScanResult(makeApprovalQr('tx-cancel'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  const cancelBtn = app.el('browser-approval-cancel-btn');
+  assert.ok(cancelBtn && !cancelBtn.disabled, 'Cancel button MUST be present and enabled');
+  cancelBtn.click();
+  await flush(20);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+  assert.equal(app.deviceKeyCalls.signPayload, 0);
+  assert.equal(decideBodies.length, 0);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_2');
+
+  // 2. Escape key closes without signing or clearing key
+  app.setQrScanResult(makeApprovalQr('tx-esc'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  app.w.document.dispatchEvent(new app.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flush(20);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+  assert.equal(app.deviceKeyCalls.signPayload, 0);
+  assert.equal(decideBodies.length, 0);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_2');
+
+  // 3. Android Back closes overlay (and does NOT minimize app!) without signing or clearing key
+  app.setQrScanResult(makeApprovalQr('tx-back'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false);
+  app.triggerBack();
+  await flush(20);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+  assert.equal(app.getMinimizeCalls(), 0, 'Android Back MUST dismiss overlay instead of minimizing app');
+  assert.equal(app.deviceKeyCalls.signPayload, 0);
+  assert.equal(decideBodies.length, 0);
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_2');
+
+  // 4. Non-terminal 500 error keeps overlay open with warning, then Cancel cleanly exits
+  decideMode = 'server_error';
+  app.setQrScanResult(makeApprovalQr('tx-500'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  app.el('browser-approval-approve-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, false, 'Non-terminal 500 keeps overlay open for retry or Cancel');
+  assert.equal(app.el('browser-approval-warning').hidden, false);
+  assert.match(app.el('browser-approval-warning').textContent, /Temporary server error/i);
+  assert.equal(app.el('browser-approval-approve-btn').disabled, false);
+  assert.equal(app.el('browser-approval-decline-btn').disabled, false);
+  app.el('browser-approval-cancel-btn').click();
+  await flush(20);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+
+  // 5. Normal Decline on valid pending QR still works end-to-end
+  decideMode = 'ok';
+  app.setQrScanResult(makeApprovalQr('tx-decline-ok'));
+  app.el('saved-hosts-scan-qr-btn').click();
+  await flush(40);
+  app.el('browser-approval-decline-btn').click();
+  await flush(50);
+  assert.equal(app.el('browser-approval-confirm-overlay').hidden, true);
+  assert.equal(app.el('status').textContent, 'Browser sign-in request declined.');
+  assert.equal(decideBodies.at(-1)?.decision, 'decline');
+  assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_2');
 });
