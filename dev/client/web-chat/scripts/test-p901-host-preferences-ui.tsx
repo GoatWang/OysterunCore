@@ -323,58 +323,44 @@ try {
     assert.equal(refreshBtn.getAttribute('aria-label'), 'Refresh');
     assert.equal(refreshBtn.style.background, 'transparent');
 
-    // Expand legacy browser grant row -> concise Browser prefix, Added/Last used without seconds, Domain (rp_id), no Device Key / Active sessions
-    const legacyRow = document.querySelector('[data-testid="authorized-device-row-dev-legacy-passkey"]');
-    assert.ok(legacyRow, 'U1: Legacy browser grant row must still be visible');
-    const legacyToggle = legacyRow.querySelector('button[aria-expanded]') as HTMLButtonElement;
-    await act(async () => {
-      legacyToggle.click();
-    });
-    await flush();
-    const legacyDetails = document.querySelector('[data-testid="authorized-device-details-dev-legacy-passkey"]');
-    assert.ok(legacyDetails, 'U1: Legacy browser details must expand');
-    const legacyText = legacyDetails.textContent || '';
-    assert.match(legacyText, /^Browser · Added .+ · Last used .+ · Domain h-abc123\.tunnel\.oysterun\.com$/);
-    assert.doesNotMatch(legacyText, /Device Key|Active sessions|Phone-approved browsers|Created /);
-    assert.doesNotMatch(legacyText, /:\d{2}:\d{2}/, 'U1: Legacy timestamps must omit seconds');
+    const expandAndReadDetails = async (credentialId: string, label: string): Promise<string> => {
+      const row = document.querySelector(`[data-testid="authorized-device-row-${credentialId}"]`);
+      assert.ok(row, `U1: ${label} row must be visible`);
+      const toggle = row?.querySelector('button[aria-expanded]') as HTMLButtonElement | null;
+      assert.ok(toggle, `U1: ${label} toggle button must exist`);
+      await act(async () => {
+        toggle?.click();
+      });
+      await flush();
+      const details = document.querySelector(`[data-testid="authorized-device-details-${credentialId}"]`);
+      assert.ok(details, `U1: ${label} details must expand`);
+      return details?.textContent || '';
+    };
 
-    // Expand phone row (1 approved browser) -> P910 simplified metadata line
-    const phoneRow = document.querySelector('[data-testid="authorized-device-row-dev-phone-1"]');
-    assert.ok(phoneRow);
-    await act(async () => {
-      (phoneRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
-    });
-    await flush();
-    const phoneDetails = document.querySelector('[data-testid="authorized-device-details-dev-phone-1"]');
-    const phoneText = phoneDetails?.textContent || '';
-    assert.match(phoneText, /^Added .+ · Last used .+ · 1 approved browser$/);
-    assert.doesNotMatch(phoneText, /Device Key|Active sessions|Phone-approved browsers|Created |Browser ·/);
-    assert.doesNotMatch(phoneText, /:\d{2}:\d{2}/, 'U1: Phone timestamps must omit seconds');
+    await (async () => {
+      // Expand legacy browser grant row -> concise Browser prefix, Added/Last used without seconds, Domain (rp_id), no Device Key / Active sessions
+      const legacyText = await expandAndReadDetails('dev-legacy-passkey', 'Legacy browser grant');
+      assert.match(legacyText, /^Browser · Added .+ · Last used .+ · Domain h-abc123\.tunnel\.oysterun\.com$/);
+      assert.doesNotMatch(legacyText, /Device Key|Active sessions|Phone-approved browsers|Created /);
+      assert.doesNotMatch(legacyText, /:\d{2}:\d{2}/, 'U1: Legacy timestamps must omit seconds');
 
-    // Expand phone row (0 approved browsers, last_used_at = null) -> omits approved browsers & shows Last used Never
-    const phone0Row = document.querySelector('[data-testid="authorized-device-row-dev-phone-0"]');
-    assert.ok(phone0Row);
-    await act(async () => {
-      (phone0Row.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
-    });
-    await flush();
-    const phone0Text =
-      document.querySelector('[data-testid="authorized-device-details-dev-phone-0"]')?.textContent || '';
-    assert.match(phone0Text, /^Added .+ · Last used Never$/);
-    assert.doesNotMatch(phone0Text, /approved browser|Device Key|Active sessions|Created /);
+      // Expand phone row (1 approved browser) -> P910 simplified metadata line
+      const phoneText = await expandAndReadDetails('dev-phone-1', 'Phone (1 approved browser)');
+      assert.match(phoneText, /^Added .+ · Last used .+ · 1 approved browser$/);
+      assert.doesNotMatch(phoneText, /Device Key|Active sessions|Phone-approved browsers|Created |Browser ·/);
+      assert.doesNotMatch(phoneText, /:\d{2}:\d{2}/, 'U1: Phone timestamps must omit seconds');
 
-    // Expand phone row (2 approved browsers) -> pluralizes "2 approved browsers"
-    const phone2Row = document.querySelector('[data-testid="authorized-device-row-dev-phone-2"]');
-    assert.ok(phone2Row);
-    await act(async () => {
-      (phone2Row.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
-    });
-    await flush();
-    const phone2Text =
-      document.querySelector('[data-testid="authorized-device-details-dev-phone-2"]')?.textContent || '';
-    assert.match(phone2Text, /^Added .+ · Last used .+ · 2 approved browsers$/);
-    assert.doesNotMatch(phone2Text, /Device Key|Active sessions|Phone-approved browsers|Created /);
-    assert.doesNotMatch(phone2Text, /:\d{2}:\d{2}/, 'U1: Phone2 timestamps must omit seconds');
+      // Expand phone row (0 approved browsers, last_used_at = null) -> omits approved browsers & shows Last used Never
+      const phone0Text = await expandAndReadDetails('dev-phone-0', 'Phone (0 approved browsers)');
+      assert.match(phone0Text, /^Added .+ · Last used Never$/);
+      assert.doesNotMatch(phone0Text, /approved browser|Device Key|Active sessions|Created /);
+
+      // Expand phone row (2 approved browsers) -> pluralizes "2 approved browsers"
+      const phone2Text = await expandAndReadDetails('dev-phone-2', 'Phone (2 approved browsers)');
+      assert.match(phone2Text, /^Added .+ · Last used .+ · 2 approved browsers$/);
+      assert.doesNotMatch(phone2Text, /Device Key|Active sessions|Phone-approved browsers|Created /);
+      assert.doesNotMatch(phone2Text, /:\d{2}:\d{2}/, 'U1: Phone2 timestamps must omit seconds');
+    })();
 
     // Revoke legacy browser grant individually without affecting active phone
     const revokeBtn = document.querySelector('[data-testid="revoke-device-btn-dev-legacy-passkey"]') as HTMLButtonElement;
