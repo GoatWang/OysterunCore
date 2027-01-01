@@ -3676,6 +3676,14 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-p908-qr-wire.mjs",
+      "tier": "landing"
+    },
+    {
+      "path": "host-service/test-p908-terminal-qr.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-r1025-f10-jump-offset.mjs",
       "tier": "landing"
     },

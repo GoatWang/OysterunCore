@@ -314,12 +314,40 @@
 }
 
 .oysterun-setup-qr-box img {
-  width: 196px;
-  height: 196px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  block-size: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  flex: none;
+  display: block;
   background: #ffffff;
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px solid #dfd6c7;
+}
+
+#setup-download-qr-image {
+  inline-size: min(100%, 231px);
+}
+
+#setup-pair-qr-image {
+  inline-size: min(100%, 504px);
+}
+
+@media (max-width: 599px) {
+  .oysterun-setup-page {
+    padding-inline: 8px;
+  }
+
+  .oysterun-setup-header {
+    flex-wrap: wrap;
+  }
+
+  .oysterun-setup-card {
+    padding-inline: 6px;
+  }
+
+  .oysterun-setup-qr-box {
+    padding-inline: 4px;
+  }
 }
 
 .oysterun-setup-folder-picker {

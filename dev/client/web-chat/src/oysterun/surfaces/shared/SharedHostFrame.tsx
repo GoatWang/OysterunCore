@@ -705,6 +705,86 @@ export const HOST_PREFERENCES_WIDE_TOC_LAYOUT = `
   }
 }
 
+#host-preferences-view[data-oysterun-p800-layout="toc-wide"] #host-pairing-qr-value {
+  min-width: 0;
+}
+
+@container host-prefs (max-width: 599.98px) {
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: min(100%, 640px);
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 14px 14px 36px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-panel {
+    grid-column: auto;
+    grid-row: auto;
+    position: sticky;
+    top: 8px;
+    margin-bottom: 16px;
+    max-height: none;
+    overflow: visible;
+    background: rgba(255, 250, 243, 0.94);
+    box-shadow: 0 8px 22px rgba(43, 27, 12, 0.07);
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-main-col {
+    grid-column: auto;
+    grid-row: auto;
+    width: 100%;
+    max-width: 640px;
+    min-width: 0;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-summary {
+    display: flex;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-nav {
+    display: none;
+    position: static;
+    padding: 2px 12px 12px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-panel[data-open="true"] .hp-toc-nav {
+    display: block;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: -1px;
+    right: -1px;
+    z-index: 45;
+    max-height: calc(100dvh - 180px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 10px 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: rgba(255, 250, 243, 0.98);
+    box-shadow: 0 12px 28px rgba(43, 27, 12, 0.14);
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-heading {
+    display: none;
+    padding: 0 2px 9px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-link {
+    font-size: 13px;
+    padding: 7px 10px;
+    min-height: 34px;
+    gap: 8px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .hp-toc-item-sub .hp-toc-link {
+    font-size: 12.5px;
+    padding: 5px 10px;
+    min-height: 30px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr .table-panel,
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .hp-shell.has-toc.has-pairing-qr #host-debug-options {
+    scroll-margin-top: 68px;
+  }
+  #host-preferences-view[data-oysterun-p800-layout="toc-wide"] #host-pairing-qr-value {
+    padding-inline: 6px;
+  }
+}
+
 @container host-prefs (min-width: 440px) and (max-width: 679.98px) {
   #host-preferences-view[data-oysterun-p800-layout="toc-wide"] .p584-custom-address {
     grid-template-areas: "field field" "full copy";

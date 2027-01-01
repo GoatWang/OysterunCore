@@ -28,7 +28,8 @@ import {
  *   node setup.mjs --non-interactive             # Accept defaults without prompting
  */
 
-import qrcode from "qrcode-terminal";
+import { encodeQrWirePayload } from "./qr-wire.mjs";
+import { writeTerminalQr } from "./terminal-qr.mjs";
 import { initializeFirstSetupProviderModels } from "./setup-provider-model-defaults.mjs";
 import { parseHostPort, readUserHostPort } from "./host-port-resolution.mjs";
 import { assertSetupHostPortFree, chooseSetupSitePort } from "./site-port.mjs";
@@ -380,7 +381,10 @@ async function maybeShowPhoneAppDownloadStep({ alreadyRegistered = false } = {})
   console.log("\n  Download the Oysterun phone app first:");
   console.log(`  ${OYSTERUN_PHONE_APP_DOWNLOAD_URL}`);
   console.log("\n  App download QR:\n");
-  qrcode.generate(OYSTERUN_PHONE_APP_DOWNLOAD_URL, { small: true });
+  writeTerminalQr(OYSTERUN_PHONE_APP_DOWNLOAD_URL, {
+    reservedRows: 3,
+    fallbackAction: `open ${OYSTERUN_PHONE_APP_DOWNLOAD_URL}`,
+  });
   await prompt("? Press Enter after installing the phone app to continue...");
   return { optedIn: true };
 }
@@ -793,9 +797,12 @@ function printManagedHostLoginQr({ hostId, managedEndpoint, customHostUrl = null
     customHostUrl,
   });
   console.log("\n  Managed Host login QR:\n");
-  qrcode.generate(
-    JSON.stringify(buildTerminalDirectHostLoginQrPayload(qrPayload)),
-    { small: true }
+  writeTerminalQr(
+    encodeQrWirePayload(buildTerminalDirectHostLoginQrPayload(qrPayload)),
+    {
+      reservedRows: 6,
+      fallbackAction: "open Host Preferences in your browser",
+    }
   );
   console.log(`\n  Host ID: ${hostId}`);
   console.log(`  Managed Endpoint: ${managedEndpoint}`);

@@ -22,12 +22,21 @@
     linear-gradient(180deg, #f8f3ea 0%, #f2eadf 100%);
   backdrop-filter: blur(12px);
 }
+.oysterun-host-login {
+  overflow-y: auto;
+  align-items: flex-start;
+  -webkit-overflow-scrolling: touch;
+}
 .oysterun-host-login *,
 .oysterun-host-auth-check * {
   box-sizing: border-box;
 }
 .oysterun-host-login-card {
   width: min(92vw, 540px);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block: auto;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   padding: 28px;
@@ -210,6 +219,7 @@
 .oysterun-host-login-approval-header {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -221,12 +231,15 @@
   font-weight: 700;
 }
 .oysterun-host-login-approval-qr {
-  width: 180px;
-  height: 180px;
-  border-radius: 12px;
+  inline-size: min(100%, 366px);
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  block-size: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  flex: none;
+  display: block;
   background: #fff;
-  padding: 8px;
-  border: 1px solid rgba(62, 47, 31, 0.1);
 }
 .oysterun-host-login-approval-code-block {
   display: flex;
@@ -384,14 +397,21 @@
 @media (max-width: 599px), (max-height: 479px) {
   .oysterun-host-login {
     padding: 0;
-    align-items: stretch;
+    align-items: flex-start;
   }
   .oysterun-host-login-card {
-    width: 100vw;
+    width: 100%;
+    max-inline-size: 100%;
     min-height: 100dvh;
-    padding: calc(22px + env(safe-area-inset-top, 0px)) 18px
+    margin-block: 0;
+    padding: calc(22px + env(safe-area-inset-top, 0px)) 8px
       calc(22px + env(safe-area-inset-bottom, 0px));
     border-radius: 0;
+  }
+  .oysterun-host-login-approval-panel {
+    width: 100%;
+    min-inline-size: 0;
+    padding-inline: 6px;
   }
   .oysterun-host-auth-check {
     padding: clamp(76px, 22vh, 150px) 18px max(24px, calc(env(safe-area-inset-bottom, 0px) + 16px));

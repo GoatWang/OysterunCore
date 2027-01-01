@@ -1,7 +1,7 @@
 // P852 §2.3 & §2.1.1 (D2-B): CLI subcommands `oysterun self-hosted ...` and explicit `oysterun show-qr`.
 
 import { createInterface } from "node:readline";
-import qrcode from "qrcode-terminal";
+import { writeTerminalQr } from "./terminal-qr.mjs";
 import {
   getConfigDir,
   readConfig,
@@ -456,13 +456,23 @@ export async function runCliShowQr(
     stdin = process.stdin,
     stdout = process.stdout,
     stderr = process.stderr,
+    env = process.env,
     isInteractive = Boolean(stdin?.isTTY && stdout?.isTTY),
     confirmHttp = null,
-    renderQr = (text) => qrcode.generate(text, { small: true }, (rendered) => stdout.write(`${rendered}\n`)),
+    renderQr = null,
     configDir = getConfigDir(),
     port: portOverride = null,
   } = {}
 ) {
+  const effectiveRenderQr =
+    renderQr ||
+    ((text) =>
+      writeTerminalQr(text, {
+        stdout,
+        env,
+        reservedRows: 2,
+        fallbackAction: "re-run 'oysterun show-qr' after resizing or open Host Preferences in your browser",
+      }));
   if (argv.some(isHelpArg)) {
     const { SHOW_QR_USAGE } = await import("./setup-cli-args.mjs");
     stdout.write(SHOW_QR_USAGE);
@@ -555,8 +565,8 @@ export async function runCliShowQr(
     return 0;
   }
   stdout.write(`\nOysterun Device Pairing QR (${qrReply.data.host_url})\n`);
-  stdout.write(`Single-use · Expires at ${qrReply.data.expires_at}\n\n`);
-  renderQr(qrReply.data.qr_payload_compact_text);
-  stdout.write(`\nScan inside the Oysterun mobile app to pair this Host.\n`);
+  stdout.write(`Single-use · Expires at ${qrReply.data.expires_at}\n`);
+  stdout.write(`Scan inside the Oysterun mobile app to pair this Host.\n\n`);
+  effectiveRenderQr(qrReply.data.qr_payload_compact_text);
   return 0;
 }

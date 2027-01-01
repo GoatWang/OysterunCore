@@ -1,4 +1,5 @@
 import { createUsageDisplayResolver, readUsageStatistics } from "./usage-statistics.mjs";
+import { buildQrSvgDataUriFromText, encodeQrWirePayload } from "./qr-wire.mjs";
 import Busboy from "busboy";
 import {
   BugReportStore,
@@ -763,10 +764,6 @@ import {
 // ── Dashboard static file ────────────────────────────────────
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const QRCode = require("qrcode-terminal/vendor/QRCode");
-const QRErrorCorrectLevel = require(
-  "qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel"
-);
 const REPO_ROOT = resolve(__dirname, "..");
 const STATIC_ROOT = join(__dirname, "..", "static");
 const ROUTEC_WEB_CHAT_DIST_ROOT = resolve(
@@ -3766,7 +3763,15 @@ async function createHostPairingQr(
     enrollment_secret: proof.enrollment_secret,
     expires_at: proof.expires_at,
   };
-  const qrText = JSON.stringify(qrPayload);
+  let qrText;
+  let qrSvgDataUri;
+  try {
+    qrText = encodeQrWirePayload(qrPayload);
+    qrSvgDataUri = buildQrSvgDataUri(qrText);
+  } catch (err) {
+    zeroTrustAuth.cancelDeviceEnrollmentProof(proof.enrollment_id);
+    throw err;
+  }
   return {
     status: "pairing_qr_created",
     host_id: identity.host_id,
@@ -3786,7 +3791,7 @@ async function createHostPairingQr(
     ttl_seconds: proof.ttl_seconds,
     qr_payload: qrPayload,
     qr_payload_compact_text: qrText,
-    qr_svg_data_uri: buildQrSvgDataUri(qrText),
+    qr_svg_data_uri: qrSvgDataUri,
   };
 }
 
@@ -9991,23 +9996,7 @@ function escapeHtml(value) {
 }
 
 function buildQrSvgDataUri(value) {
-  const qrcode = new QRCode(-1, QRErrorCorrectLevel.L);
-  qrcode.addData(value);
-  qrcode.make();
-  const moduleCount = qrcode.getModuleCount();
-  const quietZone = 4;
-  const size = moduleCount + quietZone * 2;
-  const cells = [];
-  for (let row = 0; row < moduleCount; row += 1) {
-    for (let col = 0; col < moduleCount; col += 1) {
-      if (!qrcode.isDark(row, col)) continue;
-      cells.push(
-        `<rect x="${col + quietZone}" y="${row + quietZone}" width="1" height="1"/>`
-      );
-    }
-  }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><g fill="#000">${cells.join("")}</g></svg>`;
-  return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+  return buildQrSvgDataUriFromText(value);
 }
 
 function getActiveStackName() {
@@ -15694,7 +15683,7 @@ function createHostLoginBootstrapQr() {
     expiresAt: bootstrap.expires_at,
     customHostUrl: activeCustom,
   });
-  const qrPayloadCompactText = JSON.stringify(compactQrPayload);
+  const qrPayloadCompactText = encodeQrWirePayload(compactQrPayload);
   return {
     status: "bootstrap_token_created",
     host_id: hostId,
@@ -21406,10 +21395,11 @@ const server = createServer(async (req, res) => {
         return respond(res, started.status, { error: started.error, code: started.code });
       }
       const qrText = JSON.stringify(started.qr_payload);
+      const qrSvgText = encodeQrWirePayload(started.qr_payload);
       return respond(res, 200, {
         ...started,
         qr_payload_text: qrText,
-        qr_svg_data_uri: buildQrSvgDataUri(qrText),
+        qr_svg_data_uri: buildQrSvgDataUri(qrSvgText),
       });
     }
 
@@ -22226,9 +22216,17 @@ const server = createServer(async (req, res) => {
               },
             };
           }
-          const qrSvgDataUri = upgradedQrPayload
-            ? buildQrSvgDataUri(JSON.stringify(upgradedQrPayload))
-            : null;
+          let qrSvgDataUri = null;
+          if (upgradedQrPayload) {
+            try {
+              qrSvgDataUri = buildQrSvgDataUri(encodeQrWirePayload(upgradedQrPayload));
+            } catch (err) {
+              if (localEnrollmentProof?.enrollment_id) {
+                zeroTrustAuth.cancelDeviceEnrollmentProof(localEnrollmentProof.enrollment_id);
+              }
+              throw err;
+            }
+          }
           if (started.bind_code) {
             if (localEnrollmentProof?.enrollment_id) {
               phonePairBindEnrollmentIds.set(started.bind_code, localEnrollmentProof.enrollment_id);

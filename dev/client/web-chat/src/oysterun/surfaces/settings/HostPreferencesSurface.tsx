@@ -3398,6 +3398,9 @@ export function HostPreferencesSurface() {
     }
   }, [tocIdsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const hasPairingQr = Boolean(qr);
+  const wideTocMinWidth = hasPairingQr ? 600 : TOC_WIDE_MIN_CONTENT_WIDTH;
+
   useEffect(() => {
     if (!showToc) return undefined;
     const scrollBox = scrollContainerRef.current;
@@ -3413,7 +3416,7 @@ export function HostPreferencesSurface() {
       const entries = resolveVisibleTargets();
       if (!entries.length) return;
       const boxRect = scrollBox.getBoundingClientRect();
-      const markerY = boxRect.top + (scrollBox.clientWidth >= TOC_WIDE_MIN_CONTENT_WIDTH ? 32 : 82);
+      const markerY = boxRect.top + (scrollBox.clientWidth >= wideTocMinWidth ? 32 : 82);
       const atBottom = scrollBox.scrollHeight > scrollBox.clientHeight + 4
         && scrollBox.scrollTop + scrollBox.clientHeight >= scrollBox.scrollHeight - 4;
       let selected = entries[0].id;
@@ -3470,7 +3473,7 @@ export function HostPreferencesSurface() {
       window.removeEventListener('resize', scheduleSpy);
       intersectionObserver?.disconnect();
     };
-  }, [showToc, tocIdsKey]);
+  }, [showToc, tocIdsKey, wideTocMinWidth]);
 
   useEffect(() => {
     const panel = tocPanelRef.current;
@@ -3499,7 +3502,7 @@ export function HostPreferencesSurface() {
       typeof target.getBoundingClientRect === 'function' &&
       scrollBox.scrollHeight > scrollBox.clientHeight
     ) {
-      const isWide = scrollBox.clientWidth >= TOC_WIDE_MIN_CONTENT_WIDTH;
+      const isWide = scrollBox.clientWidth >= wideTocMinWidth;
       const offset = isWide ? 18 : 66;
       const boxRect = scrollBox.getBoundingClientRect();
       const targetRect = target.getBoundingClientRect();
@@ -3517,7 +3520,7 @@ export function HostPreferencesSurface() {
     if (typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, []);
+  }, [wideTocMinWidth]);
 
   useEffect(() => {
     if (tocOpen || !pendingTocScrollTargetRef.current) return undefined;
@@ -3829,7 +3832,7 @@ export function HostPreferencesSurface() {
       data-oysterun-p289-phase="P289-E"
       data-oysterun-p800-layout="toc-wide"
     >
-      <div className="page-screen"><section className={`panel page-form-panel settings-list-page hp-shell${showToc ? ' has-toc' : ''}`} data-oysterun-p75-shared-settings-shell="host-preferences">
+      <div className="page-screen"><section className={`panel page-form-panel settings-list-page hp-shell${showToc ? ' has-toc' : ''}${hasPairingQr ? ' has-pairing-qr' : ''}`} data-oysterun-p75-shared-settings-shell="host-preferences">
         {showToc ? (
           <aside
             ref={tocPanelRef}

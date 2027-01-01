@@ -2671,9 +2671,16 @@ pre {
 
 .host-login-qr-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   justify-items: start;
   width: 100%;
+  min-width: 0;
+}
+
+.host-login-qr-panel > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .host-login-qr-panel.hidden {
@@ -2681,10 +2688,15 @@ pre {
 }
 
 .host-login-qr-image {
-  width: min(220px, 100%);
+  inline-size: min(100%, 504px);
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  block-size: auto;
   aspect-ratio: 1;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  object-fit: contain;
+  flex: none;
+  display: block;
+  justify-self: center;
   background: #fff;
 }
 

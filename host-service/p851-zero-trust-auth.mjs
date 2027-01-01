@@ -631,7 +631,9 @@ export class P851ZeroTrustAuthService {
     const now = this.now();
     const hostId = this.getHostId();
     if (!hostId) throw new Error("host_id is required to create a device enrollment proof");
-    const enrollmentId = `enr_${randomUUID()}`;
+    // P908 (A+): 128-bit CSPRNG base64url (22 unpadded chars, saves 18 bytes vs enr_<uuid>).
+    // Legacy enr_<uuid> IDs remain valid opaque keys in memory.
+    const enrollmentId = randomBytes(16).toString("base64url");
     const enrollmentSecret = randomNonce256();
     const expiresAtMs = now + ttlMs;
     const expiresAt = new Date(expiresAtMs).toISOString();

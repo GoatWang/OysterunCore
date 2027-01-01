@@ -14,7 +14,8 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import qrcode from "qrcode-terminal";
+import { encodeQrWirePayload } from "./qr-wire.mjs";
+import { planTerminalQrRender } from "./terminal-qr.mjs";
 import {
   getConfigDir,
   readCloudIdentity,
@@ -95,10 +96,22 @@ async function defaultPromptYesNoDefaultYes(question) {
   }
 }
 
-function defaultRenderQr(text, print) {
-  qrcode.generate(text, { small: true }, (rendered) => {
-    print(rendered);
+function renderTerminalQrWithPrint(
+  text,
+  { print, stdout, env, reservedRows = 2, fallbackAction }
+) {
+  const plan = planTerminalQrRender(text, {
+    stdout,
+    env,
+    reservedRows,
+    fallbackAction,
   });
+  if (plan.rendered) {
+    print(plan.output.replace(/\n$/, ""));
+  } else if (plan.guidance) {
+    print(`  ${plan.guidance}`);
+  }
+  return plan;
 }
 
 function inferServiceStack(configDir) {
@@ -349,27 +362,55 @@ function formatSessionsUrl(baseUrl) {
   return `${clean.replace(/\/+$/, "")}/app/sessions`;
 }
 
-function printBindingInstructions({ qrPayload, loginUrl, print, printQr }) {
+function printBindingInstructions({
+  qrPayload,
+  loginUrl,
+  print,
+  printQr,
+  stdout,
+  env,
+}) {
   print("\n  Enable Remote Access & Pair Phone (valid 10 minutes, single-use)");
-  if (qrPayload) {
-    print("\n  Option 1 — Scan with the Oysterun Phone App:");
-    print("  (Binds your account AND pairs this phone's hardware key in one scan)");
-    printQr(JSON.stringify(qrPayload));
-  }
   if (loginUrl) {
     print(
-      "  Option 2 — Open in any browser (binds Cloud account only; does not pre-authorize phone or browser login):"
+      "\n  Option 2 — Open in any browser (binds Cloud account only; does not pre-authorize phone or browser login):"
     );
     print(`  ${loginUrl}\n`);
   }
+  print(
+    "  Waiting for account binding & Managed Tunnel activation (press Ctrl+C to leave; binding still completes in the background)..."
+  );
+  if (!qrPayload) {
+    return { qrWireText: null, qrPlan: null };
+  }
+  const qrWireText = encodeQrWirePayload(qrPayload, {
+    allowMinimalCliFixture: true,
+  });
+  print("\n  Option 1 — Scan with the Oysterun Phone App:");
+  print("  (Binds your account AND pairs this phone's hardware key in one scan)");
+  if (printQr) {
+    printQr(qrWireText);
+    return { qrWireText, qrPlan: { rendered: true, reason: "injected" } };
+  }
+  const qrPlan = renderTerminalQrWithPrint(qrWireText, {
+    print,
+    stdout,
+    env,
+    reservedRows: 2,
+    fallbackAction: "open Setup on this computer or use Option 2 above",
+  });
+  return { qrWireText, qrPlan };
 }
 
 export async function runCliAccountBind({
   port = null,
   configDir = getConfigDir(),
   promptYesNoDefaultYes = defaultPromptYesNoDefaultYes,
-  print = (line) => console.log(line),
-  printError = (line) => console.error(line),
+  stdout = process.stdout,
+  stderr = process.stderr,
+  env = process.env,
+  print = null,
+  printError = null,
   printQr = null,
   fetchFn = globalThis.fetch,
   pollIntervalMs = null,
@@ -379,7 +420,8 @@ export async function runCliAccountBind({
   startHostFn = defaultStartLocalHost,
   startHostTimeoutMs = DEFAULT_HOST_START_TIMEOUT_MS,
 } = {}) {
-  const renderQr = printQr || ((text) => defaultRenderQr(text, print));
+  const emitPrint = print || ((line) => stdout.write(`${line}\n`));
+  const emitError = printError || ((line) => stderr.write(`${line}\n`));
   const intervalMs = resolvePollIntervalMs(pollIntervalMs);
   const config = readConfig();
   const cloudIdentity = readCloudIdentity();
@@ -393,12 +435,22 @@ export async function runCliAccountBind({
     Number(config.port) ||
     DEFAULT_USER_HOST_PORT;
 
-  print(`\n  Download Oysterun App: ${OYSTERUN_APP_DOWNLOAD_URL}`);
+  emitPrint(`\n  Download Oysterun App: ${OYSTERUN_APP_DOWNLOAD_URL}`);
   if (!skipAppDownloadPrompt) {
     const hasApp = await promptYesNoDefaultYes("Do you already have the Oysterun phone App?");
     if (!hasApp) {
-      print("  Scan to download the Oysterun phone App:");
-      renderQr(OYSTERUN_APP_DOWNLOAD_URL);
+      emitPrint("  Scan to download the Oysterun phone App:");
+      if (printQr) {
+        printQr(OYSTERUN_APP_DOWNLOAD_URL);
+      } else {
+        renderTerminalQrWithPrint(OYSTERUN_APP_DOWNLOAD_URL, {
+          print: emitPrint,
+          stdout,
+          env,
+          reservedRows: 3,
+          fallbackAction: `open ${OYSTERUN_APP_DOWNLOAD_URL}`,
+        });
+      }
     }
   }
 
@@ -409,12 +461,13 @@ export async function runCliAccountBind({
     abortController.abort();
   };
   process.on("SIGINT", onSigint);
+  let detachResizeListener = () => {};
 
   try {
     if (!expectedLocalHostId && !expectedDeviceId) {
       const message =
         "No configured local Oysterun Host identity was found. Run `oysterun setup` first before running `oysterun bind`.";
-      printError(`oysterun bind: ${message}`);
+      emitError(`oysterun bind: ${message}`);
       return { ok: false, mode: "error", status: "host_not_configured", error: message };
     }
 
@@ -428,11 +481,11 @@ export async function runCliAccountBind({
       if (!autoStartStoppedHost) {
         const message =
           "Local Oysterun Host is not running. Start the Host first, then run `oysterun bind` so pairing includes local device enrollment.";
-        printError(`oysterun bind: ${message}`);
+        emitError(`oysterun bind: ${message}`);
         return { ok: false, mode: "error", status: "host_not_running", error: message };
       }
 
-      print(
+      emitPrint(
         `  Oysterun Host is stopped on port ${resolvedPort}; starting the configured Host before generating the pairing QR...`
       );
       try {
@@ -440,7 +493,7 @@ export async function runCliAccountBind({
         autoStarted = true;
       } catch (startErr) {
         const message = `Could not start configured local Oysterun Host: ${startErr?.message || String(startErr)}`;
-        printError(`oysterun bind: ${message}`);
+        emitError(`oysterun bind: ${message}`);
         return { ok: false, mode: "error", status: "host_start_failed", error: message };
       }
 
@@ -472,7 +525,7 @@ export async function runCliAccountBind({
       const message =
         probe.error ||
         `Local Oysterun Host on port ${resolvedPort} is not ready (state=${probe.state}).`;
-      printError(`oysterun bind: ${message}`);
+      emitError(`oysterun bind: ${message}`);
       return { ok: false, mode: "error", status: probe.state, error: message };
     }
 
@@ -480,7 +533,7 @@ export async function runCliAccountBind({
     if (!serviceToken) {
       const message =
         `Local Oysterun Host is running on port ${resolvedPort}, but its local service-control token is missing or unreadable in ${configDir}.`;
-      printError(`oysterun bind: ${message}`);
+      emitError(`oysterun bind: ${message}`);
       return { ok: false, mode: "error", status: "missing_service_token", error: message };
     }
 
@@ -500,7 +553,7 @@ export async function runCliAccountBind({
       const message =
         startPayload?.error ||
         `Local Host rejected account binding request (HTTP ${startRes.status}).`;
-      printError(`oysterun bind: ${message}`);
+      emitError(`oysterun bind: ${message}`);
       return { ok: false, mode: "daemon", status: "error", error: message };
     }
 
@@ -509,21 +562,66 @@ export async function runCliAccountBind({
     const qrPayload = startPayload.qr_payload || null;
     if (!bindCode || (!qrPayload && !loginUrl)) {
       const message = "Local Host did not return a valid binding QR or login link.";
-      printError(`oysterun bind: ${message}`);
+      emitError(`oysterun bind: ${message}`);
       return { ok: false, mode: "daemon", status: "error", error: message };
     }
-
-    printBindingInstructions({ qrPayload, loginUrl, print, printQr: renderQr });
-    print(
-      "  Waiting for account binding & Managed Tunnel activation (press Ctrl+C to leave; binding still completes in the background)..."
-    );
 
     const fallbackDeadlineMs =
       Date.now() + (Number(startPayload.expires_in_seconds) || 600) * 1000;
     const expiresAtMs = parseUtcTimestampMs(startPayload.expires_at, fallbackDeadlineMs);
+
+    const { qrWireText, qrPlan } = printBindingInstructions({
+      qrPayload,
+      loginUrl,
+      print: emitPrint,
+      printQr,
+      stdout,
+      env,
+    });
+
     let boundNotified = false;
     let boundSeenAt = null;
     let lastPid = null;
+    let qrRenderedOnResize = false;
+
+    if (
+      qrWireText &&
+      !printQr &&
+      qrPlan &&
+      !qrPlan.rendered &&
+      (qrPlan.reason === "too_small" || qrPlan.reason === "unknown_size") &&
+      stdout?.isTTY &&
+      typeof stdout.on === "function"
+    ) {
+      const onResize = () => {
+        if (interrupted || boundNotified || qrRenderedOnResize || Date.now() >= expiresAtMs) {
+          if (Date.now() >= expiresAtMs) {
+            detachResizeListener();
+          }
+          return;
+        }
+        const retryPlan = planTerminalQrRender(qrWireText, {
+          stdout,
+          env,
+          reservedRows: 2,
+          fallbackAction: "open Setup on this computer or use Option 2 above",
+        });
+        if (!retryPlan.rendered) return;
+        qrRenderedOnResize = true;
+        detachResizeListener();
+        emitPrint("\n  Option 1 — Scan with the Oysterun Phone App:");
+        emitPrint(retryPlan.output.replace(/\n$/, ""));
+      };
+      stdout.on("resize", onResize);
+      detachResizeListener = () => {
+        if (typeof stdout.off === "function") {
+          stdout.off("resize", onResize);
+        } else if (typeof stdout.removeListener === "function") {
+          stdout.removeListener("resize", onResize);
+        }
+        detachResizeListener = () => {};
+      };
+    }
 
     while (!interrupted) {
       await delayMs(intervalMs, abortController.signal);
@@ -553,16 +651,18 @@ export async function runCliAccountBind({
         if (statusPayload.status === "bound" && !boundNotified) {
           boundNotified = true;
           boundSeenAt = Date.now();
-          print("  ✓ Account bound! Activating Managed Tunnel (no Host restart)...");
+          detachResizeListener();
+          emitPrint("  ✓ Account bound! Activating Managed Tunnel (no Host restart)...");
         }
         if (statusPayload.remote_ready === true) {
+          detachResizeListener();
           const remoteUrl = normalizeString(statusPayload.remote_url);
           const remoteSessionsUrl = formatSessionsUrl(remoteUrl);
-          print("\n  ✓ Remote Access is ready!");
+          emitPrint("\n  ✓ Remote Access is ready!");
           if (remoteSessionsUrl) {
-            print(`  Remote URL: ${remoteSessionsUrl}`);
+            emitPrint(`  Remote URL: ${remoteSessionsUrl}`);
           }
-          print("");
+          emitPrint("");
           return {
             ok: true,
             mode: "daemon",
@@ -577,7 +677,8 @@ export async function runCliAccountBind({
           };
         }
         if (!boundNotified && statusPayload.status === "cancelled") {
-          print("\n  Account binding was cancelled. Run `oysterun bind` to try again.\n");
+          detachResizeListener();
+          emitPrint("\n  Account binding was cancelled. Run `oysterun bind` to try again.\n");
           return {
             ok: false,
             mode: "daemon",
@@ -587,7 +688,8 @@ export async function runCliAccountBind({
           };
         }
         if (!boundNotified && statusPayload.status === "expired") {
-          print(
+          detachResizeListener();
+          emitPrint(
             "\n  Binding QR/link expired before confirmation. Run `oysterun bind` to generate a new one.\n"
           );
           return {
@@ -601,7 +703,8 @@ export async function runCliAccountBind({
       }
 
       if (boundNotified && boundSeenAt && Date.now() - boundSeenAt > tunnelReadyGraceMs) {
-        print(
+        detachResizeListener();
+        emitPrint(
           "\n  ✓ Account bound! Managed Tunnel is still connecting in the background. Run `oysterun` or `oysterun service:logs` to check status.\n"
         );
         return {
@@ -616,7 +719,8 @@ export async function runCliAccountBind({
         };
       }
       if (!boundNotified && Date.now() > expiresAtMs + 10_000) {
-        print(
+        detachResizeListener();
+        emitPrint(
           "\n  Binding QR/link expired before confirmation. Run `oysterun bind` to generate a new one.\n"
         );
         return {
@@ -629,7 +733,8 @@ export async function runCliAccountBind({
       }
     }
 
-    print(
+    detachResizeListener();
+    emitPrint(
       "\n  Stopped waiting in terminal. If you complete the link before it expires, the running Host will finish binding and enable Remote Access automatically.\n"
     );
     return {
@@ -641,9 +746,10 @@ export async function runCliAccountBind({
     };
   } catch (err) {
     const message = err?.message || String(err);
-    printError(`oysterun bind: ${message}`);
+    emitError(`oysterun bind: ${message}`);
     return { ok: false, mode: "error", status: "error", error: message };
   } finally {
+    detachResizeListener();
     process.off("SIGINT", onSigint);
   }
 }
