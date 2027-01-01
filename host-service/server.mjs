@@ -3356,33 +3356,82 @@ function unmarkActiveSelfHostedOrigins(sh) {
   if (sh?.active_sites_url) disabledSelfHostedOrigins.delete(sh.active_sites_url);
 }
 
-function isAuthorizedDashboardOrigin(origin, req, cfg = readConfig()) {
-  if (!origin) return false;
+function isCapacitorNativeAppOrigin(rawOrigin) {
+  if (typeof rawOrigin !== "string") return false;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed) return false;
   let parsed;
   try {
-    parsed = new URL(origin);
+    parsed = new URL(trimmed);
   } catch {
     return false;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:" && parsed.protocol !== "capacitor:") {
+  if (parsed.protocol !== "capacitor:" && parsed.protocol !== "ionic:") {
     return false;
   }
-  // Capacitor native WebView origins
-  if (parsed.origin === "capacitor://localhost" || parsed.origin === "https://localhost" || parsed.origin === "http://localhost") {
+  if (parsed.hostname.toLowerCase() !== "localhost") return false;
+  if (parsed.port !== "") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return false;
+  if (parsed.search !== "" || parsed.hash !== "") return false;
+  const canonical = `${parsed.protocol}//localhost`;
+  const lower = trimmed.toLowerCase();
+  return lower === canonical || lower === `${canonical}/`;
+}
+
+function normalizeOriginForAuthCheck(rawOrigin) {
+  if (typeof rawOrigin !== "string") return null;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === "null") return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === "capacitor:" || parsed.protocol === "ionic:") {
+    return isCapacitorNativeAppOrigin(trimmed) ? `${parsed.protocol}//localhost` : null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return null;
+  if (parsed.search !== "" || parsed.hash !== "") return null;
+  if (!parsed.origin || parsed.origin === "null") return null;
+  return parsed.origin;
+}
+
+function isAuthorizedDashboardOrigin(origin, req, cfg = readConfig()) {
+  const normalized = normalizeOriginForAuthCheck(origin);
+  if (!normalized) return false;
+  // Capacitor / Ionic native WebView origins (non-special schemes return .origin === "null" in WHATWG URL).
+  if (
+    normalized === "capacitor://localhost" ||
+    normalized === "ionic://localhost" ||
+    normalized === "https://localhost" ||
+    normalized === "http://localhost"
+  ) {
     return true;
   }
-  if (isOriginDisabledSelfHosted(parsed.origin, cfg)) return false;
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  if (isOriginDisabledSelfHosted(normalized, cfg)) return false;
   // Reject Websites origins explicitly (P744 + P852: Websites NEVER get Dashboard CORS/WS access).
   const siteOrigins = readSiteOrigins();
-  if (siteOrigins.includes(parsed.origin)) return false;
+  if (siteOrigins.includes(normalized)) return false;
   if (parsed.hostname.includes("--sites.") || (Number(parsed.port) && Number(parsed.port) === SITE_PORT)) {
     return false;
   }
   const addresses = readHostAddresses();
-  if (addresses.host_origins.includes(parsed.origin)) return true;
+  if (addresses.host_origins.includes(normalized)) return true;
   // Allow same-origin direct LAN/local Dashboard requests (matches Host header on PORT).
   const own = requestOwnOrigin(req?.headers);
-  if (own && parsed.origin === own && isLocalOrLanHostname(parsed.hostname)) {
+  if (own && normalized === own && isLocalOrLanHostname(parsed.hostname)) {
     return true;
   }
   return false;
@@ -33312,13 +33361,8 @@ server.on("upgrade", (req, socket, head) => {
     return;
   }
   const wsOrigin = normalizeString(req.headers?.origin);
+  const parsedWsOrigin = wsOrigin ? normalizeOriginForAuthCheck(wsOrigin) : null;
   if (wsOrigin) {
-    let parsedWsOrigin = null;
-    try {
-      parsedWsOrigin = new URL(wsOrigin).origin;
-    } catch {
-      parsedWsOrigin = null;
-    }
     const allowedWsOrigin =
       Boolean(parsedWsOrigin) &&
       (parsedWsOrigin === wsOwnOrigin || isAuthorizedDashboardOrigin(parsedWsOrigin, req));
@@ -33330,7 +33374,7 @@ server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const tagWsOrigin = (ws) => {
     ws._oysterunOwnOrigin = wsOwnOrigin || null;
-    ws._oysterunHeaderOrigin = wsOrigin ? (() => { try { return new URL(wsOrigin).origin; } catch { return null; } })() : null;
+    ws._oysterunHeaderOrigin = parsedWsOrigin;
   };
   if (url.pathname === "/terminal/stream") {
     terminalStreamWss.handleUpgrade(req, socket, head, (ws) => {
@@ -33383,13 +33427,9 @@ function authenticateDashboardNotificationWebSocket(req) {
   if (!origin) {
     return dashboardAuthenticate(req);
   }
-  try {
-    const normalized = new URL(origin).origin;
-    if (normalized === expectedOrigin || isAuthorizedDashboardOrigin(normalized, req)) {
-      return dashboardAuthenticate(req);
-    }
-  } catch {
-    return null;
+  const normalized = normalizeOriginForAuthCheck(origin);
+  if (normalized && (normalized === expectedOrigin || isAuthorizedDashboardOrigin(normalized, req))) {
+    return dashboardAuthenticate(req);
   }
   return null;
 }

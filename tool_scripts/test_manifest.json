@@ -1449,6 +1449,10 @@
       "tier": "landing"
     },
     {
+      "path": "host-service/test-ios-capacitor-origin-cors.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "host-service/test-jwt-auth.mjs",
       "tier": "landing"
     },
