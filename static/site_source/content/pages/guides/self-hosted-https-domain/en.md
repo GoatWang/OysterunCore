@@ -10,7 +10,7 @@ sources:
   - host-service/cli-self-hosted.mjs
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
 screens:
-  - { screen: "Host Preferences", section: "Connection & QR", heading: "configure-in-oysterun", order: 13 }
+  - { screen: "Host Preferences", section: "Remote Access", heading: "configure-in-oysterun", order: 13 }
 product_version: 1.6.0-beta.61
 updated: 2027-01-01
 ---
@@ -41,12 +41,12 @@ Configure your existing reverse proxy with these four Oysterun requirements:
 
 ### Option A: Host Preferences {#configure-host-preferences}
 
-1. Open **Host Preferences → Connection & QR**.
+1. Open **Host Preferences → Connection → Remote Access**.
 2. Expand **Self-Hosted HTTPS Domain / Fixed IP**.
 3. Turn on **Enable Self-Hosted Access** and enter your **Dashboard HTTPS URL** (for example `https://oysterun.yourdomain.com`) and optional **Websites HTTPS URL** (for example `https://sites.yourdomain.com`).
 4. Click **Save**—your origins take effect immediately with zero Host restart.
 5. Click **Test Connection** to verify DNS, HTTPS certificate, reverse-proxy forwarding, Host identity, and isolated Websites routing end to end.
-6. Click **Generate Pairing QR** to pair your iPhone or Android app directly to this Host.
+6. Under **Host Preferences → Connection → Pairing QR code**, choose whether to check **Use phone unlock for future sign-ins** and click **Generate Pairing QR** to connect your iPhone or Android app directly to this Host.
 
 ### Option B: Command Line (CLI / AI Agent) {#configure-cli}
 
@@ -80,18 +80,18 @@ On private networks (such as a LAN or Tailscale IP), you can also enter a fixed-
 | Capability | Self-Hosted `https://` | Plain Fixed-IP `http://` |
 |---|---|---|
 | **Dashboard login, Chat, Terminal, Explorer** | Encrypted (`https://` / `wss://`) | Available (unencrypted `http://` / `ws://`; private networks only) |
-| **Web Passkeys & Voice Input (microphone)** | Supported | Blocked by browser secure-context policy |
+| **Voice Input (microphone)** | Supported | Blocked by browser secure-context policy |
 | **Browser Notifications & Service Worker** | Supported | Unavailable (includes Service Worker authenticated media path) |
 | **One-click Clipboard Copy buttons** | Supported | Restricted in most pages (browser Clipboard API requires HTTPS) |
 | **iPhone App file downloads (Share Sheet)** | Supported | Blocked by iOS App secure-page check |
 
 ## 5. Cloud-Only Scope & Coexistence with Managed Tunnel {#dual-mode}
 
-- **Phone push notifications without an account:** Signing in on the Oysterun mobile App with your Host password or device key, or scanning a Pairing QR with **Use phone unlock for future sign-ins** checked, registers that phone for Oysterun Cloud push delivery—no Managed Tunnel or Oysterun account required. A one-time sign-in QR (with that option left unchecked) leaves the Host's push device list unchanged. Choose which phones receive alerts under **Host Preferences → Notification → Push Devices**, and check platform status under **Phone Notifications** inside the self-hosted block.
+- **Phone push notifications without an account:** Signing in on the Oysterun mobile App with your Host password or device key, or scanning a Pairing QR with **Use phone unlock for future sign-ins** checked, registers that phone for Oysterun Cloud push delivery—no Managed Tunnel or Oysterun account required. A one-time sign-in QR (with that option left unchecked) leaves the Host's push device list unchanged. Choose which phones receive alerts under **Host Preferences → Notification → Push Devices** (and select **Save**); a phone turned off in **Push Devices** stays off even after signing in again, and phone notification permissions still apply. Check platform status under **Phone Notifications** inside the self-hosted block, and manage paired phones anytime under **Host Preferences → Connection → Authorized Devices**.
 - **Cloud / Account-only features:** Cross-device Cloud **My Hosts** sync, Managed **Custom Address** (`*.tunnel.oysterun.com`), and Managed Relay traffic/quota tracking require an Oysterun account and Managed Tunnel.
 - **Running alongside Managed Tunnel:** Self-Hosted Access and Managed Tunnel work independently:
   - Turning off **Self-Hosted Access** or clicking **Clear** immediately rejects new and active requests on that self-hosted origin while leaving local access and Managed Tunnel untouched.
-  - When both **Managed Tunnel** and **Self-Hosted Access** are enabled, **Connection & QR** reveals **Default URL for Agent links** and **Pairing QR target** so you choose which origin Agents and QR codes advertise.
+  - When both **Managed Tunnel** and **Self-Hosted Access** are enabled, **Remote Access** reveals **Default URL for Agent links** and **Pairing QR code** reveals **Pairing QR target** so you choose which origin Agents and QR codes advertise.
   - Shared Websites reached through your self-hosted **Websites HTTPS URL** do not count toward monthly Managed Relay site traffic.
 
 ## Troubleshooting Test Connection {#troubleshooting}

@@ -410,6 +410,22 @@ try {
   });
   assert.equal(enrollBlocked.status, 403);
   assert.equal(enrollBlocked.json.code, "one_time_qr_enrollment_not_allowed");
+  assert.ok(
+    String(enrollBlocked.json.error || "").includes("Update the app to add this phone."),
+    `X01: 403 message must include upgrade guidance, got: ${enrollBlocked.json.error}`
+  );
+  assert.match(
+    String(enrollBlocked.json.error || ""),
+    /Host password/i,
+    "X01: 403 message must include Host password fallback"
+  );
+  const devicesAfterBlocked = await host1.api("/auth/devices");
+  assert.equal(devicesAfterBlocked.status, 200);
+  assert.equal(
+    (devicesAfterBlocked.json.devices || []).length,
+    0,
+    "X01: rejected one-time QR enrollment must leave zero registered device keys"
+  );
 
   const redeemOneTime = await host1.api("/auth/qr/redeem-one-time", {
     method: "POST",

@@ -12,10 +12,10 @@ screens:
   - { screen: "Sidebar", section: "Account menu", heading: "change-password" }
   - { screen: "Sidebar", section: "Account menu", heading: "sign-out" }
 product_version: 1.6.0-beta.42
-updated: 2026-12-25
+updated: 2027-01-01
 ---
 
-Your Host password protects password sign-in on this computer and over direct or remote connections. You can also sign in directly to your Host with a **Passkey** or **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), and manage or revoke paired phones and Passkeys anytime under **Host Preferences → Authorized Devices**. Changing the Host password leaves your Apple or Google account link unchanged.
+Your Host password protects password sign-in on this computer and over direct or remote connections. You can also sign in directly to your Host with **Approve with Phone App** (available when a compatible Oysterun App build is enrolled with your Host), and manage or revoke paired phones and existing authorized devices anytime under **Host Preferences → Connection → Authorized Devices**. Changing the Host password leaves your Apple or Google account link unchanged.
 
 ## Change the password {#change-password}
 
@@ -32,7 +32,7 @@ Changing it signs out existing browser and App connections, so have the new pass
 
 ![The Change Password form.](media/change-password-form.webp "Enter the current password, then enter and confirm the new password.")
 
-When the sign-in screen appears, use the new password wherever you sign in with a Host password, or sign in with a registered Passkey or **Approve with Phone App** (when enrolled on a compatible App build). To revoke a lost phone or browser Passkey separately, open **Host Preferences → Authorized Devices**.
+When the sign-in screen appears, use the new password wherever you sign in with a **Host password**, or sign in with **Approve with Phone App** (when a compatible Oysterun App build is enrolled with your Host). To revoke a lost phone or any existing authorized device separately, open **Host Preferences → Connection → Authorized Devices**.
 
 Never share the password or include it in a screenshot, message, or diagnostic file.
 

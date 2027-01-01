@@ -10,7 +10,7 @@ sources:
   - host-service/cli-self-hosted.mjs
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
 screens:
-  - { screen: "Host Preferences", section: "Connection & QR", heading: "configure-in-oysterun", order: 13 }
+  - { screen: "Host Preferences", section: "Remote Access", heading: "configure-in-oysterun", order: 13 }
 product_version: 1.6.0-beta.61
 updated: 2027-01-01
 ---
@@ -41,12 +41,12 @@ Oysterun Host 在本機同時監聽**兩個獨立連接埠**。將兩個埠號�
 
 ### 方法 A：透過 Host Preferences {#configure-host-preferences}
 
-1. 開啟 **Host Preferences → Connection & QR**。
+1. 開啟 **Host Preferences → Connection → Remote Access**。
 2. 展開 **Self-Hosted HTTPS Domain / Fixed IP**。
 3. 開啟 **Enable Self-Hosted Access**，填入 **Dashboard HTTPS URL**（例如 `https://oysterun.yourdomain.com`）與選填的 **Websites HTTPS URL**（例如 `https://sites.yourdomain.com`）。
 4. 點擊 **Save**，設定會立即生效，不需重啟 Host。
 5. 點擊 **Test Connection**，端對端驗證 DNS、HTTPS 憑證、反向代理轉發、Host 身分與 Websites 隔離路由。
-6. 點擊 **Generate Pairing QR**，直接配對 iPhone 或 Android App。
+6. 在 **Host Preferences → Connection → Pairing QR code** 選擇是否勾選 **Use phone unlock for future sign-ins**，再點擊 **Generate Pairing QR**，直接連線 iPhone 或 Android App。
 
 ### 方法 B：透過命令列（CLI／AI Agent） {#configure-cli}
 
@@ -80,18 +80,18 @@ oysterun show-qr
 | 功能項目 | 自架 `https://` 網域 | 純固定 IP `http://` |
 |---|---|---|
 | **主控台登入、聊天室、終端機、檔案管理** | 全程加密（`https://` / `wss://`） | 可用（明文 `http://` / `ws://`，僅限私有網路） |
-| **Web Passkey 與語音輸入（麥克風）** | 正常支援 | 瀏覽器安全環境政策封鎖 |
+| **語音輸入（麥克風）** | 正常支援 | 瀏覽器安全環境政策封鎖 |
 | **瀏覽器通知與 Service Worker** | 正常支援 | 無法使用（含 Service Worker 認證媒體載入路徑） |
 | **一鍵「複製」剪貼簿按鈕** | 正常支援 | 多數頁面受限（瀏覽器 Clipboard API 需 HTTPS） |
 | **iPhone App 檔案下載（分享選單）** | 正常支援 | iOS App 基於安全頁面檢查封鎖 |
 
 ## 5. 雲端專屬功能範圍與 Managed Tunnel 共存 {#dual-mode}
 
-- **免帳號接收手機推播通知：** 在 Oysterun 手機 App 以主機密碼或裝置金鑰登入，或勾選 **Use phone unlock for future sign-ins** 掃描自架網址 Pairing QR 完成配對與登入後，該手機即可透過 Oysterun 雲端推播服務接收這台主機的通知，無須開啟 Managed Tunnel 或綁定帳號。未勾選該選項的一次性登入 QR 不會更動這台主機的推播裝置名單。可在 **Host Preferences → Notification → Push Devices** 逐機開關收件，並於自架區塊的 **Phone Notifications** 查看各平台註冊狀態。
+- **免帳號接收手機推播通知：** 在 Oysterun 手機 App 以主機密碼或裝置金鑰登入，或勾選 **Use phone unlock for future sign-ins** 掃描自架網址 Pairing QR 完成配對與登入後，該手機即可透過 Oysterun 雲端推播服務接收這台主機的通知，無須開啟 Managed Tunnel 或綁定帳號。未勾選該選項的一次性登入 QR 不會更動這台主機的推播裝置名單。可在 **Host Preferences → Notification → Push Devices** 逐機開關收件並按 **Save** 儲存；在 **Push Devices** 中設為關閉的手機重新登入後仍維持關閉，且手機系統仍須允許通知。於自架區塊的 **Phone Notifications** 可查看各平台註冊狀態，並於 **Host Preferences → Connection → Authorized Devices** 管理已配對手機。
 - **需綁定 Oysterun 帳號之雲端專屬功能：** 跨裝置同步的 **My Hosts 清單**、Managed **Custom Address**（`*.tunnel.oysterun.com`）與 Managed 中繼流量額度統計皆屬於帳號／雲端專屬功能（與自架網域共存時照常運作）。
 - **與 Managed Tunnel 同時使用：** 自架遠端連線與 Managed Tunnel 彼此獨立：
   - 關閉 **Self-Hosted Access** 或點擊 **Clear** 會立即拒絕該自架網域的新連線與既有連線，不影響本機連線與 Managed Tunnel。
-  - 同時啟用 **Managed Tunnel** 與 **Self-Hosted Access** 時，**Connection & QR** 會顯示 **Default URL for Agent links** 與 **Pairing QR target**，讓你決定 Agent 連結與配對 QR 優先使用哪一個網址。
+  - 同時啟用 **Managed Tunnel** 與 **Self-Hosted Access** 時，**Remote Access** 會顯示 **Default URL for Agent links**，**Pairing QR code** 會顯示 **Pairing QR target**，讓你決定 Agent 連結與配對 QR 優先使用哪一個網址。
   - 透過自架 **Websites HTTPS URL** 存取的分享網站不計入每月的 Managed Relay 網站流量額度。
 
 ## Test Connection 常見診斷 {#troubleshooting}

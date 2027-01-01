@@ -843,7 +843,8 @@ export class P851ZeroTrustAuthService {
           ok: false,
           status: 403,
           code: "one_time_qr_enrollment_not_allowed",
-          error: "This QR code is for one-time sign-in only and cannot register a device key.",
+          error:
+            "This QR code is for one-time sign-in only and cannot register a device key. Update the app to add this phone. Or sign in with your Host password instead.",
         };
       }
       transactionId = entry.enrollment_id;

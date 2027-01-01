@@ -13,11 +13,11 @@ sources:
   - host-service/host-login-bootstrap-tokens.mjs
   - dev/client/web-chat/src/oysterun/surfaces/settings/HostPreferencesSurface.tsx
 screens:
-  - { screen: "Host Preferences", section: "Account & Remote", heading: "generate-login-qr", order: 10 }
-  - { screen: "Host Preferences", section: "Connection & QR", heading: "generate-login-qr", order: 10 }
+  - { screen: "Host Preferences", section: "Remote Access", heading: "generate-login-qr", order: 10 }
+  - { screen: "Host Preferences", section: "Pairing QR code", heading: "generate-login-qr", order: 10 }
   - { screen: "Sidebar", section: "Running Sessions", heading: "steps", order: 11 }
 product_version: 1.6.0-beta.61
-updated: 2026-12-25
+updated: 2027-01-01
 ---
 
 Keep Oysterun running and your computer awake to continue the same Session on your phone.
@@ -38,33 +38,33 @@ New Hosts start in **Local only** mode. To enable remote access during setup, li
 
 The Android app is currently in Google Play internal testing only—use your mobile browser on Android. On iPhone, you can also view [Oysterun on the App Store](https://apps.apple.com/tw/app/oysterun/id6762069229). Older App builds already show a **Scan QR code** button, but that older scanner only accepts a Host URL and login token—not account-binding QR pairing. If your App does not support the pairing screen below, use your phone browser:
 
-1. For a new Host, sign in on your computer, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap top-left **>|** first), then open **Account & Remote → Sign in to Enable Remote**. If already linked, open **Connection & QR** and turn on **Remote Access**.
-2. In **Connection & QR**, wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**). If your phone cannot reach the Host, check that status on the computer's local page first. Then open [My Hosts](/login/) (`https://oysterun.com/login/`) in your phone browser, sign in with the linked Apple or Google account, and select your Host. Or choose **Copy** beside **Oysterun Managed Endpoint**, open that address privately on your phone, and sign in with the Host password.
+1. For a new Host, sign in on your computer, open left sidebar **OYSTERUN → Host Preferences** (on a phone, tap top-left **>|** first), then open **Connection → Remote Access** and choose **Setup Remote Access** (or turn on **Remote Access** if already linked).
+2. Under **Connection → Remote Access**, wait until **Remote Access** shows **On (Ready)** (and **Managed Tunnel Status** shows **Ready**). If your phone cannot reach the Host, check that status on the computer's local page first. Then open [My Hosts](/login/) (`https://oysterun.com/login/`) in your phone browser, sign in with the linked Apple or Google account, and select your Host. Or choose **Copy** beside **Oysterun Managed Endpoint**, open that address privately on your phone, and sign in with the Host password.
 
-**Two-step QR pairing (only when your App welcome screen says "pair and enable Remote Access")**
+**Two-step QR pairing (with the Oysterun mobile App)**
 
-1. Check the welcome screen of your Oysterun mobile app first. Only use two-step QR pairing if it explicitly says *"Scan the QR code on your computer to pair and enable Remote Access"*. Otherwise, use the computer sign-in + phone browser path above.
-2. In Setup, choose **Use on Phone App (Remote Access)**. After setup, sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Account & Remote → Enable Remote Access (Phone QR)**, or choose **Enable Remote Access…** in the Mac menu bar.
-3. Scan the first QR (download link only) with your phone camera if needed to open the [download page](/download/). On the computer, choose **I have the Oysterun App →** to show the second, single-use pairing QR code (valid 10 minutes).
-4. In the app, tap **Scan QR Code** and scan that second pairing QR within 10 minutes. Sign in with Apple or Google if prompted, check the Host name under **Pair this Host?** (first-time pairing) or **Reconnect this Host?** (reconnecting a Host already linked to the same account), and tap **Bind & Connect**. Wait for **Remote Ready** on the computer. If an explicit error appears (such as sign-in expired, QR code expired, or network failure), follow that prompt to sign in again, choose **Generate New QR Code**, or check your connection.
+1. Open the Oysterun mobile app to **Find a Host** (or **Saved Hosts** if you already added a Host) and confirm **Scan QR Code** is shown. If an older App build cannot scan the pairing QR, use the computer setup + phone browser path above or sign in with your **Host password**.
+2. In Setup, choose **Use on Phone App (Remote Access)**. After setup, sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection → Remote Access → Setup Remote Access**, or choose **Enable Remote Access…** in the Mac menu bar.
+3. Scan the first QR (download link only) with your phone camera if needed to open the [download page](/download/). On the computer, choose **I have the Oysterun App →** to open Step 2B, review **Use phone unlock for future sign-ins**, and display the single-use pairing QR code (valid 10 minutes).
+4. In the app, tap **Scan QR Code** and scan that pairing QR within 10 minutes. Sign in with Apple or Google if prompted, check the Host name under **Pair this Host?** (first-time pairing) or **Reconnect this Host?** (reconnecting a Host already linked to the same account), and tap **Bind & Connect**. Wait for **Remote Ready** on the computer. If an explicit error appears (such as sign-in expired, QR code expired, or network failure), follow that prompt to sign in again, choose **Generate New QR Code**, or check your connection.
 
 ![Computer Setup Step 2A: Download Oysterun App QR code and I have the Oysterun App button](media/setup-step2a-download-qr.png "Step 2A on your computer: the first QR code opens https://oysterun.com/download only. Click I have the Oysterun App → to reveal the pairing QR.")
 
-![Computer Setup Step 2B: Single-use 10-minute pairing QR code screen (QR masked as a non-scannable example)](media/setup-step2b-pairing-qr.png "Step 2B on your computer: scan the single-use 10-minute pairing QR inside the Oysterun app (QR masked here as a non-scannable example), or choose Sign in on this computer instead.")
+![Computer Setup Step 2B: Link your account and sign in screen with Use phone unlock for future sign-ins checkbox and single-use 10-minute pairing QR code (QR masked as a non-scannable example)](media/setup-step2b-pairing-qr.png "Step 2B on your computer: choose whether to keep Use phone unlock for future sign-ins checked and scan the single-use 10-minute pairing QR inside the Oysterun app (QR masked here as a non-scannable example).")
 
-![Oysterun mobile app welcome screen supporting QR pairing and account sign-in](media/app-connect.webp "On your phone: supported app builds explicitly show 'pair and enable Remote Access' above Scan QR Code."){.small}
+![Oysterun mobile app Find a Host screen with Scan QR Code, Apple and Google sign-in, and manual Host URL entry](media/app-connect.webp "On your phone: open Find a Host (or Saved Hosts) and tap Scan QR Code, sign in to find bound Hosts, or enter a Host URL manually."){.small}
 
-If an older scanner asks for a Host URL or bootstrap token, or you still cannot confirm pairing, do not rescan repeatedly—use **Sign in on this computer instead** (or left sidebar **OYSTERUN → Host Preferences → Account & Remote → Sign in to Enable Remote**) and open [My Hosts](/login/) in your phone browser.
+If an older scanner asks for a Host URL or bootstrap token, or rejects a one-time QR code, do not rescan repeatedly—update the app, sign in with your **Host password**, or enable remote access from **Host Preferences → Connection → Remote Access** and open [My Hosts](/login/) in your phone browser.
 
 Over SSH, run `oysterun bind` on the Host and follow the QR (with a supported App build) or open the private sign-in link in any browser without forwarding a port. Run it again if the request expires or is cancelled.
 
 **Pair another phone or sign in to a ready Host (Pairing QR & Zero-Trust Browser Sign-In)**
 
-When you open your Host directly in a browser (or select it from [My Hosts](/login/)), your Host authenticates you directly with **Sign in with Passkey**, **Approve with Phone App** (available once a compatible Oysterun App build is enrolled with your Host), or your **Host password**—without relying on Cloud signing keys.
+When you open your Host directly in a browser (or select it from [My Hosts](/login/)), your Host authenticates you directly with your **Host password** or **Approve with Phone App** (available when a compatible Oysterun App build is enrolled with your Host)—without relying on Cloud signing keys.
 
-To pair another phone directly with an already-ready Host (separate from initial account binding), sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection & QR → Pairing QR code → Generate Pairing QR**, then scan it in the Oysterun App before it expires. You can view and revoke paired phones and browser Passkeys anytime under **Host Preferences → Authorized Devices**.
+To pair or sign in another phone directly with an already-ready Host (separate from initial account binding), sign in on your computer and open left sidebar **OYSTERUN → Host Preferences → Connection → Pairing QR code**. Check **Use phone unlock for future sign-ins** to save a device key on that phone (or leave it unchecked for a one-time sign-in), click **Generate Pairing QR**, and scan it in the Oysterun App before it expires. You can view and revoke paired phones and existing authorized devices anytime under **Host Preferences → Connection → Authorized Devices**.
 
-![Generate Pairing QR control in Connection & QR](media/login-qr-button.webp "Generate a Pairing QR when your phone is ready to scan."){.small}
+![Pairing QR code section in Connection showing Use phone unlock for future sign-ins checkbox and Generate Pairing QR button](media/login-qr-button.webp "In Connection → Pairing QR code, choose whether to allow future phone unlock sign-ins, then generate a Pairing QR when your phone is ready to scan."){.small}
 
 ## Continue your conversation on your phone {#steps}
 
@@ -75,13 +75,13 @@ To pair another phone directly with an already-ready Host (separate from initial
 | Keep in mind | |
 |---|---|
 | Pairing QR codes are single-use and time-limited | Generate another one if it expires |
-| Revoke lost phones or Passkeys | Open **Host Preferences → Authorized Devices** to revoke access immediately |
+| Revoke lost phones or authorized devices | Open **Host Preferences → Connection → Authorized Devices** to revoke access immediately |
 | Never share a live QR | It contains temporary pairing or sign-in approval information |
 
 <details>
 <summary>More details</summary>
 
-If **Generate Pairing QR** is unavailable, check your remote connection setup: for **Managed Remote Access**, enable **Remote Access** and wait until **Managed Tunnel Status** shows **Ready**; for a **Self-Hosted HTTPS Domain / Fixed IP** setup (which does not require Managed Tunnel), save a valid phone-reachable HTTPS or LAN URL in **Host Preferences → Connection & QR**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
+If **Generate Pairing QR** is unavailable, check your remote connection setup: for **Managed Remote Access**, open **Host Preferences → Connection → Remote Access**, enable **Remote Access**, and wait until **Managed Tunnel Status** shows **Ready**; for a **Self-Hosted HTTPS Domain / Fixed IP** setup (which does not require Managed Tunnel), save a valid phone-reachable HTTPS or LAN URL in **Host Preferences → Connection → Remote Access**, then try again. If your Session list looks empty, confirm you signed in to the same Host.
 
 For the full first-time browser and phone sign-in walkthrough, see [Sign in and pair the phone App](/getting-started/install/en/index.html#browser-and-phone).
 
