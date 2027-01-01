@@ -28,15 +28,58 @@ type DevicesResponse = {
   permanent_origin?: string | null;
 };
 
-function formatDeviceTimestamp(raw?: string | null): string {
+function formatDeviceAddedDate(raw?: string | null): string {
   if (!raw) return 'Never';
   const parsed = Date.parse(raw);
   if (!Number.isFinite(parsed)) return raw;
   try {
-    return new Date(parsed).toLocaleString();
+    return new Date(parsed).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
   } catch {
     return raw;
   }
+}
+
+function formatDeviceLastUsed(raw?: string | null): string {
+  if (!raw) return 'Never';
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return raw;
+  try {
+    return new Date(parsed).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return raw;
+  }
+}
+
+export function formatAuthorizedDeviceDetails(device: AuthorizedDeviceItem): string {
+  const isPhone = device.type === 'native_hardware_key';
+  const approvedBrowsers = Number(device.approved_browser_session_count || 0);
+  const parts: string[] = [];
+  if (device.type === 'webauthn_passkey') {
+    parts.push('Browser');
+  }
+  parts.push(`Added ${formatDeviceAddedDate(device.created_at)}`);
+  parts.push(`Last used ${formatDeviceLastUsed(device.last_used_at)}`);
+  if (isPhone && approvedBrowsers > 0) {
+    parts.push(
+      approvedBrowsers === 1
+        ? '1 approved browser'
+        : `${approvedBrowsers} approved browsers`
+    );
+  }
+  if (device.rp_id) {
+    parts.push(`Domain ${device.rp_id}`);
+  }
+  return parts.join(' · ');
 }
 
 function formatAuthorizedDeviceLabel(device: AuthorizedDeviceItem): string {
@@ -216,8 +259,6 @@ export function AuthorizedDevicesSection({
                 const isPhone = device.type === 'native_hardware_key';
                 const isExpanded = expandedId === device.credential_id;
                 const isRevokingThis = revokingId === device.credential_id;
-                const approvedBrowsers = Number(device.approved_browser_session_count || 0);
-                const activeSessions = Number(device.active_session_count || 0);
                 return (
                   <div
                     key={device.credential_id}
@@ -286,17 +327,7 @@ export function AuthorizedDevicesSection({
                         className="field-hint"
                         data-testid={`authorized-device-details-${device.credential_id}`}
                       >
-                        {isPhone
-                          ? 'Device Key'
-                          : device.type === 'webauthn_passkey'
-                            ? 'Browser access'
-                            : 'Device access'}{' '}
-                        · Created {formatDeviceTimestamp(device.created_at)} · Last used{' '}
-                        {formatDeviceTimestamp(device.last_used_at)} · Active sessions {activeSessions}
-                        {isPhone && approvedBrowsers > 0
-                          ? ` · Phone-approved browsers ${approvedBrowsers}`
-                          : ''}
-                        {device.rp_id ? ` · Domain ${device.rp_id}` : ''}
+                        {formatAuthorizedDeviceDetails(device)}
                       </div>
                     ) : null}
                   </div>
