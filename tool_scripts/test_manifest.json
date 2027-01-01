@@ -1027,6 +1027,10 @@
       "tier": "landing"
     },
     {
+      "path": "dev/client/web-chat/scripts/test-p902-wfc-closure-regressions.mjs",
+      "tier": "landing"
+    },
+    {
       "path": "dev/client/web-chat/scripts/test-p903-i5-push-devices-ui.tsx",
       "tier": "landing"
     },

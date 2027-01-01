@@ -1220,11 +1220,18 @@
 
       .selector-list-header {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 10px;
         margin-top: 54px;
         margin-bottom: 10px;
+      }
+
+      .selector-list-header-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
       }
 
       .selector-list-header h2 {
@@ -1550,7 +1557,20 @@
         >
           <div class="selector-list-header">
             <h2 id="saved-hosts-heading">Saved Hosts</h2>
-            <span id="saved-hosts-count-pill" class="selector-count-pill">0 of 10</span>
+            <div class="selector-list-header-actions">
+              <span id="saved-hosts-count-pill" class="selector-count-pill">0 of 10</span>
+              <button
+                id="saved-hosts-refresh-btn"
+                class="icon-refresh-btn"
+                type="button"
+                aria-label="Refresh Saved Hosts"
+                title="Refresh Saved Hosts"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="currentColor" stroke="none" d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+                </svg>
+              </button>
+            </div>
           </div>
           <div id="saved-hosts-list" class="host-list-scroll-box"></div>
           <button id="saved-hosts-scan-qr-btn" class="primary-scan-qr-btn" type="button">
@@ -1990,6 +2010,7 @@
         const myHostsEmpty = document.getElementById('my-hosts-empty');
         const savedHostsSection = document.getElementById('saved-hosts-section');
         const savedHostsCountPill = document.getElementById('saved-hosts-count-pill');
+        const savedHostsRefreshBtn = document.getElementById('saved-hosts-refresh-btn');
         const savedHostsList = document.getElementById('saved-hosts-list');
         const savedHostsScanQrBtn = document.getElementById('saved-hosts-scan-qr-btn');
         const savedHostsAppleBtn = document.getElementById('saved-hosts-apple-btn');
@@ -3124,6 +3145,44 @@
           }
         }
 
+        function resolveAccountBindAllowDeviceKey(outer, inner) {
+          const hasOuter = Boolean(
+            outer && typeof outer === 'object' && Object.prototype.hasOwnProperty.call(outer, 'allow_device_key')
+          );
+          const hasInner = Boolean(
+            inner && typeof inner === 'object' && Object.prototype.hasOwnProperty.call(inner, 'allow_device_key')
+          );
+          // Fail closed: an explicit false (or non-boolean value) on EITHER outer QR or local_enrollment
+          // strictly forbids device-key enrollment and requires one-time QR redemption.
+          if ((hasOuter && outer.allow_device_key === false) || (hasInner && inner.allow_device_key === false)) {
+            return false;
+          }
+          if (hasOuter && typeof outer.allow_device_key !== 'boolean') {
+            return false;
+          }
+          if (hasInner && typeof inner.allow_device_key !== 'boolean') {
+            return false;
+          }
+          if (hasOuter || hasInner) {
+            return outer?.allow_device_key === true || inner?.allow_device_key === true;
+          }
+          // Pre-P901 legacy v2 account-bind QR without allow_device_key field.
+          return true;
+        }
+
+        function normalizePendingBindQrAllowDeviceKey(record) {
+          if (!record || typeof record !== 'object') return record;
+          const allowDeviceKey = resolveAccountBindAllowDeviceKey(record, record.local_enrollment);
+          const normalized = { ...record, allow_device_key: allowDeviceKey };
+          if (record.local_enrollment && typeof record.local_enrollment === 'object') {
+            normalized.local_enrollment = {
+              ...record.local_enrollment,
+              allow_device_key: allowDeviceKey,
+            };
+          }
+          return normalized;
+        }
+
         function inspectPendingBindQrRecord() {
           try {
             const raw = localStorage.getItem(ACCOUNT_PENDING_BIND_QR_KEY);
@@ -3159,7 +3218,7 @@
             }
             return {
               state: 'valid',
-              record: parsed,
+              record: normalizePendingBindQrAllowDeviceKey(parsed),
               savedAt: Number.isFinite(savedAt) ? savedAt : null,
               identity,
             };
@@ -3209,7 +3268,11 @@
               typeof bindQr.attempt_id === 'string' && bindQr.attempt_id.trim()
                 ? bindQr.attempt_id.trim()
                 : `bind-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-            const record = { ...bindQr, saved_at: Date.now(), attempt_id: attemptId };
+            const record = normalizePendingBindQrAllowDeviceKey({
+              ...bindQr,
+              saved_at: Date.now(),
+              attempt_id: attemptId,
+            });
             localStorage.setItem(ACCOUNT_PENDING_BIND_QR_KEY, JSON.stringify(record));
             return record;
           } catch {
@@ -3483,6 +3546,9 @@
             setBusy(false);
             if (showSavedHosts) {
               renderSavedHosts();
+              void refreshSavedHostsReachability();
+            } else if (!showMyHosts) {
+              abortSavedHostProbes();
             }
             if (showMyHosts) {
               if (currentMyHosts.length > 0) {
@@ -3492,6 +3558,8 @@
               }
               void loadMyHosts(accountSession);
             }
+          } else {
+            abortSavedHostProbes();
           }
         }
 
@@ -4355,7 +4423,138 @@
           return true;
         }
 
-        function resolveHostListStatus(hostId, online) {
+        const SAVED_HOST_PROBE_TIMEOUT_MS = 2500;
+        const savedHostReachability = new Map();
+        let savedHostProbeGen = 0;
+        let savedHostProbeControllers = [];
+
+        function normalizeSavedProbeOrigin(rawOrigin) {
+          const trimmed = String(rawOrigin || '').trim();
+          if (!trimmed) return '';
+          try {
+            return normalizeHostOrigin(trimmed);
+          } catch {
+            return trimmed.replace(/\/+$/, '');
+          }
+        }
+
+        function getSavedHostProbeState(rawOrigin) {
+          const key = normalizeSavedProbeOrigin(rawOrigin);
+          if (!key) return 'unavailable';
+          const entry = savedHostReachability.get(key);
+          return entry?.state || 'checking';
+        }
+
+        function abortSavedHostProbes() {
+          savedHostProbeGen += 1;
+          const active = savedHostProbeControllers;
+          savedHostProbeControllers = [];
+          for (const controller of active) {
+            try {
+              controller.abort();
+            } catch {}
+          }
+          if (savedHostsRefreshBtn) savedHostsRefreshBtn.classList.remove('spinning');
+        }
+
+        async function probeSingleSavedHostOrigin(rawOrigin, batchSignal) {
+          const key = normalizeSavedProbeOrigin(rawOrigin);
+          if (!key) return 'unavailable';
+          const childController = typeof AbortController === 'function' ? new AbortController() : null;
+          let timedOut = false;
+          let timeoutId = null;
+          const onBatchAbort = () => {
+            try {
+              childController?.abort();
+            } catch {}
+          };
+          if (batchSignal) {
+            if (batchSignal.aborted) return null;
+            batchSignal.addEventListener('abort', onBatchAbort, { once: true });
+          }
+          if (childController) {
+            timeoutId = window.setTimeout(() => {
+              timedOut = true;
+              try {
+                childController.abort();
+              } catch {}
+            }, SAVED_HOST_PROBE_TIMEOUT_MS);
+          }
+          try {
+            const response = await fetch(`${key}/health`, {
+              method: 'GET',
+              cache: 'no-store',
+              credentials: 'omit',
+              headers: { Accept: 'application/json' },
+              ...(childController ? { signal: childController.signal } : {}),
+            });
+            if (batchSignal?.aborted) return null;
+            if (!response || !response.ok) return 'offline';
+            const data = await response.json().catch(() => null);
+            if (data && data.surface === 'websites') return 'offline';
+            return 'online';
+          } catch {
+            if (batchSignal?.aborted && !timedOut) return null;
+            return 'offline';
+          } finally {
+            if (timeoutId !== null) window.clearTimeout(timeoutId);
+            if (batchSignal) batchSignal.removeEventListener('abort', onBatchAbort);
+          }
+        }
+
+        async function refreshSavedHostsReachability({ manual = false, origins = null } = {}) {
+          const targets = loadSavedTargets().slice(0, 10);
+          const candidateOrigins = Array.isArray(origins)
+            ? origins
+            : targets.map((t) => String(t.custom_host_url || t.direct_host_url || '').trim());
+          const uniqueOrigins = [...new Set(candidateOrigins.map(normalizeSavedProbeOrigin).filter(Boolean))];
+          abortSavedHostProbes();
+          if (!uniqueOrigins.length) return;
+          const gen = savedHostProbeGen;
+          const batchController = typeof AbortController === 'function' ? new AbortController() : null;
+          if (batchController) savedHostProbeControllers.push(batchController);
+          let needsInitialRender = false;
+          for (const originKey of uniqueOrigins) {
+            if (!savedHostReachability.has(originKey)) {
+              savedHostReachability.set(originKey, { state: 'checking', checkedAt: Date.now() });
+              needsInitialRender = true;
+            }
+          }
+          if (savedHostsRefreshBtn) savedHostsRefreshBtn.classList.add('spinning');
+          if (needsInitialRender || manual) {
+            if (!savedHostsSection?.hidden) renderSavedHosts();
+            const session = readAccountSession();
+            if (session && !myHostsSection?.hidden) {
+              renderMyHostsList(currentMyHosts, session, currentMaxHostsPerAccount);
+            }
+          }
+          try {
+            await Promise.all(
+              uniqueOrigins.map(async (originKey) => {
+                const nextState = await probeSingleSavedHostOrigin(originKey, batchController?.signal);
+                if (gen !== savedHostProbeGen || !nextState) return;
+                savedHostReachability.set(originKey, { state: nextState, checkedAt: Date.now() });
+                if (!savedHostsSection?.hidden) {
+                  renderSavedHosts();
+                }
+                const session = readAccountSession();
+                if (session && !myHostsSection?.hidden) {
+                  renderMyHostsList(currentMyHosts, session, currentMaxHostsPerAccount);
+                }
+              })
+            );
+          } finally {
+            if (gen === savedHostProbeGen) {
+              savedHostProbeControllers = savedHostProbeControllers.filter((c) => c !== batchController);
+              if (savedHostsRefreshBtn) savedHostsRefreshBtn.classList.remove('spinning');
+            }
+          }
+        }
+
+        function resolveHostListStatus(hostId, online, probeState = null) {
+          if (probeState === 'checking') {
+            return { label: 'Checking…', cssClass: 'is-offline', key: 'checking' };
+          }
           if (online === false) {
             return { label: 'Offline', cssClass: 'is-offline', key: 'offline' };
           }
@@ -4417,6 +4616,15 @@
                 });
                 return;
               }
+              const isNetworkFailure =
+                err instanceof TypeError ||
+                /Failed to fetch|NetworkError|Load failed/i.test(String(err?.message || ''));
+              if (isNetworkFailure) {
+                const probeKey = normalizeSavedProbeOrigin(normalizedTarget);
+                if (probeKey) {
+                  savedHostReachability.set(probeKey, { state: 'offline', checkedAt: Date.now() });
+                }
+              }
               openSignInToHostScreen({
                 hostId,
                 displayName: displayName || normalizedTarget,
@@ -4457,18 +4665,30 @@
               savedHostsList.classList.toggle('is-scrollable', targets.length >= 4);
               for (const target of targets) {
                 const primaryUrl = String(target.custom_host_url || target.direct_host_url || '').trim();
-                const statusInfo = resolveHostListStatus(target.host_id || '', true);
-                const canOpen = Boolean(primaryUrl);
+                const hasUrl = Boolean(primaryUrl);
+                const probeState = hasUrl ? getSavedHostProbeState(primaryUrl) : 'unavailable';
+                const online = hasUrl && probeState === 'online';
+                const canOpen = online;
+                const statusInfo = resolveHostListStatus(
+                  target.host_id || '',
+                  online,
+                  probeState === 'checking' ? 'checking' : null
+                );
                 const card = document.createElement('div');
                 card.className = 'my-host-card';
                 card.dataset.hostUrl = target.direct_host_url;
                 if (target.host_id) card.dataset.hostId = target.host_id;
+                card.dataset.hostState = probeState;
                 card.dataset.hostStatus = statusInfo.key;
+                if (!canOpen) {
+                  card.classList.add('is-disabled');
+                }
 
                 const openBtn = document.createElement('button');
                 openBtn.type = 'button';
                 openBtn.className = 'my-host-open-area';
                 openBtn.dataset.hostAction = 'open';
+                if (target.host_id) openBtn.dataset.hostId = target.host_id;
                 openBtn.disabled = !canOpen;
 
                 const meta = document.createElement('span');
@@ -4490,9 +4710,13 @@
                 meta.append(nameRow, urlEl);
 
                 const goEl = document.createElement('span');
-                goEl.className = 'my-host-go';
-                goEl.textContent = 'Open →';
-                goEl.hidden = !canOpen;
+                if (canOpen) {
+                  goEl.className = 'my-host-go';
+                  goEl.textContent = 'Open →';
+                } else {
+                  goEl.className = 'my-host-go is-muted';
+                  goEl.hidden = true;
+                }
 
                 openBtn.append(meta, goEl);
                 openBtn.addEventListener('click', () => {
@@ -4503,10 +4727,18 @@
                     origin: primaryUrl,
                     savedOrigin: target.direct_host_url,
                     returnTo: 'saved',
-                    online: true,
+                    online,
                   });
                 });
                 card.append(openBtn);
+                if (!canOpen && probeState !== 'checking') {
+                  const noteEl = document.createElement('div');
+                  noteEl.className = 'my-host-offline-note';
+                  noteEl.textContent = !hasUrl
+                    ? 'Host address is not available yet. Refresh or enter a URL manually below.'
+                    : 'Host is currently offline. Start Oysterun on this computer, or enter a URL manually below.';
+                  card.append(noteEl);
+                }
                 savedHostsList.append(card);
               }
             }
@@ -5452,6 +5684,7 @@
               setStatus('Pairing QR code is missing Host identity.', 'error');
               return;
             }
+            const bindAllowDeviceKey = resolveAccountBindAllowDeviceKey(bindQr, bindQr.local_enrollment);
             activeBindContext = {
               bind_code: bindQr.bind_code,
               version: Number(bindQr.version || 1),
@@ -5460,6 +5693,7 @@
               host_display_name: data.host_display_name || bindQr.host_display_name || verifiedHostId,
               host_fingerprint:
                 bindQr.local_enrollment?.host_fingerprint || bindQr.host_fingerprint || null,
+              allow_device_key: bindAllowDeviceKey,
               local_enrollment: bindQr.local_enrollment ? { ...bindQr.local_enrollment } : null,
               expires_at: data.expires_at || bindQr.expires_at || null,
               already_owned_by_you: Boolean(data.already_owned_by_you),
@@ -5467,6 +5701,9 @@
               max_hosts_per_account: Number(data.max_hosts_per_account ?? 5),
               quota_exceeded: Boolean(data.quota_exceeded),
             };
+            if (activeBindContext.local_enrollment) {
+              activeBindContext.local_enrollment.allow_device_key = bindAllowDeviceKey;
+            }
             const providerLabel = providerDisplayLabel(accountSession.provider);
             if (accountBindConfirmTitle) {
               accountBindConfirmTitle.textContent = activeBindContext.already_owned_by_you
@@ -5790,10 +6027,12 @@
               setStatus('Could not verify the bound Host identity.', 'error');
               return;
             }
+            const resolvedAllowDeviceKey = resolveAccountBindAllowDeviceKey(ctx, ctx.local_enrollment);
             const preservedLocalEnrollment = ctx.local_enrollment
               ? {
                   ...ctx.local_enrollment,
                   host_fingerprint: ctx.local_enrollment.host_fingerprint || ctx.host_fingerprint || null,
+                  allow_device_key: resolvedAllowDeviceKey,
                 }
               : null;
             if (Number(ctx.version) === 2 && !preservedLocalEnrollment) {
@@ -6035,37 +6274,64 @@
               Boolean(readNativeDeviceCredential(pin));
 
             if (localEnrollment && localEnrollment.enrollment_id && localEnrollment.enrollment_secret) {
-              try {
-                const enrolled = await enrollNativeHardwareKeyOnHost(targetOrigin, pin, localEnrollment, options.signal);
-                if (!enrolled?.credential_id) {
-                  throw new Error('Host did not confirm local device key enrollment.');
+              const allowBindDeviceKey = resolveAccountBindAllowDeviceKey(localEnrollment, localEnrollment);
+              if (!allowBindDeviceKey) {
+                // WFC-01: First-time Account Bind QR with allow_device_key === false MUST NOT enroll a
+                // hardware device key or add push eligibility — redeem directly via POST /auth/qr/redeem-one-time.
+                if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+                  throw new Error('Could not verify the permanent Host address.');
                 }
-              } catch (enrollErr) {
                 if (isCancelled()) return { status: 'cancelled' };
-                const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
-                if (
-                  enrollErrCode === 'hardware_key_unavailable' ||
-                  enrollErrCode === 'user_authentication_unavailable'
-                ) {
-                  if (deferTransient) closeAccountBindOverlay();
-                  hostInput.value = targetOrigin;
-                  setManualEntryVisible(true);
-                  setStatus(
-                    enrollErr?.message ||
-                      'Hardware-backed key storage is unavailable on this device. Enter your Host password to sign in.',
-                    'error'
-                  );
-                  return { status: 'handled_terminal' };
+                if (targetOrigin !== savedOrigin && !(await bindCredentialPin(targetOrigin, pin, true))) {
+                  throw new Error('Could not verify the Host address.');
                 }
-                if (enrollErrCode === 'user_cancelled') {
-                  if (deferTransient) closeAccountBindOverlay();
-                  setStatus('Device pairing authentication was cancelled.', 'error');
-                  return { status: 'handled_terminal' };
+                if (isCancelled()) return { status: 'cancelled' };
+                const redeemed = await redeemOneTimeQrOnHost(
+                  targetOrigin,
+                  {
+                    enrollmentId: localEnrollment.enrollment_id,
+                    enrollmentSecret: localEnrollment.enrollment_secret,
+                    hostId: pin,
+                    hostFingerprint: localEnrollment.host_fingerprint || '',
+                  },
+                  options.signal
+                );
+                if (isCancelled()) return { status: 'cancelled' };
+                dashToken = redeemed.token;
+              } else {
+                try {
+                  const enrolled = await enrollNativeHardwareKeyOnHost(targetOrigin, pin, localEnrollment, options.signal);
+                  if (!enrolled?.credential_id) {
+                    throw new Error('Host did not confirm local device key enrollment.');
+                  }
+                } catch (enrollErr) {
+                  if (isCancelled()) return { status: 'cancelled' };
+                  const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
+                  if (
+                    enrollErrCode === 'hardware_key_unavailable' ||
+                    enrollErrCode === 'user_authentication_unavailable'
+                  ) {
+                    if (deferTransient) closeAccountBindOverlay();
+                    hostInput.value = targetOrigin;
+                    setManualEntryVisible(true);
+                    setStatus(
+                      enrollErr?.message ||
+                        'Hardware-backed key storage is unavailable on this device. Enter your Host password to sign in.',
+                      'error'
+                    );
+                    return { status: 'handled_terminal' };
+                  }
+                  if (enrollErrCode === 'user_cancelled') {
+                    if (deferTransient) closeAccountBindOverlay();
+                    setStatus('Device pairing authentication was cancelled.', 'error');
+                    return { status: 'handled_terminal' };
+                  }
+                  throw enrollErr;
                 }
-                throw enrollErr;
               }
             }
 
+            if (!dashToken) {
             const existingNativeCred = readNativeDeviceCredential(pin);
             if (existingNativeCred) {
               if (!(await bindCredentialPin(savedOrigin, pin, true))) {
@@ -6175,6 +6441,7 @@
                 if (isCancelled()) return { status: 'cancelled' };
               }
               dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
+            }
             }
             if (isCancelled()) return { status: 'cancelled' };
             const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath, options.signal);
@@ -6399,10 +6666,17 @@
             if (entry.kind === 'local' && entry.localTarget) {
               const localTarget = entry.localTarget;
               const primaryUrl = String(localTarget.custom_host_url || localTarget.direct_host_url || '').trim();
-              const statusInfo = resolveHostListStatus(localTarget.host_id || '', true);
-              const canOpen = Boolean(primaryUrl);
+              const hasUrl = Boolean(primaryUrl);
+              const probeState = hasUrl ? getSavedHostProbeState(primaryUrl) : 'unavailable';
+              const online = hasUrl && probeState === 'online';
+              const canOpen = online;
+              const statusInfo = resolveHostListStatus(
+                localTarget.host_id || '',
+                online,
+                probeState === 'checking' ? 'checking' : null
+              );
               if (localTarget.host_id) card.dataset.hostId = localTarget.host_id;
-              card.dataset.hostState = canOpen ? 'online' : 'unavailable';
+              card.dataset.hostState = probeState;
               card.dataset.hostStatus = statusInfo.key;
               if (!canOpen) card.classList.add('is-disabled');
 
@@ -6434,9 +6708,13 @@
               meta.append(nameRow, urlEl);
 
               const goEl = document.createElement('span');
-              goEl.className = 'my-host-go';
-              goEl.textContent = 'Open →';
-              goEl.hidden = !canOpen;
+              if (canOpen) {
+                goEl.className = 'my-host-go';
+                goEl.textContent = 'Open →';
+              } else {
+                goEl.className = 'my-host-go is-muted';
+                goEl.hidden = true;
+              }
 
               openBtn.append(meta, goEl);
               openBtn.addEventListener('click', () => {
@@ -6447,10 +6725,18 @@
                   origin: primaryUrl,
                   savedOrigin: localTarget.direct_host_url,
                   returnTo: 'myhosts',
-                  online: true,
+                  online,
                 });
               });
               card.append(openBtn);
+              if (!canOpen && probeState !== 'checking') {
+                const noteEl = document.createElement('div');
+                noteEl.className = 'my-host-offline-note';
+                noteEl.textContent = !hasUrl
+                  ? 'Host address is not available yet. Refresh or enter a URL manually below.'
+                  : 'Host is currently offline. Start Oysterun on this computer, or enter a URL manually below.';
+                card.append(noteEl);
+              }
               myHostsList.append(card);
               continue;
             }
@@ -6603,6 +6889,15 @@
             const hosts = data.hosts;
             const maxHosts = Number(data.max_hosts_per_account) || 5;
             renderMyHostsList(hosts, accountSession, maxHosts);
+            const localOrigins = mergeMyHostsAndLocalTargets(hosts, loadSavedTargets())
+              .filter((entry) => entry.kind === 'local' && entry.localTarget)
+              .map((entry) => String(entry.localTarget.custom_host_url || entry.localTarget.direct_host_url || '').trim())
+              .filter(Boolean);
+            if (localOrigins.length) {
+              void refreshSavedHostsReachability({ manual: Boolean(options.manual), origins: localOrigins });
+            } else {
+              abortSavedHostProbes();
+            }
             if (options.manual) {
               showNotice(
                 hosts.length
@@ -6789,6 +7084,21 @@
             candidate.local_enrollment && typeof candidate.local_enrollment === 'object'
               ? candidate.local_enrollment
               : null;
+          const hasOuterAllow = Object.prototype.hasOwnProperty.call(candidate, 'allow_device_key');
+          const hasInnerAllow = Boolean(
+            rawEnrollment && Object.prototype.hasOwnProperty.call(rawEnrollment, 'allow_device_key')
+          );
+          let allowDeviceKey = true;
+          if (
+            (hasOuterAllow && candidate.allow_device_key === false) ||
+            (hasInnerAllow && rawEnrollment.allow_device_key === false) ||
+            (hasOuterAllow && typeof candidate.allow_device_key !== 'boolean') ||
+            (hasInnerAllow && typeof rawEnrollment.allow_device_key !== 'boolean')
+          ) {
+            allowDeviceKey = false;
+          } else if (hasOuterAllow || hasInnerAllow) {
+            allowDeviceKey = candidate.allow_device_key === true || rawEnrollment?.allow_device_key === true;
+          }
           const localEnrollment =
             rawEnrollment &&
             typeof rawEnrollment.enrollment_id === 'string' &&
@@ -6798,6 +7108,7 @@
               ? {
                   enrollment_id: rawEnrollment.enrollment_id.trim(),
                   enrollment_secret: rawEnrollment.enrollment_secret.trim(),
+                  allow_device_key: allowDeviceKey,
                   host_url:
                     typeof rawEnrollment.host_url === 'string' && rawEnrollment.host_url.trim()
                       ? rawEnrollment.host_url.trim()
@@ -6819,6 +7130,7 @@
             version: qrVersion,
             bind_code: bindCode,
             host_id: hostId,
+            allow_device_key: allowDeviceKey,
             host_display_name:
               typeof candidate.host_display_name === 'string' && candidate.host_display_name.trim()
                 ? candidate.host_display_name.trim()
@@ -7412,20 +7724,33 @@
           }
         }
 
-        async function redeemOneTimeQrOnHost(origin, payload) {
-          const redeemRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/qr/redeem-one-time`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              enrollment_id: payload.enrollmentId,
-              enrollment_secret: payload.enrollmentSecret,
-              host_id: payload.hostId,
-              ...(payload.hostFingerprint ? { host_fingerprint: payload.hostFingerprint } : {}),
-            }),
-          });
+        async function redeemOneTimeQrOnHost(origin, payload, signal = undefined) {
+          let redeemRes;
+          try {
+            redeemRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/qr/redeem-one-time`, {
+              ...(signal ? { signal } : {}),
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                enrollment_id: payload.enrollmentId,
+                enrollment_secret: payload.enrollmentSecret,
+                host_id: payload.hostId,
+                ...(payload.hostFingerprint ? { host_fingerprint: payload.hostFingerprint } : {}),
+              }),
+            });
+          } catch (err) {
+            if (err?.name === 'AbortError' || err?.trustError) throw err;
+            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
+              hostTransportUnavailable: true,
+            });
+          }
           const redeemData = await readJson(redeemRes);
           if (!redeemRes.ok || !redeemData?.token) {
-            throw new Error(redeemData?.error || `One-time QR sign-in failed (HTTP ${redeemRes.status}).`);
+            const err = new Error(redeemData?.error || `One-time QR sign-in failed (HTTP ${redeemRes.status}).`);
+            if ([421, 502, 503, 504].includes(redeemRes.status)) {
+              err.hostTransportUnavailable = true;
+            }
+            throw err;
           }
           assertEnrollmentHostIdentityMatches(redeemData, payload.hostId);
           return redeemData;
@@ -8981,6 +9306,11 @@
         if (signInScanQrBtn) {
           signInScanQrBtn.addEventListener('click', startScanner);
         }
+        if (savedHostsRefreshBtn) {
+          savedHostsRefreshBtn.addEventListener('click', () => {
+            void refreshSavedHostsReachability({ manual: true });
+          });
+        }
         if (savedHostsScanQrBtn) {
           savedHostsScanQrBtn.addEventListener('click', startScanner);
         }
@@ -9190,11 +9520,17 @@
           });
         }
 
-        // Sync My Hosts when returning to foreground (e.g. after unbinding from Host Preferences).
+        // Sync My Hosts & Saved Hosts reachability when returning to foreground.
         const refreshMyHostsOnForeground = () => {
           if (document.body.dataset.oysterunBootstrapSurface !== 'connect' || manualEntryOrigin !== 'none') return;
           const session = readAccountSession();
-          if (session) void loadMyHosts(session);
+          if (session) {
+            void loadMyHosts(session);
+            return;
+          }
+          if (!savedHostsSection?.hidden) {
+            void refreshSavedHostsReachability();
+          }
         };
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') refreshMyHostsOnForeground();
@@ -9280,6 +9616,7 @@
           void flushBootstrapPendingLogouts();
           window.addEventListener('online', () => {
             void flushBootstrapPendingLogouts();
+            refreshMyHostsOnForeground();
           });
           const handledAuthCallback = await handleAccountCallbackUrl(window.location.href);
           if (handledAuthCallback) {
