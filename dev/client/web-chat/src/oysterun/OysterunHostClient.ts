@@ -5853,35 +5853,46 @@ function assertPushScopeCurrent(
 ): void {
   assertPushAuthEpochCurrent(capturedEpoch);
   const expHost =
-    typeof scopeExpectation?.expectedHostId === 'string'
+    typeof scopeExpectation?.expectedHostId === 'string' && scopeExpectation.expectedHostId.trim()
       ? scopeExpectation.expectedHostId.trim()
       : '';
-  const expStage =
-    typeof scopeExpectation?.expectedCloudStage === 'string' &&
-    scopeExpectation.expectedCloudStage.trim()
-      ? normalizeOysterunCloudStage(scopeExpectation.expectedCloudStage)
+  const expStageRaw =
+    typeof scopeExpectation?.expectedCloudStage === 'string'
+      ? scopeExpectation.expectedCloudStage.trim()
       : '';
+  const expStage = expStageRaw ? normalizeVerifiedHostCloudStage(expStageRaw) : null;
+  if (expStageRaw && !expStage) {
+    throw createStalePushAuthEpochError();
+  }
   const expRegEpoch =
     typeof scopeExpectation?.expectedRegistrationEpoch === 'string'
       ? scopeExpectation.expectedRegistrationEpoch.trim()
       : '';
-  if (expHost) {
-    if (observed?.hostId && observed.hostId !== expHost) {
-      throw createStalePushAuthEpochError();
-    }
-    if (activeVerifiedHostId && activeVerifiedHostId !== expHost) {
-      throw createStalePushAuthEpochError();
-    }
+  const effectiveExpectedHost = expHost || activeVerifiedHostId;
+  const effectiveExpectedStage =
+    expStage || (activeVerifiedCloudStageKnown ? activeVerifiedCloudStage : null);
+  const observedStage =
+    typeof observed?.cloudStage === 'string' && observed.cloudStage.trim()
+      ? normalizeVerifiedHostCloudStage(observed.cloudStage)
+      : null;
+
+  if (expHost && activeVerifiedHostId && activeVerifiedHostId !== expHost) {
+    throw createStalePushAuthEpochError();
   }
-  if (expStage) {
-    if (observed?.cloudStage && normalizeOysterunCloudStage(observed.cloudStage) !== expStage) {
-      throw createStalePushAuthEpochError();
-    }
-    if (activeVerifiedCloudStageKnown && activeVerifiedCloudStage !== expStage) {
-      throw createStalePushAuthEpochError();
-    }
+  if (effectiveExpectedHost && observed?.hostId && observed.hostId !== effectiveExpectedHost) {
+    throw createStalePushAuthEpochError();
   }
-  if (expRegEpoch && activeVerifiedRegistrationEpoch && activeVerifiedRegistrationEpoch !== expRegEpoch) {
+  if (expStage && activeVerifiedCloudStageKnown && activeVerifiedCloudStage !== expStage) {
+    throw createStalePushAuthEpochError();
+  }
+  if (effectiveExpectedStage && observedStage && observedStage !== effectiveExpectedStage) {
+    throw createStalePushAuthEpochError();
+  }
+  if (
+    expRegEpoch &&
+    activeVerifiedRegistrationEpoch &&
+    activeVerifiedRegistrationEpoch !== expRegEpoch
+  ) {
     throw createStalePushAuthEpochError();
   }
 }
@@ -5907,20 +5918,25 @@ async function readOysterunHostPushConfiguration(
   if (config?.enabled !== true || config.cloud_delivery !== true || !hostId || !cloudApiUrl) {
     throw new Error(config?.error || 'Cloud APNs registration is not available for this Host.');
   }
-  const normalizedStage = normalizeOysterunCloudStage(config.cloud_api_stage);
-  // B4 (scopeFlip3): Validate returned Host/stage/epoch against caller's pinned scope
-  // BEFORE updating activeVerifiedHostId or allowing ANY native plugin call!
+  // B4.3: Require an explicit verified cloud_api_stage ('prod'|'beta'|'dev'); NEVER silently
+  // guess 'prod' as verified when the Host response omits or invalidates cloud_api_stage.
+  const verifiedStage = normalizeVerifiedHostCloudStage(config.cloud_api_stage);
+  if (!verifiedStage) {
+    throw new Error('Could not verify the Host cloud stage for push registration.');
+  }
+  // B4.1 / B4.3: Validate returned Host & stage against BOTH scopeExpectation AND already-verified
+  // global state BEFORE mutating activeVerifiedHostId / activeVerifiedCloudStage or calling any plugin!
   assertPushScopeCurrent(authEpoch, scopeExpectation, {
     hostId,
-    cloudStage: normalizedStage,
+    cloudStage: verifiedStage,
   });
   activeVerifiedHostId = hostId;
-  activeVerifiedCloudStage = normalizedStage;
+  activeVerifiedCloudStage = verifiedStage;
   activeVerifiedCloudStageKnown = true;
   return {
     host_id: hostId,
     cloud_api_url: cloudApiUrl,
-    cloud_api_stage: config.cloud_api_stage,
+    cloud_api_stage: verifiedStage,
   };
 }
 
@@ -6545,23 +6561,39 @@ export async function readOysterunPushRegistrationStatus(
  * or triggering automatic Host pairing.
  */
 export async function resolveOysterunCurrentInstallationId(
-  options: { allowEnsure?: boolean } = {}
+  options: { allowEnsure?: boolean } & OysterunPushScopeExpectation = {}
 ): Promise<string | null> {
   const allowEnsure = options.allowEnsure === true;
   if (oysterunHostSignedOut) return null;
-  const authEpoch = oysterunHostSignInEpoch;
+  const authEpoch =
+    typeof options.expectedAuthEpoch === 'number'
+      ? options.expectedAuthEpoch
+      : oysterunHostSignInEpoch;
+  const pinnedScope: OysterunPushScopeExpectation = {
+    expectedAuthEpoch: authEpoch,
+    expectedHostId: options.expectedHostId || activeVerifiedHostId || undefined,
+    expectedCloudStage:
+      options.expectedCloudStage ||
+      (activeVerifiedCloudStageKnown ? activeVerifiedCloudStage : undefined),
+    expectedRegistrationEpoch:
+      options.expectedRegistrationEpoch || activeVerifiedRegistrationEpoch || undefined,
+  };
+  assertPushScopeCurrent(authEpoch, pinnedScope);
   let configuration: OysterunHostPushConfiguration | null = null;
   try {
-    configuration = await readOysterunHostPushConfiguration(authEpoch);
-  } catch {
+    configuration = await readOysterunHostPushConfiguration(authEpoch, pinnedScope);
+  } catch (err) {
+    // B4.1: Scope conflict (e.g. /devices/push/status flipped Host A -> Host B) MUST propagate
+    // immediately WITHOUT mutating global verified identity and WITHOUT calling any native plugin!
+    if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+      throw err;
+    }
     configuration = null;
   }
-  if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
-    return null;
-  }
-  const cloudStage = normalizeOysterunCloudStage(
-    configuration?.cloud_api_stage || getActiveOysterunCloudStage()
-  );
+  assertPushScopeCurrent(authEpoch, pinnedScope);
+  const verifiedStage =
+    normalizeVerifiedHostCloudStage(configuration?.cloud_api_stage) ||
+    getActiveOysterunVerifiedCloudStage();
   const hostId = configuration?.host_id || getActiveOysterunHostId();
   let nativeIsolated: OysterunNativeIsolatedPushPlugin | null = null;
   let isolatedShellDetected = false;
@@ -6574,15 +6606,30 @@ export async function resolveOysterunCurrentInstallationId(
     isolatedShellDetected = true;
   }
   if (nativeIsolated) {
+    // B4.1 / B4.3: Never issue native push calls until BOTH hostId and verified cloudStage are established.
+    if (!hostId || !verifiedStage) {
+      return null;
+    }
+    const postConfigScope: OysterunPushScopeExpectation = {
+      expectedAuthEpoch: authEpoch,
+      expectedHostId: pinnedScope.expectedHostId || hostId,
+      expectedCloudStage: pinnedScope.expectedCloudStage || verifiedStage,
+      expectedRegistrationEpoch: pinnedScope.expectedRegistrationEpoch,
+    };
+    assertPushScopeCurrent(authEpoch, postConfigScope, {
+      hostId,
+      cloudStage: verifiedStage,
+    });
     // Wave 1 (P22 / B2): Read current status FIRST without calling ensureInstallation so
     // read-only diagnostics and self-test checks never fabricate a fresh unpaired identity
     // and never fall back to stale web/localStorage JS installation identity.
-    if (hostId && typeof nativeIsolated.getPushStatus === 'function') {
+    if (typeof nativeIsolated.getPushStatus === 'function') {
       try {
-        const status = await nativeIsolated.getPushStatus({ hostId, cloudStage });
-        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
-          return null;
-        }
+        const status = await nativeIsolated.getPushStatus({ hostId, cloudStage: verifiedStage });
+        assertPushScopeCurrent(authEpoch, postConfigScope, {
+          hostId,
+          cloudStage: verifiedStage,
+        });
         const rawStatus = typeof status?.status === 'string' ? status.status.trim() : '';
         const rawReason = typeof status?.reason === 'string' ? status.reason.trim() : '';
         if (
@@ -6595,7 +6642,10 @@ export async function resolveOysterunCurrentInstallationId(
         const statusId =
           typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
         if (statusId) return statusId;
-      } catch {
+      } catch (err) {
+        if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+          throw err;
+        }
         // Fall through only to explicit allowEnsure; NEVER to JS localStorage cache!
       }
     }
@@ -6605,21 +6655,26 @@ export async function resolveOysterunCurrentInstallationId(
         const teamId = isOysterunAndroidApp()
           ? null
           : await resolveOysterunIOSAppAttestTeamId().catch(() => null);
-        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
-          return null;
-        }
+        assertPushScopeCurrent(authEpoch, postConfigScope, {
+          hostId,
+          cloudStage: verifiedStage,
+        });
         const ensured = await nativeIsolated.ensureInstallation({
-          cloudStage,
+          cloudStage: verifiedStage,
           ...(bundleId ? { bundleId } : {}),
           teamId,
         });
-        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
-          return null;
-        }
+        assertPushScopeCurrent(authEpoch, postConfigScope, {
+          hostId,
+          cloudStage: verifiedStage,
+        });
         const ensuredId =
           typeof ensured?.installation_id === 'string' ? ensured.installation_id.trim() : '';
         if (ensuredId) return ensuredId;
-      } catch {
+      } catch (err) {
+        if ((err as { staleAuthEpoch?: boolean })?.staleAuthEpoch) {
+          throw err;
+        }
         return null;
       }
     }

@@ -455,6 +455,8 @@ async function main(): Promise<void> {
     capacitorMock.Plugins = capGlobal.Plugins;
 
     const {
+      getActiveOysterunHostId,
+      getActiveOysterunVerifiedCloudStage,
       inspectOysterunNativePushBridgeDiagnostics,
       issueOysterunHostScopedPushProof,
       readOysterunPushRegistrationStatus,
@@ -1661,7 +1663,240 @@ async function main(): Promise<void> {
         activeGetPushStatusOverride = null;
         dom.window.setTimeout = origSetTimeout10;
       }
-      console.log('10/10 PASS: Wave 1 fix-r4 selfTest3 (B3+B4), startEpoch3, scopeFlip3, androidFull3, selfBound3');
+      console.log('10/11 PASS: Wave 1 fix-r4 selfTest3 (B3+B4), startEpoch3, scopeFlip3, androidFull3, selfBound3');
+    }
+
+    // Case 11: Wave 1 fix-r5 (Astra r4 B4.1 firstVerified4/firstStage4, B4.2 epochEntry4/wrapper4 without logout, B4.3 unknownStage4/dev/beta + stage-flip rejection)
+    {
+      const origSetTimeout11 = dom.window.setTimeout;
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout11(fn, ms === 3000 ? 3 : ms === 10000 ? 35 : ms)) as unknown as typeof setTimeout;
+      try {
+        // 11a. B4.1 (firstVerified4 / firstStage4, both iOS & Android):
+        //      Register on Host A -> during Send test notification, ONLY the 1st /devices/push/status returns Host B ->
+        //      MUST reject with 0 Host B native calls, 0 test POSTs, preserve active Host A, and allow immediate Re-check on A to succeed!
+        for (const plat of ['ios', 'android'] as const) {
+          activePlatform = plat;
+          activeBoundHostId = `host-${plat}-r5-A`;
+          activeCloudStage = 'prod';
+          activeInstallationId = `inst-${plat}-r5-A`;
+          activeBundleId = 'com.example.oysteruncore.beta';
+          activeAppBuildAvailable = true;
+          activeAppBuildEnv = 'production';
+          activePermissionState = 'granted';
+          (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: plat };
+          globals.CapacitorCustomPlatform = { name: plat };
+          dom.window.localStorage.clear();
+          dom.window.sessionStorage.clear();
+          if (plat === 'android') {
+            resetOysterunAndroidPushCapabilitiesForTesting();
+          }
+          setOysterunHostSignedIn(true);
+          setActiveOysterunHostIdentity(activeBoundHostId, 'prod', `epoch-${plat}-r5-E1`);
+          nextRegistrationToken = `r5-token-${plat}-00112233445566778899aabbccddeeff`;
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          const regA = await reconcileOysterunNativePushWithResult();
+          assert.equal(regA.outcome, 'registered');
+
+          // Inject Host B ONLY on the 1st /devices/push/status call during Send test notification!
+          let statusCfgCalls = 0;
+          activePushConfigOverride = () => {
+            statusCfgCalls += 1;
+            return {
+              enabled: true,
+              cloud_delivery: true,
+              cloud_api_url: 'https://api.oysterun.com',
+              cloud_api_stage: 'prod',
+              host_id: statusCfgCalls === 1 ? `host-${plat}-r5-B` : `host-${plat}-r5-A`,
+            };
+          };
+          activeTestPushCalls = 0;
+          resetCalls();
+          await assert.rejects(
+            () => sendOysterunNativePushTestNotification(),
+            /Sign-in state changed during push check\./
+          );
+          assert.equal(activeTestPushCalls, 0, `B4.1 (${plat}): 0 test POSTs when 1st config returns Host B`);
+          assert.equal(
+            recordedNativeCalls.filter((c) => c.options.hostId === `host-${plat}-r5-B`).length,
+            0,
+            `B4.1 (${plat}): 0 native plugin calls to Host B`
+          );
+          assert.equal(
+            getActiveOysterunHostId(),
+            `host-${plat}-r5-A`,
+            `B4.1 (${plat}): active verified Host A must NOT be overwritten by Host B`
+          );
+
+          // Subsequent normal Re-check on Host A MUST succeed without any manual reset!
+          activePushConfigOverride = null;
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          const recoverA = await reconcileOysterunNativePushWithResult();
+          assert.equal(
+            recoverA.outcome,
+            'registered',
+            `B4.1 (${plat}): subsequent Re-check on Host A must recover cleanly`
+          );
+        }
+
+        // 11b. B4.2 (epochEntry4 / wrapper4, both iOS & Android, WITHOUT logout):
+        //      Switch E1 -> E2 synchronously on iOS (same JS turn) and while getCapabilities is paused on Android ->
+        //      old Enable MUST abort with 0 permission prompts, 0 registerPushToken calls, and E2 stays unregistered!
+        activePlatform = 'ios';
+        activeBoundHostId = 'host-ios-r5-b42';
+        activeCloudStage = 'prod';
+        activeInstallationId = 'inst-ios-r5-b42';
+        activePermissionState = 'prompt';
+        activePermissionRequests = 0;
+        (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+        globals.CapacitorCustomPlatform = { name: 'ios' };
+        dom.window.localStorage.clear();
+        dom.window.sessionStorage.clear();
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r5-b42-E1');
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        resetCalls();
+        const iosEpochEnable = requestOysterunNativePushRegistrationFromUser();
+        // Flip ONLY registrationEpoch E1 -> E2 synchronously (NO logout!)
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r5-b42-E2');
+        assert.equal(await iosEpochEnable, false, 'B4.2 (iOS wrapper4): E1->E2 without logout must abort');
+        assert.equal(activePermissionRequests, 0, 'B4.2 (iOS): 0 permission prompts');
+        assert.equal(
+          recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+          0,
+          'B4.2 (iOS): 0 registerPushToken calls'
+        );
+        assert.equal(isOysterunNativePushRegistered(), false);
+        // Normal Enable on E2 succeeds cleanly!
+        assert.equal(await requestOysterunNativePushRegistrationFromUser(), true);
+        assert.equal(activePermissionRequests, 1);
+
+        // Android B4.2: pause getCapabilities, switch E1 -> E2 without logout, release -> 0 prompts & 0 register!
+        activePlatform = 'android';
+        activeBoundHostId = 'host-android-r5-b42';
+        activeCloudStage = 'prod';
+        activeInstallationId = 'inst-android-r5-b42';
+        activePermissionState = 'prompt';
+        activePermissionRequests = 0;
+        (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'android' };
+        globals.CapacitorCustomPlatform = { name: 'android' };
+        dom.window.localStorage.clear();
+        dom.window.sessionStorage.clear();
+        resetOysterunAndroidPushCapabilitiesForTesting();
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-b42-E1');
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        resetCalls();
+        let releaseB42Caps!: (v: Record<string, unknown>) => void;
+        activeAndroidCapsOverride = () =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            releaseB42Caps = resolve;
+          });
+        const androidEpochEnable = requestOysterunNativePushRegistrationFromUser();
+        await new Promise((r) => origSetTimeout11(r, 10));
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-b42-E2');
+        releaseB42Caps({
+          supported: true,
+          operational: true,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: true,
+          playIntegritySupported: true,
+          applicationId: activeBundleId,
+        });
+        assert.equal(
+          await androidEpochEnable,
+          false,
+          'B4.2 (Android epochEntry4): E1->E2 without logout during getCapabilities must abort'
+        );
+        assert.equal(activePermissionRequests, 0, 'B4.2 (Android): 0 permission prompts');
+        assert.equal(
+          recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+          0,
+          'B4.2 (Android): 0 registerPushToken calls'
+        );
+        assert.equal(isOysterunNativePushRegistered(), false);
+        activeAndroidCapsOverride = null;
+        // Normal Enable on E2 succeeds cleanly!
+        assert.equal(await requestOysterunNativePushRegistrationFromUser(), true);
+        assert.equal(activePermissionRequests, 1);
+
+        // 11c. B4.3 (unknownStage4 / dev / beta + stage-flip rejection, both iOS & Android):
+        //      When hostId & epoch are known but cloudStage is NOT yet verified (fallback 'prod'),
+        //      1st valid 'dev' (iOS) or 'beta' (Android) config MUST establish verified stage and register!
+        //      A subsequent stage flip ('dev' -> 'prod' / 'beta' -> 'prod') MUST STILL be rejected!
+        for (const [plat, targetStage] of [
+          ['ios', 'dev'],
+          ['android', 'beta'],
+        ] as const) {
+          activePlatform = plat;
+          activeBoundHostId = `host-${plat}-r5-stage-${targetStage}`;
+          activeCloudStage = targetStage;
+          activeInstallationId = `inst-${plat}-r5-stage-${targetStage}`;
+          activePermissionState = 'granted';
+          (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: plat };
+          globals.CapacitorCustomPlatform = { name: plat };
+          dom.window.localStorage.clear();
+          dom.window.sessionStorage.clear();
+          if (plat === 'android') {
+            resetOysterunAndroidPushCapabilitiesForTesting();
+          }
+          setOysterunHostSignedIn(true);
+          // Setting a new hostId WITHOUT cloudStage leaves activeVerifiedCloudStageKnown=false (fallback='prod')!
+          setActiveOysterunHostIdentity(activeBoundHostId, undefined, `epoch-${plat}-r5-stage-1`);
+          assert.equal(
+            getActiveOysterunVerifiedCloudStage(),
+            null,
+            `B4.3 (${plat}): verified stage must start null before first config`
+          );
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          resetCalls();
+          const rStageInit = await reconcileOysterunNativePushWithResult();
+          assert.equal(
+            rStageInit.outcome,
+            'registered',
+            `B4.3 (${plat} ${targetStage}): first valid non-prod config must establish stage and register`
+          );
+          assert.equal(getActiveOysterunVerifiedCloudStage(), targetStage);
+          assert.equal(
+            recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+            1
+          );
+
+          // Now verify stage flip (targetStage -> 'prod') on 2nd config call is strictly rejected (0 native register calls)!
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          let flipStageCalls = 0;
+          activePushConfigOverride = () => {
+            flipStageCalls += 1;
+            return {
+              enabled: true,
+              cloud_delivery: true,
+              cloud_api_url: 'https://api.oysterun.com',
+              cloud_api_stage: flipStageCalls === 1 ? targetStage : 'prod',
+              host_id: activeBoundHostId,
+            };
+          };
+          resetCalls();
+          const rStageFlip = await reconcileOysterunNativePushWithResult();
+          assert.equal(
+            rStageFlip.outcome,
+            'unavailable',
+            `B4.3 (${plat}): subsequent stage flip ${targetStage}->prod must abort`
+          );
+          assert.equal(rStageFlip.reason, 'stale_auth_epoch');
+          assert.equal(
+            recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+            0,
+            `B4.3 (${plat}): stage flip must produce 0 native registerPushToken calls`
+          );
+          activePushConfigOverride = null;
+        }
+      } finally {
+        activeAndroidCapsOverride = null;
+        activePushConfigOverride = null;
+        dom.window.setTimeout = origSetTimeout11;
+      }
+      console.log('11/11 PASS: Wave 1 fix-r5 B4.1 firstVerified4/firstStage4, B4.2 epochEntry4/wrapper4, B4.3 unknownStage4/dev/beta');
     }
   } finally {
     dom.window.close();

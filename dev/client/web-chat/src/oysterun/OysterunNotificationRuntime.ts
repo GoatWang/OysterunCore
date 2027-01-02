@@ -647,6 +647,62 @@ function lockCapturedPushScope(
   };
 }
 
+type EntryPushScopeSnapshot = {
+  signedOut: boolean;
+  authEpoch: number;
+  hostId: string;
+  cloudStage: string;
+  registrationEpoch: string;
+};
+
+function captureEntryPushScopeSnapshot(
+  overrides?: Partial<EntryPushScopeSnapshot>
+): EntryPushScopeSnapshot {
+  const signedOut = overrides?.signedOut ?? isHostCurrentlySignedOut();
+  const authEpoch =
+    typeof overrides?.authEpoch === 'number'
+      ? overrides.authEpoch
+      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+        ? OysterunHostClient.getOysterunPushAuthEpoch()
+        : 0;
+  const hostId =
+    overrides?.hostId !== undefined
+      ? overrides.hostId
+      : typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+        ? OysterunHostClient.getActiveOysterunHostId() || ''
+        : '';
+  // B4.3: Capture ONLY the verified cloudStage (never the unverified fallback default 'prod'!).
+  const cloudStage =
+    overrides?.cloudStage !== undefined
+      ? overrides.cloudStage
+      : typeof OysterunHostClient.getActiveOysterunVerifiedCloudStage === 'function'
+        ? OysterunHostClient.getActiveOysterunVerifiedCloudStage() || ''
+        : '';
+  const registrationEpoch =
+    overrides?.registrationEpoch !== undefined
+      ? overrides.registrationEpoch
+      : typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
+        ? OysterunHostClient.getActiveOysterunRegistrationEpoch() || ''
+        : '';
+  return {
+    signedOut,
+    authEpoch,
+    hostId,
+    cloudStage,
+    registrationEpoch,
+  };
+}
+
+function isEntryPushScopeCurrent(entry: EntryPushScopeSnapshot): boolean {
+  if (entry.signedOut || isHostCurrentlySignedOut()) return false;
+  const live = captureEntryPushScopeSnapshot();
+  if (live.authEpoch !== entry.authEpoch) return false;
+  if (entry.hostId && live.hostId !== entry.hostId) return false;
+  if (entry.cloudStage && live.cloudStage !== entry.cloudStage) return false;
+  if (entry.registrationEpoch && live.registrationEpoch !== entry.registrationEpoch) return false;
+  return true;
+}
+
 function readCurrentPushScope(
   adapter: OysterunNativePushAdapter,
   overrideAuthEpoch?: number
@@ -655,9 +711,10 @@ function readCurrentPushScope(
     typeof OysterunHostClient.getActiveOysterunHostId === 'function'
       ? OysterunHostClient.getActiveOysterunHostId() || ''
       : '';
+  // B4.3: Strictly use verified cloudStage (empty string when unknown — NEVER treat fallback 'prod' as verified!).
   const cloudStage =
-    typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
-      ? OysterunHostClient.getActiveOysterunCloudStage() || ''
+    typeof OysterunHostClient.getActiveOysterunVerifiedCloudStage === 'function'
+      ? OysterunHostClient.getActiveOysterunVerifiedCloudStage() || ''
       : '';
   const registrationEpoch =
     typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
@@ -687,13 +744,9 @@ function isCapturedScopeCurrent(
   const live = readCurrentPushScope(adapter);
   if (live.transport !== captured.transport) return false;
   if (live.authEpoch !== captured.authEpoch) return false;
-  if (captured.hostId && live.hostId && captured.hostId !== live.hostId) return false;
-  if (captured.cloudStage && live.cloudStage && captured.cloudStage !== live.cloudStage) return false;
-  if (
-    captured.registrationEpoch &&
-    live.registrationEpoch &&
-    captured.registrationEpoch !== live.registrationEpoch
-  ) {
+  if (captured.hostId && live.hostId !== captured.hostId) return false;
+  if (captured.cloudStage && live.cloudStage !== captured.cloudStage) return false;
+  if (captured.registrationEpoch && live.registrationEpoch !== captured.registrationEpoch) {
     return false;
   }
   return true;
@@ -2556,39 +2609,41 @@ async function reconcileOysterunNativePushOnce({
 export async function reconcileOysterunNativePushWithResult({
   requestPermission = false,
   expectedAuthEpoch,
+  _entrySnapshot,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
   expectedAuthEpoch?: number;
+  _entrySnapshot?: EntryPushScopeSnapshot;
 } = {}): Promise<OysterunNativePushReconciliationResult> {
-  // B4 (startEpoch3): Capture authEpoch & signed-out state SYNCHRONOUSLY BEFORE the very first
-  // await so a logout/re-login during getCapabilities() or in the same JS turn aborts cleanly!
-  const entrySignedOut = isHostCurrentlySignedOut();
-  const entryAuthEpoch =
-    typeof expectedAuthEpoch === 'number'
-      ? expectedAuthEpoch
-      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-        ? OysterunHostClient.getOysterunPushAuthEpoch()
-        : 0;
-  if (entrySignedOut) {
+  // B4.2 (epochEntry4 / wrapper4): Capture ALL known entry scope fields (signedOut, authEpoch,
+  // hostId, verified cloudStage, registrationEpoch) SYNCHRONOUSLY BEFORE the very first await!
+  const entryScope = _entrySnapshot
+    ? _entrySnapshot
+    : captureEntryPushScopeSnapshot(
+        typeof expectedAuthEpoch === 'number' ? { authEpoch: expectedAuthEpoch } : undefined
+      );
+  if (!isEntryPushScopeCurrent(entryScope)) {
     return buildReconciliationResult({
       outcome: 'unavailable',
       reason: 'stale_auth_epoch',
       stoppedAt: 'stale_scope_aborted',
+      hostId: entryScope.hostId || null,
+      cloudStage: entryScope.cloudStage || null,
+      registrationEpoch: entryScope.registrationEpoch || null,
       attempts: 0,
       lastError: 'Sign-in state changed during push check.',
     });
   }
   await ensureAndroidPushCapabilitiesChecked();
-  const liveAuthEpochAfterCap =
-    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-      ? OysterunHostClient.getOysterunPushAuthEpoch()
-      : 0;
-  if (isHostCurrentlySignedOut() || liveAuthEpochAfterCap !== entryAuthEpoch) {
+  if (!isEntryPushScopeCurrent(entryScope)) {
     return buildReconciliationResult({
       outcome: 'unavailable',
       reason: 'stale_auth_epoch',
       stoppedAt: 'stale_scope_aborted',
+      hostId: entryScope.hostId || null,
+      cloudStage: entryScope.cloudStage || null,
+      registrationEpoch: entryScope.registrationEpoch || null,
       attempts: 0,
       lastError: 'Sign-in state changed during push check.',
     });
@@ -2606,13 +2661,23 @@ export async function reconcileOysterunNativePushWithResult({
     return unavailable;
   }
 
-  const initialScope = readCurrentPushScope(adapter, entryAuthEpoch);
+  const initialScope: CapturedPushScope = {
+    transport: adapter.transport,
+    hostId: entryScope.hostId,
+    cloudStage: entryScope.cloudStage,
+    registrationEpoch: entryScope.registrationEpoch,
+    authEpoch: entryScope.authEpoch,
+    scopeKey: `${adapter.transport}|${entryScope.hostId}|${entryScope.cloudStage}|${entryScope.registrationEpoch}|${entryScope.authEpoch}`,
+  };
   if (!isCapturedScopeCurrent(adapter, initialScope)) {
     return buildReconciliationResult({
       outcome: 'unavailable',
       reason: 'stale_auth_epoch',
       stoppedAt: 'stale_scope_aborted',
       adapter: adapter.platform,
+      hostId: initialScope.hostId || null,
+      cloudStage: initialScope.cloudStage || null,
+      registrationEpoch: initialScope.registrationEpoch || null,
       attempts: 0,
       lastError: 'Sign-in state changed during push check.',
     });
@@ -2644,7 +2709,8 @@ export async function reconcileOysterunNativePushWithResult({
       return reconcileOysterunNativePushWithResult({
         requestPermission: true,
         explicitUserAction: true,
-        expectedAuthEpoch: entryAuthEpoch,
+        expectedAuthEpoch: entryScope.authEpoch,
+        _entrySnapshot: entryScope,
       });
     }
     return {
@@ -2832,21 +2898,23 @@ export async function reconcileOysterunNativePushRegistration({
   requestPermission = false,
   explicitUserAction = false,
   expectedAuthEpoch,
+  _entrySnapshot,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
   expectedAuthEpoch?: number;
+  _entrySnapshot?: EntryPushScopeSnapshot;
 } = {}): Promise<void> {
-  const entryAuthEpoch =
-    typeof expectedAuthEpoch === 'number'
-      ? expectedAuthEpoch
-      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-        ? OysterunHostClient.getOysterunPushAuthEpoch()
-        : 0;
+  const entryScope = _entrySnapshot
+    ? _entrySnapshot
+    : captureEntryPushScopeSnapshot(
+        typeof expectedAuthEpoch === 'number' ? { authEpoch: expectedAuthEpoch } : undefined
+      );
   const result = await reconcileOysterunNativePushWithResult({
     requestPermission,
     explicitUserAction,
-    expectedAuthEpoch: entryAuthEpoch,
+    expectedAuthEpoch: entryScope.authEpoch,
+    _entrySnapshot: entryScope,
   });
   if (result.outcome === 'failed') {
     throw new Error(result.lastError || 'Native push reconciliation failed.');
@@ -2868,21 +2936,15 @@ export async function reconcileOysterunIOSPushRegistration(
  * and refreshes the token for an ALREADY-ELIGIBLE installation; it NEVER triggers pairing.
  */
 export async function requestOysterunNativePushRegistrationFromUser(): Promise<boolean> {
-  const entrySignedOut = isHostCurrentlySignedOut();
-  const entryAuthEpoch =
-    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-      ? OysterunHostClient.getOysterunPushAuthEpoch()
-      : 0;
-  if (entrySignedOut) return false;
+  // B4.2 (wrapper4): Capture ALL known entry scope fields synchronously BEFORE first await!
+  const entryScope = captureEntryPushScopeSnapshot();
+  if (!isEntryPushScopeCurrent(entryScope)) return false;
   await reconcileOysterunNativePushRegistration({
     requestPermission: true,
-    expectedAuthEpoch: entryAuthEpoch,
+    expectedAuthEpoch: entryScope.authEpoch,
+    _entrySnapshot: entryScope,
   });
-  const liveAuthEpoch =
-    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-      ? OysterunHostClient.getOysterunPushAuthEpoch()
-      : 0;
-  if (isHostCurrentlySignedOut() || liveAuthEpoch !== entryAuthEpoch) {
+  if (!isEntryPushScopeCurrent(entryScope)) {
     return false;
   }
   return isOysterunNativePushRegistered();
@@ -2963,8 +3025,10 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
         bridgeDiag.pluginObjectPresent ||
         bridgeDiag.isPluginAvailable)
   );
-  // P903-I3/I4 + Wave 1 (P22 / B2): Resolve this phone's own installation_id AND eligibility
-  // strictly read-only (never triggering ensureInstallation, auto-pair, or stale JS cache).
+  // P903-I3/I4 + Wave 1 (P22 / B2 / B4.1): Resolve this phone's own installation_id AND eligibility
+  // strictly read-only with pinned scope expectation BEFORE any native plugin call so a mismatched
+  // Host/stage/epoch response aborts immediately without polluting active verified identity!
+  let pinnedScope = initialScope;
   let resolvedId: string | null = null;
   let resolveFailed = false;
   const hasResolveFn = typeof OysterunHostClient.resolveOysterunCurrentInstallationId === 'function';
@@ -2972,12 +3036,28 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
     try {
       const raw = await OysterunHostClient.resolveOysterunCurrentInstallationId({
         allowEnsure: false,
+        ...(pinnedScope ? toHostClientScopeExpectation(pinnedScope) : {}),
       });
       resolvedId = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
-    } catch {
+    } catch (err) {
+      if (isStaleAuthEpochError(err)) {
+        throw createTaggedPushError(
+          'oysterun_push_auth_epoch_changed',
+          'Sign-in state changed during push check.'
+        );
+      }
       resolveFailed = true;
       resolvedId = null;
     }
+  }
+  if (adapter && pinnedScope) {
+    if (!isCapturedScopeCurrent(adapter, pinnedScope)) {
+      throw createTaggedPushError(
+        'oysterun_push_auth_epoch_changed',
+        'Sign-in state changed during push check.'
+      );
+    }
+    pinnedScope = lockCapturedPushScope(pinnedScope, readCurrentPushScope(adapter));
   }
   let statusId: string | null = null;
   let statusResult: OysterunPushRegistrationStatus | null = null;
@@ -2987,21 +3067,30 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
     try {
       statusResult = await OysterunHostClient.readOysterunPushRegistrationStatus({
         allowInitialPair: false,
-        ...(initialScope ? toHostClientScopeExpectation(initialScope) : {}),
+        ...(pinnedScope ? toHostClientScopeExpectation(pinnedScope) : {}),
       });
       if (typeof statusResult?.installation_id === 'string' && statusResult.installation_id.trim()) {
         statusId = statusResult.installation_id.trim();
       }
-    } catch {
+    } catch (err) {
+      if (isStaleAuthEpochError(err)) {
+        throw createTaggedPushError(
+          'oysterun_push_auth_epoch_changed',
+          'Sign-in state changed during push check.'
+        );
+      }
       statusFailed = true;
       statusResult = null;
     }
   }
-  if (adapter && initialScope && !isCapturedScopeCurrent(adapter, initialScope)) {
+  if (adapter && pinnedScope && !isCapturedScopeCurrent(adapter, pinnedScope)) {
     throw createTaggedPushError(
       'oysterun_push_auth_epoch_changed',
       'Sign-in state changed during push check.'
     );
+  }
+  if (adapter && pinnedScope) {
+    pinnedScope = lockCapturedPushScope(pinnedScope, readCurrentPushScope(adapter));
   }
   // B2: Refuse to POST when pairing is revoked/not-paired, status lookup failed, or IDs are missing/inconsistent.
   if (statusResult) {
@@ -3190,18 +3279,18 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
   // P870 + B3/B4/B5 (selfTest3, selfBound3): selected_token_count > 0 may belong to another
   // phone paired to this Host. Only refresh local registration when THIS exact device's
   // token/topic/env/installation_id AND captured scope are verified within the bounded timeout.
-  if (adapter && initialScope && isCapturedScopeCurrent(adapter, initialScope)) {
+  if (adapter && pinnedScope && isCapturedScopeCurrent(adapter, pinnedScope)) {
     const verified = await verifyLocalNativeDeviceRegisteredInCloud(
       adapter,
-      initialScope,
+      pinnedScope,
       installationId,
       isIsolatedNativeApp
     );
-    if (verified && isCapturedScopeCurrent(adapter, initialScope)) {
+    if (verified && isCapturedScopeCurrent(adapter, pinnedScope)) {
       markOysterunNativeRegistered(
         adapter,
         verified.token,
-        initialScope,
+        pinnedScope,
         verified.installationId
       );
       updateReconciliationSnapshot({
