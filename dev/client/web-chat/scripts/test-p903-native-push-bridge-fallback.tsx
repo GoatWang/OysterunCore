@@ -1,8 +1,30 @@
 #!/usr/bin/env node
 import '../../../../host-service/production-isolation-test-guard.mjs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { JSDOM } from 'jsdom';
+import { createRequire } from 'node:module';
+
+interface JsdomWindowLike {
+  document: Document;
+  location: Location;
+  history: History;
+  localStorage: Storage;
+  sessionStorage: Storage;
+  HTMLElement: typeof HTMLElement;
+  CustomEvent: typeof CustomEvent;
+  PopStateEvent: typeof PopStateEvent;
+  fetch: typeof fetch;
+  close(): void;
+}
+
+interface JsdomModule {
+  JSDOM: new (
+    html: string,
+    options?: { url?: string; pretendToBeVisual?: boolean }
+  ) => { window: JsdomWindowLike };
+}
+
+const require = createRequire(import.meta.url);
+const { JSDOM } = require('jsdom') as JsdomModule;
 
 /**
  * Real-device Capacitor nativePromise bridge regression tests for P903-I4 isolated push
@@ -305,83 +327,86 @@ const mockFetch = (async (input: RequestInfo | URL) => {
 dom.window.fetch = mockFetch;
 globals.fetch = mockFetch;
 
-// Import @capacitor/core FIRST, then configure the real-device Capacitor bridge directly on it
-// BEFORE importing @capacitor/push-notifications / @capacitor/app / OysterunHostClient /
-// OysterunNotificationRuntime.
-// CRITICAL: Custom native plugins (OysterunAppAttest, OysterunAndroidPush, OysterunDeviceKey,
-// OysterunDashboardAuth) remain ABSENT from Capacitor.Plugins (ONLY PluginHeaders/isPluginAvailable + nativePromise)!
-const { Capacitor } = await import('@capacitor/core');
-const capGlobal = Capacitor as unknown as Record<string, unknown> & {
-  Plugins: Record<string, unknown>;
-};
-capGlobal.isNativePlatform = () => true;
-capGlobal.getPlatform = () => activePlatform;
-capGlobal.isPluginAvailable = mockIsPluginAvailable;
-capGlobal.nativePromise = capacitorMock.nativePromise;
-capGlobal.nativeCallback = (
-  pluginName: string,
-  methodName: string,
-  options: Record<string, unknown>,
-  callback: (payload: unknown) => void
-) => {
-  if (pluginName === 'PushNotifications' && methodName === 'addListener') {
-    const eventName = String(options?.eventName || '');
-    void pushNotificationsPluginMock.addListener(eventName, callback);
-    return `cb-${eventName}-${Date.now()}`;
-  }
-  return '';
-};
-capGlobal.PluginHeaders = [
-  {
-    name: 'App',
-    methods: [{ name: 'getInfo', rtype: 'promise' }],
-  },
-  {
-    name: 'PushNotifications',
-    methods: [
-      { name: 'checkPermissions', rtype: 'promise' },
-      { name: 'requestPermissions', rtype: 'promise' },
-      { name: 'register', rtype: 'promise' },
-      { name: 'addListener', rtype: 'callback' },
-      { name: 'removeListener', rtype: 'callback' },
-    ],
-  },
-];
-capGlobal.Plugins = {};
-(dom.window as unknown as Record<string, unknown>).Capacitor = capGlobal;
-globals.Capacitor = capGlobal;
-capacitorMock.Plugins = capGlobal.Plugins;
-
-const {
-  issueOysterunHostScopedPushProof,
-  readOysterunPushRegistrationStatus,
-  refreshOysterunAndroidPushCapabilities,
-  registerOysterunPushToken,
-  resetOysterunAndroidPushCapabilitiesForTesting,
-  resolveOysterunCurrentInstallationId,
-  setActiveOysterunHostIdentity,
-  setOysterunHostSignedIn,
-} = await import('../src/oysterun/OysterunHostClient');
-
-const {
-  isOysterunNativePushRegistered,
-  reconcileOysterunNativePushRegistration,
-} = await import('../src/oysterun/OysterunNotificationRuntime');
-
-const {
-  clearOysterunCapacitorDashboardToken,
-  enqueueOysterunCapacitorPendingLogout,
-  flushOysterunCapacitorPendingLogoutsForOrigin,
-  isOysterunCapacitorDashboardAuthRuntime,
-  saveOysterunCapacitorDashboardToken,
-} = await import('../src/oysterun/OysterunCapacitorDashboardAuth');
-
 function resetCalls() {
   recordedNativeCalls.length = 0;
   deniedLegacyCalls.length = 0;
 }
 
-test('P903-I4 iOS real-device nativePromise-only bridge: full isolated push & reconciliation with ZERO denied legacy calls', async () => {
+async function main(): Promise<void> {
+  try {
+    // Import @capacitor/core FIRST, then configure the real-device Capacitor bridge directly on it
+    // BEFORE importing @capacitor/push-notifications / @capacitor/app / OysterunHostClient /
+    // OysterunNotificationRuntime.
+    // CRITICAL: Custom native plugins (OysterunAppAttest, OysterunAndroidPush, OysterunDeviceKey,
+    // OysterunDashboardAuth) remain ABSENT from Capacitor.Plugins (ONLY PluginHeaders/isPluginAvailable + nativePromise)!
+    const { Capacitor } = await import('@capacitor/core');
+    const capGlobal = Capacitor as unknown as Record<string, unknown> & {
+      Plugins: Record<string, unknown>;
+    };
+    capGlobal.isNativePlatform = () => true;
+    capGlobal.getPlatform = () => activePlatform;
+    capGlobal.isPluginAvailable = mockIsPluginAvailable;
+    capGlobal.nativePromise = capacitorMock.nativePromise;
+    capGlobal.nativeCallback = (
+      pluginName: string,
+      methodName: string,
+      options: Record<string, unknown>,
+      callback: (payload: unknown) => void
+    ) => {
+      if (pluginName === 'PushNotifications' && methodName === 'addListener') {
+        const eventName = String(options?.eventName || '');
+        void pushNotificationsPluginMock.addListener(eventName, callback);
+        return `cb-${eventName}-${Date.now()}`;
+      }
+      return '';
+    };
+    capGlobal.PluginHeaders = [
+      {
+        name: 'App',
+        methods: [{ name: 'getInfo', rtype: 'promise' }],
+      },
+      {
+        name: 'PushNotifications',
+        methods: [
+          { name: 'checkPermissions', rtype: 'promise' },
+          { name: 'requestPermissions', rtype: 'promise' },
+          { name: 'register', rtype: 'promise' },
+          { name: 'addListener', rtype: 'callback' },
+          { name: 'removeListener', rtype: 'callback' },
+        ],
+      },
+    ];
+    capGlobal.Plugins = {};
+    (dom.window as unknown as Record<string, unknown>).Capacitor = capGlobal;
+    globals.Capacitor = capGlobal;
+    capacitorMock.Plugins = capGlobal.Plugins;
+
+    const {
+      issueOysterunHostScopedPushProof,
+      readOysterunPushRegistrationStatus,
+      refreshOysterunAndroidPushCapabilities,
+      registerOysterunPushToken,
+      resetOysterunAndroidPushCapabilitiesForTesting,
+      resolveOysterunCurrentInstallationId,
+      setActiveOysterunHostIdentity,
+      setOysterunHostSignedIn,
+    } = await import('../src/oysterun/OysterunHostClient');
+
+    const {
+      isOysterunNativePushRegistered,
+      reconcileOysterunNativePushRegistration,
+    } = await import('../src/oysterun/OysterunNotificationRuntime');
+
+    const {
+      clearOysterunCapacitorDashboardToken,
+      enqueueOysterunCapacitorPendingLogout,
+      flushOysterunCapacitorPendingLogoutsForOrigin,
+      isOysterunCapacitorDashboardAuthRuntime,
+      saveOysterunCapacitorDashboardToken,
+    } = await import('../src/oysterun/OysterunCapacitorDashboardAuth');
+
+    // Case 1: P903-I4 iOS real-device nativePromise-only bridge: full isolated push & reconciliation with ZERO denied legacy calls
+    {
   activePlatform = 'ios';
   activeBoundHostId = 'host-ios-bridge-001';
   activeCloudStage = 'prod';
@@ -459,9 +484,11 @@ test('P903-I4 iOS real-device nativePromise-only bridge: full isolated push & re
   assert.equal((directReg as { status?: string })?.status, 'registered');
   assert.equal(deniedLegacyCalls.length, 0);
   delete capacitorMock.Plugins.OysterunAppAttest;
-});
+    console.log('1/3 PASS: P903-I4 iOS real-device nativePromise-only bridge');
+    }
 
-test('P903-I4 Android real-device nativePromise-only bridge: full isolated push & reconciliation with ZERO denied legacy calls', async () => {
+    // Case 2: P903-I4 Android real-device nativePromise-only bridge: full isolated push & reconciliation with ZERO denied legacy calls
+    {
   activePlatform = 'android';
   activeBoundHostId = 'host-android-bridge-002';
   activeCloudStage = 'beta';
@@ -528,9 +555,11 @@ test('P903-I4 Android real-device nativePromise-only bridge: full isolated push 
   assert.equal(regCall.options.environment, 'fcm');
   assert.equal(regCall.options.permissionState, 'authorized');
   assert.equal(deniedLegacyCalls.length, 0, 'ZERO denied legacy calls allowed during Android reconciliation');
-});
+    console.log('2/3 PASS: P903-I4 Android real-device nativePromise-only bridge');
+    }
 
-test('Audited bridge: OysterunDashboardAuth works via nativePromise when absent from Capacitor.Plugins', async () => {
+    // Case 3: Audited bridge: OysterunDashboardAuth works via nativePromise when absent from Capacitor.Plugins
+    {
   delete capacitorMock.Plugins.OysterunDashboardAuth;
   pendingLogoutsStore.length = 0;
   resetCalls();
@@ -554,8 +583,22 @@ test('Audited bridge: OysterunDashboardAuth works via nativePromise when absent 
     )
   );
   assert.ok(
-    recordedNativeCalls.some(
-      (c) => c.plugin === 'OysterunDashboardAuth' && c.method === 'enqueuePendingLogout'
-    )
-  );
-});
+      recordedNativeCalls.some(
+        (c) => c.plugin === 'OysterunDashboardAuth' && c.method === 'enqueuePendingLogout'
+      )
+    );
+    console.log('3/3 PASS: Audited OysterunDashboardAuth nativePromise-only bridge');
+    }
+  } finally {
+    dom.window.close();
+  }
+}
+
+main()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
