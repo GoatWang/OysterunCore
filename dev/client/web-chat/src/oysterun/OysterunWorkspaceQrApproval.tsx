@@ -83,9 +83,37 @@ const NO_DEVICE_KEY_NOTICE =
 
 function getDeviceKeyBridge(): OysterunDeviceKeyBridge | null {
   const cap = (window as unknown as {
-    Capacitor?: { Plugins?: { OysterunDeviceKey?: Partial<OysterunDeviceKeyBridge> } };
+    Capacitor?: {
+      Plugins?: { OysterunDeviceKey?: Partial<OysterunDeviceKeyBridge> };
+      isPluginAvailable?: (name: string) => boolean;
+      nativePromise?: (
+        pluginName: string,
+        methodName: string,
+        options: Record<string, unknown>
+      ) => Promise<unknown>;
+    };
   }).Capacitor;
-  const plugin = cap?.Plugins?.OysterunDeviceKey;
+  if (!cap) return null;
+  const plugin = cap.Plugins?.OysterunDeviceKey;
+  const nativeFallback: OysterunDeviceKeyBridge | null =
+    typeof cap.isPluginAvailable === 'function' &&
+    cap.isPluginAvailable('OysterunDeviceKey') &&
+    typeof cap.nativePromise === 'function'
+      ? {
+          hasHostKey: (options) =>
+            cap.nativePromise?.('OysterunDeviceKey', 'hasHostKey', options) as Promise<{
+              exists: boolean;
+              hardwareBacked?: boolean;
+              publicKeyPem?: string;
+            }>,
+          signPayload: (options) =>
+            cap.nativePromise?.('OysterunDeviceKey', 'signPayload', options) as Promise<{
+              signatureBase64Url: string;
+              publicKeyPem: string;
+              hardwareBacked?: boolean;
+            }>,
+        }
+      : null;
   if (
     plugin &&
     typeof plugin.hasHostKey === 'function' &&
@@ -93,7 +121,13 @@ function getDeviceKeyBridge(): OysterunDeviceKeyBridge | null {
   ) {
     return plugin as OysterunDeviceKeyBridge;
   }
-  return null;
+  if (plugin && nativeFallback) {
+    return {
+      ...nativeFallback,
+      ...plugin,
+    } as OysterunDeviceKeyBridge;
+  }
+  return nativeFallback;
 }
 
 function utf8ToBase64(text: string): string {

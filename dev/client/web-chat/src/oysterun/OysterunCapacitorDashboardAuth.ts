@@ -26,6 +26,12 @@ type OysterunCapacitorWindow = Window & {
   Capacitor?: {
     isNativePlatform?: () => boolean;
     getPlatform?: () => string;
+    isPluginAvailable?: (name: string) => boolean;
+    nativePromise?: (
+      pluginName: string,
+      methodName: string,
+      options: Record<string, unknown>
+    ) => Promise<unknown>;
     Plugins?: { OysterunDashboardAuth?: Partial<OysterunDashboardAuthPlugin> };
   };
 };
@@ -42,7 +48,33 @@ export function isOysterunCapacitorAppRuntime(): boolean {
 }
 
 function getOysterunDashboardAuthPlugin(): OysterunDashboardAuthPlugin | null {
-  const plugin = appWindow().Capacitor?.Plugins?.OysterunDashboardAuth;
+  const cap = appWindow().Capacitor;
+  if (!cap) return null;
+  const plugin = cap.Plugins?.OysterunDashboardAuth;
+  const nativeFallback: OysterunDashboardAuthPlugin | null =
+    typeof cap.isPluginAvailable === 'function' &&
+    cap.isPluginAvailable('OysterunDashboardAuth') &&
+    typeof cap.nativePromise === 'function'
+      ? {
+          load: (options) => cap.nativePromise?.('OysterunDashboardAuth', 'load', options) as Promise<unknown>,
+          save: (options) => cap.nativePromise?.('OysterunDashboardAuth', 'save', options) as Promise<unknown>,
+          clear: (options) => cap.nativePromise?.('OysterunDashboardAuth', 'clear', options) as Promise<unknown>,
+          enqueuePendingLogout: (options) =>
+            cap.nativePromise?.('OysterunDashboardAuth', 'enqueuePendingLogout', options) as Promise<unknown>,
+          listPendingLogouts: (options) =>
+            cap.nativePromise?.('OysterunDashboardAuth', 'listPendingLogouts', options || {}) as Promise<{
+              entries?: Array<{
+                id: string;
+                origin: string;
+                token: string;
+                hostId?: string;
+                queuedAt?: number;
+              }>;
+            }>,
+          removePendingLogout: (options) =>
+            cap.nativePromise?.('OysterunDashboardAuth', 'removePendingLogout', options) as Promise<unknown>,
+        }
+      : null;
   if (
     plugin &&
     typeof plugin.clear === 'function' &&
@@ -51,7 +83,13 @@ function getOysterunDashboardAuthPlugin(): OysterunDashboardAuthPlugin | null {
   ) {
     return plugin as OysterunDashboardAuthPlugin;
   }
-  return null;
+  if (plugin && nativeFallback) {
+    return {
+      ...nativeFallback,
+      ...plugin,
+    } as OysterunDashboardAuthPlugin;
+  }
+  return nativeFallback;
 }
 
 /** The App with its native Keychain store: beta.32's condition for recovery and confirmed rejection. */

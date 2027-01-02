@@ -4750,18 +4750,12 @@ function syncActiveHostPushMetadataToNative(
 ): void {
   if (!hostId || (!cloudStage && !registrationEpoch)) return;
   try {
-    const cap = (window as unknown as {
-      Capacitor?: {
-        getPlatform?: () => string;
-        Plugins?: Record<string, OysterunNativeIsolatedPushPlugin | undefined>;
-      };
-    }).Capacitor;
-    const platform = cap?.getPlatform?.();
+    const platform = window.Capacitor?.getPlatform?.();
     const plugin =
-      platform === 'android'
-        ? cap?.Plugins?.OysterunAndroidPush
-        : platform === 'ios'
-          ? cap?.Plugins?.OysterunAppAttest
+      platform === 'android' || isOysterunAndroidApp()
+        ? getOysterunAndroidPushPlugin()
+        : platform === 'ios' || isOysterunIOSApp()
+          ? getOysterunAppAttestPlugin()
           : null;
     if (plugin && typeof plugin.syncTrustedHostPushMetadata === 'function') {
       void plugin
@@ -4900,6 +4894,76 @@ function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
   const plugin = capacitor.Plugins?.OysterunAndroidPush as
     | Partial<OysterunAndroidPushPlugin>
     | undefined;
+  const nativeFallback: OysterunAndroidPushPlugin | null =
+    typeof capacitor.isPluginAvailable === 'function' &&
+    capacitor.isPluginAvailable('OysterunAndroidPush') &&
+    typeof capacitor.nativePromise === 'function'
+      ? {
+          getCapabilities: () =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'getCapabilities',
+              {}
+            ) as Promise<OysterunAndroidPushCapabilities>,
+          setActiveHostContext: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'setActiveHostContext',
+              options
+            ) as Promise<unknown>,
+          loadIdentity: (options) =>
+            capacitor.nativePromise?.('OysterunAndroidPush', 'loadIdentity', options) as Promise<{
+              identity?: string | null;
+            }>,
+          saveIdentity: (options) =>
+            capacitor.nativePromise?.('OysterunAndroidPush', 'saveIdentity', options) as Promise<unknown>,
+          clearIdentity: (options) =>
+            capacitor.nativePromise?.('OysterunAndroidPush', 'clearIdentity', options) as Promise<unknown>,
+          requestIntegrityToken: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'requestIntegrityToken',
+              options
+            ) as Promise<OysterunAndroidIntegrityProof>,
+          ensureInstallation: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'ensureInstallation',
+              options
+            ) as Promise<{ installation_id: string; cloud_stage: string; registered?: boolean }>,
+          getPushStatus: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'getPushStatus',
+              options
+            ) as Promise<OysterunPushRegistrationStatus>,
+          registerPushToken: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'registerPushToken',
+              options
+            ) as Promise<unknown>,
+          issueHostScopedPushProof: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'issueHostScopedPushProof',
+              options
+            ) as Promise<{
+              host_id: string;
+              cloud_stage: string;
+              installation_id: string;
+              proof_token: string;
+              short_code: string;
+              expires_at: string;
+            }>,
+          syncTrustedHostPushMetadata: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAndroidPush',
+              'syncTrustedHostPushMetadata',
+              options
+            ) as Promise<unknown>,
+        }
+      : null;
   if (
     plugin &&
     typeof plugin.getCapabilities === 'function' &&
@@ -4910,41 +4974,13 @@ function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
   ) {
     return plugin as OysterunAndroidPushPlugin;
   }
-  if (
-    typeof capacitor.isPluginAvailable === 'function' &&
-    capacitor.isPluginAvailable('OysterunAndroidPush') &&
-    typeof capacitor.nativePromise === 'function'
-  ) {
+  if (plugin && nativeFallback) {
     return {
-      getCapabilities: () =>
-        capacitor.nativePromise?.(
-          'OysterunAndroidPush',
-          'getCapabilities',
-          {}
-        ) as Promise<OysterunAndroidPushCapabilities>,
-      setActiveHostContext: (options) =>
-        capacitor.nativePromise?.(
-          'OysterunAndroidPush',
-          'setActiveHostContext',
-          options
-        ) as Promise<unknown>,
-      loadIdentity: (options) =>
-        capacitor.nativePromise?.('OysterunAndroidPush', 'loadIdentity', options) as Promise<{
-          identity?: string | null;
-        }>,
-      saveIdentity: (options) =>
-        capacitor.nativePromise?.('OysterunAndroidPush', 'saveIdentity', options) as Promise<unknown>,
-      clearIdentity: (options) =>
-        capacitor.nativePromise?.('OysterunAndroidPush', 'clearIdentity', options) as Promise<unknown>,
-      requestIntegrityToken: (options) =>
-        capacitor.nativePromise?.(
-          'OysterunAndroidPush',
-          'requestIntegrityToken',
-          options
-        ) as Promise<OysterunAndroidIntegrityProof>,
-    };
+      ...nativeFallback,
+      ...plugin,
+    } as OysterunAndroidPushPlugin;
   }
-  return null;
+  return nativeFallback;
 }
 
 /**
@@ -5398,6 +5434,68 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
   const plugin = capacitor.Plugins?.OysterunAppAttest as
     | Partial<OysterunAppAttestPlugin>
     | undefined;
+  const nativeFallback: OysterunAppAttestPlugin | null =
+    typeof capacitor.isPluginAvailable === 'function' &&
+    capacitor.isPluginAvailable('OysterunAppAttest') &&
+    typeof capacitor.nativePromise === 'function'
+      ? {
+          attest: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'attest',
+              options
+            ) as Promise<OysterunAppAttestProof>,
+          loadIdentity: (options) =>
+            capacitor.nativePromise?.('OysterunAppAttest', 'loadIdentity', options) as Promise<{
+              identity?: string | null;
+            }>,
+          saveIdentity: (options) =>
+            capacitor.nativePromise?.('OysterunAppAttest', 'saveIdentity', options) as Promise<unknown>,
+          clearIdentity: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'clearIdentity',
+              options
+            ) as Promise<unknown>,
+          ensureInstallation: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'ensureInstallation',
+              options
+            ) as Promise<{ installation_id: string; cloud_stage: string; registered?: boolean }>,
+          getPushStatus: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'getPushStatus',
+              options
+            ) as Promise<OysterunPushRegistrationStatus>,
+          registerPushToken: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'registerPushToken',
+              options
+            ) as Promise<unknown>,
+          issueHostScopedPushProof: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'issueHostScopedPushProof',
+              options
+            ) as Promise<{
+              host_id: string;
+              cloud_stage: string;
+              installation_id: string;
+              proof_token: string;
+              short_code: string;
+              expires_at: string;
+            }>,
+          syncTrustedHostPushMetadata: (options) =>
+            capacitor.nativePromise?.(
+              'OysterunAppAttest',
+              'syncTrustedHostPushMetadata',
+              options
+            ) as Promise<unknown>,
+        }
+      : null;
   if (
     plugin &&
     (typeof plugin.getPushStatus === 'function' ||
@@ -5407,33 +5505,13 @@ function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
   ) {
     return plugin as OysterunAppAttestPlugin;
   }
-  if (
-    typeof capacitor.isPluginAvailable === 'function' &&
-    capacitor.isPluginAvailable('OysterunAppAttest') &&
-    typeof capacitor.nativePromise === 'function'
-  ) {
+  if (plugin && nativeFallback) {
     return {
-      attest: (options) =>
-        capacitor.nativePromise?.(
-          'OysterunAppAttest',
-          'attest',
-          options
-        ) as Promise<OysterunAppAttestProof>,
-      loadIdentity: (options) =>
-        capacitor.nativePromise?.('OysterunAppAttest', 'loadIdentity', options) as Promise<{
-          identity?: string | null;
-        }>,
-      saveIdentity: (options) =>
-        capacitor.nativePromise?.('OysterunAppAttest', 'saveIdentity', options) as Promise<unknown>,
-      clearIdentity: (options) =>
-        capacitor.nativePromise?.(
-          'OysterunAppAttest',
-          'clearIdentity',
-          options
-        ) as Promise<unknown>,
-    };
+      ...nativeFallback,
+      ...plugin,
+    } as OysterunAppAttestPlugin;
   }
-  return null;
+  return nativeFallback;
 }
 
 export async function loadOysterunCloudInstallationIdentityFromNative(
