@@ -2204,10 +2204,14 @@
           }
         }
 
-        function clearNativeDeviceCredential(hostId) {
+        function clearNativeDeviceCredential(hostId, expectedCredentialId = '') {
           if (!hostId) return;
+          const expected = typeof expectedCredentialId === 'string' ? expectedCredentialId.trim() : '';
           const map = readNativeDeviceCredentialsMap();
           if (Object.prototype.hasOwnProperty.call(map, hostId)) {
+            if (expected && String(map[hostId]?.credential_id || '').trim() !== expected) {
+              return;
+            }
             delete map[hostId];
             try {
               localStorage.setItem(P851_NATIVE_DEVICE_CREDS_KEY, JSON.stringify(map));
@@ -2371,14 +2375,16 @@
           response,
           { target = 'host', operation = '', origin = '', allowInvalidJson = false } = {}
         ) {
-          const isAuthRejection = response?.status === 401 || response?.status === 403;
           if (typeof response?.text === 'function') {
             let rawText;
             try {
               rawText = await response.text();
             } catch (readErr) {
               if (isAbortError(readErr)) throw readErr;
-              if (isAuthRejection) return {};
+              // performTaggedRequest already threw on retryable HTTP statuses (502/503/504, 421).
+              // Any remaining !response.ok status (400/401/403/404/409/410/422/429/500...) is a known
+              // terminal HTTP status: preserve it and never downgrade to transportUnavailable.
+              if (!response?.ok) return {};
               if (isNetworkTransportFailureError(readErr)) {
                 throw createTaggedTransportError({
                   target,
@@ -2387,7 +2393,7 @@
                   status: response?.status || 0,
                 });
               }
-              if (!response?.ok || allowInvalidJson) return {};
+              if (allowInvalidJson) return {};
               throw readErr;
             }
             if (!rawText || !rawText.trim()) return {};
@@ -2404,9 +2410,9 @@
             return parsed && typeof parsed === 'object' ? parsed : {};
           } catch (readErr) {
             if (isAbortError(readErr)) throw readErr;
-            if (isAuthRejection) return {};
+            if (!response?.ok) return {};
             if (readErr instanceof SyntaxError) {
-              if (!response?.ok || allowInvalidJson) return {};
+              if (allowInvalidJson) return {};
               throw readErr;
             }
             if (isNetworkTransportFailureError(readErr)) {
@@ -2417,7 +2423,7 @@
                 status: response?.status || 0,
               });
             }
-            if (!response?.ok || allowInvalidJson) return {};
+            if (allowInvalidJson) return {};
             throw readErr;
           }
         }
@@ -2599,31 +2605,46 @@
               throw abortErr;
             }
           };
+          checkCancelled();
           const cleanOrigin = origin.replace(/\/+$/, '');
           const pendingReq = retryState?.pendingEnrollRequest || null;
-          const canReplayPending = Boolean(
-            pendingReq &&
-              pendingReq.origin === cleanOrigin &&
-              pendingReq.hostId === hostId &&
-              pendingReq.enrollmentId === (enrollment.enrollment_id || '') &&
-              Date.now() < pendingReq.expiresAtMs
-          );
-          const isReplayAfterTransport = Boolean(
-            canReplayPending && retryState?.enrollHadTransportAmbiguity
-          );
+          let isReplayAfterTransport = false;
           let requestBody = '';
           let keyBacking = null;
           let trustedStage = null;
 
-          if (canReplayPending) {
+          if (pendingReq) {
+            const scopeMatches =
+              pendingReq.origin === cleanOrigin &&
+              pendingReq.hostId === hostId &&
+              pendingReq.enrollmentId === (enrollment.enrollment_id || '');
+            const wasAmbiguous = Boolean(retryState?.enrollHadTransportAmbiguity);
+            if (!scopeMatches) {
+              if (retryState) {
+                retryState.pendingEnrollRequest = null;
+                retryState.enrollHadTransportAmbiguity = false;
+              }
+              throw new Error('Bound Host address or identity changed during connection.');
+            }
+            if (Date.now() >= pendingReq.expiresAtMs) {
+              if (retryState) {
+                retryState.pendingEnrollRequest = null;
+                retryState.enrollHadTransportAmbiguity = false;
+              }
+              const err = new Error(
+                wasAmbiguous
+                  ? 'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+                  : 'This pairing QR code has expired. Scan a new Pairing QR or sign in with your Host password.'
+              );
+              err.code = 'enrollment_proof_expired';
+              err.errorTarget = 'host';
+              throw err;
+            }
+            isReplayAfterTransport = wasAmbiguous;
             requestBody = pendingReq.body;
             keyBacking = pendingReq.keyBacking || null;
             trustedStage = pendingReq.trustedStage || null;
           } else {
-            if (pendingReq && retryState) {
-              retryState.pendingEnrollRequest = null;
-              retryState.enrollHadTransportAmbiguity = false;
-            }
             const plugin = getDeviceKeyPlugin();
             if (!plugin) {
               const err = new Error('Hardware-backed device key plugin is unavailable on this device. Sign in with your Host password instead.');
@@ -2639,6 +2660,7 @@
             }
             const spkiB64 = pemPublicKeyToSpkiBase64(keyResult.publicKeyPem);
             const keyFingerprint = await sha256HexOfBase64(spkiB64);
+            checkCancelled();
             const parsedExpMs = enrollment.expires_at ? parseUtcTimestampMs(enrollment.expires_at) : NaN;
             const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
             const canonical = buildP851CanonicalPayload({
@@ -2722,7 +2744,9 @@
               operation: 'device_enroll',
               origin: cleanOrigin,
             });
+            checkCancelled();
           } catch (reqErr) {
+            checkCancelled();
             if (retryState && reqErr?.hostTransportUnavailable) {
               retryState.enrollHadTransportAmbiguity = true;
             }
@@ -2966,31 +2990,37 @@
               throw abortErr;
             }
           };
+          checkCancelled();
           const base = origin.replace(/\/+$/, '');
           const pendingVerify = retryState?.pendingVerifyRequest || null;
-          const canReplayVerify = Boolean(
-            pendingVerify &&
-              pendingVerify.origin === base &&
-              pendingVerify.hostId === hostId &&
-              pendingVerify.credentialId === credentialId &&
-              (!pendingVerify.expiresAtMs || Date.now() < pendingVerify.expiresAtMs)
-          );
           let verifyBody = '';
           let challengeHostId = hostId;
           let challengeCloudStage = null;
           let challengeEpoch = null;
           let trustedStage = null;
 
-          if (canReplayVerify) {
+          if (pendingVerify) {
+            const scopeMatches =
+              pendingVerify.origin === base &&
+              pendingVerify.hostId === hostId &&
+              pendingVerify.credentialId === credentialId;
+            if (!scopeMatches) {
+              if (retryState) retryState.pendingVerifyRequest = null;
+              throw new Error('Bound Host address or identity changed during connection.');
+            }
+            if (pendingVerify.expiresAtMs && Date.now() >= pendingVerify.expiresAtMs) {
+              if (retryState) retryState.pendingVerifyRequest = null;
+              const err = new Error('Sign-in timed out. Try Use device key again, or sign in with your Host password.');
+              err.code = 'challenge_expired';
+              err.errorTarget = 'host';
+              throw err;
+            }
             verifyBody = pendingVerify.body;
             challengeHostId = pendingVerify.challengeHostId || hostId;
             challengeCloudStage = pendingVerify.challengeCloudStage || null;
             challengeEpoch = pendingVerify.challengeEpoch || null;
             trustedStage = pendingVerify.trustedStage || null;
           } else {
-            if (pendingVerify && retryState) {
-              retryState.pendingVerifyRequest = null;
-            }
             const plugin = getDeviceKeyPlugin();
             if (!plugin) {
               const err = new Error('Hardware-backed device key plugin is unavailable.');
@@ -3016,10 +3046,11 @@
               operation: 'auth_challenge',
               origin: base,
             });
+            checkCancelled();
             if (!challengeRes.ok || !challengeData?.challenge_id) {
               const challengeCode = String(challengeData?.code || '').trim();
               if (NATIVE_CREDENTIAL_CLEAR_CODES.has(challengeCode)) {
-                clearNativeDeviceCredential(hostId);
+                clearNativeDeviceCredential(hostId, credentialId);
                 const err = new Error(challengeData?.error || 'This phone key was revoked by the Host.');
                 err.code = 'credential_revoked';
                 err.errorTarget = 'host';
@@ -3054,9 +3085,10 @@
                 requireBiometric: true,
               });
             } catch (signErr) {
+              checkCancelled();
               const code = classifyNativeKeyErrorCode(signErr);
               if (code === 'key_upgrade_required' || code === 'key_invalidated' || code === 'key_not_found') {
-                clearNativeDeviceCredential(hostId);
+                clearNativeDeviceCredential(hostId, credentialId);
               }
               if (code && !signErr.code) signErr.code = code;
               throw signErr;
@@ -3129,13 +3161,14 @@
             operation: 'auth_verify_key',
             origin: base,
           });
+          checkCancelled();
           if (retryState) {
             retryState.pendingVerifyRequest = null;
           }
           if (!verifyRes.ok || typeof verifyData?.token !== 'string' || !verifyData.token.trim()) {
             const verifyCode = String(verifyData?.code || '').trim();
             if (NATIVE_CREDENTIAL_CLEAR_CODES.has(verifyCode)) {
-              clearNativeDeviceCredential(hostId);
+              clearNativeDeviceCredential(hostId, credentialId);
               const err = new Error(verifyData?.error || 'This phone key was revoked by the Host.');
               err.code = 'credential_revoked';
               err.errorTarget = 'host';
@@ -5272,20 +5305,24 @@
         // replace: the ID was confirmed for this immutable permanent address (Cloud directory or Relay-accepted
         // login), so an older different owner on this device can only be a wrong pairing; the native store
         // accepts it only for h- addresses.
-        async function bindCredentialPin(origin, id, replace = false) {
+        async function bindCredentialPin(origin, id, replace = false, isCancelled = null) {
+          if (typeof isCancelled === 'function' && isCancelled()) return false;
           if (window.Capacitor?.isNativePlatform?.()) {
             if (typeof appHosts?.bindPair !== 'function') throw new Error('The Host pairing store is unavailable.');
             const siteOrigin = origin.replace(managedSuffix, '--sites' + managedSuffix);
             const confirmed = replace && permanentOrigin.test(origin);
             let bound = true;
             for (const target of [origin, siteOrigin]) {
+              if (typeof isCancelled === 'function' && isCancelled()) return false;
               const result = await appHosts.bindPair(
                 confirmed ? { origin: target, hostId: id, replace: true } : { origin: target, hostId: id });
+              if (typeof isCancelled === 'function' && isCancelled()) return false;
               if (result?.bound === false) bound = false;
               else if (result?.bound !== true) throw new Error('Could not bind the Host address.');
             }
             if (!bound) return false;
           }
+          if (typeof isCancelled === 'function' && isCancelled()) return false;
           boundDashboardPins.set(origin, id);
           return true;
         }
@@ -6316,7 +6353,9 @@
             confirmedTokenData: null,
             confirmedDashExpiresAtMs: null,
             authConfirmed: false,
-            lastUnresolvedTransport: null,
+            lastUnresolvedHostTransport: null,
+            lastUnresolvedCloudTransport: null,
+            lastUnresolvedTarget: null,
           };
           const clearAttemptState = () => {
             attemptState.lockedSavedOrigin = null;
@@ -6331,7 +6370,9 @@
             attemptState.confirmedTokenData = null;
             attemptState.confirmedDashExpiresAtMs = null;
             attemptState.authConfirmed = false;
-            attemptState.lastUnresolvedTransport = null;
+            attemptState.lastUnresolvedHostTransport = null;
+            attemptState.lastUnresolvedCloudTransport = null;
+            attemptState.lastUnresolvedTarget = null;
           };
           if (abortController?.signal) {
             abortController.signal.addEventListener('abort', clearAttemptState, { once: true });
@@ -6351,13 +6392,21 @@
           }
 
           const finishAtDeadline = () => {
-            const unresolved = attemptState.lastUnresolvedTransport
-              ? { ...attemptState.lastUnresolvedTransport }
+            const unresolvedHost = attemptState.lastUnresolvedHostTransport
+              ? { ...attemptState.lastUnresolvedHostTransport }
               : null;
+            const unresolvedCloud = attemptState.lastUnresolvedCloudTransport
+              ? { ...attemptState.lastUnresolvedCloudTransport }
+              : null;
+            const preferredTarget = attemptState.lastUnresolvedTarget;
             const wasAuthConfirmed = Boolean(attemptState.authConfirmed);
+            const wasEnrolledConfirmed = Boolean(attemptState.confirmedCredentialId);
             clearAttemptState();
             closeAccountBindOverlay();
-            if (unresolved?.target === 'cloud') {
+            if (
+              (preferredTarget === 'cloud' && unresolvedCloud) ||
+              (!unresolvedHost && unresolvedCloud)
+            ) {
               manualEntryOrigin = 'offline';
               setConnectSurfaceVisible(true);
               setStatus(
@@ -6368,8 +6417,8 @@
             }
             manualEntryOrigin = 'none';
             setConnectSurfaceVisible(true);
-            if (unresolved?.target === 'host') {
-              const unreachableOrigin = unresolved.origin || hostDisplayName;
+            if (unresolvedHost) {
+              const unreachableOrigin = unresolvedHost.origin || hostDisplayName;
               setStatus(
                 `${hostDisplayName} is bound to your account, but ${buildHostUnreachableMessage(unreachableOrigin)}`,
                 'error'
@@ -6379,6 +6428,12 @@
             if (wasAuthConfirmed) {
               setStatus(
                 'Your account is bound, but the Host did not finish opening. Open it again from My Hosts.'
+              );
+              return;
+            }
+            if (wasEnrolledConfirmed) {
+              setStatus(
+                'Your account is bound and this phone is paired, but sign-in did not finish. Open this Host from My Hosts to continue signing in.'
               );
               return;
             }
@@ -6489,8 +6544,11 @@
               }
               if (Array.isArray(data?.hosts)) {
                 // Cloud list succeeded: clear unresolved Cloud failure only (never erase a pending Host failure).
-                if (attemptState.lastUnresolvedTransport?.target === 'cloud') {
-                  attemptState.lastUnresolvedTransport = null;
+                attemptState.lastUnresolvedCloudTransport = null;
+                if (attemptState.lastUnresolvedTarget === 'cloud') {
+                  attemptState.lastUnresolvedTarget = attemptState.lastUnresolvedHostTransport
+                    ? 'host'
+                    : null;
                 }
                 const maxHosts = Number(data.max_hosts_per_account) || currentMaxHostsPerAccount;
                 renderMyHostsList(data.hosts, accountSession, maxHosts);
@@ -6543,10 +6601,17 @@
                       return;
                     }
                     if (handoffResult?.status === 'transient_transport_failure') {
-                      attemptState.lastUnresolvedTransport = {
-                        target: handoffResult.target === 'cloud' ? 'cloud' : 'host',
-                        origin: handoffResult.origin || readyUrl,
-                      };
+                      if (handoffResult.target === 'cloud') {
+                        attemptState.lastUnresolvedCloudTransport = {
+                          origin: handoffResult.origin || ACCOUNT_CLOUD_ORIGIN,
+                        };
+                        attemptState.lastUnresolvedTarget = 'cloud';
+                      } else {
+                        attemptState.lastUnresolvedHostTransport = {
+                          origin: handoffResult.origin || readyUrl,
+                        };
+                        attemptState.lastUnresolvedTarget = 'host';
+                      }
                     } else {
                       clearAttemptState();
                       return;
@@ -6572,10 +6637,17 @@
                 return;
               }
               if (pollErr?.transportUnavailable) {
-                attemptState.lastUnresolvedTransport = {
-                  target: pollErr.errorTarget === 'cloud' ? 'cloud' : 'host',
-                  origin: pollErr.requestOrigin || ACCOUNT_CLOUD_ORIGIN,
-                };
+                if (pollErr.errorTarget === 'cloud') {
+                  attemptState.lastUnresolvedCloudTransport = {
+                    origin: pollErr.requestOrigin || ACCOUNT_CLOUD_ORIGIN,
+                  };
+                  attemptState.lastUnresolvedTarget = 'cloud';
+                } else {
+                  attemptState.lastUnresolvedHostTransport = {
+                    origin: pollErr.requestOrigin || ACCOUNT_CLOUD_ORIGIN,
+                  };
+                  attemptState.lastUnresolvedTarget = 'host';
+                }
               } else {
                 clearAttemptState();
                 closeAccountBindOverlay();
@@ -6880,15 +6952,18 @@
         }
 
         async function bindManagedHostPins(savedOrigin, targetOrigin, pin, isCancelled) {
-          if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+          if (isCancelled && isCancelled()) return false;
+          const savedBound = await bindCredentialPin(savedOrigin, pin, true, isCancelled);
+          if (isCancelled && isCancelled()) return false;
+          if (!savedBound) {
             throw new Error('Could not verify the permanent Host address.');
           }
-          if (isCancelled && isCancelled()) return false;
           if (targetOrigin !== savedOrigin) {
-            if (!(await bindCredentialPin(targetOrigin, pin, true))) {
+            const targetBound = await bindCredentialPin(targetOrigin, pin, true, isCancelled);
+            if (isCancelled && isCancelled()) return false;
+            if (!targetBound) {
               throw new Error('Could not verify the Host address.');
             }
-            if (isCancelled && isCancelled()) return false;
           }
           return true;
         }
@@ -7026,8 +7101,11 @@
                       ? redeemed.expires_at_ms
                       : null;
                   retryState.authConfirmed = true;
-                  if (retryState.lastUnresolvedTransport?.target === 'host') {
-                    retryState.lastUnresolvedTransport = null;
+                  retryState.lastUnresolvedHostTransport = null;
+                  if (retryState.lastUnresolvedTarget === 'host') {
+                    retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                      ? 'cloud'
+                      : null;
                   }
                 }
               } else {
@@ -7057,14 +7135,20 @@
                           ? enrolled.expires_at_ms
                           : null;
                       retryState.authConfirmed = true;
-                      if (retryState.lastUnresolvedTransport?.target === 'host') {
-                        retryState.lastUnresolvedTransport = null;
+                      retryState.lastUnresolvedHostTransport = null;
+                      if (retryState.lastUnresolvedTarget === 'host') {
+                        retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                          ? 'cloud'
+                          : null;
                       }
                     }
                   } else if (retryState) {
                     retryState.confirmedCredentialId = enrolled.credential_id.trim();
-                    if (retryState.lastUnresolvedTransport?.target === 'host') {
-                      retryState.lastUnresolvedTransport = null;
+                    retryState.lastUnresolvedHostTransport = null;
+                    if (retryState.lastUnresolvedTarget === 'host') {
+                      retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                        ? 'cloud'
+                        : null;
                     }
                   } else {
                     // Preserve confirmed credential_id even if best-effort localStorage write failed.
@@ -7119,8 +7203,11 @@
                   if (retryState) {
                     retryState.confirmedDashToken = dashToken;
                     retryState.authConfirmed = true;
-                    if (retryState.lastUnresolvedTransport?.target === 'host') {
-                      retryState.lastUnresolvedTransport = null;
+                    retryState.lastUnresolvedHostTransport = null;
+                    if (retryState.lastUnresolvedTarget === 'host') {
+                      retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                        ? 'cloud'
+                        : null;
                     }
                   }
                 } catch (nativeErr) {
@@ -7213,8 +7300,13 @@
                   if (errCode) err.code = errCode;
                   throw err;
                 }
-                if (retryState?.lastUnresolvedTransport?.target === 'cloud') {
-                  retryState.lastUnresolvedTransport = null;
+                if (retryState) {
+                  retryState.lastUnresolvedCloudTransport = null;
+                  if (retryState.lastUnresolvedTarget === 'cloud') {
+                    retryState.lastUnresolvedTarget = retryState.lastUnresolvedHostTransport
+                      ? 'host'
+                      : null;
+                  }
                 }
                 if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
                   throw new Error('Could not verify the bound Host identity.');
@@ -7227,8 +7319,11 @@
                   retryState.confirmedDashToken = dashToken;
                   retryState.confirmedTokenData = tokenData;
                   retryState.authConfirmed = true;
-                  if (retryState.lastUnresolvedTransport?.target === 'host') {
-                    retryState.lastUnresolvedTransport = null;
+                  retryState.lastUnresolvedHostTransport = null;
+                  if (retryState.lastUnresolvedTarget === 'host') {
+                    retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                      ? 'cloud'
+                      : null;
                   }
                 }
               }
@@ -8545,28 +8640,50 @@
           const retryState = retryOptions?.retryState || null;
           const shouldContinue =
             typeof retryOptions?.shouldContinue === 'function' ? retryOptions.shouldContinue : null;
+          const checkCancelled = () => {
+            if (signal?.aborted || (shouldContinue && !shouldContinue())) {
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
+          };
+          checkCancelled();
           const cleanOrigin = origin.replace(/\/+$/, '');
           const pendingRedeem = retryState?.pendingRedeemRequest || null;
           const parsedExpMs = payload.expiresAt ? parseUtcTimestampMs(payload.expiresAt) : NaN;
           const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
-          const canReplay = Boolean(
-            pendingRedeem &&
+          let isReplayAfterTransport = false;
+          let requestBody;
+          if (pendingRedeem) {
+            const scopeMatches =
               pendingRedeem.origin === cleanOrigin &&
               pendingRedeem.hostId === payload.hostId &&
-              pendingRedeem.enrollmentId === payload.enrollmentId &&
-              Date.now() < pendingRedeem.expiresAtMs
-          );
-          const isReplayAfterTransport = Boolean(
-            canReplay && retryState?.redeemHadTransportAmbiguity
-          );
-          let requestBody;
-          if (canReplay) {
+              pendingRedeem.enrollmentId === payload.enrollmentId;
+            const wasAmbiguous = Boolean(retryState?.redeemHadTransportAmbiguity);
+            if (!scopeMatches) {
+              if (retryState) {
+                retryState.pendingRedeemRequest = null;
+                retryState.redeemHadTransportAmbiguity = false;
+              }
+              throw new Error('Bound Host address or identity changed during connection.');
+            }
+            if (Date.now() >= pendingRedeem.expiresAtMs) {
+              if (retryState) {
+                retryState.pendingRedeemRequest = null;
+                retryState.redeemHadTransportAmbiguity = false;
+              }
+              const err = new Error(
+                wasAmbiguous
+                  ? 'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+                  : 'This pairing QR code has expired. Scan a new Pairing QR or sign in with your Host password.'
+              );
+              err.code = 'enrollment_proof_expired';
+              err.errorTarget = 'host';
+              throw err;
+            }
+            isReplayAfterTransport = wasAmbiguous;
             requestBody = pendingRedeem.body;
           } else {
-            if (pendingRedeem && retryState) {
-              retryState.pendingRedeemRequest = null;
-              retryState.redeemHadTransportAmbiguity = false;
-            }
             requestBody = JSON.stringify({
               enrollment_id: payload.enrollmentId,
               enrollment_secret: payload.enrollmentSecret,
@@ -8606,7 +8723,9 @@
               operation: 'qr_redeem_one_time',
               origin: cleanOrigin,
             });
+            checkCancelled();
           } catch (reqErr) {
+            checkCancelled();
             if (retryState && reqErr?.hostTransportUnavailable) {
               retryState.redeemHadTransportAmbiguity = true;
             }

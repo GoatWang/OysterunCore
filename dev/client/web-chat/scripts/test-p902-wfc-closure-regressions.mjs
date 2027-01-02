@@ -2291,3 +2291,960 @@ test('P909 T4 (Route Drift Guard, Cloud-List Deadline vs Pending Host Failure, a
     assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
   }
 });
+
+test('P909 T5 (A1: Expired Pending Enroll, One-Time Redeem, And Verify Proof Never Re-Sign Or Re-Send)', async (t) => {
+  const permanentUrl = 'https://h-p909t50000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t5';
+  const fp = 'fp-p909-t5';
+  const session = {
+    session_token: 'sess-p909-t5',
+    user_id: 'user-p909-t5',
+    provider: 'apple',
+    email_display: 't5@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) Enroll proof with 1.1s left -> 502 on poll 1 -> poll 2 at +1.5s past expiry MUST fail closed without re-signing
+  {
+    let fakeNow = 1_700_900_000_000;
+    let bound = false;
+    let enrollCalls = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'ExpireEnroll Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'ExpireEnroll Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          enrollCalls += 1;
+          return { ok: false, status: 502, headers: new Headers(), text: async () => '<html>502</html>' };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a1-enroll',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a1-exp',
+          enrollment_secret: 'sec-a1-exp',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 1100).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+    assert.equal(enrollCalls, 1);
+    assert.equal(app.deviceKeyCalls.ensureHostKey, 1);
+    assert.equal(app.deviceKeyCalls.signPayload, 1);
+
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(enrollCalls, 1, 'A1: Expired pending enroll must NOT re-send /auth/devices/enroll');
+    assert.equal(app.deviceKeyCalls.ensureHostKey, 1, 'A1: Expired pending enroll must NOT call ensureHostKey again');
+    assert.equal(app.deviceKeyCalls.signPayload, 1, 'A1: Expired pending enroll must NOT trigger a second biometric signPayload');
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(
+      app.el('status').textContent,
+      'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+    );
+  }
+
+  // (b) One-time redeem with 1.1s left -> 503 on poll 1 -> poll 2 at +1.5s past expiry MUST fail closed without re-sending
+  {
+    let fakeNow = 1_700_910_000_000;
+    let bound = false;
+    let redeemCalls = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'ExpireRedeem Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'ExpireRedeem Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/qr/redeem-one-time') {
+          redeemCalls += 1;
+          return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>503</html>' };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a1-redeem',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: false,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a1-redeem',
+          enrollment_secret: 'sec-a1-redeem',
+          host_fingerprint: fp,
+          allow_device_key: false,
+          expires_at: new Date(fakeNow + 1100).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+    assert.equal(redeemCalls, 1);
+
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(redeemCalls, 1, 'A1: Expired pending redeem must NOT re-send /auth/qr/redeem-one-time');
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(
+      app.el('status').textContent,
+      'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+    );
+  }
+
+  // (c) Legacy Host omitted-token enroll -> challenge (30s) -> verify 503 -> +31s past challenge expiry inside 45s wait ->
+  //     MUST stop with Sign-in timed out without requesting a 2nd challenge or triggering a 3rd biometric prompt!
+  {
+    let fakeNow = 1_700_920_000_000;
+    let bound = false;
+    let challengeCalls = 0;
+    let verifyCalls = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'ExpireVerify Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'ExpireVerify Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_a1_verify',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          challengeCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              challenge_id: `chl-a1-${challengeCalls}`,
+              host_id: hostId,
+              host_fingerprint: fp,
+              nonce: `n-${challengeCalls}`,
+              expires_at_ms: fakeNow + 30_000,
+              canonical_payload: `canon-${challengeCalls}`,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/verify-key') {
+          verifyCalls += 1;
+          return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>503</html>' };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a1-verify',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a1-verify',
+          enrollment_secret: 'sec-a1-verify',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+    assert.equal(challengeCalls, 1);
+    assert.equal(verifyCalls, 1);
+    assert.equal(app.deviceKeyCalls.signPayload, 2);
+
+    fakeNow += 31_000;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(challengeCalls, 1, 'A1: Expired pending verify must NOT fetch a second challenge');
+    assert.equal(verifyCalls, 1, 'A1: Expired pending verify must NOT send a second verify-key');
+    assert.equal(app.deviceKeyCalls.signPayload, 2, 'A1: Expired pending verify must NOT trigger a 3rd biometric prompt');
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.match(app.el('status').textContent || '', /Sign-in timed out/i);
+    assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_a1_verify', 'Device key must remain preserved');
+  }
+});
+
+test('P909 T6 (A2: Mid-Flight Cancellation & Delayed Stale-Credential Guards Prevent Late Side Effects)', async (t) => {
+  const permanentUrl = 'https://h-p909t60000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t6';
+  const fp = 'fp-p909-t6';
+  const session = {
+    session_token: 'sess-p909-t6',
+    user_id: 'user-p909-t6',
+    provider: 'apple',
+    email_display: 't6@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) Cancel during sha256HexOfBase64 (crypto.subtle.digest) -> ZERO signPayload & ZERO enroll
+  {
+    let bound = false;
+    let resolveDigest;
+    const digestPaused = new Promise((r) => {
+      resolveDigest = r;
+    });
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'CancelDigest Mac',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'CancelDigest Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    Object.defineProperty(app.w, 'crypto', {
+      configurable: true,
+      value: {
+        subtle: {
+          digest: async (...args) => {
+            await digestPaused;
+            return origDigest(...args);
+          },
+        },
+      },
+    });
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a2-digest',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a2-digest',
+          enrollment_secret: 'sec-a2-digest',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(40);
+
+    // User cancels ("Go to My Hosts") while sha256HexOfBase64 is suspended
+    app.el('account-bind-cancel-btn').click();
+    await flush(20);
+    resolveDigest();
+    await flush(60);
+
+    assert.equal(app.deviceKeyCalls.signPayload, 0, 'A2: Cancel during sha256HexOfBase64 must NEVER call signPayload');
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/devices/enroll')).length, 0);
+  }
+
+  // (b) Cancel during first bindPair(origin) -> ZERO second bindPair(--sites)
+  {
+    let bound = false;
+    let resolveFirstBind;
+    const firstBindPaused = new Promise((r) => {
+      resolveFirstBind = r;
+    });
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      bindPairOverride: async () => {
+        await firstBindPaused;
+        return { bound: true };
+      },
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'CancelBindPair Mac',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'CancelBindPair Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a2-bindpair',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: false,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a2-bp',
+          enrollment_secret: 'sec-a2-bp',
+          host_fingerprint: fp,
+          allow_device_key: false,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(40);
+    assert.equal(app.bindPairCalls.length, 1);
+
+    app.el('account-bind-cancel-btn').click();
+    await flush(20);
+    resolveFirstBind();
+    await flush(60);
+    assert.equal(app.bindPairCalls.length, 1, 'A2: Cancel during first bindPair must NEVER invoke second --sites bindPair');
+  }
+
+  // (c) Delayed challenge 403 credential_revoked resolving AFTER cancel & newer credential saved ->
+  //     MUST NOT delete newer credential_id, and delayed 200 challenge after cancel MUST NOT call signPayload!
+  for (const mode of ['delayed_revoked', 'delayed_ok']) {
+    let bound = false;
+    let resolveChallenge;
+    const challengePaused = new Promise((r) => {
+      resolveChallenge = r;
+    });
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nativeDeviceKeys: { [hostId]: { credential_id: 'dev_old_a2', host_id: hostId } },
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'CancelChallenge Mac',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'CancelChallenge Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          return {
+            ok: mode === 'delayed_ok',
+            status: mode === 'delayed_ok' ? 200 : 403,
+            headers: new Headers(),
+            text: async () => {
+              await challengePaused;
+              if (mode === 'delayed_ok') {
+                return JSON.stringify({
+                  challenge_id: 'chl-delayed-ok',
+                  host_id: hostId,
+                  host_fingerprint: fp,
+                  nonce: 'n-del',
+                  expires_at_ms: Date.now() + 30_000,
+                  canonical_payload: 'canon-del',
+                });
+              }
+              return JSON.stringify({ code: 'credential_revoked', error: 'Revoked' });
+            },
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: `bind-a2-${mode}`,
+        host_id: hostId,
+        host_fingerprint: fp,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(40);
+
+    // Cancel while /auth/challenge body read is paused, and simulate a newer pairing replacing localStorage
+    app.el('account-bind-cancel-btn').click();
+    app.w.localStorage.setItem(
+      NATIVE_DEVICE_KEYS_STORAGE_KEY,
+      JSON.stringify({ [hostId]: { credential_id: 'dev_newer_a2', host_id: hostId } })
+    );
+    resolveChallenge();
+    await flush(60);
+
+    assert.equal(
+      app.getNativeDeviceKeys()[hostId]?.credential_id,
+      'dev_newer_a2',
+      `A2 (${mode}): Delayed stale challenge response must NEVER wipe newer credential_id`
+    );
+    assert.equal(
+      app.deviceKeyCalls.signPayload,
+      0,
+      `A2 (${mode}): Delayed challenge response after cancel must NEVER invoke signPayload`
+    );
+  }
+});
+
+test('P909 T7 (A3: Terminal HTTP 410/429 Preserved Without Retry Even When Body Read Throws TypeError)', async (t) => {
+  const permanentUrl = 'https://h-p909t70000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t7';
+  const fp = 'fp-p909-t7';
+  const session = {
+    session_token: 'sess-p909-t7',
+    user_id: 'user-p909-t7',
+    provider: 'apple',
+    email_display: 't7@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  for (const status of [410, 429]) {
+    for (const readerMode of ['text_throws', 'json_only_throws']) {
+      let fakeNow = 1_700_950_000_000;
+      let bound = false;
+      let enrollCalls = 0;
+      const app = mountBootstrap({
+        platform: 'ios',
+        native: true,
+        session,
+        nowFn: () => fakeNow,
+        responder: (url) => {
+          if (url.pathname === '/v1/account/bind/preview') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                host_id: hostId,
+                host_display_name: `Term${status} Mac`,
+                expires_at: new Date(fakeNow + 600_000).toISOString(),
+                already_owned_by_you: false,
+                bound_hosts_count: 0,
+                max_hosts_per_account: 5,
+                quota_exceeded: false,
+              }),
+            };
+          }
+          if (url.pathname === '/v1/account/bind') {
+            bound = true;
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+          }
+          if (url.pathname === '/v1/account/hosts') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                hosts: bound ? [{ host_id: hostId, display_name: `Term${status} Mac`, permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+                max_hosts_per_account: 5,
+              }),
+            };
+          }
+          if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+            enrollCalls += 1;
+            if (readerMode === 'text_throws') {
+              return {
+                ok: false,
+                status,
+                headers: new Headers(),
+                text: async () => {
+                  throw new TypeError('Load failed');
+                },
+              };
+            }
+            return {
+              ok: false,
+              status,
+              headers: new Headers(),
+              json: async () => {
+                throw new TypeError('Load failed');
+              },
+            };
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+        },
+      });
+      t.after(() => app.dom.window.close());
+      await flush(40);
+
+      app.setQrScanResult(
+        JSON.stringify({
+          type: 'oysterun_account_bind',
+          version: 2,
+          bind_code: `bind-a3-${status}-${readerMode}`,
+          host_id: hostId,
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+          local_enrollment: {
+            enrollment_id: `enr-a3-${status}-${readerMode}`,
+            enrollment_secret: 'sec-a3',
+            host_fingerprint: fp,
+            allow_device_key: true,
+            expires_at: new Date(fakeNow + 600_000).toISOString(),
+          },
+        })
+      );
+      app.el('empty-scan-qr-btn').click();
+      await flush(40);
+      app.el('account-bind-confirm-btn').click();
+      await flush(60);
+
+      // Advance timers to verify no retry was scheduled
+      fakeNow += 3000;
+      app.fireTimersWithDelay(1500);
+      await flush(40);
+
+      assert.equal(enrollCalls, 1, `A3 (${status}/${readerMode}): Must NEVER retry terminal HTTP ${status}`);
+      assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+      assert.match(app.el('status').textContent || '', new RegExp(`HTTP ${status}`));
+    }
+  }
+});
+
+test('P909 T8 (A4: Separate Host vs Cloud Transport Tracking & Legacy Enrolled Progress At 45s Deadline)', async (t) => {
+  const permanentUrl = 'https://h-p909t80000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t8';
+  const fp = 'fp-p909-t8';
+  const session = {
+    session_token: 'sess-p909-t8',
+    user_id: 'user-p909-t8',
+    provider: 'apple',
+    email_display: 't8@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) Poll 1: Host enroll 503 -> Poll 2: Cloud list 502 -> Poll 3: Cloud list 200 (Host offline) ->
+  //     45s deadline MUST still preserve unresolved Host failure (not pairing-incomplete, not Cloud offline)!
+  {
+    let fakeNow = 1_700_980_000_000;
+    let bound = false;
+    let cloudPoll = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'MixedFail Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          if (!bound) {
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+          }
+          cloudPoll += 1;
+          if (cloudPoll === 1) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                hosts: [{ host_id: hostId, display_name: 'MixedFail Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }],
+                max_hosts_per_account: 5,
+              }),
+            };
+          }
+          if (cloudPoll === 2) {
+            return { ok: false, status: 502, headers: new Headers(), text: async () => '<html>Cloud 502</html>' };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: [{ host_id: hostId, display_name: 'MixedFail Mac', permanent_url: permanentUrl, online: false, remote_eligible: true, capabilities: { zero_trust_host_login: true } }],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>Host 503</html>' };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a4-mixed',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a4-mixed',
+          enrollment_secret: 'sec-a4-mixed',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    // Poll 2 (Cloud 502)
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+
+    // Poll 3 (Cloud 200, Host offline)
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+
+    // 45s deadline fires
+    fakeNow += 45_000;
+    app.fireTimersWithDelay(45000);
+    await flush(40);
+
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.match(app.el('status').textContent || '', /MixedFail Mac is bound to your account, but Cannot reach an Oysterun Host/i);
+    assert.doesNotMatch(app.el('status').textContent || '', /Oysterun Cloud cannot be reached/i);
+    assert.doesNotMatch(app.el('status').textContent || '', /has not completed local Host pairing yet/i);
+  }
+
+  // (b) Legacy Host enroll confirmed (token omitted) -> /auth/challenge hangs until 45s deadline ->
+  //     status MUST reflect that phone IS paired (not "has not completed local Host pairing yet")!
+  {
+    let fakeNow = 1_700_990_000_000;
+    let bound = false;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url, init) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'LegacyHang Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'LegacyHang Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_a4_legacy_hang',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          return new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const e = new Error('Aborted');
+              e.name = 'AbortError';
+              reject(e);
+            });
+          });
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a4-legacyhang',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a4-legacyhang',
+          enrollment_secret: 'sec-a4-legacyhang',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    fakeNow += 46_000;
+    app.fireTimersWithDelay(45000);
+    await flush(40);
+
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(
+      app.el('status').textContent,
+      'Your account is bound and this phone is paired, but sign-in did not finish. Open this Host from My Hosts to continue signing in.'
+    );
+    assert.doesNotMatch(app.el('status').textContent || '', /has not completed local Host pairing yet/i);
+  }
+});

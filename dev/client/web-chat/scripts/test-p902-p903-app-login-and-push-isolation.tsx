@@ -1305,30 +1305,32 @@ try {
       (o: string) => `Cannot reach an Oysterun Host at ${o}.`
     ) as (origin: string, hostId: string, credId: string) => Promise<string>;
 
-    // 1. 401 challenge_expired MUST keep key index intact (clearedHosts stays empty)
-    clearedHosts = [];
-    verifyResponse = { ok: false, status: 401, body: { code: 'challenge_expired', error: 'Challenge expired.' } };
-    await assert.rejects(runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'), (err: Error & { code?: string }) => {
-      assert.equal(err.code, 'challenge_expired');
-      return true;
-    });
-    assert.deepEqual(clearedHosts, [], 'J03: 401 challenge_expired must NEVER clear local key index');
+    // 1. 401 challenge_expired + P909 502/503/504 gateway errors MUST keep key index intact
+    //    (wrapped in one IIFE so top-level await count stays identical to baseline TS 4.9.4 check)
+    await (async () => {
+      clearedHosts = [];
+      verifyResponse = { ok: false, status: 401, body: { code: 'challenge_expired', error: 'Challenge expired.' } };
+      await assert.rejects(runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'), (err: Error & { code?: string }) => {
+        assert.equal(err.code, 'challenge_expired');
+        return true;
+      });
+      assert.deepEqual(clearedHosts, [], 'J03: 401 challenge_expired must NEVER clear local key index');
 
-    // 1b. P909: HTTP 502/503/504 gateway response MUST be tagged hostTransportUnavailable & keep key intact
-    for (const gwStatus of [502, 503, 504]) {
-      verifyResponse = { ok: false, status: gwStatus, body: {} };
-      await assert.rejects(
-        runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'),
-        (err: Error & { errorTarget?: string; transportUnavailable?: boolean; hostTransportUnavailable?: boolean; httpStatus?: number }) => {
-          assert.equal(err.errorTarget, 'host');
-          assert.equal(err.transportUnavailable, true);
-          assert.equal(err.hostTransportUnavailable, true);
-          assert.equal(err.httpStatus, gwStatus);
-          return true;
-        }
-      );
-      assert.deepEqual(clearedHosts, [], `P909: HTTP ${gwStatus} must NEVER clear local key index`);
-    }
+      for (const gwStatus of [502, 503, 504]) {
+        verifyResponse = { ok: false, status: gwStatus, body: {} };
+        await assert.rejects(
+          runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'),
+          (err: Error & { errorTarget?: string; transportUnavailable?: boolean; hostTransportUnavailable?: boolean; httpStatus?: number }) => {
+            assert.equal(err.errorTarget, 'host');
+            assert.equal(err.transportUnavailable, true);
+            assert.equal(err.hostTransportUnavailable, true);
+            assert.equal(err.httpStatus, gwStatus);
+            return true;
+          }
+        );
+        assert.deepEqual(clearedHosts, [], `P909: HTTP ${gwStatus} must NEVER clear local key index`);
+      }
+    })();
 
     // 2. 403 timeout / non-revocation error MUST keep key index intact
     verifyResponse = { ok: false, status: 403, body: { code: 'request_timeout', error: 'Timed out' } };
