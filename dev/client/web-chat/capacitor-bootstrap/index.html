@@ -2581,10 +2581,13 @@
           }
         }
 
-        async function resolveTrustedStageForHostOrigin(origin, hintStage, signal) {
+        async function resolveTrustedStageForHostOrigin(origin, hintStage, signal, options = {}) {
           const direct = normalizeTrustedHostCloudStage(hintStage);
           if (direct) return direct;
-          const opts = await fetchHostZeroTrustLoginOptions(origin, signal);
+          const opts = await fetchHostZeroTrustLoginOptions(origin, signal, {
+            shouldContinue: options?.shouldContinue,
+            skipMetadataCache: true,
+          });
           return normalizeTrustedHostCloudStage(opts?.cloud_stage || opts?.cloud_api_stage);
         }
 
@@ -2683,7 +2686,8 @@
             trustedStage = await resolveTrustedStageForHostOrigin(
               origin,
               enrollment?.cloud_stage || enrollment?.cloud_api_stage,
-              signal
+              signal,
+              { shouldContinue }
             );
             checkCancelled();
             const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
@@ -2921,13 +2925,22 @@
 
         async function fetchHostZeroTrustLoginOptions(origin, signal, options = {}) {
           const cleanOrigin = origin.replace(/\/+$/, '');
+          const shouldContinue =
+            typeof options?.shouldContinue === 'function' ? options.shouldContinue : null;
+          const isStale = () => Boolean(signal?.aborted || (shouldContinue && !shouldContinue()));
           try {
+            if (isStale()) {
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
             const suffix = options?.forceRefresh ? '?refresh_push_metadata=1' : '';
             const resp = await performTaggedRequest({
               target: 'host',
               operation: 'login_options',
               origin: cleanOrigin,
               signal,
+              shouldContinue,
               fetchFn: () =>
                 fetch(`${cleanOrigin}/auth/login-options${suffix}`, {
                   signal,
@@ -2941,7 +2954,13 @@
               origin: cleanOrigin,
               allowInvalidJson: true,
             });
+            if (isStale()) {
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
             if (
+              !options?.skipMetadataCache &&
               data &&
               typeof data === 'object' &&
               data.push_metadata_verified === true &&
@@ -2957,7 +2976,12 @@
             }
             return data;
           } catch (err) {
-            if (isAbortError(err) || signal?.aborted) throw err;
+            if (isAbortError(err) || isStale()) {
+              if (isAbortError(err)) throw err;
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
             return null;
           }
         }
@@ -3065,6 +3089,9 @@
               if (challengeCode) err.code = challengeCode;
               throw err;
             }
+            if (typeof retryOptions?.onHostReachable === 'function') {
+              retryOptions.onHostReachable();
+            }
             const canonical =
               challengeData.canonical_payload ||
               buildP851CanonicalPayload({
@@ -3102,7 +3129,8 @@
             trustedStage = await resolveTrustedStageForHostOrigin(
               origin,
               challengeData?.cloud_stage || challengeData?.cloud_api_stage,
-              signal
+              signal,
+              { shouldContinue }
             );
             checkCancelled();
             const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
@@ -7197,7 +7225,19 @@
                     pin,
                     confirmedCredId,
                     options.signal,
-                    { retryState, shouldContinue }
+                    {
+                      retryState,
+                      shouldContinue,
+                      onHostReachable: () => {
+                        if (!retryState) return;
+                        retryState.lastUnresolvedHostTransport = null;
+                        if (retryState.lastUnresolvedTarget === 'host') {
+                          retryState.lastUnresolvedTarget = retryState.lastUnresolvedCloudTransport
+                            ? 'cloud'
+                            : null;
+                        }
+                      },
+                    }
                   );
                   if (isCancelled()) return { status: 'cancelled' };
                   if (retryState) {

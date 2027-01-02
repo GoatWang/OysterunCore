@@ -3248,3 +3248,469 @@ test('P909 T8 (A4: Separate Host vs Cloud Transport Tracking & Legacy Enrolled P
     assert.doesNotMatch(app.el('status').textContent || '', /has not completed local Host pairing yet/i);
   }
 });
+
+test('P909 T9 (A2a: Stale Delayed /auth/login-options During Pairing Never Overwrites Newer Verified Push Epoch)', async (t) => {
+  const permanentUrl = 'https://h-p909t90000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t9';
+  const fp = 'fp-p909-t9';
+  const TRUSTED_META_KEY = 'oysterun.p903.trusted_host_push_meta.v1';
+
+  for (const platform of ['ios', 'android']) {
+    for (const staleCause of ['account_switch', 'deadline_past_before_timer']) {
+      let fakeNow = 1_701_000_000_000;
+      let bound = false;
+      let resolveStaleLoginOptions;
+      const staleLoginOptionsPaused = new Promise((r) => {
+        resolveStaleLoginOptions = r;
+      });
+      const session = {
+        session_token: `sess-p909-t9-${platform}-${staleCause}`,
+        user_id: 'user-p909-t9-a',
+        provider: 'apple',
+        email_display: 't9@example.invalid',
+        expires_at: new Date(fakeNow + 86_400_000).toISOString(),
+      };
+      const nativeSyncCalls = [];
+
+      const app = mountBootstrap({
+        platform,
+        native: true,
+        session,
+        nowFn: () => fakeNow,
+        responder: (url) => {
+          if (url.pathname === '/v1/account/bind/preview') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                host_id: hostId,
+                host_display_name: 'EpochRace Mac',
+                expires_at: new Date(fakeNow + 600_000).toISOString(),
+                already_owned_by_you: false,
+                bound_hosts_count: 0,
+                max_hosts_per_account: 5,
+                quota_exceeded: false,
+              }),
+            };
+          }
+          if (url.pathname === '/v1/account/bind') {
+            bound = true;
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+          }
+          if (url.pathname === '/v1/account/hosts') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                hosts: bound ? [{ host_id: hostId, display_name: 'EpochRace Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+                max_hosts_per_account: 5,
+              }),
+            };
+          }
+          if (url.origin === permanentUrl && url.pathname === '/auth/login-options') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              text: async () => {
+                await staleLoginOptionsPaused;
+                return JSON.stringify({
+                  host_id: hostId,
+                  cloud_stage: 'beta',
+                  registration_epoch: 'ep_stale_e1_000000000000',
+                  push_metadata_verified: true,
+                });
+              },
+            };
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+        },
+      });
+      t.after(() => app.dom.window.close());
+      await flush(40);
+
+      // Install native push metadata sync spy for the active platform
+      const pluginName = platform === 'android' ? 'OysterunAndroidPush' : 'OysterunAppAttest';
+      app.w.Capacitor.Plugins[pluginName] = {
+        ...(app.w.Capacitor.Plugins[pluginName] || {}),
+        syncTrustedHostPushMetadata: async (args) => {
+          nativeSyncCalls.push(args);
+          return { ok: true };
+        },
+      };
+
+      // Start checked Account Bind without cloud_stage hint so resolveTrustedStageForHostOrigin hits /auth/login-options
+      app.setQrScanResult(
+        JSON.stringify({
+          type: 'oysterun_account_bind',
+          version: 2,
+          bind_code: `bind-a2a-${platform}-${staleCause}`,
+          host_id: hostId,
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+          local_enrollment: {
+            enrollment_id: `enr-a2a-${platform}-${staleCause}`,
+            enrollment_secret: 'sec-a2a',
+            host_fingerprint: fp,
+            allow_device_key: true,
+            expires_at: new Date(fakeNow + 600_000).toISOString(),
+          },
+        })
+      );
+      app.el('empty-scan-qr-btn').click();
+      await flush(40);
+      app.el('account-bind-confirm-btn').click();
+      await flush(50);
+
+      // Simulate newer verified epoch E2 committed while E1 /auth/login-options is still paused
+      app.w.localStorage.setItem(
+        TRUSTED_META_KEY,
+        JSON.stringify({
+          [hostId]: {
+            cloud_stage: 'beta',
+            registration_epoch: 'ep_newer_e2_111111111111',
+            updated_at: new Date(fakeNow).toISOString(),
+          },
+        })
+      );
+      let metaWritesAfterE2 = 0;
+      const origSetItem = app.w.localStorage.setItem.bind(app.w.localStorage);
+      app.w.localStorage.setItem = (k, v) => {
+        if (k === TRUSTED_META_KEY) metaWritesAfterE2 += 1;
+        return origSetItem(k, v);
+      };
+      const syncsBefore = nativeSyncCalls.length;
+
+      if (staleCause === 'account_switch') {
+        app.w.localStorage.setItem(
+          ACCOUNT_SESSION_KEY,
+          JSON.stringify({
+            session_token: 'sess-other-account',
+            user_id: 'user-p909-t9-b',
+            provider: 'google',
+            email_display: 'other@example.invalid',
+            expires_at: new Date(fakeNow + 86_400_000).toISOString(),
+          })
+        );
+      } else {
+        // Advance clock to 45,001 ms BEFORE firing the deadline timer callback
+        fakeNow += 45_001;
+      }
+
+      // Release stale E1 payload
+      resolveStaleLoginOptions();
+      await flush(60);
+
+      const storedMeta = JSON.parse(app.w.localStorage.getItem(TRUSTED_META_KEY) || '{}');
+      assert.equal(
+        storedMeta[hostId]?.registration_epoch,
+        'ep_newer_e2_111111111111',
+        `A2a (${platform}/${staleCause}): Stale E1 login-options MUST NOT overwrite newer verified epoch E2`
+      );
+      assert.equal(
+        metaWritesAfterE2,
+        0,
+        `A2a (${platform}/${staleCause}): Stale E1 login-options MUST cause 0 localStorage metadata writes`
+      );
+      assert.equal(
+        nativeSyncCalls.length - syncsBefore,
+        0,
+        `A2a (${platform}/${staleCause}): Stale E1 login-options MUST cause 0 native push metadata sync calls`
+      );
+      assert.equal(
+        app.fetches.filter((f) => f.url.endsWith('/auth/devices/enroll')).length,
+        0,
+        `A2a (${platform}/${staleCause}): Stale attempt MUST NOT proceed to /auth/devices/enroll`
+      );
+    }
+  }
+});
+
+test('P909 T10 (A4a: Clearing Host Unreachable On Recovered Challenge Before Biometric Prompt At 45s Deadline)', async (t) => {
+  const permanentUrl = 'https://h-p909t10000000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-t10';
+  const fp = 'fp-p909-t10';
+  const session = {
+    session_token: 'sess-p909-t10',
+    user_id: 'user-p909-t10',
+    provider: 'apple',
+    email_display: 't10@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) & (b): Legacy Host omits token -> challenge #1 fails (503 or Load failed + intermediate Cloud 502) ->
+  //            challenge #2 succeeds -> user waiting on biometric sign when 45s deadline fires ->
+  //            MUST show paired-but-sign-in-unfinished copy, NEVER Host-unreachable!
+  for (const scenario of ['challenge_503_then_ok', 'challenge_load_failed_plus_cloud_502_then_ok']) {
+    let fakeNow = 1_701_100_000_000;
+    let bound = false;
+    let cloudPoll = 0;
+    let challengeCalls = 0;
+    let signCallCount = 0;
+    let resolveSecondSign;
+    const secondSignPaused = new Promise((r) => {
+      resolveSecondSign = r;
+    });
+
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'RecoveredChallenge Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          if (!bound) {
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+          }
+          cloudPoll += 1;
+          if (scenario === 'challenge_load_failed_plus_cloud_502_then_ok' && cloudPoll === 2) {
+            return { ok: false, status: 502, headers: new Headers(), text: async () => '<html>Cloud 502</html>' };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: [{ host_id: hostId, display_name: 'RecoveredChallenge Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_a4a_rec',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          challengeCalls += 1;
+          if (challengeCalls === 1) {
+            if (scenario === 'challenge_503_then_ok') {
+              return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>503</html>' };
+            }
+            throw new TypeError('Load failed');
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              challenge_id: 'chl-a4a-recovered',
+              host_id: hostId,
+              host_fingerprint: fp,
+              nonce: 'n-a4a',
+              expires_at_ms: fakeNow + 30_000,
+              canonical_payload: 'canon-a4a',
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    // Pause the 2nd signPayload (login challenge signing) until after 45s deadline
+    const origSign = app.w.Capacitor.Plugins.OysterunDeviceKey.signPayload;
+    app.w.Capacitor.Plugins.OysterunDeviceKey.signPayload = async (args) => {
+      signCallCount += 1;
+      if (signCallCount === 2) {
+        await secondSignPaused;
+      }
+      return origSign(args);
+    };
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: `bind-a4a-${scenario}`,
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: `enr-a4a-${scenario}`,
+          enrollment_secret: 'sec-a4a',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+    assert.equal(challengeCalls, 1);
+
+    if (scenario === 'challenge_load_failed_plus_cloud_502_then_ok') {
+      // Poll 2: Cloud 502
+      fakeNow += 1500;
+      app.fireTimersWithDelay(1500);
+      await flush(60);
+    }
+
+    // Next poll at 43.5s: Cloud 200 + challenge #2 200 -> enters signPayload and pauses
+    fakeNow += 42_000;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(challengeCalls, 2);
+    assert.equal(signCallCount, 2);
+
+    // 45s deadline fires while awaiting biometric confirmation
+    fakeNow += 2000;
+    app.fireTimersWithDelay(45000);
+    await flush(40);
+
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(
+      app.el('status').textContent,
+      'Your account is bound and this phone is paired, but sign-in did not finish. Open this Host from My Hosts to continue signing in.',
+      `A4a (${scenario}): Recovered challenge waiting on biometric MUST report paired-but-sign-in-unfinished`
+    );
+    assert.doesNotMatch(app.el('status').textContent || '', /Cannot reach an Oysterun Host/i);
+
+    // Release delayed biometric signature after deadline -> must NOT send /auth/verify-key
+    resolveSecondSign();
+    await flush(50);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/verify-key')).length, 0);
+  }
+
+  // (c) Contrast: if later /auth/verify-key fails with 503 after challenge succeeded, 45s deadline DOES report Host unreachable!
+  {
+    let fakeNow = 1_701_200_000_000;
+    let bound = false;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'VerifyFail Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'VerifyFail Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_a4a_vfail',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              challenge_id: 'chl-a4a-vfail',
+              host_id: hostId,
+              host_fingerprint: fp,
+              nonce: 'n-vf',
+              expires_at_ms: fakeNow + 30_000,
+              canonical_payload: 'canon-vf',
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/verify-key') {
+          return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>503</html>' };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-a4a-vfail',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-a4a-vfail',
+          enrollment_secret: 'sec-a4a-vfail',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    fakeNow += 46_000;
+    app.fireTimersWithDelay(45000);
+    await flush(40);
+
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.match(app.el('status').textContent || '', /VerifyFail Mac is bound to your account, but Cannot reach an Oysterun Host/i);
+  }
+});
