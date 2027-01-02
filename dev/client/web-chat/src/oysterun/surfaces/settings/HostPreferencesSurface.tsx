@@ -72,12 +72,13 @@ import { markOysterunLifecycleResultSeen, OYSTERUN_RECOVERY_PROMPT_COPIED, readO
 import { showOysterunLifecycleResultNotice } from '../../OysterunLifecycleResultNotice';
 import * as OysterunNotificationRuntime from '../../OysterunNotificationRuntime';
 import {
+  getLastOysterunNativePushReconciliationResult,
   getOysterunNativePushAdapter,
   getOysterunPushReconciliationSnapshot,
   isOysterunCapacitorIOSRuntime,
   isOysterunNativePushRegistered,
   isOysterunNativePushRuntime,
-  reconcileOysterunNativePushRegistration,
+  reconcileOysterunNativePushWithResult,
   sendOysterunNativePushTestNotification,
   subscribeOysterunPushReconciliation,
 } from '../../OysterunNotificationRuntime';
@@ -1172,11 +1173,16 @@ export function HostPreferencesSurface() {
   >({});
   const pushTargetsLoadSeqRef = useRef(0);
   const pushTargetsInitialNoticePendingRef = useRef(false);
+  type PushTargetsLoadResult =
+    | { outcome: 'ready'; targets: PushTargetItem[] }
+    | { outcome: 'update_required' }
+    | { outcome: 'unavailable' }
+    | { outcome: 'superseded' };
   const applyPushTargetsResponse = useCallback(
     (
       payload: PushTargetsApiResponse | null | undefined,
       options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}
-    ) => {
+    ): Exclude<PushTargetsLoadResult, { outcome: 'superseded' }> => {
       const preserveDrafts = options.preserveDrafts === true;
       const hadPendingInitialNotice = pushTargetsInitialNoticePendingRef.current;
       pushTargetsInitialNoticePendingRef.current = false;
@@ -1192,7 +1198,7 @@ export function HostPreferencesSurface() {
         setPushDraftOverrides({});
         setPushUncertainIds({});
         pushDraftOpIdsRef.current = {};
-        return;
+        return { outcome: 'update_required' };
       }
       if (
         !payload ||
@@ -1213,7 +1219,7 @@ export function HostPreferencesSurface() {
             { error: true }
           );
         }
-        return;
+        return { outcome: 'unavailable' };
       }
       const nextTargets = Array.isArray(payload.targets) ? payload.targets : [];
       const serverUncertain = new Set(
@@ -1269,11 +1275,14 @@ export function HostPreferencesSurface() {
           return merged;
         });
       }
+      return { outcome: 'ready', targets: nextTargets };
     },
     []
   );
   const loadPushTargets = useCallback(
-    async (options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}) => {
+    async (
+      options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}
+    ): Promise<PushTargetsLoadResult> => {
       const seq = ++pushTargetsLoadSeqRef.current;
       if (!options.preserveDrafts) {
         setPushTargetsMode('loading');
@@ -1286,16 +1295,19 @@ export function HostPreferencesSurface() {
           '/devices/push/targets',
           { method: 'GET' }
         );
-        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) return;
-        applyPushTargetsResponse(payload, options);
+        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) {
+          return { outcome: 'superseded' };
+        }
+        return applyPushTargetsResponse(payload, options);
       } catch (reason) {
-        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) return;
+        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) {
+          return { outcome: 'superseded' };
+        }
         const reqErr = reason as { status?: number; code?: string; data?: PushTargetsApiResponse };
         if (reqErr?.status === 426 || reqErr?.code === 'update_required') {
-          applyPushTargetsResponse({ status: 'update_required', update_required: true }, options);
-          return;
+          return applyPushTargetsResponse({ status: 'update_required', update_required: true }, options);
         }
-        applyPushTargetsResponse(
+        return applyPushTargetsResponse(
           { status: 'unavailable', cloud_configured: true, cloud_reachable: false, sync_error: true },
           options
         );
@@ -3233,10 +3245,80 @@ export function HostPreferencesSurface() {
   const recheckNotifications = () => {
     if (isNativePush) {
       const deviceName = isAndroidFCM ? 'Android' : 'iPhone';
-      void reconcileOysterunNativePushRegistration().then(
-        () => { setNotificationVersion((value) => value + 1); showOysterunShellNotice(`${deviceName} notification status refreshed`); },
-        (reason) => showOysterunShellNotice(errorText(reason) || `Could not refresh ${deviceName} notification status.`, { error: true, durationMs: 4200 })
-      );
+      const settingsName = isAndroidFCM ? 'Android Settings' : 'iOS Settings';
+      const transportName = isAndroidFCM ? 'FCM' : 'APNs';
+      void (async () => {
+        const result = await reconcileOysterunNativePushWithResult({
+          requestPermission: false,
+          explicitUserAction: true,
+        });
+        if (!mountedRef.current) return;
+        const targetsResult = await loadPushTargets({
+          preserveDrafts: true,
+          suppressErrorNotice: true,
+        });
+        if (!mountedRef.current) return;
+        setNotificationVersion((value) => value + 1);
+
+        if (result.outcome === 'registered') {
+          if (targetsResult.outcome === 'superseded') return;
+          if (targetsResult.outcome !== 'ready') {
+            showOysterunShellNotice(`Couldn’t confirm this ${deviceName} in Push Devices.`, {
+              error: true,
+            });
+            return;
+          }
+          let verifiedInstallId = result.installationId;
+          if (
+            !verifiedInstallId &&
+            typeof OysterunHostClient.resolveOysterunCurrentInstallationId === 'function'
+          ) {
+            verifiedInstallId = await OysterunHostClient.resolveOysterunCurrentInstallationId({
+              allowEnsure: false,
+            }).catch(() => null);
+            if (!mountedRef.current) return;
+          }
+          const matchingTarget = verifiedInstallId
+            ? targetsResult.targets.find((item) => item.installation_id === verifiedInstallId)
+            : null;
+          if (!matchingTarget || matchingTarget.registered !== true) {
+            showOysterunShellNotice(`Couldn’t confirm this ${deviceName} in Push Devices.`, {
+              error: true,
+            });
+            return;
+          }
+          showOysterunShellNotice(`${deviceName} push registration confirmed`);
+          return;
+        }
+
+        if (result.outcome === 'blocked') {
+          let blockedMessage: string;
+          if (result.reason === 'host_pairing_revoked') {
+            blockedMessage = `This ${deviceName} is no longer paired for push notifications on this Host.`;
+          } else if (
+            result.reason === 'host_not_paired' ||
+            result.reason === 'pairing_required'
+          ) {
+            blockedMessage = 'Push eligibility could not be verified for this Host.';
+          } else if (result.reason === 'permission_denied') {
+            blockedMessage = `Notifications are turned off in ${settingsName}.`;
+          } else if (result.reason === 'permission_prompt') {
+            blockedMessage = `Notification permission has not been granted on this ${deviceName}.`;
+          } else if (result.reason === 'invalid_token_throttled') {
+            blockedMessage = `${transportName} registration is temporarily paused after an invalid token.`;
+          } else {
+            blockedMessage =
+              result.lastError || 'Push eligibility could not be verified for this Host.';
+          }
+          showOysterunShellNotice(blockedMessage, { error: true });
+          return;
+        }
+
+        showOysterunShellNotice(
+          errorText(result.lastError) || `Could not refresh ${deviceName} notification status.`,
+          { error: true }
+        );
+      })();
       return;
     }
     setNotificationVersion((value) => value + 1);
@@ -3251,10 +3333,16 @@ export function HostPreferencesSurface() {
       const deviceTarget = isAndroidFCM ? 'Android device' : 'iPhone';
       try {
         await sendOysterunNativePushTestNotification();
+        void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
         setNotificationVersion((value) => value + 1);
-        showOysterunShellNotice(`Test notification sent to your ${deviceTarget}.`);
+        showOysterunShellNotice(`Test notification submitted for this ${deviceTarget}.`);
       } catch (reason) {
-        showOysterunShellNotice(errorText(reason) || `Couldn't send a test notification to your ${deviceTarget}.`, { error: true, durationMs: 4200 });
+        void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+        setNotificationVersion((value) => value + 1);
+        showOysterunShellNotice(
+          errorText(reason) || `Couldn't send a test notification to your ${deviceTarget}.`,
+          { error: true }
+        );
       }
       return;
     }
@@ -3325,13 +3413,53 @@ export function HostPreferencesSurface() {
     } finally { setNotificationVersion((value) => value + 1); }
   };
   const copyNotificationDebugInfo = async () => {
+    const lastResult = getLastOysterunNativePushReconciliationResult();
+    const matchedTarget =
+      lastResult?.installationId
+        ? pushTargets.find((item) => item.installation_id === lastResult.installationId) ?? null
+        : null;
     const payload = {
-      schema: 'oysterun.notification.debug_info.v1', recorded_at: new Date().toISOString(), origin: notification.origin || null,
-      secure_context: notification.secure === true, native_ios: notification.nativeIOS === true,
-      notification_permission: notification.permission || 'unavailable', service_worker_state: notification.serviceWorkerState || 'unknown',
-      delivery_mode: notification.deliveryMode || 'unavailable', optional_website_sound: notification.optionalSoundState || 'unknown',
-      apns_registration_state: notification.cloudRegistrationStatus || 'n/a', reconciliation_state: notification.reconciliationState || 'n/a',
-      retry_attempt: Number(notification.retryAttempt || 0), last_error: String(notification.lastError || '').slice(0, 300),
+      schema: 'oysterun.notification.debug_info.v1',
+      recorded_at: new Date().toISOString(),
+      origin: notification.origin || null,
+      secure_context: notification.secure === true,
+      native_ios: notification.nativeIOS === true,
+      notification_permission: notification.permission || 'unavailable',
+      service_worker_state: notification.serviceWorkerState || 'unknown',
+      delivery_mode: notification.deliveryMode || 'unavailable',
+      optional_website_sound: notification.optionalSoundState || 'unknown',
+      apns_registration_state: notification.cloudRegistrationStatus || 'n/a',
+      reconciliation_state: notification.reconciliationState || 'n/a',
+      reconciliation_outcome: lastResult?.outcome ?? pushSnapshot.outcome ?? 'idle',
+      reconciliation_reason: lastResult?.reason ?? pushSnapshot.reason ?? '',
+      reconciliation_stopped_at: lastResult?.stoppedAt ?? pushSnapshot.stoppedAt ?? '',
+      os_permission_state: lastResult?.permissionState ?? pushSnapshot.permissionState ?? 'not_checked',
+      installation_id_present:
+        lastResult?.installationIdPresent ?? pushSnapshot.installationIdPresent ?? false,
+      installation_id_short_code:
+        lastResult?.installationIdShortCode ?? pushSnapshot.installationIdShortCode ?? null,
+      register_called: lastResult?.registerCalled ?? pushSnapshot.registerCalled ?? false,
+      register_event: lastResult?.registerEvent ?? pushSnapshot.registerEvent ?? 'none',
+      post_confirmed: lastResult?.postConfirmed ?? pushSnapshot.postConfirmed ?? false,
+      cached_hit: lastResult?.cachedHit ?? pushSnapshot.cachedHit ?? false,
+      cooldown_remaining_ms:
+        lastResult?.cooldownRemainingMs ?? pushSnapshot.cooldownRemainingMs ?? 0,
+      previous_attempt_error: String(
+        lastResult?.previousAttemptError ?? pushSnapshot.previousAttemptError ?? ''
+      ).slice(0, 300),
+      retry_attempt: Number(notification.retryAttempt || 0),
+      last_error: String(notification.lastError || '').slice(0, 300),
+      bridge_diagnostics:
+        lastResult?.bridgeDiagnostics ??
+        pushSnapshot.bridgeDiagnostics ??
+        (typeof OysterunHostClient.inspectOysterunNativePushBridgeDiagnostics === 'function'
+          ? OysterunHostClient.inspectOysterunNativePushBridgeDiagnostics()
+          : null),
+      push_targets_mode: pushTargetsMode,
+      push_targets_count: pushTargets.length,
+      matching_target_present: Boolean(matchedTarget),
+      matching_target_registered: matchedTarget ? matchedTarget.registered === true : null,
+      matching_target_enabled: matchedTarget ? matchedTarget.enabled === true : null,
       managed_endpoint_available: /^https:\/\//i.test(managedEndpoint),
     };
     try { await navigator.clipboard.writeText(JSON.stringify(payload, null, 2)); showOysterunShellNotice('Copied notification diagnostics'); }
@@ -4714,7 +4842,7 @@ export function HostPreferencesSurface() {
               {([
                 ['Origin', <div className="mono-path" id="host-notification-origin">{notification.origin || '--'}</div>],
                 ['Secure Context', <div className="value-stack"><div className="field-hint" id="host-notification-secure">{notification.nativeIOS ? 'Native app' : notification.secure ? 'Secure' : 'Not secure'}</div><div className={`field-hint notification-inline-notice${secureNotice ? '' : ' hidden'}`} id="host-notification-secure-notice">{secureNotice}</div></div>],
-                ['Browser Permission', <div className="value-stack"><div className="field-hint" id="host-notification-permission">{notification.nativeIOS ? notification.remoteRegistered ? 'Registered' : 'Not registered' : notification.supported ? notification.permission : 'n/a'}</div><div className={`field-hint notification-inline-notice${permissionNotice ? '' : ' hidden'}`} id="host-notification-permission-notice">{permissionNotice}</div></div>],
+                ['Browser Permission', <div className="value-stack"><div className="field-hint" id="host-notification-permission">{notification.nativeIOS ? pushSnapshot.state === 'checking' || pushSnapshot.state === 'retrying' ? 'Checking' : pushSnapshot.reason === 'permission_denied' ? 'Permission denied' : notification.remoteRegistered ? 'Registered' : 'Not registered' : notification.supported ? notification.permission : 'n/a'}</div><div className={`field-hint notification-inline-notice${permissionNotice ? '' : ' hidden'}`} id="host-notification-permission-notice">{permissionNotice}</div></div>],
                 ['Service Worker', <div className="field-hint" id="host-notification-service-worker">{notification.serviceWorkerState || '--'}</div>],
                 ['Delivery Mode', <div className="field-hint" id="host-notification-delivery-mode">{notification.deliveryMode || '--'}</div>],
                 ['Website Sound', <div className="field-hint" id="host-notification-website-sound">{notification.optionalSoundState || '--'}</div>],

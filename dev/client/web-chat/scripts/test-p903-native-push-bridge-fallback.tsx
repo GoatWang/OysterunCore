@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import '../../../../host-service/production-isolation-test-guard.mjs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 interface JsdomWindowLike {
@@ -12,6 +13,7 @@ interface JsdomWindowLike {
   HTMLElement: typeof HTMLElement;
   CustomEvent: typeof CustomEvent;
   PopStateEvent: typeof PopStateEvent;
+  setTimeout: typeof setTimeout;
   fetch: typeof fetch;
   close(): void;
 }
@@ -103,9 +105,29 @@ const HOST_SCOPED_PUSH_METHODS = new Set([
 
 const pushListeners = new Map<string, Array<(payload: unknown) => void>>();
 
+let activePermissionState: 'granted' | 'denied' | 'prompt' = 'granted';
+let activePermissionRequests = 0;
+let activeRegisterImpl: null | (() => Promise<void>) = null;
+let activeRegisterResponseOverride: null | ((options: Record<string, unknown>) => unknown) = null;
+let activeAppBuildAvailable = true;
+let activeAppBuildEnv: string | null = 'production';
+let activeTestPushResponse: Record<string, unknown> = {
+  status: 'sent',
+  results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
+};
+
+function sha256Prefix8(token: string, transport: 'apns' | 'fcm'): string {
+  const normalized = transport === 'fcm' ? token.trim() : token.trim().toLowerCase();
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 8);
+}
+
 const pushNotificationsPluginMock = {
-  checkPermissions: async () => ({ receive: 'granted' as const }),
-  requestPermissions: async () => ({ receive: 'granted' as const }),
+  checkPermissions: async () => ({ receive: activePermissionState }),
+  requestPermissions: async () => {
+    activePermissionRequests += 1;
+    activePermissionState = 'granted';
+    return { receive: 'granted' as const };
+  },
   addListener: async (eventName: string, cb: (payload: unknown) => void) => {
     const list = pushListeners.get(eventName) ?? [];
     list.push(cb);
@@ -121,6 +143,10 @@ const pushNotificationsPluginMock = {
     };
   },
   register: async () => {
+    if (activeRegisterImpl) {
+      await activeRegisterImpl();
+      return;
+    }
     const listeners = pushListeners.get('registration') ?? [];
     setTimeout(() => {
       for (const listener of listeners) {
@@ -131,7 +157,10 @@ const pushNotificationsPluginMock = {
 };
 
 const mockIsPluginAvailable = (name: string): boolean => {
-  if (name === 'OysterunAppBuild' || name === 'OysterunDeviceKey' || name === 'OysterunDashboardAuth') {
+  if (name === 'OysterunAppBuild') {
+    return activeAppBuildAvailable;
+  }
+  if (name === 'OysterunDeviceKey' || name === 'OysterunDashboardAuth') {
     return true;
   }
   if (activePlatform === 'ios') {
@@ -177,8 +206,8 @@ const capacitorMock: {
       return {
         bundleId: activeBundleId,
         teamId: 'TEAM123456',
-        apsEnvironment: 'production',
-        apnsEnvironment: 'production',
+        apsEnvironment: activeAppBuildEnv,
+        apnsEnvironment: activeAppBuildEnv,
       };
     }
 
@@ -249,22 +278,38 @@ const capacitorMock: {
         return { ...activePushStatus };
       }
       if (methodName === 'registerPushToken') {
+        if (activeRegisterResponseOverride) {
+          return activeRegisterResponseOverride(options || {});
+        }
+        const permissionState = String(options?.permissionState || 'authorized');
+        if (permissionState === 'denied') {
+          activePushStatus = {
+            status: 'missing',
+            installation_id: activeInstallationId,
+          };
+          return {
+            status: 'removed',
+            token_hash_prefix: null,
+          };
+        }
         const token = String(options?.token || '');
+        const transport: 'apns' | 'fcm' = pluginName === 'OysterunAndroidPush' ? 'fcm' : 'apns';
         const topic = String(options?.topic || activeBundleId);
         const environment = String(
-          options?.environment || (pluginName === 'OysterunAndroidPush' ? 'fcm' : 'production')
+          options?.environment || (transport === 'fcm' ? 'fcm' : 'production')
         );
+        const prefix8 = sha256Prefix8(token, transport);
         activePushStatus = {
           status: 'registered',
           installation_id: activeInstallationId,
-          token_hash_prefix: token.slice(0, 12),
+          token_hash_prefix: prefix8,
           topic,
           environment,
         };
         return {
           status: 'registered',
           installation_id: activeInstallationId,
-          token_hash_prefix: token.slice(0, 12),
+          token_hash_prefix: prefix8,
           topic,
           environment,
         };
@@ -317,6 +362,12 @@ const mockFetch = (async (input: RequestInfo | URL) => {
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
+  }
+  if (url.includes('/devices/push/test')) {
+    return new Response(JSON.stringify(activeTestPushResponse), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
   return new Response(JSON.stringify({ ok: true }), {
     status: 200,
@@ -382,19 +433,24 @@ async function main(): Promise<void> {
     capacitorMock.Plugins = capGlobal.Plugins;
 
     const {
+      inspectOysterunNativePushBridgeDiagnostics,
       issueOysterunHostScopedPushProof,
       readOysterunPushRegistrationStatus,
       refreshOysterunAndroidPushCapabilities,
       registerOysterunPushToken,
       resetOysterunAndroidPushCapabilitiesForTesting,
       resolveOysterunCurrentInstallationId,
+      resolveOysterunIOSPushRegistrationIdentity,
       setActiveOysterunHostIdentity,
       setOysterunHostSignedIn,
     } = await import('../src/oysterun/OysterunHostClient');
 
     const {
+      getLastOysterunNativePushReconciliationResult,
       isOysterunNativePushRegistered,
       reconcileOysterunNativePushRegistration,
+      reconcileOysterunNativePushWithResult,
+      sendOysterunNativePushTestNotification,
     } = await import('../src/oysterun/OysterunNotificationRuntime');
 
     const {
@@ -588,6 +644,315 @@ async function main(): Promise<void> {
       )
     );
     console.log('3/3 PASS: Audited OysterunDashboardAuth nativePromise-only bridge');
+    }
+
+    // Case 4: Wave 1 (P17 + Neon Note #1) — Partial & prototype-inherited plugins merge per-method with nativePromise on BOTH iOS & Android
+    {
+      activePlatform = 'ios';
+      activeBoundHostId = 'host-ios-partial-004';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-ios-partial-004';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      activePermissionState = 'granted';
+      activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+      nextRegistrationToken = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      dom.window.localStorage.clear();
+      dom.window.sessionStorage.clear();
+      setOysterunHostSignedIn(true);
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-ios-004');
+      resetCalls();
+
+      // Prototype-inherited iOS plugin providing ONLY getPushStatus (bound to `this`).
+      let protoSelfOk = false;
+      const proto = {
+        async getPushStatus(this: { marker?: string }) {
+          protoSelfOk = this.marker === 'ios-proto-instance';
+          return { ...activePushStatus };
+        },
+      };
+      const partialIos = Object.create(proto) as Record<string, unknown>;
+      partialIos.marker = 'ios-proto-instance';
+      capacitorMock.Plugins.OysterunAppAttest = partialIos;
+
+      const iosDiag = inspectOysterunNativePushBridgeDiagnostics();
+      assert.equal(iosDiag.methods.getPushStatus, 'plugin');
+      assert.equal(iosDiag.methods.registerPushToken, 'nativePromise');
+      assert.equal(iosDiag.isolatedPushReady, true);
+
+      const iosRes = await reconcileOysterunNativePushWithResult();
+      assert.equal(protoSelfOk, true, 'Prototype method must keep its `this` binding');
+      assert.equal(iosRes.outcome, 'registered');
+      assert.equal(iosRes.postConfirmed, true);
+      assert.equal(deniedLegacyCalls.length, 0);
+      assert.ok(
+        recordedNativeCalls.some(
+          (c) => c.plugin === 'OysterunAppAttest' && c.method === 'registerPushToken'
+        ),
+        'Missing registerPushToken must route via nativePromise even when getPushStatus exists on Plugins'
+      );
+      delete capacitorMock.Plugins.OysterunAppAttest;
+
+      // Partial Android plugin with ONLY getCapabilities + getPushStatus (Neon Note #1).
+      activePlatform = 'android';
+      activeBoundHostId = 'host-android-partial-004';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-android-partial-004';
+      activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+      nextRegistrationToken = 'FCM-Partial-Token-Case-Sensitive-004';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'android' };
+      globals.CapacitorCustomPlatform = { name: 'android' };
+      dom.window.localStorage.clear();
+      dom.window.sessionStorage.clear();
+      resetOysterunAndroidPushCapabilitiesForTesting();
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-004');
+      resetCalls();
+
+      let androidStatusFromPlugin = 0;
+      capacitorMock.Plugins.OysterunAndroidPush = {
+        getCapabilities: async () => ({
+          supported: true,
+          operational: true,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: true,
+          playIntegritySupported: true,
+          applicationId: activeBundleId,
+        }),
+        getPushStatus: async () => {
+          androidStatusFromPlugin += 1;
+          return { ...activePushStatus };
+        },
+      };
+      await refreshOysterunAndroidPushCapabilities();
+      const androidDiag = inspectOysterunNativePushBridgeDiagnostics();
+      assert.equal(androidDiag.methods.getCapabilities, 'plugin');
+      assert.equal(androidDiag.methods.getPushStatus, 'plugin');
+      assert.equal(androidDiag.methods.registerPushToken, 'nativePromise');
+      assert.equal(androidDiag.isolatedPushReady, true);
+
+      const androidRes = await reconcileOysterunNativePushWithResult();
+      assert.equal(androidRes.outcome, 'registered');
+      assert.ok(androidStatusFromPlugin >= 2, 'Initial status + post-register confirm both use bound plugin method');
+      assert.ok(
+        recordedNativeCalls.some(
+          (c) => c.plugin === 'OysterunAndroidPush' && c.method === 'registerPushToken'
+        ),
+        'Android missing registerPushToken must route via nativePromise'
+      );
+      assert.equal(deniedLegacyCalls.length, 0);
+      delete capacitorMock.Plugins.OysterunAndroidPush;
+
+      // Incomplete isolated plugin with NO nativePromise fails closed (NEVER falls back to loadIdentity).
+      activePlatform = 'ios';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      const savedNativePromise = capGlobal.nativePromise;
+      capGlobal.nativePromise = undefined;
+      capacitorMock.Plugins.OysterunAppAttest = {
+        getPushStatus: async () => ({ status: 'missing' }),
+      };
+      await assert.rejects(
+        () => readOysterunPushRegistrationStatus(),
+        /Native isolated push bridge \(OysterunAppAttest\) is incomplete/
+      );
+      assert.equal(deniedLegacyCalls.length, 0);
+      capGlobal.nativePromise = savedNativePromise;
+      delete capacitorMock.Plugins.OysterunAppAttest;
+      console.log('4/6 PASS: Wave 1 partial & prototype bridge merge (iOS + Android) + incomplete fail-closed');
+    }
+
+    // Case 5: Wave 1 (Neon Note #2) — OysterunAppBuild via Plugins AND nativePromise + Beta fail-closed when missing
+    {
+      activePlatform = 'ios';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      delete capacitorMock.Plugins.OysterunAppAttest;
+      delete capacitorMock.Plugins.OysterunAppBuild;
+
+      // Via Plugins.OysterunAppBuild.getBuildInfo directly
+      activeAppBuildAvailable = false;
+      capacitorMock.Plugins.OysterunAppBuild = {
+        getBuildInfo: async () => ({ apsEnvironment: 'production', teamId: 'AB12CD34EF' }),
+      };
+      const viaPlugin = await resolveOysterunIOSPushRegistrationIdentity();
+      assert.deepEqual(viaPlugin, { topic: 'com.example.oysteruncore.beta', environment: 'production' });
+      delete capacitorMock.Plugins.OysterunAppBuild;
+
+      // Missing OysterunAppBuild completely on P903 isolated .beta shell -> fail closed (no blind guess!)
+      activeAppBuildAvailable = false;
+      await assert.rejects(
+        () => resolveOysterunIOSPushRegistrationIdentity(),
+        /OysterunAppBuild\.getBuildInfo.*unavailable for this Beta iOS build/
+      );
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      console.log('5/6 PASS: Wave 1 OysterunAppBuild Plugins + nativePromise + Beta fail-closed');
+    }
+
+    // Case 6: Wave 1 (P5–P11, P22–P24) — Exhaustive reconciliation outcomes, invalid cooldown, storage failure & test push
+    {
+      activePlatform = 'ios';
+      activeBoundHostId = 'host-ios-matrix-006';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-ios-matrix-x006';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-ios-006');
+
+      // 6a. host_not_paired WITHOUT installation_id (Keychain missing) -> blocked, 0 permission/register calls.
+      activePermissionRequests = 0;
+      activePushStatus = { status: 'missing', reason: 'host_not_paired' };
+      const rNoId = await reconcileOysterunNativePushWithResult();
+      assert.equal(rNoId.outcome, 'blocked');
+      assert.equal(rNoId.reason, 'host_not_paired');
+      assert.equal(rNoId.permissionState, 'not_checked');
+      assert.equal(rNoId.installationIdPresent, false);
+      assert.equal(rNoId.stoppedAt, 'eligibility_check');
+      assert.equal(activePermissionRequests, 0);
+
+      // 6b. host_not_paired WITH installation_id (403 mapped by Swift) -> blocked, installationIdPresent=true + short code.
+      activePushStatus = { status: 'missing', reason: 'host_not_paired', installation_id: activeInstallationId };
+      const rWithId = await reconcileOysterunNativePushWithResult();
+      assert.equal(rWithId.outcome, 'blocked');
+      assert.equal(rWithId.reason, 'host_not_paired');
+      assert.equal(rWithId.installationIdPresent, true);
+      assert.equal(rWithId.installationIdShortCode, 'X006'.slice(-4));
+
+      // 6c. permission prompt passive -> blocked(permission_prompt), 0 requestPermissions, 0 register.
+      activePermissionState = 'prompt';
+      activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+      const rPrompt = await reconcileOysterunNativePushWithResult({ requestPermission: false });
+      assert.equal(rPrompt.outcome, 'blocked');
+      assert.equal(rPrompt.reason, 'permission_prompt');
+      assert.equal(rPrompt.permissionState, 'prompt');
+      assert.equal(activePermissionRequests, 0);
+
+      // 6d. permission denied -> reports denied (removed), STILL blocked(permission_denied) and unregistered!
+      activePermissionState = 'denied';
+      const rDenied = await reconcileOysterunNativePushWithResult();
+      assert.equal(rDenied.outcome, 'blocked');
+      assert.equal(rDenied.reason, 'permission_denied');
+      assert.equal(rDenied.permissionState, 'denied');
+      assert.equal(isOysterunNativePushRegistered(), false);
+
+      // 6e. Invalid token cooldown: 299999ms blocked, 300000ms retries cleanly.
+      activePermissionState = 'granted';
+      const invalidPrefix = sha256Prefix8('invalid-apns-token-006', 'apns');
+      activePushStatus = {
+        status: 'invalid',
+        reason: 'BadDeviceToken',
+        installation_id: activeInstallationId,
+        token_hash_prefix: invalidPrefix,
+        topic: activeBundleId,
+        environment: 'production',
+      };
+      const origNow = Date.now;
+      let fakeNow = 1_700_000_000_000;
+      Date.now = () => fakeNow;
+      try {
+        dom.window.localStorage.setItem(
+          'oysterun-ios-apns-invalid-retry-v1',
+          JSON.stringify({
+            key: `apns:${invalidPrefix}:${activeBundleId}:production`,
+            attemptedAt: fakeNow - 299_999,
+          })
+        );
+        const rThrottled = await reconcileOysterunNativePushWithResult();
+        assert.equal(rThrottled.outcome, 'blocked');
+        assert.equal(rThrottled.reason, 'invalid_token_throttled');
+        assert.equal(rThrottled.cooldownRemainingMs, 1);
+
+        fakeNow += 1; // elapsed === 300000ms -> allowed to retry!
+        nextRegistrationToken = 'fresh-apns-after-cooldown-006';
+        const rRecovered = await reconcileOysterunNativePushWithResult();
+        assert.equal(rRecovered.outcome, 'registered');
+        assert.equal(rRecovered.postConfirmed, true);
+      } finally {
+        Date.now = origNow;
+      }
+
+      // 6f. Empty 2xx `{}` from registerPushToken is REJECTED (never marks registered!).
+      activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+      activeRegisterResponseOverride = () => ({});
+      dom.window.localStorage.clear();
+      dom.window.sessionStorage.clear();
+      const origSetTimeout = dom.window.setTimeout;
+      // Speed up reconciliation retry delays (3000ms) while keeping 10s waiter timeout > 5ms registration callback.
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout(fn, ms === 3000 ? 5 : ms === 10000 ? 40 : ms)) as unknown as typeof setTimeout;
+      try {
+        const rEmpty = await reconcileOysterunNativePushWithResult();
+        assert.equal(rEmpty.outcome, 'failed');
+        assert.equal(isOysterunNativePushRegistered(), false);
+        assert.match(rEmpty.lastError, /did not confirm APNs token registration/);
+
+        // 6g. PushNotifications.register() rejection clears waiter cleanly with zero orphaned rejection.
+        activeRegisterResponseOverride = null;
+        activeRegisterImpl = async () => {
+          throw new Error('APNs register call rejected');
+        };
+        const rRegReject = await reconcileOysterunNativePushWithResult();
+        assert.equal(rRegReject.outcome, 'failed');
+        assert.equal(rRegReject.registerEvent, 'register_rejected');
+        assert.match(rRegReject.lastError, /APNs register call rejected/);
+      } finally {
+        activeRegisterResponseOverride = null;
+        activeRegisterImpl = null;
+        dom.window.setTimeout = origSetTimeout;
+      }
+
+      // 6h. localStorage throwing does NOT falsely mark verified run as unregistered.
+      activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+      const origSetItem = dom.window.localStorage.setItem.bind(dom.window.localStorage);
+      dom.window.localStorage.setItem = () => {
+        throw new Error('QuotaExceededError');
+      };
+      try {
+        nextRegistrationToken = 'storage-throw-verified-token-006';
+        const rStorageThrow = await reconcileOysterunNativePushWithResult();
+        assert.equal(rStorageThrow.outcome, 'registered');
+        assert.equal(isOysterunNativePushRegistered(), true);
+        assert.equal(getLastOysterunNativePushReconciliationResult()?.outcome, 'registered');
+      } finally {
+        dom.window.localStorage.setItem = origSetItem;
+      }
+
+      // 6i. sendOysterunNativePushTestNotification distinguishes granted vs denied vs null count.
+      activePermissionState = 'granted';
+      activeTestPushResponse = {
+        status: 'sent',
+        results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 0 }],
+      };
+      await assert.rejects(
+        () => sendOysterunNativePushTestNotification(),
+        /No eligible push token was selected for this iPhone\..*push registration hasn't completed/
+      );
+      activeTestPushResponse = {
+        status: 'sent',
+        results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: null }],
+      };
+      await assert.rejects(
+        () => sendOysterunNativePushTestNotification(),
+        /Could not confirm whether a push token was selected for this iPhone\./
+      );
+      activePermissionState = 'denied';
+      activeTestPushResponse = {
+        status: 'sent',
+        results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 0 }],
+      };
+      await assert.rejects(
+        () => sendOysterunNativePushTestNotification(),
+        /Allow notifications for Oysterun in iOS Settings, then tap Re-check\./
+      );
+      console.log('6/6 PASS: Wave 1 reconciliation outcomes, cooldown, storage throw, and test-push honesty');
     }
   } finally {
     dom.window.close();

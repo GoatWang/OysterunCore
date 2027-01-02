@@ -489,9 +489,66 @@ export async function presentOysterunWebTestNotification(
   return webTestNotificationPresenter(input);
 }
 
+export type OysterunNativePushReconciliationOutcome =
+  | 'registered'
+  | 'blocked'
+  | 'unavailable'
+  | 'failed';
+
+export type OysterunNativePushPermissionSnapshot =
+  | 'granted'
+  | 'denied'
+  | 'prompt'
+  | 'not_checked';
+
+export type OysterunNativePushRegisterEventKind =
+  | 'none'
+  | 'registration'
+  | 'registrationError'
+  | 'timeout'
+  | 'register_rejected';
+
+export type OysterunNativePushReconciliationResult = {
+  outcome: OysterunNativePushReconciliationOutcome;
+  reason: string;
+  cloudStatus: OysterunPushRegistrationStatus['status'] | 'unknown';
+  permissionState: OysterunNativePushPermissionSnapshot;
+  installationId: string | null;
+  installationIdPresent: boolean;
+  installationIdShortCode: string | null;
+  adapter: 'ios' | 'android' | null;
+  hostId: string | null;
+  cloudStage: string | null;
+  attempts: number;
+  previousAttemptError: string;
+  lastError: string;
+  stoppedAt: string;
+  joinedInFlight: boolean;
+  registerCalled: boolean;
+  registerEvent: OysterunNativePushRegisterEventKind;
+  postConfirmed: boolean;
+  cachedHit: boolean;
+  cooldownRemainingMs: number;
+  bridgeDiagnostics: OysterunHostClient.OysterunNativePushBridgeDiagnostics | null;
+  updatedAt: string;
+};
+
 type OysterunPushReconciliationSnapshot = {
   state: 'idle' | 'checking' | 'registered' | 'retrying' | 'blocked' | 'failed';
+  outcome: OysterunNativePushReconciliationOutcome | 'idle';
+  reason: string;
   cloudStatus: OysterunPushRegistrationStatus['status'] | 'unknown';
+  permissionState: OysterunNativePushPermissionSnapshot;
+  installationIdPresent: boolean;
+  installationIdShortCode: string | null;
+  stoppedAt: string;
+  previousAttemptError: string;
+  registerCalled: boolean;
+  registerEvent: OysterunNativePushRegisterEventKind;
+  postConfirmed: boolean;
+  cachedHit: boolean;
+  cooldownRemainingMs: number;
+  bridgeDiagnostics: OysterunHostClient.OysterunNativePushBridgeDiagnostics | null;
   retryAttempt: number;
   lastError: string;
   updatedAt: string;
@@ -499,15 +556,76 @@ type OysterunPushReconciliationSnapshot = {
 
 let reconciliationSnapshot: OysterunPushReconciliationSnapshot = {
   state: 'idle',
+  outcome: 'idle',
+  reason: '',
   cloudStatus: 'unknown',
+  permissionState: 'not_checked',
+  installationIdPresent: false,
+  installationIdShortCode: null,
+  stoppedAt: '',
+  previousAttemptError: '',
+  registerCalled: false,
+  registerEvent: 'none',
+  postConfirmed: false,
+  cachedHit: false,
+  cooldownRemainingMs: 0,
+  bridgeDiagnostics: null,
   retryAttempt: 0,
   lastError: '',
   updatedAt: new Date(0).toISOString(),
 };
+let lastReconciliationResult: OysterunNativePushReconciliationResult | null = null;
 const reconciliationListeners = new Set<() => void>();
 
 export function getOysterunPushReconciliationSnapshot(): OysterunPushReconciliationSnapshot {
   return { ...reconciliationSnapshot };
+}
+
+export function getLastOysterunNativePushReconciliationResult(): OysterunNativePushReconciliationResult | null {
+  return lastReconciliationResult ? { ...lastReconciliationResult } : null;
+}
+
+function shortCodeFromInstallationId(raw: string | null | undefined): string | null {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean) return null;
+  return clean.slice(-4).toUpperCase();
+}
+
+function readBridgeDiagnosticsSafe(): OysterunHostClient.OysterunNativePushBridgeDiagnostics | null {
+  try {
+    if (typeof OysterunHostClient.inspectOysterunNativePushBridgeDiagnostics === 'function') {
+      return OysterunHostClient.inspectOysterunNativePushBridgeDiagnostics();
+    }
+  } catch {
+    /* diagnostics are strictly best-effort */
+  }
+  return null;
+}
+
+function readCurrentPushScope(adapter: OysterunNativePushAdapter): {
+  hostId: string;
+  cloudStage: string;
+  authEpoch: number;
+  scopeKey: string;
+} {
+  const hostId =
+    typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+      ? OysterunHostClient.getActiveOysterunHostId() || ''
+      : '';
+  const cloudStage =
+    typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
+      ? OysterunHostClient.getActiveOysterunCloudStage() || ''
+      : '';
+  const authEpoch =
+    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+      ? OysterunHostClient.getOysterunPushAuthEpoch()
+      : 0;
+  return {
+    hostId,
+    cloudStage,
+    authEpoch,
+    scopeKey: `${adapter.transport}|${hostId}|${cloudStage}|${authEpoch}`,
+  };
 }
 
 function updateReconciliationSnapshot(patch: Partial<OysterunPushReconciliationSnapshot>): void {
@@ -635,10 +753,14 @@ export function getOysterunNativePushAdapter(): OysterunNativePushAdapter | null
 export function isOysterunNativePushRegistered(): boolean {
   const adapter = getOysterunNativePushAdapter();
   if (!adapter) return false;
+  const scopeKey = readCurrentPushScope(adapter).scopeKey;
+  if (oysterunNativeRegistrationConfirmedScope === scopeKey) {
+    return true;
+  }
   try {
     return window.localStorage.getItem(adapter.registeredKey) === '1';
   } catch {
-    return false;
+    return oysterunNativeRegistrationConfirmedScope === scopeKey;
   }
 }
 
@@ -653,16 +775,22 @@ export function isOysterunIOSNotificationSoundEnabled(): boolean {
 }
 
 function markOysterunNativeRegistered(adapter: OysterunNativePushAdapter, token: string): void {
+  const scope = readCurrentPushScope(adapter);
+  const normalized = adapter.normalizeToken(token);
+  oysterunNativeRegistrationConfirmedScope = scope.scopeKey;
+  oysterunNativeRegistrationMemoryToken = { scope: scope.scopeKey, token: normalized };
   try {
     window.localStorage.setItem(adapter.registeredKey, '1');
-    window.localStorage.setItem(adapter.tokenKey, adapter.normalizeToken(token));
+    window.localStorage.setItem(adapter.tokenKey, normalized);
     window.localStorage.removeItem(adapter.invalidRetryKey);
   } catch {
-    /* storage unavailable - Cloud remains authoritative */
+    /* storage unavailable - in-memory scope confirmation remains authoritative for this run */
   }
 }
 
 function markOysterunNativeUnregistered(adapter: OysterunNativePushAdapter): void {
+  oysterunNativeRegistrationConfirmedScope = null;
+  oysterunNativeRegistrationMemoryToken = null;
   try {
     window.localStorage.removeItem(adapter.registeredKey);
   } catch {
@@ -673,6 +801,7 @@ function markOysterunNativeUnregistered(adapter: OysterunNativePushAdapter): voi
 export function markOysterunNativePushRegistered(): void {
   const adapter = getOysterunNativePushAdapter();
   if (adapter) {
+    oysterunNativeRegistrationConfirmedScope = readCurrentPushScope(adapter).scopeKey;
     try {
       window.localStorage.setItem(adapter.registeredKey, '1');
     } catch {
@@ -681,6 +810,7 @@ export function markOysterunNativePushRegistered(): void {
   }
   updateReconciliationSnapshot({
     state: 'registered',
+    outcome: 'registered',
     cloudStatus: 'registered',
     retryAttempt: 0,
     lastError: '',
@@ -703,10 +833,16 @@ export function markOysterunIOSRemoteAPNsRegistered(): void {
 
 function cachedOysterunNativeToken(adapter: OysterunNativePushAdapter): string | null {
   try {
-    return window.localStorage.getItem(adapter.tokenKey);
+    const stored = window.localStorage.getItem(adapter.tokenKey);
+    if (stored) return stored;
   } catch {
-    return null;
+    /* fall through to in-memory verified token for this scope */
   }
+  const scopeKey = readCurrentPushScope(adapter).scopeKey;
+  if (oysterunNativeRegistrationMemoryToken?.scope === scopeKey) {
+    return oysterunNativeRegistrationMemoryToken.token;
+  }
+  return null;
 }
 
 type OysterunNativeProcessRegistration = {
@@ -714,10 +850,13 @@ type OysterunNativeProcessRegistration = {
   topic: string;
   environment: string;
   transport: OysterunPushTransport;
+  host_id?: string;
+  cloud_stage?: string;
 };
 
 function clearOysterunNativeProcessRegistration(adapter: OysterunNativePushAdapter): void {
-  oysterunNativeRegistrationConfirmedThisProcess = false;
+  oysterunNativeRegistrationConfirmedScope = null;
+  oysterunNativeRegistrationMemoryToken = null;
   try {
     window.sessionStorage.removeItem(adapter.processRegistrationKey);
   } catch {
@@ -729,7 +868,8 @@ async function rememberOysterunNativeProcessRegistration(
   adapter: OysterunNativePushAdapter,
   token: string
 ): Promise<void> {
-  oysterunNativeRegistrationConfirmedThisProcess = true;
+  const scope = readCurrentPushScope(adapter);
+  oysterunNativeRegistrationConfirmedScope = scope.scopeKey;
   try {
     const identity = await resolveNativePushIdentitySafe(adapter.transport);
     const marker: OysterunNativeProcessRegistration = {
@@ -737,6 +877,8 @@ async function rememberOysterunNativeProcessRegistration(
       topic: identity.topic,
       environment: identity.environment,
       transport: adapter.transport,
+      ...(scope.hostId ? { host_id: scope.hostId } : {}),
+      ...(scope.cloudStage ? { cloud_stage: scope.cloudStage } : {}),
     };
     window.sessionStorage.setItem(adapter.processRegistrationKey, JSON.stringify(marker));
   } catch {
@@ -749,11 +891,18 @@ async function hasOysterunNativeProcessRegistration(
   token: string,
   status: OysterunPushRegistrationStatus
 ): Promise<boolean> {
-  if (oysterunNativeRegistrationConfirmedThisProcess) return true;
+  const scope = readCurrentPushScope(adapter);
+  if (oysterunNativeRegistrationConfirmedScope === scope.scopeKey) return true;
   try {
     const raw = window.sessionStorage.getItem(adapter.processRegistrationKey);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as Partial<OysterunNativeProcessRegistration>;
+    if (parsed.host_id && scope.hostId && parsed.host_id !== scope.hostId) {
+      return false;
+    }
+    if (parsed.cloud_stage && scope.cloudStage && parsed.cloud_stage !== scope.cloudStage) {
+      return false;
+    }
     const identity = await resolveNativePushIdentitySafe(adapter.transport);
     const prefix = await tokenHashPrefixForTransport(token, adapter.transport);
     const matches =
@@ -763,21 +912,21 @@ async function hasOysterunNativeProcessRegistration(
       parsed.topic === status.topic &&
       parsed.environment === identity.environment &&
       parsed.environment === status.environment;
-    if (matches) oysterunNativeRegistrationConfirmedThisProcess = true;
+    if (matches) oysterunNativeRegistrationConfirmedScope = scope.scopeKey;
     return matches;
   } catch {
     return false;
   }
 }
 
-function shouldThrottleInvalidTuple(
+function getInvalidTupleCooldownRemainingMs(
   adapter: OysterunNativePushAdapter,
   status: OysterunPushRegistrationStatus
-): boolean {
-  if (status.status !== 'invalid' || !status.token_hash_prefix) return false;
+): number {
+  if (status.status !== 'invalid' || !status.token_hash_prefix) return 0;
   try {
     const raw = window.localStorage.getItem(adapter.invalidRetryKey);
-    if (!raw) return false;
+    if (!raw) return 0;
     const parsed = JSON.parse(raw) as { key?: string; attemptedAt?: number };
     const key = [
       adapter.transport,
@@ -785,14 +934,20 @@ function shouldThrottleInvalidTuple(
       status.topic || '',
       status.environment || '',
     ].join(':');
-    return (
-      parsed.key === key &&
-      Number.isFinite(parsed.attemptedAt) &&
-      Date.now() - Number(parsed.attemptedAt) < OYSTERUN_IOS_APNS_INVALID_RETRY_COOLDOWN_MS
-    );
+    if (parsed.key !== key || !Number.isFinite(parsed.attemptedAt)) return 0;
+    const elapsed = Date.now() - Number(parsed.attemptedAt);
+    const remaining = OYSTERUN_IOS_APNS_INVALID_RETRY_COOLDOWN_MS - elapsed;
+    return remaining > 0 ? remaining : 0;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+function shouldThrottleInvalidTuple(
+  adapter: OysterunNativePushAdapter,
+  status: OysterunPushRegistrationStatus
+): boolean {
+  return getInvalidTupleCooldownRemainingMs(adapter, status) > 0;
 }
 
 function rememberInvalidTupleRetry(
@@ -819,14 +974,35 @@ function rememberInvalidTupleRetry(
 }
 
 let oysterunPushListenersBound = false;
+let oysterunPushListenersBindPromise: Promise<void> | null = null;
 let oysterunPushActionBound = false;
 let oysterunPushLifecycleBound = false;
-let oysterunNativeRegistrationConfirmedThisProcess = false;
-let oysterunPushReconciliationPromise: Promise<void> | null = null;
+let oysterunNativeRegistrationConfirmedScope: string | null = null;
+let oysterunNativeRegistrationMemoryToken: { scope: string; token: string } | null = null;
+let oysterunPushReconciliationInFlight: {
+  scopeKey: string;
+  requestPermission: boolean;
+  promise: Promise<OysterunNativePushReconciliationResult>;
+} | null = null;
 let oysterunNativePushEligible = false;
+let oysterunInFlightTokenSubmission: {
+  key: string;
+  promise: Promise<{
+    token: string;
+    installationId: string | null;
+    confirmedStatus: OysterunPushRegistrationStatus | null;
+  }>;
+} | null = null;
 let oysterunNativeRegistrationWaiter: {
-  resolve: (token: string) => void;
-  reject: (error: Error) => void;
+  scopeKey: string;
+  authEpoch: number;
+  expectedInstallationId: string | null;
+  resolve: (confirmed: {
+    token: string;
+    installationId: string | null;
+    eventKind: OysterunNativePushRegisterEventKind;
+  }) => void;
+  reject: (error: Error, eventKind: OysterunNativePushRegisterEventKind) => void;
   timeoutId: number;
 } | null = null;
 
@@ -943,140 +1119,506 @@ export function validateOysterunNotificationTapPayload(
   };
 }
 
-async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
-  const adapter = getOysterunNativePushAdapter();
-  if (oysterunPushListenersBound || !adapter) return;
-  oysterunPushListenersBound = true;
-  try {
-    await PushNotifications.addListener('registration', async (token) => {
-      const currentAdapter = getOysterunNativePushAdapter();
-      if (!currentAdapter) return;
-      const normalizedToken = currentAdapter.normalizeToken(token.value);
-      try {
-        // P903-I4: NEVER auto-pair or repair revoked installations during token registration.
-        await registerOysterunPushToken(
-          currentAdapter.transport === 'fcm'
-            ? {
-                transport: 'fcm',
-                fcm_token: normalizedToken,
-                permission_state: 'authorized',
-              }
-            : {
-                transport: 'apns',
-                apns_token: normalizedToken,
-                permission_state: 'authorized',
-              }
-        );
-        await rememberOysterunNativeProcessRegistration(currentAdapter, normalizedToken);
-        markOysterunNativeRegistered(currentAdapter, normalizedToken);
-        oysterunNativePushEligible = true;
-        updateReconciliationSnapshot({
-          state: 'registered',
-          cloudStatus: 'registered',
-          retryAttempt: 0,
-          lastError: '',
-        });
-        if (oysterunNativeRegistrationWaiter) {
-          window.clearTimeout(oysterunNativeRegistrationWaiter.timeoutId);
-          oysterunNativeRegistrationWaiter.resolve(normalizedToken);
-          oysterunNativeRegistrationWaiter = null;
-        }
-      } catch (err) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        const isRevokedOrUnpaired =
-          (error as Error & { errorCode?: string }).errorCode === 'host_pairing_revoked' ||
-          error.message.includes('host_pairing_revoked') ||
-          error.message.includes('host_not_paired');
-        if (isRevokedOrUnpaired) {
-          oysterunNativePushEligible = false;
-          clearOysterunNativeProcessRegistration(currentAdapter);
-          markOysterunNativeUnregistered(currentAdapter);
-          updateReconciliationSnapshot({
-            state: 'blocked',
-            cloudStatus: 'pairing_required',
-            lastError:
-              'This phone is not paired for push notifications on this Host. Scan a Pairing QR with device key enabled.',
-          });
-        }
-        if (oysterunNativeRegistrationWaiter) {
-          window.clearTimeout(oysterunNativeRegistrationWaiter.timeoutId);
-          oysterunNativeRegistrationWaiter.reject(error);
-          oysterunNativeRegistrationWaiter = null;
-        }
-        // eslint-disable-next-line no-console
-        console.warn('[oysterun-push] token register POST failed', error);
-      }
-    });
-    await PushNotifications.addListener('registrationError', (value) => {
-      const currentAdapter = getOysterunNativePushAdapter();
-      const label = currentAdapter?.transportLabel ?? 'push';
-      const error = new Error(
-        typeof value?.error === 'string' ? value.error : `Native ${label} registration failed.`
-      );
-      if (oysterunNativeRegistrationWaiter) {
-        window.clearTimeout(oysterunNativeRegistrationWaiter.timeoutId);
-        oysterunNativeRegistrationWaiter.reject(error);
-        oysterunNativeRegistrationWaiter = null;
-      }
-      // eslint-disable-next-line no-console
-      console.warn(`[oysterun-push] ${label} registration error`, error);
-    });
-  } catch (err) {
-    oysterunPushListenersBound = false;
-    throw err;
+async function submitAndVerifyNativePushToken(
+  adapter: OysterunNativePushAdapter,
+  normalizedToken: string,
+  expectedInstallationId: string | null
+): Promise<{
+  token: string;
+  installationId: string | null;
+  confirmedStatus: OysterunPushRegistrationStatus | null;
+}> {
+  if (!normalizedToken) {
+    throw new Error(`Received an empty ${adapter.transportLabel} device token.`);
   }
+  const capturedScope = readCurrentPushScope(adapter);
+  const submissionKey = `${capturedScope.scopeKey}|${normalizedToken}`;
+  if (oysterunInFlightTokenSubmission?.key === submissionKey) {
+    return oysterunInFlightTokenSubmission.promise;
+  }
+
+  const runPromise = (async () => {
+    const expectedPrefix = await tokenHashPrefixForTransport(normalizedToken, adapter.transport);
+    const identity = await resolveNativePushIdentitySafe(adapter.transport);
+
+    // P903-I4: NEVER auto-pair or repair revoked installations during token registration.
+    const rawRegisterResult = (await registerOysterunPushToken(
+      adapter.transport === 'fcm'
+        ? {
+            transport: 'fcm',
+            fcm_token: normalizedToken,
+            permission_state: 'authorized',
+          }
+        : {
+            transport: 'apns',
+            apns_token: normalizedToken,
+            permission_state: 'authorized',
+          }
+    )) as {
+      status?: unknown;
+      token_hash_prefix?: unknown;
+      installation_id?: unknown;
+    } | null | undefined;
+
+    if (!rawRegisterResult || rawRegisterResult.status !== 'registered') {
+      throw new Error(
+        `Cloud did not confirm ${adapter.transportLabel} token registration (status=${String(
+          rawRegisterResult?.status ?? 'empty'
+        )}).`
+      );
+    }
+    if (
+      typeof rawRegisterResult.token_hash_prefix === 'string' &&
+      rawRegisterResult.token_hash_prefix.trim() &&
+      rawRegisterResult.token_hash_prefix.trim().toLowerCase() !== expectedPrefix.toLowerCase()
+    ) {
+      throw new Error(
+        `Cloud ${adapter.transportLabel} registration returned a mismatched token prefix.`
+      );
+    }
+
+    const postScope = readCurrentPushScope(adapter);
+    if (
+      postScope.scopeKey !== capturedScope.scopeKey ||
+      postScope.authEpoch !== capturedScope.authEpoch
+    ) {
+      const err = new Error(
+        'Host or sign-in state changed during native push registration; discarding stale result.'
+      ) as Error & { code?: string };
+      err.code = 'oysterun_push_auth_epoch_changed';
+      throw err;
+    }
+
+    const confirmedStatus = await readOysterunPushRegistrationStatus();
+    const afterStatusScope = readCurrentPushScope(adapter);
+    if (
+      afterStatusScope.scopeKey !== capturedScope.scopeKey ||
+      afterStatusScope.authEpoch !== capturedScope.authEpoch
+    ) {
+      const err = new Error(
+        'Host or sign-in state changed while confirming native push registration; discarding stale result.'
+      ) as Error & { code?: string };
+      err.code = 'oysterun_push_auth_epoch_changed';
+      throw err;
+    }
+
+    if (confirmedStatus.status !== 'registered') {
+      throw new Error(
+        `Cloud push status was ${confirmedStatus.status || 'unknown'} after ${adapter.transportLabel} registration.`
+      );
+    }
+    if (
+      confirmedStatus.token_hash_prefix &&
+      confirmedStatus.token_hash_prefix.trim().toLowerCase() !== expectedPrefix.toLowerCase()
+    ) {
+      throw new Error(
+        `Cloud push status token prefix did not match the registered ${adapter.transportLabel} token.`
+      );
+    }
+    if (confirmedStatus.topic && identity.topic && confirmedStatus.topic !== identity.topic) {
+      throw new Error(
+        `Cloud push status topic (${confirmedStatus.topic}) did not match this App build (${identity.topic}).`
+      );
+    }
+    if (
+      confirmedStatus.environment &&
+      identity.environment &&
+      confirmedStatus.environment !== identity.environment
+    ) {
+      throw new Error(
+        `Cloud push status environment (${confirmedStatus.environment}) did not match this App build (${identity.environment}).`
+      );
+    }
+    const statusInstallId =
+      typeof confirmedStatus.installation_id === 'string' && confirmedStatus.installation_id.trim()
+        ? confirmedStatus.installation_id.trim()
+        : typeof rawRegisterResult.installation_id === 'string' &&
+            rawRegisterResult.installation_id.trim()
+          ? rawRegisterResult.installation_id.trim()
+          : expectedInstallationId;
+    if (
+      expectedInstallationId &&
+      statusInstallId &&
+      expectedInstallationId !== statusInstallId
+    ) {
+      throw new Error(
+        'Cloud push status installation did not match the active installation for this Host.'
+      );
+    }
+
+    await rememberOysterunNativeProcessRegistration(adapter, normalizedToken);
+    markOysterunNativeRegistered(adapter, normalizedToken);
+    oysterunNativePushEligible = true;
+    return {
+      token: normalizedToken,
+      installationId: statusInstallId,
+      confirmedStatus,
+    };
+  })().finally(() => {
+    if (oysterunInFlightTokenSubmission?.key === submissionKey) {
+      oysterunInFlightTokenSubmission = null;
+    }
+  });
+
+  oysterunInFlightTokenSubmission = { key: submissionKey, promise: runPromise };
+  return runPromise;
 }
 
-async function requestNativePushRegistration(): Promise<string> {
+function settleActiveRegistrationWaiterResolve(payload: {
+  token: string;
+  installationId: string | null;
+  eventKind: OysterunNativePushRegisterEventKind;
+}): void {
+  const waiter = oysterunNativeRegistrationWaiter;
+  if (!waiter) return;
+  oysterunNativeRegistrationWaiter = null;
+  window.clearTimeout(waiter.timeoutId);
+  waiter.resolve(payload);
+}
+
+function settleActiveRegistrationWaiterReject(
+  error: Error,
+  eventKind: OysterunNativePushRegisterEventKind
+): void {
+  const waiter = oysterunNativeRegistrationWaiter;
+  if (!waiter) return;
+  oysterunNativeRegistrationWaiter = null;
+  window.clearTimeout(waiter.timeoutId);
+  waiter.reject(error, eventKind);
+}
+
+async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
   const adapter = getOysterunNativePushAdapter();
-  const label = adapter?.transportLabel ?? 'push';
+  if (!adapter) return;
+  if (oysterunPushListenersBound) return;
+  if (oysterunPushListenersBindPromise) {
+    await oysterunPushListenersBindPromise;
+    return;
+  }
+
+  oysterunPushListenersBindPromise = (async () => {
+    let registrationHandle: { remove?: () => Promise<void> | void } | null = null;
+    try {
+      registrationHandle = (await PushNotifications.addListener('registration', async (token) => {
+        const currentAdapter = getOysterunNativePushAdapter();
+        if (!currentAdapter) {
+          settleActiveRegistrationWaiterReject(
+            new Error('Native push adapter became unavailable before token registration completed.'),
+            'registration'
+          );
+          return;
+        }
+        const normalizedToken = currentAdapter.normalizeToken(String(token?.value || ''));
+        const activeWaiter = oysterunNativeRegistrationWaiter;
+        const currentScope = readCurrentPushScope(currentAdapter);
+        if (
+          activeWaiter &&
+          (activeWaiter.scopeKey !== currentScope.scopeKey ||
+            activeWaiter.authEpoch !== currentScope.authEpoch)
+        ) {
+          settleActiveRegistrationWaiterReject(
+            new Error('Host or sign-in state changed before the native token arrived.'),
+            'registration'
+          );
+          return;
+        }
+        // Late unsolicited registration event (no active waiter): re-verify current Host eligibility
+        // before attempting submission so ineligible/revoked Hosts never accept late tokens.
+        if (!activeWaiter) {
+          try {
+            const liveStatus = await readOysterunPushRegistrationStatus();
+            const isIneligible =
+              liveStatus.status === 'pairing_required' ||
+              liveStatus.reason === 'host_pairing_revoked' ||
+              liveStatus.reason === 'host_not_paired';
+            if (isIneligible) {
+              oysterunNativePushEligible = false;
+              clearOysterunNativeProcessRegistration(currentAdapter);
+              markOysterunNativeUnregistered(currentAdapter);
+              return;
+            }
+          } catch {
+            return;
+          }
+        }
+        try {
+          const confirmed = await submitAndVerifyNativePushToken(
+            currentAdapter,
+            normalizedToken,
+            activeWaiter?.expectedInstallationId ?? null
+          );
+          updateReconciliationSnapshot({
+            state: 'registered',
+            outcome: 'registered',
+            reason: 'registered_fresh',
+            cloudStatus: 'registered',
+            permissionState: 'granted',
+            installationIdPresent: Boolean(confirmed.installationId),
+            installationIdShortCode: shortCodeFromInstallationId(confirmed.installationId),
+            stoppedAt: 'registered',
+            registerCalled: true,
+            registerEvent: 'registration',
+            postConfirmed: true,
+            cachedHit: false,
+            cooldownRemainingMs: 0,
+            retryAttempt: 0,
+            lastError: '',
+          });
+          settleActiveRegistrationWaiterResolve({
+            token: confirmed.token,
+            installationId: confirmed.installationId,
+            eventKind: 'registration',
+          });
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          const isRevokedOrUnpaired =
+            (error as Error & { errorCode?: string }).errorCode === 'host_pairing_revoked' ||
+            error.message.includes('host_pairing_revoked') ||
+            error.message.includes('host_not_paired');
+          if (isRevokedOrUnpaired) {
+            oysterunNativePushEligible = false;
+            clearOysterunNativeProcessRegistration(currentAdapter);
+            markOysterunNativeUnregistered(currentAdapter);
+            updateReconciliationSnapshot({
+              state: 'blocked',
+              outcome: 'blocked',
+              reason: error.message.includes('host_pairing_revoked')
+                ? 'host_pairing_revoked'
+                : 'host_not_paired',
+              cloudStatus: 'pairing_required',
+              stoppedAt: 'token_post_rejected',
+              postConfirmed: false,
+              lastError:
+                'This phone is not paired for push notifications on this Host. Scan a Pairing QR with device key enabled.',
+            });
+          } else {
+            clearOysterunNativeProcessRegistration(currentAdapter);
+            markOysterunNativeUnregistered(currentAdapter);
+          }
+          settleActiveRegistrationWaiterReject(error, 'registration');
+          // eslint-disable-next-line no-console
+          console.warn('[oysterun-push] token register POST failed', error);
+        }
+      })) as unknown as { remove?: () => Promise<void> | void } | null;
+
+      await PushNotifications.addListener('registrationError', (value) => {
+        const currentAdapter = getOysterunNativePushAdapter();
+        const label = currentAdapter?.transportLabel ?? 'push';
+        const error = new Error(
+          typeof value?.error === 'string' ? value.error : `Native ${label} registration failed.`
+        );
+        settleActiveRegistrationWaiterReject(error, 'registrationError');
+        // eslint-disable-next-line no-console
+        console.warn(`[oysterun-push] ${label} registration error`, error);
+      });
+      oysterunPushListenersBound = true;
+    } catch (err) {
+      oysterunPushListenersBound = false;
+      if (registrationHandle && typeof registrationHandle.remove === 'function') {
+        try {
+          await registrationHandle.remove();
+        } catch {
+          /* ignore cleanup failure */
+        }
+      }
+      throw err;
+    }
+  })().finally(() => {
+    if (!oysterunPushListenersBound) {
+      oysterunPushListenersBindPromise = null;
+    }
+  });
+
+  await oysterunPushListenersBindPromise;
+}
+
+async function requestNativePushRegistration(
+  adapter: OysterunNativePushAdapter,
+  expectedInstallationId: string | null
+): Promise<{
+  token: string;
+  installationId: string | null;
+  eventKind: OysterunNativePushRegisterEventKind;
+}> {
+  const label = adapter.transportLabel;
   await bindOysterunNativePushRegistrationListeners();
   if (oysterunNativeRegistrationWaiter) {
     throw new Error(`Native ${label} registration is already pending.`);
   }
-  const tokenPromise = new Promise<string>((resolve, reject) => {
+  const scope = readCurrentPushScope(adapter);
+  const tokenPromise = new Promise<{
+    token: string;
+    installationId: string | null;
+    eventKind: OysterunNativePushRegisterEventKind;
+  }>((resolve, reject) => {
     const timeoutId = window.setTimeout(() => {
       if (!oysterunNativeRegistrationWaiter) return;
       oysterunNativeRegistrationWaiter = null;
-      reject(new Error(`Timed out waiting for the native ${label} registration token.`));
+      const err = new Error(
+        `Timed out waiting for the native ${label} registration token.`
+      ) as Error & { registerEvent?: OysterunNativePushRegisterEventKind };
+      err.registerEvent = 'timeout';
+      reject(err);
     }, OYSTERUN_IOS_APNS_REGISTRATION_TIMEOUT_MS);
-    oysterunNativeRegistrationWaiter = { resolve, reject, timeoutId };
+    oysterunNativeRegistrationWaiter = {
+      scopeKey: scope.scopeKey,
+      authEpoch: scope.authEpoch,
+      expectedInstallationId,
+      resolve,
+      reject: (error, eventKind) => {
+        const tagged = error as Error & { registerEvent?: OysterunNativePushRegisterEventKind };
+        tagged.registerEvent = eventKind;
+        reject(tagged);
+      },
+      timeoutId,
+    };
   });
-  await PushNotifications.register();
+  try {
+    await PushNotifications.register();
+  } catch (registerErr) {
+    const error = registerErr instanceof Error ? registerErr : new Error(String(registerErr));
+    settleActiveRegistrationWaiterReject(error, 'register_rejected');
+  }
   return tokenPromise;
+}
+
+function buildReconciliationResult(
+  partial: Partial<OysterunNativePushReconciliationResult> & {
+    outcome: OysterunNativePushReconciliationOutcome;
+    reason: string;
+    stoppedAt: string;
+  }
+): OysterunNativePushReconciliationResult {
+  const now = new Date().toISOString();
+  const installationId =
+    typeof partial.installationId === 'string' && partial.installationId.trim()
+      ? partial.installationId.trim()
+      : null;
+  return {
+    outcome: partial.outcome,
+    reason: partial.reason,
+    cloudStatus: partial.cloudStatus ?? 'unknown',
+    permissionState: partial.permissionState ?? 'not_checked',
+    installationId,
+    installationIdPresent: partial.installationIdPresent ?? Boolean(installationId),
+    installationIdShortCode:
+      partial.installationIdShortCode ?? shortCodeFromInstallationId(installationId),
+    adapter: partial.adapter ?? null,
+    hostId: partial.hostId ?? null,
+    cloudStage: partial.cloudStage ?? null,
+    attempts: partial.attempts ?? 1,
+    previousAttemptError: partial.previousAttemptError ?? '',
+    lastError: partial.lastError ?? '',
+    stoppedAt: partial.stoppedAt,
+    joinedInFlight: partial.joinedInFlight ?? false,
+    registerCalled: partial.registerCalled ?? false,
+    registerEvent: partial.registerEvent ?? 'none',
+    postConfirmed: partial.postConfirmed ?? false,
+    cachedHit: partial.cachedHit ?? false,
+    cooldownRemainingMs: partial.cooldownRemainingMs ?? 0,
+    bridgeDiagnostics: partial.bridgeDiagnostics ?? readBridgeDiagnosticsSafe(),
+    updatedAt: now,
+  };
 }
 
 async function reconcileOysterunNativePushOnce({
   requestPermission,
+  attemptNumber,
+  previousAttemptError,
 }: {
   requestPermission: boolean;
-}): Promise<void> {
+  attemptNumber: number;
+  previousAttemptError: string;
+}): Promise<OysterunNativePushReconciliationResult> {
   const adapter = getOysterunNativePushAdapter();
-  if (!adapter) return;
+  const bridgeDiagnostics = readBridgeDiagnosticsSafe();
+  if (!adapter) {
+    const unavailable = buildReconciliationResult({
+      outcome: 'unavailable',
+      reason: 'native_adapter_unavailable',
+      stoppedAt: 'no_adapter',
+      attempts: attemptNumber,
+      previousAttemptError,
+      lastError: 'Native push runtime is unavailable.',
+      bridgeDiagnostics,
+    });
+    updateReconciliationSnapshot({
+      state: 'blocked',
+      outcome: 'unavailable',
+      reason: unavailable.reason,
+      cloudStatus: 'unknown',
+      permissionState: 'not_checked',
+      stoppedAt: unavailable.stoppedAt,
+      previousAttemptError,
+      lastError: unavailable.lastError,
+      bridgeDiagnostics,
+    });
+    return unavailable;
+  }
+
+  const scope = readCurrentPushScope(adapter);
   await bindOysterunNativePushRegistrationListeners();
 
   // P903-I4: Check eligibility FIRST without ever auto-pairing.
   // An ineligible phone (one-time QR, password-only, unpaired, or revoked) must NEVER
   // prompt OS permission, never pair, and never claim push registration.
   const cloudStatus = await readOysterunPushRegistrationStatus();
+  const statusInstallationId =
+    typeof cloudStatus.installation_id === 'string' && cloudStatus.installation_id.trim()
+      ? cloudStatus.installation_id.trim()
+      : null;
   const isIneligible =
     cloudStatus.status === 'pairing_required' ||
     cloudStatus.reason === 'host_pairing_revoked' ||
     cloudStatus.reason === 'host_not_paired';
   if (isIneligible) {
+    const reason =
+      cloudStatus.reason === 'host_pairing_revoked'
+        ? 'host_pairing_revoked'
+        : cloudStatus.reason === 'host_not_paired'
+          ? 'host_not_paired'
+          : 'pairing_required';
+    const message =
+      reason === 'host_pairing_revoked'
+        ? 'This phone is no longer paired for push notifications on this Host.'
+        : 'Push eligibility could not be verified for this Host.';
     oysterunNativePushEligible = false;
     clearOysterunNativeProcessRegistration(adapter);
     markOysterunNativeUnregistered(adapter);
     updateReconciliationSnapshot({
       state: 'blocked',
+      outcome: 'blocked',
+      reason,
       cloudStatus: 'pairing_required',
-      retryAttempt: 0,
-      lastError:
-        cloudStatus.reason === 'host_pairing_revoked'
-          ? 'This phone is no longer paired for push notifications on this Host.'
-          : 'This phone does not have push eligibility for this Host.',
+      permissionState: 'not_checked',
+      installationIdPresent: Boolean(statusInstallationId),
+      installationIdShortCode: shortCodeFromInstallationId(statusInstallationId),
+      stoppedAt: 'eligibility_check',
+      previousAttemptError,
+      registerCalled: false,
+      registerEvent: 'none',
+      postConfirmed: false,
+      cachedHit: false,
+      cooldownRemainingMs: 0,
+      retryAttempt: attemptNumber,
+      lastError: message,
+      bridgeDiagnostics,
     });
-    return;
+    return buildReconciliationResult({
+      outcome: 'blocked',
+      reason,
+      cloudStatus: 'pairing_required',
+      permissionState: 'not_checked',
+      installationId: statusInstallationId,
+      adapter: adapter.platform,
+      hostId: scope.hostId || null,
+      cloudStage: scope.cloudStage || null,
+      attempts: attemptNumber,
+      previousAttemptError,
+      lastError: message,
+      stoppedAt: 'eligibility_check',
+      bridgeDiagnostics,
+    });
   }
 
   oysterunNativePushEligible = true;
@@ -1084,9 +1626,15 @@ async function reconcileOysterunNativePushOnce({
   if (permission.receive === 'prompt' && requestPermission) {
     permission = await PushNotifications.requestPermissions();
   }
-  if (permission.receive !== 'granted') {
+  const normalizedPermission: OysterunNativePushPermissionSnapshot =
+    permission.receive === 'granted'
+      ? 'granted'
+      : permission.receive === 'denied'
+        ? 'denied'
+        : 'prompt';
+  if (normalizedPermission !== 'granted') {
     const cachedToken = cachedOysterunNativeToken(adapter);
-    if (permission.receive === 'denied') {
+    if (normalizedPermission === 'denied') {
       // Never call PushNotifications.unregister() (would delete global FCM token for all Hosts)
       // and never re-pair a revoked Host when reporting permission denial.
       await registerOysterunPushToken(
@@ -1103,22 +1651,57 @@ async function reconcileOysterunNativePushOnce({
             }
       );
     }
+    const reason =
+      normalizedPermission === 'prompt' ? 'permission_prompt' : 'permission_denied';
+    const message =
+      normalizedPermission === 'prompt'
+        ? 'Notification permission has not been granted.'
+        : `Notification permission is denied in ${adapter.settingsLabel}.`;
     clearOysterunNativeProcessRegistration(adapter);
     markOysterunNativeUnregistered(adapter);
     updateReconciliationSnapshot({
       state: 'blocked',
+      outcome: 'blocked',
+      reason,
       cloudStatus: 'permission_denied',
-      lastError:
-        permission.receive === 'prompt'
-          ? 'Notification permission has not been granted.'
-          : `Notification permission is denied in ${adapter.settingsLabel}.`,
+      permissionState: normalizedPermission,
+      installationIdPresent: Boolean(statusInstallationId),
+      installationIdShortCode: shortCodeFromInstallationId(statusInstallationId),
+      stoppedAt: 'permission_check',
+      previousAttemptError,
+      registerCalled: false,
+      registerEvent: 'none',
+      postConfirmed: false,
+      cachedHit: false,
+      cooldownRemainingMs: 0,
+      retryAttempt: attemptNumber,
+      lastError: message,
+      bridgeDiagnostics,
     });
-    return;
+    return buildReconciliationResult({
+      outcome: 'blocked',
+      reason,
+      cloudStatus: 'permission_denied',
+      permissionState: normalizedPermission,
+      installationId: statusInstallationId,
+      adapter: adapter.platform,
+      hostId: scope.hostId || null,
+      cloudStage: scope.cloudStage || null,
+      attempts: attemptNumber,
+      previousAttemptError,
+      lastError: message,
+      stoppedAt: 'permission_check',
+      bridgeDiagnostics,
+    });
   }
 
   updateReconciliationSnapshot({
     cloudStatus: cloudStatus.status,
+    permissionState: 'granted',
+    installationIdPresent: Boolean(statusInstallationId),
+    installationIdShortCode: shortCodeFromInstallationId(statusInstallationId),
     lastError: cloudStatus.reason || '',
+    bridgeDiagnostics,
   });
 
   const cachedToken = cachedOysterunNativeToken(adapter);
@@ -1139,44 +1722,157 @@ async function reconcileOysterunNativePushOnce({
     markOysterunNativeRegistered(adapter, cachedToken as string);
     updateReconciliationSnapshot({
       state: 'registered',
+      outcome: 'registered',
+      reason: 'cached_match',
+      cloudStatus: 'registered',
+      permissionState: 'granted',
+      installationIdPresent: Boolean(statusInstallationId),
+      installationIdShortCode: shortCodeFromInstallationId(statusInstallationId),
+      stoppedAt: 'cache_hit',
+      previousAttemptError,
+      registerCalled: false,
+      registerEvent: 'none',
+      postConfirmed: true,
+      cachedHit: true,
+      cooldownRemainingMs: 0,
       retryAttempt: 0,
       lastError: '',
+      bridgeDiagnostics,
     });
-    return;
+    return buildReconciliationResult({
+      outcome: 'registered',
+      reason: 'cached_match',
+      cloudStatus: 'registered',
+      permissionState: 'granted',
+      installationId: statusInstallationId,
+      adapter: adapter.platform,
+      hostId: scope.hostId || null,
+      cloudStage: scope.cloudStage || null,
+      attempts: attemptNumber,
+      previousAttemptError,
+      stoppedAt: 'cache_hit',
+      postConfirmed: true,
+      cachedHit: true,
+      bridgeDiagnostics,
+    });
   }
 
-  if (cloudStatus.status === 'invalid' && shouldThrottleInvalidTuple(adapter, cloudStatus)) {
+  const cooldownRemainingMs = getInvalidTupleCooldownRemainingMs(adapter, cloudStatus);
+  if (cloudStatus.status === 'invalid' && cooldownRemainingMs > 0) {
+    const message =
+      cloudStatus.reason ||
+      `${adapter.transportLabel} registration is temporarily paused after an invalid token.`;
     clearOysterunNativeProcessRegistration(adapter);
     markOysterunNativeUnregistered(adapter);
     updateReconciliationSnapshot({
       state: 'blocked',
-      lastError:
-        cloudStatus.reason || `Cloud rejected the current ${adapter.transportLabel} token.`,
+      outcome: 'blocked',
+      reason: 'invalid_token_throttled',
+      cloudStatus: 'invalid',
+      permissionState: 'granted',
+      installationIdPresent: Boolean(statusInstallationId),
+      installationIdShortCode: shortCodeFromInstallationId(statusInstallationId),
+      stoppedAt: 'invalid_cooldown',
+      previousAttemptError,
+      registerCalled: false,
+      registerEvent: 'none',
+      postConfirmed: false,
+      cachedHit: false,
+      cooldownRemainingMs,
+      retryAttempt: attemptNumber,
+      lastError: message,
+      bridgeDiagnostics,
     });
-    return;
+    return buildReconciliationResult({
+      outcome: 'blocked',
+      reason: 'invalid_token_throttled',
+      cloudStatus: 'invalid',
+      permissionState: 'granted',
+      installationId: statusInstallationId,
+      adapter: adapter.platform,
+      hostId: scope.hostId || null,
+      cloudStage: scope.cloudStage || null,
+      attempts: attemptNumber,
+      previousAttemptError,
+      lastError: message,
+      stoppedAt: 'invalid_cooldown',
+      cooldownRemainingMs,
+      bridgeDiagnostics,
+    });
   }
   rememberInvalidTupleRetry(adapter, cloudStatus);
   clearOysterunNativeProcessRegistration(adapter);
   markOysterunNativeUnregistered(adapter);
-  await requestNativePushRegistration();
+  const regResult = await requestNativePushRegistration(adapter, statusInstallationId);
+  const finalInstallationId = regResult.installationId ?? statusInstallationId;
+  return buildReconciliationResult({
+    outcome: 'registered',
+    reason: 'registered_fresh',
+    cloudStatus: 'registered',
+    permissionState: 'granted',
+    installationId: finalInstallationId,
+    adapter: adapter.platform,
+    hostId: scope.hostId || null,
+    cloudStage: scope.cloudStage || null,
+    attempts: attemptNumber,
+    previousAttemptError,
+    stoppedAt: 'registered',
+    registerCalled: true,
+    registerEvent: regResult.eventKind,
+    postConfirmed: true,
+    cachedHit: false,
+    bridgeDiagnostics,
+  });
 }
 
-export async function reconcileOysterunNativePushRegistration({
+export async function reconcileOysterunNativePushWithResult({
   requestPermission = false,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
-} = {}): Promise<void> {
+} = {}): Promise<OysterunNativePushReconciliationResult> {
   await ensureAndroidPushCapabilitiesChecked();
   const adapter = getOysterunNativePushAdapter();
-  if (!adapter) return;
-  if (oysterunPushReconciliationPromise) {
-    await oysterunPushReconciliationPromise;
-    return;
+  if (!adapter) {
+    const unavailable = buildReconciliationResult({
+      outcome: 'unavailable',
+      reason: 'native_adapter_unavailable',
+      stoppedAt: 'no_adapter',
+      attempts: 0,
+      lastError: 'Native push runtime is unavailable.',
+    });
+    lastReconciliationResult = unavailable;
+    return unavailable;
   }
 
-  oysterunPushReconciliationPromise = (async () => {
+  const scope = readCurrentPushScope(adapter);
+  if (oysterunPushReconciliationInFlight?.scopeKey === scope.scopeKey) {
+    const joined = oysterunPushReconciliationInFlight;
+    const joinedResult = await joined.promise;
+    // P6: If an explicit Enable click (requestPermission=true) joined a passive
+    // reconciliation (requestPermission=false) that stopped at permission_prompt,
+    // run ONE fresh reconciliation with requestPermission=true (re-checking eligibility first).
+    if (
+      requestPermission &&
+      !joined.requestPermission &&
+      joinedResult.outcome === 'blocked' &&
+      joinedResult.reason === 'permission_prompt'
+    ) {
+      return reconcileOysterunNativePushWithResult({
+        requestPermission: true,
+        explicitUserAction: true,
+      });
+    }
+    return {
+      ...joinedResult,
+      joinedInFlight: true,
+    };
+  }
+
+  const runPromise = (async (): Promise<OysterunNativePushReconciliationResult> => {
     let lastError: Error | null = null;
+    let previousAttemptError = '';
+    let lastRegisterEvent: OysterunNativePushRegisterEventKind = 'none';
     for (
       let attempt = 0;
       attempt < OYSTERUN_IOS_APNS_RECONCILE_RETRY_DELAYS_MS.length;
@@ -1187,6 +1883,7 @@ export async function reconcileOysterunNativePushRegistration({
         updateReconciliationSnapshot({
           state: 'retrying',
           retryAttempt: attempt + 1,
+          previousAttemptError,
         });
         // Retries must remain serialized so one foreground event cannot create
         // concurrent Cloud registration attempts.
@@ -1198,29 +1895,92 @@ export async function reconcileOysterunNativePushRegistration({
         updateReconciliationSnapshot({
           state: 'checking',
           retryAttempt: 1,
+          previousAttemptError: '',
           lastError: '',
         });
       }
       try {
         // eslint-disable-next-line no-await-in-loop
-        await reconcileOysterunNativePushOnce({ requestPermission });
-        return;
+        const result = await reconcileOysterunNativePushOnce({
+          requestPermission,
+          attemptNumber: attempt + 1,
+          previousAttemptError,
+        });
+        lastReconciliationResult = result;
+        return result;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        previousAttemptError = lastError.message;
+        const taggedEvent = (err as { registerEvent?: OysterunNativePushRegisterEventKind })
+          ?.registerEvent;
+        if (taggedEvent) {
+          lastRegisterEvent = taggedEvent;
+        }
       }
     }
     markOysterunNativeUnregistered(adapter);
+    const failedMessage = lastError?.message || `${adapter.transportLabel} reconciliation failed.`;
+    const failed = buildReconciliationResult({
+      outcome: 'failed',
+      reason:
+        (lastError as { code?: string } | null)?.code ||
+        (lastRegisterEvent !== 'none' ? lastRegisterEvent : 'reconciliation_failed'),
+      cloudStatus: reconciliationSnapshot.cloudStatus,
+      permissionState: reconciliationSnapshot.permissionState,
+      adapter: adapter.platform,
+      hostId: scope.hostId || null,
+      cloudStage: scope.cloudStage || null,
+      attempts: OYSTERUN_IOS_APNS_RECONCILE_RETRY_DELAYS_MS.length,
+      previousAttemptError,
+      lastError: failedMessage,
+      stoppedAt: 'retry_exhausted',
+      registerCalled: lastRegisterEvent !== 'none',
+      registerEvent: lastRegisterEvent,
+      postConfirmed: false,
+    });
     updateReconciliationSnapshot({
       state: 'failed',
+      outcome: 'failed',
+      reason: failed.reason,
+      stoppedAt: failed.stoppedAt,
+      previousAttemptError,
+      registerCalled: failed.registerCalled,
+      registerEvent: failed.registerEvent,
+      postConfirmed: false,
       retryAttempt: OYSTERUN_IOS_APNS_RECONCILE_RETRY_DELAYS_MS.length,
-      lastError: lastError?.message || `${adapter.transportLabel} reconciliation failed.`,
+      lastError: failedMessage,
+      bridgeDiagnostics: failed.bridgeDiagnostics,
     });
-    if (lastError) throw lastError;
+    lastReconciliationResult = failed;
+    return failed;
   })().finally(() => {
-    oysterunPushReconciliationPromise = null;
+    if (oysterunPushReconciliationInFlight?.promise === runPromise) {
+      oysterunPushReconciliationInFlight = null;
+    }
   });
 
-  await oysterunPushReconciliationPromise;
+  oysterunPushReconciliationInFlight = {
+    scopeKey: scope.scopeKey,
+    requestPermission,
+    promise: runPromise,
+  };
+  return runPromise;
+}
+
+export async function reconcileOysterunNativePushRegistration({
+  requestPermission = false,
+  explicitUserAction = false,
+}: {
+  requestPermission?: boolean;
+  explicitUserAction?: boolean;
+} = {}): Promise<void> {
+  const result = await reconcileOysterunNativePushWithResult({
+    requestPermission,
+    explicitUserAction,
+  });
+  if (result.outcome === 'failed') {
+    throw new Error(result.lastError || 'Native push reconciliation failed.');
+  }
 }
 
 export async function reconcileOysterunIOSPushRegistration(
@@ -1270,13 +2030,15 @@ async function isLocalNativeDeviceRegisteredInCloud(): Promise<boolean> {
 export async function sendOysterunNativePushTestNotification(): Promise<OysterunPushTestResponse> {
   const adapter = getOysterunNativePushAdapter();
   const deviceLabel = adapter?.deviceLabel ?? 'iPhone';
-  // P903-I3/I4: Resolve this phone's own installation_id without triggering auto-pair so
-  // POST /devices/push/test strictly targets THIS device (never falling back to other phones).
+  const settingsLabel = adapter?.settingsLabel ?? 'iOS Settings';
+  // P903-I3/I4 + Wave 1 (P22): Resolve this phone's own installation_id strictly read-only
+  // (never triggering ensureInstallation or auto-pair) so POST /devices/push/test strictly
+  // targets THIS device.
   let installationId: string | null = null;
   if (typeof OysterunHostClient.resolveOysterunCurrentInstallationId === 'function') {
-    installationId = await OysterunHostClient.resolveOysterunCurrentInstallationId().catch(
-      () => null
-    );
+    installationId = await OysterunHostClient.resolveOysterunCurrentInstallationId({
+      allowEnsure: false,
+    }).catch(() => null);
   }
   if (!installationId && typeof OysterunHostClient.readOysterunPushRegistrationStatus === 'function') {
     try {
@@ -1289,6 +2051,12 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
     } catch {
       // Never auto-pair or block the Host error path when status lookup fails.
     }
+  }
+  const bridgeDiag = readBridgeDiagnosticsSafe();
+  if (!installationId && bridgeDiag?.isolatedPushReady) {
+    throw new Error(
+      `Could not verify this ${deviceLabel}'s push installation for this Host. Tap Re-check to check its status.`
+    );
   }
 
   let result: OysterunPushTestResponse;
@@ -1339,19 +2107,58 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
   const cloudResult = Array.isArray(result.results)
     ? result.results.find((entry) => entry?.delivery === 'cloud') ?? result.results[0]
     : undefined;
-  const selectedTokenCount = Number(cloudResult?.selected_token_count);
-  if (Number.isFinite(selectedTokenCount) && selectedTokenCount <= 0) {
+  const rawSelectedCount = cloudResult?.selected_token_count;
+  // Wave 1 (P23–P24): Strictly validate numeric selected_token_count (never coerce null -> 0
+  // and never treat missing/undefined count as a verified send).
+  if (typeof rawSelectedCount !== 'number' || !Number.isFinite(rawSelectedCount)) {
     throw new Error(
-      `No registered ${deviceLabel} token was found for this Host. Enable notifications on this ${deviceLabel} first.`
+      `Could not confirm whether a push token was selected for this ${deviceLabel}. Tap Re-check to verify registration status.`
+    );
+  }
+  if (rawSelectedCount <= 0) {
+    // Only tell the user to enable OS notifications when OS permission is actually denied/prompt.
+    let livePermission: 'granted' | 'denied' | 'prompt' | 'unknown' = 'unknown';
+    try {
+      const perm = await PushNotifications.checkPermissions();
+      if (perm?.receive === 'granted' || perm?.receive === 'denied' || perm?.receive === 'prompt') {
+        livePermission = perm.receive;
+      }
+    } catch {
+      livePermission = 'unknown';
+    }
+    if (livePermission === 'denied') {
+      throw new Error(
+        `No eligible push token was selected for this ${deviceLabel}. Allow notifications for Oysterun in ${settingsLabel}, then tap Re-check.`
+      );
+    }
+    if (livePermission === 'prompt') {
+      throw new Error(
+        `No eligible push token was selected for this ${deviceLabel}. Enable notifications on this ${deviceLabel}, then tap Re-check.`
+      );
+    }
+    const snap = getOysterunPushReconciliationSnapshot();
+    if (snap.reason === 'host_pairing_revoked') {
+      throw new Error(
+        `No eligible push token was selected for this ${deviceLabel}. This ${deviceLabel} is no longer paired for push notifications on this Host.`
+      );
+    }
+    if (snap.reason === 'host_not_paired' || snap.reason === 'pairing_required') {
+      throw new Error(
+        `No eligible push token was selected for this ${deviceLabel}. Push eligibility could not be verified for this Host—tap Re-check to check its status.`
+      );
+    }
+    if (snap.reason === 'invalid_token_throttled') {
+      throw new Error(
+        `No eligible push token was selected for this ${deviceLabel}. ${adapter?.transportLabel ?? 'Push'} registration is temporarily paused after an invalid token.`
+      );
+    }
+    throw new Error(
+      `No eligible push token was selected for this ${deviceLabel}. This ${deviceLabel} is paired, but push registration hasn't completed. Tap Re-check to try again.`
     );
   }
   // P870: selected_token_count > 0 may belong to another phone paired to this Host.
   // Only confirm local registration when THIS device's own token/topic/env is verified in Cloud.
-  if (
-    Number.isFinite(selectedTokenCount) &&
-    selectedTokenCount > 0 &&
-    (await isLocalNativeDeviceRegisteredInCloud())
-  ) {
+  if (await isLocalNativeDeviceRegisteredInCloud()) {
     markOysterunNativePushRegistered();
   }
   return result;

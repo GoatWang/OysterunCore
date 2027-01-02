@@ -239,7 +239,7 @@ test('foreground activation reconciles while background activation does not', as
   for (let attempt = 0; attempt < 20 && h.calls.statusReads === 0; attempt += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.equal(h.calls.statusReads, 1);
+  assert.ok(h.calls.statusReads >= 1, 'foreground activation reads Cloud push status');
 });
 
 test('matching Cloud and process identity skip duplicate native registration', async () => {
@@ -316,8 +316,8 @@ for (const mismatch of [
   });
 }
 
-test('user registration and test push preserve beta.32 success and no-token behavior', async () => {
-  const h = loadRuntime();
+test('user registration and test push preserve honest no-token and success behavior', async () => {
+  const h = loadRuntime({ permissionState: 'granted' });
   assert.equal(await h.runtime.requestOysterunIOSRemotePushRegistrationFromUser(), true);
   h.setTestResponse({
     status: 'sent',
@@ -325,7 +325,26 @@ test('user registration and test push preserve beta.32 success and no-token beha
   });
   await assert.rejects(
     h.runtime.sendOysterunIOSPushTestNotification(),
-    /No registered iPhone token was found for this Host\. Enable notifications on this iPhone first\./
+    /No eligible push token was selected for this iPhone\..*push registration hasn't completed.*Re-check/
+  );
+  // Missing / null selected_token_count must NOT be treated as verified delivery or coerced silently.
+  h.setTestResponse({
+    status: 'sent',
+    results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: null }],
+  });
+  await assert.rejects(
+    h.runtime.sendOysterunIOSPushTestNotification(),
+    /Could not confirm whether a push token was selected for this iPhone\./
+  );
+  // When OS permission is denied, guide user to iOS Settings.
+  const denied = loadRuntime({ permissionState: 'denied' });
+  denied.setTestResponse({
+    status: 'sent',
+    results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 0 }],
+  });
+  await assert.rejects(
+    denied.runtime.sendOysterunIOSPushTestNotification(),
+    /No eligible push token was selected for this iPhone\. Allow notifications for Oysterun in iOS Settings, then tap Re-check\./
   );
   h.setTestResponse({
     status: 'sent',

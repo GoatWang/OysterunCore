@@ -4888,99 +4888,201 @@ function notifyAndroidPushCapabilityListeners(capable: boolean): void {
   }
 }
 
-function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
-  const capacitor = window.Capacitor;
-  if (!capacitor) return null;
-  const plugin = capacitor.Plugins?.OysterunAndroidPush as
-    | Partial<OysterunAndroidPushPlugin>
-    | undefined;
-  const nativeFallback: OysterunAndroidPushPlugin | null =
+type OysterunCapacitorPluginHeader = {
+  name?: string;
+  methods?: Array<{ name?: string; rtype?: string }>;
+};
+
+type OysterunCapacitorBridgeRuntime = {
+  isNativePlatform?: () => boolean;
+  getPlatform?: () => string;
+  isPluginAvailable?: (name: string) => boolean;
+  nativePromise?: (
+    pluginName: string,
+    methodName: string,
+    options: Record<string, unknown>
+  ) => Promise<unknown>;
+  PluginHeaders?: OysterunCapacitorPluginHeader[];
+  Plugins?: Record<string, Record<string, unknown> | undefined>;
+};
+
+export type OysterunNativeBridgeMethodSource = 'plugin' | 'nativePromise' | 'missing';
+
+export type OysterunNativePushBridgeDiagnostics = {
+  platform: 'ios' | 'android' | 'web';
+  pluginName: 'OysterunAppAttest' | 'OysterunAndroidPush' | null;
+  pluginObjectPresent: boolean;
+  isPluginAvailable: boolean;
+  hasNativePromise: boolean;
+  appBuildSource: OysterunNativeBridgeMethodSource;
+  isolatedPushReady: boolean;
+  methods: Record<string, OysterunNativeBridgeMethodSource>;
+};
+
+function getCapacitorBridgeRuntime(): OysterunCapacitorBridgeRuntime | null {
+  return (window.Capacitor as unknown as OysterunCapacitorBridgeRuntime | undefined) ?? null;
+}
+
+function getDeclaredPluginHeaderMethods(
+  capacitor: OysterunCapacitorBridgeRuntime,
+  pluginName: string
+): Set<string> | null {
+  if (!Array.isArray(capacitor.PluginHeaders)) return null;
+  const header = capacitor.PluginHeaders.find((entry) => entry?.name === pluginName);
+  if (!header || !Array.isArray(header.methods)) return null;
+  const names = new Set<string>();
+  for (const method of header.methods) {
+    if (typeof method?.name === 'string' && method.name) {
+      names.add(method.name);
+    }
+  }
+  return names;
+}
+
+function resolveCapacitorBoundMethod(
+  plugin: Record<string, unknown> | undefined,
+  methodName: string,
+  pluginName: string,
+  capacitor: OysterunCapacitorBridgeRuntime,
+  allowNativePromiseFallback: boolean
+): { fn?: (...args: unknown[]) => Promise<unknown>; source: OysterunNativeBridgeMethodSource } {
+  if (plugin && typeof plugin[methodName] === 'function') {
+    const rawFn = plugin[methodName] as (...args: unknown[]) => Promise<unknown>;
+    return {
+      fn: (...args: unknown[]) => rawFn.apply(plugin, args),
+      source: 'plugin',
+    };
+  }
+  if (
+    allowNativePromiseFallback &&
     typeof capacitor.isPluginAvailable === 'function' &&
-    capacitor.isPluginAvailable('OysterunAndroidPush') &&
+    capacitor.isPluginAvailable(pluginName) &&
     typeof capacitor.nativePromise === 'function'
-      ? {
-          getCapabilities: () =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'getCapabilities',
-              {}
-            ) as Promise<OysterunAndroidPushCapabilities>,
-          setActiveHostContext: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'setActiveHostContext',
-              options
-            ) as Promise<unknown>,
-          loadIdentity: (options) =>
-            capacitor.nativePromise?.('OysterunAndroidPush', 'loadIdentity', options) as Promise<{
-              identity?: string | null;
-            }>,
-          saveIdentity: (options) =>
-            capacitor.nativePromise?.('OysterunAndroidPush', 'saveIdentity', options) as Promise<unknown>,
-          clearIdentity: (options) =>
-            capacitor.nativePromise?.('OysterunAndroidPush', 'clearIdentity', options) as Promise<unknown>,
-          requestIntegrityToken: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'requestIntegrityToken',
-              options
-            ) as Promise<OysterunAndroidIntegrityProof>,
-          ensureInstallation: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'ensureInstallation',
-              options
-            ) as Promise<{ installation_id: string; cloud_stage: string; registered?: boolean }>,
-          getPushStatus: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'getPushStatus',
-              options
-            ) as Promise<OysterunPushRegistrationStatus>,
-          registerPushToken: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'registerPushToken',
-              options
-            ) as Promise<unknown>,
-          issueHostScopedPushProof: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'issueHostScopedPushProof',
-              options
-            ) as Promise<{
-              host_id: string;
-              cloud_stage: string;
-              installation_id: string;
-              proof_token: string;
-              short_code: string;
-              expires_at: string;
-            }>,
-          syncTrustedHostPushMetadata: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAndroidPush',
-              'syncTrustedHostPushMetadata',
-              options
-            ) as Promise<unknown>,
-        }
-      : null;
+  ) {
+    const declaredMethods = getDeclaredPluginHeaderMethods(capacitor, pluginName);
+    if (!declaredMethods || declaredMethods.has(methodName)) {
+      const nativePromise = capacitor.nativePromise.bind(capacitor);
+      return {
+        fn: (options?: unknown) =>
+          nativePromise(
+            pluginName,
+            methodName,
+            (options && typeof options === 'object'
+              ? (options as Record<string, unknown>)
+              : {}) as Record<string, unknown>
+          ),
+        source: 'nativePromise',
+      };
+    }
+  }
+  return { source: 'missing' };
+}
+
+const OYSTERUN_ISOLATED_PUSH_METHOD_NAMES = [
+  'ensureInstallation',
+  'getPushStatus',
+  'registerPushToken',
+  'issueHostScopedPushProof',
+  'syncTrustedHostPushMetadata',
+] as const;
+
+function shouldAllowIsolatedNativeFallback(
+  plugin: Record<string, unknown> | undefined,
+  pluginName: 'OysterunAppAttest' | 'OysterunAndroidPush',
+  capacitor: OysterunCapacitorBridgeRuntime
+): boolean {
+  if (!plugin) return true;
+  if (
+    OYSTERUN_ISOLATED_PUSH_METHOD_NAMES.some((methodName) => typeof plugin[methodName] === 'function')
+  ) {
+    return true;
+  }
+  const declaredMethods = getDeclaredPluginHeaderMethods(capacitor, pluginName);
+  if (
+    declaredMethods &&
+    OYSTERUN_ISOLATED_PUSH_METHOD_NAMES.some((methodName) => declaredMethods.has(methodName))
+  ) {
+    return true;
+  }
+  const isCompleteLegacyShell =
+    pluginName === 'OysterunAppAttest'
+      ? typeof plugin.attest === 'function' &&
+        typeof plugin.loadIdentity === 'function' &&
+        typeof plugin.saveIdentity === 'function'
+      : typeof plugin.getCapabilities === 'function' &&
+        typeof plugin.requestIntegrityToken === 'function' &&
+        typeof plugin.loadIdentity === 'function' &&
+        typeof plugin.saveIdentity === 'function';
+  return !isCompleteLegacyShell;
+}
+
+function hasAnyIsolatedPushCapabilityDeclaration(
+  plugin: Record<string, unknown> | undefined,
+  pluginName: 'OysterunAppAttest' | 'OysterunAndroidPush',
+  capacitor: OysterunCapacitorBridgeRuntime
+): boolean {
   if (
     plugin &&
-    typeof plugin.getCapabilities === 'function' &&
-    (typeof plugin.getPushStatus === 'function' ||
-      (typeof plugin.requestIntegrityToken === 'function' &&
-        typeof plugin.loadIdentity === 'function' &&
-        typeof plugin.saveIdentity === 'function'))
+    OYSTERUN_ISOLATED_PUSH_METHOD_NAMES.some((methodName) => typeof plugin[methodName] === 'function')
   ) {
-    return plugin as OysterunAndroidPushPlugin;
+    return true;
   }
-  if (plugin && nativeFallback) {
-    return {
-      ...nativeFallback,
-      ...plugin,
-    } as OysterunAndroidPushPlugin;
+  const declaredMethods = getDeclaredPluginHeaderMethods(capacitor, pluginName);
+  return Boolean(
+    declaredMethods &&
+      OYSTERUN_ISOLATED_PUSH_METHOD_NAMES.some((methodName) => declaredMethods.has(methodName))
+  );
+}
+
+function getOysterunAndroidPushPlugin(): OysterunAndroidPushPlugin | null {
+  const capacitor = getCapacitorBridgeRuntime();
+  if (!capacitor) return null;
+  const plugin = capacitor.Plugins?.OysterunAndroidPush;
+  const allowIsolatedFallback = shouldAllowIsolatedNativeFallback(
+    plugin,
+    'OysterunAndroidPush',
+    capacitor
+  );
+  const canUseNativePromise =
+    typeof capacitor.isPluginAvailable === 'function' &&
+    capacitor.isPluginAvailable('OysterunAndroidPush') &&
+    typeof capacitor.nativePromise === 'function';
+  if (!plugin && !canUseNativePromise) return null;
+
+  const merged: Partial<OysterunAndroidPushPlugin> = {};
+  const legacyMethods = [
+    'getCapabilities',
+    'setActiveHostContext',
+    'loadIdentity',
+    'saveIdentity',
+    'clearIdentity',
+    'requestIntegrityToken',
+  ] as const;
+  for (const methodName of legacyMethods) {
+    const resolved = resolveCapacitorBoundMethod(
+      plugin,
+      methodName,
+      'OysterunAndroidPush',
+      capacitor,
+      true
+    );
+    if (resolved.fn) {
+      (merged as Record<string, unknown>)[methodName] = resolved.fn;
+    }
   }
-  return nativeFallback;
+  for (const methodName of OYSTERUN_ISOLATED_PUSH_METHOD_NAMES) {
+    const resolved = resolveCapacitorBoundMethod(
+      plugin,
+      methodName,
+      'OysterunAndroidPush',
+      capacitor,
+      allowIsolatedFallback
+    );
+    if (resolved.fn) {
+      (merged as Record<string, unknown>)[methodName] = resolved.fn;
+    }
+  }
+  return Object.keys(merged).length > 0 ? (merged as OysterunAndroidPushPlugin) : null;
 }
 
 /**
@@ -5223,21 +5325,30 @@ type OysterunNativeAppBuildInfo = {
   teamId?: string | null;
 };
 
-async function getOysterunNativeAppBuildInfo(): Promise<OysterunNativeAppBuildInfo | null> {
-  const capacitor = window.Capacitor;
-  if (
-    !capacitor ||
-    typeof capacitor.isPluginAvailable !== 'function' ||
-    !capacitor.isPluginAvailable('OysterunAppBuild') ||
-    typeof capacitor.nativePromise !== 'function'
-  ) {
-    return null;
-  }
-  return (await capacitor.nativePromise(
-    'OysterunAppBuild',
+function resolveOysterunAppBuildMethod(): {
+  fn?: () => Promise<OysterunNativeAppBuildInfo>;
+  source: OysterunNativeBridgeMethodSource;
+} {
+  const capacitor = getCapacitorBridgeRuntime();
+  if (!capacitor) return { source: 'missing' };
+  const resolved = resolveCapacitorBoundMethod(
+    capacitor.Plugins?.OysterunAppBuild,
     'getBuildInfo',
-    {}
-  )) as OysterunNativeAppBuildInfo;
+    'OysterunAppBuild',
+    capacitor,
+    true
+  );
+  if (!resolved.fn) return { source: 'missing' };
+  return {
+    fn: () => resolved.fn!({}) as Promise<OysterunNativeAppBuildInfo>,
+    source: resolved.source,
+  };
+}
+
+async function getOysterunNativeAppBuildInfo(): Promise<OysterunNativeAppBuildInfo | null> {
+  const method = resolveOysterunAppBuildMethod();
+  if (!method.fn) return null;
+  return await method.fn();
 }
 
 // P661: the build reports the APNs environment it was signed for, because
@@ -5264,7 +5375,19 @@ export async function resolveOysterunIOSAppAttestTeamId(): Promise<string | null
 
 async function resolveOysterunIOSAPNsEnvironment(bundleId: string): Promise<'sandbox' | 'production'> {
   const nativeEnvironment = await getOysterunNativeAPNsEnvironment();
-  return nativeEnvironment ?? getOysterunIOSAPNsEnvironmentForBundleId(bundleId);
+  if (nativeEnvironment) return nativeEnvironment;
+  // P661 + Wave 1 (Neon Note #2): keep pre-P661 bundle rule ONLY for legacy shells
+  // where OysterunAppBuild is completely absent AND the shell is not a P903 isolated build.
+  // On a P903 isolated iOS Beta build (.beta exists in both Xcode dev and TestFlight prod),
+  // missing OysterunAppBuild must fail closed instead of guessing sandbox vs production.
+  const normalizedBundle = String(bundleId || '').trim().toLowerCase();
+  const hasIsolatedPushShell = Boolean(getOysterunNativeIsolatedPushPlugin());
+  if (isOysterunIOSApp() && hasIsolatedPushShell && normalizedBundle.endsWith('.beta')) {
+    throw new Error(
+      'Native APNs build environment (OysterunAppBuild.getBuildInfo) is unavailable for this Beta iOS build.'
+    );
+  }
+  return getOysterunIOSAPNsEnvironmentForBundleId(bundleId);
 }
 
 export async function resolveOysterunIOSPushRegistrationIdentity(): Promise<{
@@ -5429,89 +5552,109 @@ function parseOysterunCloudInstallationIdentity(
 }
 
 function getOysterunAppAttestPlugin(): OysterunAppAttestPlugin | null {
-  const capacitor = window.Capacitor;
+  const capacitor = getCapacitorBridgeRuntime();
   if (!capacitor) return null;
-  const plugin = capacitor.Plugins?.OysterunAppAttest as
-    | Partial<OysterunAppAttestPlugin>
-    | undefined;
-  const nativeFallback: OysterunAppAttestPlugin | null =
+  const plugin = capacitor.Plugins?.OysterunAppAttest;
+  const allowIsolatedFallback = shouldAllowIsolatedNativeFallback(
+    plugin,
+    'OysterunAppAttest',
+    capacitor
+  );
+  const canUseNativePromise =
     typeof capacitor.isPluginAvailable === 'function' &&
     capacitor.isPluginAvailable('OysterunAppAttest') &&
-    typeof capacitor.nativePromise === 'function'
-      ? {
-          attest: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'attest',
-              options
-            ) as Promise<OysterunAppAttestProof>,
-          loadIdentity: (options) =>
-            capacitor.nativePromise?.('OysterunAppAttest', 'loadIdentity', options) as Promise<{
-              identity?: string | null;
-            }>,
-          saveIdentity: (options) =>
-            capacitor.nativePromise?.('OysterunAppAttest', 'saveIdentity', options) as Promise<unknown>,
-          clearIdentity: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'clearIdentity',
-              options
-            ) as Promise<unknown>,
-          ensureInstallation: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'ensureInstallation',
-              options
-            ) as Promise<{ installation_id: string; cloud_stage: string; registered?: boolean }>,
-          getPushStatus: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'getPushStatus',
-              options
-            ) as Promise<OysterunPushRegistrationStatus>,
-          registerPushToken: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'registerPushToken',
-              options
-            ) as Promise<unknown>,
-          issueHostScopedPushProof: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'issueHostScopedPushProof',
-              options
-            ) as Promise<{
-              host_id: string;
-              cloud_stage: string;
-              installation_id: string;
-              proof_token: string;
-              short_code: string;
-              expires_at: string;
-            }>,
-          syncTrustedHostPushMetadata: (options) =>
-            capacitor.nativePromise?.(
-              'OysterunAppAttest',
-              'syncTrustedHostPushMetadata',
-              options
-            ) as Promise<unknown>,
-        }
+    typeof capacitor.nativePromise === 'function';
+  if (!plugin && !canUseNativePromise) return null;
+
+  const merged: Partial<OysterunAppAttestPlugin> = {};
+  const legacyMethods = ['attest', 'loadIdentity', 'saveIdentity', 'clearIdentity'] as const;
+  for (const methodName of legacyMethods) {
+    const resolved = resolveCapacitorBoundMethod(
+      plugin,
+      methodName,
+      'OysterunAppAttest',
+      capacitor,
+      true
+    );
+    if (resolved.fn) {
+      (merged as Record<string, unknown>)[methodName] = resolved.fn;
+    }
+  }
+  for (const methodName of OYSTERUN_ISOLATED_PUSH_METHOD_NAMES) {
+    const resolved = resolveCapacitorBoundMethod(
+      plugin,
+      methodName,
+      'OysterunAppAttest',
+      capacitor,
+      allowIsolatedFallback
+    );
+    if (resolved.fn) {
+      (merged as Record<string, unknown>)[methodName] = resolved.fn;
+    }
+  }
+  return Object.keys(merged).length > 0 ? (merged as OysterunAppAttestPlugin) : null;
+}
+
+export function inspectOysterunNativePushBridgeDiagnostics(): OysterunNativePushBridgeDiagnostics {
+  const capacitor = getCapacitorBridgeRuntime();
+  const isAndroid = isOysterunAndroidApp();
+  const isIos = isOysterunIOSApp();
+  const platform: 'ios' | 'android' | 'web' = isAndroid ? 'android' : isIos ? 'ios' : 'web';
+  const pluginName: 'OysterunAppAttest' | 'OysterunAndroidPush' | null = isAndroid
+    ? 'OysterunAndroidPush'
+    : isIos
+      ? 'OysterunAppAttest'
       : null;
-  if (
-    plugin &&
-    (typeof plugin.getPushStatus === 'function' ||
-      (typeof plugin.attest === 'function' &&
-        typeof plugin.loadIdentity === 'function' &&
-        typeof plugin.saveIdentity === 'function'))
-  ) {
-    return plugin as OysterunAppAttestPlugin;
-  }
-  if (plugin && nativeFallback) {
+  const appBuildSource = resolveOysterunAppBuildMethod().source;
+  if (!capacitor || !pluginName) {
     return {
-      ...nativeFallback,
-      ...plugin,
-    } as OysterunAppAttestPlugin;
+      platform,
+      pluginName,
+      pluginObjectPresent: false,
+      isPluginAvailable: false,
+      hasNativePromise: false,
+      appBuildSource,
+      isolatedPushReady: false,
+      methods: {},
+    };
   }
-  return nativeFallback;
+  const plugin = capacitor.Plugins?.[pluginName];
+  const allowIsolatedFallback = shouldAllowIsolatedNativeFallback(plugin, pluginName, capacitor);
+  const methods: Record<string, OysterunNativeBridgeMethodSource> = {};
+  const inspectedNames =
+    pluginName === 'OysterunAndroidPush'
+      ? (['getCapabilities', 'setActiveHostContext', ...OYSTERUN_ISOLATED_PUSH_METHOD_NAMES] as const)
+      : OYSTERUN_ISOLATED_PUSH_METHOD_NAMES;
+  for (const methodName of inspectedNames) {
+    const allowFallback = (OYSTERUN_ISOLATED_PUSH_METHOD_NAMES as readonly string[]).includes(
+      methodName
+    )
+      ? allowIsolatedFallback
+      : true;
+    methods[methodName] = resolveCapacitorBoundMethod(
+      plugin,
+      methodName,
+      pluginName,
+      capacitor,
+      allowFallback
+    ).source;
+  }
+  return {
+    platform,
+    pluginName,
+    pluginObjectPresent: Boolean(plugin),
+    isPluginAvailable:
+      typeof capacitor.isPluginAvailable === 'function' && capacitor.isPluginAvailable(pluginName),
+    hasNativePromise: typeof capacitor.nativePromise === 'function',
+    appBuildSource,
+    isolatedPushReady:
+      methods.getPushStatus !== 'missing' && methods.registerPushToken !== 'missing',
+    methods,
+  };
+}
+
+export function getOysterunPushAuthEpoch(): number {
+  return oysterunHostSignInEpoch;
 }
 
 export async function loadOysterunCloudInstallationIdentityFromNative(
@@ -5657,7 +5800,9 @@ async function readOysterunHostPushConfiguration(
 }
 
 function getOysterunNativeIsolatedPushPlugin(): OysterunNativeIsolatedPushPlugin | null {
-  const plugin = isOysterunAndroidApp()
+  const isAndroid = isOysterunAndroidApp();
+  const isIos = isOysterunIOSApp();
+  const plugin = isAndroid
     ? getOysterunAndroidPushPlugin()
     : getOysterunAppAttestPlugin();
   if (
@@ -5666,6 +5811,23 @@ function getOysterunNativeIsolatedPushPlugin(): OysterunNativeIsolatedPushPlugin
     typeof plugin.registerPushToken === 'function'
   ) {
     return plugin;
+  }
+  // Wave 1 (P17): If a P903 isolated native shell exposes only a broken subset of isolated
+  // push methods (missing getPushStatus or registerPushToken), fail closed instead of falling
+  // back to Host-JS loadIdentity / installation_credential access.
+  if (isAndroid || isIos) {
+    const capacitor = getCapacitorBridgeRuntime();
+    const pluginName = isAndroid ? 'OysterunAndroidPush' : 'OysterunAppAttest';
+    if (
+      capacitor &&
+      hasAnyIsolatedPushCapabilityDeclaration(capacitor.Plugins?.[pluginName], pluginName, capacitor)
+    ) {
+      const err = new Error(
+        `Native isolated push bridge (${pluginName}) is incomplete on this App build.`
+      ) as Error & { code?: string };
+      err.code = 'native_push_bridge_incomplete';
+      throw err;
+    }
   }
   return null;
 }
@@ -5919,8 +6081,16 @@ function isCloudPairingRevokedError(err: unknown): boolean {
 
 function isCloudHostUnpairedError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const e = err as { status?: number };
-  return e.status === 403 && !isCloudPairingRevokedError(err);
+  const e = err as { status?: number; errorCode?: string; data?: { detail?: unknown }; message?: string };
+  if (e.status !== 403 || isCloudPairingRevokedError(err)) return false;
+  const detail = typeof e.data?.detail === 'string' ? e.data.detail.trim() : '';
+  const message = String(e.message || '');
+  return (
+    e.errorCode === 'host_not_paired' ||
+    detail === 'host_not_paired' ||
+    /not paired with this host/i.test(detail) ||
+    /not paired with this host/i.test(message)
+  );
 }
 
 async function resolveOysterunPushCloudIdentity(
@@ -6204,7 +6374,10 @@ export async function readOysterunPushRegistrationStatus(
  * for self-targeted POST /devices/push/test without exposing installation_credential
  * or triggering automatic Host pairing.
  */
-export async function resolveOysterunCurrentInstallationId(): Promise<string | null> {
+export async function resolveOysterunCurrentInstallationId(
+  options: { allowEnsure?: boolean } = {}
+): Promise<string | null> {
+  const allowEnsure = options.allowEnsure === true;
   const authEpoch = oysterunHostSignInEpoch;
   let configuration: OysterunHostPushConfiguration | null = null;
   try {
@@ -6216,9 +6389,26 @@ export async function resolveOysterunCurrentInstallationId(): Promise<string | n
     configuration?.cloud_api_stage || getActiveOysterunCloudStage()
   );
   const hostId = configuration?.host_id || getActiveOysterunHostId();
-  const nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+  let nativeIsolated: OysterunNativeIsolatedPushPlugin | null = null;
+  try {
+    nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+  } catch {
+    nativeIsolated = null;
+  }
   if (nativeIsolated) {
-    if (typeof nativeIsolated.ensureInstallation === 'function') {
+    // Wave 1 (P22): Read current status FIRST without calling ensureInstallation so
+    // read-only diagnostics and self-test checks never fabricate a fresh unpaired identity.
+    if (hostId && typeof nativeIsolated.getPushStatus === 'function') {
+      try {
+        const status = await nativeIsolated.getPushStatus({ hostId, cloudStage });
+        const statusId =
+          typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
+        if (statusId) return statusId;
+      } catch {
+        // Fall through.
+      }
+    }
+    if (allowEnsure && typeof nativeIsolated.ensureInstallation === 'function') {
       try {
         const bundleId = await resolveOysterunCloudBundleId({ body: {} }).catch(() => '');
         const teamId = isOysterunAndroidApp()
@@ -6233,17 +6423,7 @@ export async function resolveOysterunCurrentInstallationId(): Promise<string | n
           typeof ensured?.installation_id === 'string' ? ensured.installation_id.trim() : '';
         if (ensuredId) return ensuredId;
       } catch {
-        // Fall through to getPushStatus / cached identity.
-      }
-    }
-    if (hostId && typeof nativeIsolated.getPushStatus === 'function') {
-      try {
-        const status = await nativeIsolated.getPushStatus({ hostId, cloudStage });
-        const statusId =
-          typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
-        if (statusId) return statusId;
-      } catch {
-        // Fall through.
+        // Fall through to cached identity.
       }
     }
   }
