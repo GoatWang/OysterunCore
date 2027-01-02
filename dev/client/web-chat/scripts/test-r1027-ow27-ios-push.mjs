@@ -115,17 +115,18 @@ function loadRuntime({
     },
     registerOysterunPushToken: async (body) => {
       calls.cloudRegisters.push(body);
+      const tokenPrefix = createHash('sha256')
+        .update(body.apns_token.trim().toLowerCase())
+        .digest('hex')
+        .slice(0, 8);
       pushStatus = {
         status: 'registered',
         reason: null,
-        token_hash_prefix: createHash('sha256')
-          .update(body.apns_token.trim().toLowerCase())
-          .digest('hex')
-          .slice(0, 8),
+        token_hash_prefix: tokenPrefix,
         topic: 'com.example.oysteruncore',
         environment: 'production',
       };
-      return { status: 'registered' };
+      return { status: 'registered', token_hash_prefix: tokenPrefix };
     },
     resolveOysterunIOSPushRegistrationIdentity: async () => ({
       topic: 'com.example.oysteruncore',
@@ -327,15 +328,17 @@ test('user registration and test push preserve honest no-token and success behav
     h.runtime.sendOysterunIOSPushTestNotification(),
     /No eligible push token was selected for this iPhone\..*push registration hasn't completed.*Re-check/
   );
-  // Missing / null selected_token_count must NOT be treated as verified delivery or coerced silently.
-  h.setTestResponse({
-    status: 'sent',
-    results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: null }],
-  });
-  await assert.rejects(
-    h.runtime.sendOysterunIOSPushTestNotification(),
-    /Could not confirm whether a push token was selected for this iPhone\./
-  );
+  // Missing / null / fractional / negative selected_token_count must NEVER be coerced or accepted (B8).
+  for (const abnormalCount of [null, undefined, 0.5, -1, Number.NaN, '1', true]) {
+    h.setTestResponse({
+      status: 'sent',
+      results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: abnormalCount }],
+    });
+    await assert.rejects(
+      h.runtime.sendOysterunIOSPushTestNotification(),
+      /Could not confirm whether a push token was selected for this iPhone\./
+    );
+  }
   // When OS permission is denied, guide user to iOS Settings.
   const denied = loadRuntime({ permissionState: 'denied' });
   denied.setTestResponse({

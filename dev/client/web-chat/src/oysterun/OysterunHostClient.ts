@@ -4048,9 +4048,6 @@ export function subscribeOysterunHostAuthEpochChange(
   oysterunHostAuthEpochListeners.add(listener);
   return () => oysterunHostAuthEpochListeners.delete(listener);
 }
-export function isOysterunHostSignedOut(): boolean {
-  return oysterunHostSignedOut;
-}
 export function subscribeOysterunHostSignInState(
   listener: (signedIn: boolean) => void
 ): () => void {
@@ -4743,6 +4740,10 @@ export function getActiveOysterunRegistrationEpoch(): string | null {
   return oysterunHostSignedOut ? null : activeVerifiedRegistrationEpoch;
 }
 
+export function isOysterunHostSignedOut(): boolean {
+  return oysterunHostSignedOut;
+}
+
 function syncActiveHostPushMetadataToNative(
   hostId: string,
   cloudStage: 'prod' | 'beta' | 'dev' | null,
@@ -5345,20 +5346,37 @@ function resolveOysterunAppBuildMethod(): {
   };
 }
 
-async function getOysterunNativeAppBuildInfo(): Promise<OysterunNativeAppBuildInfo | null> {
+async function getOysterunNativeAppBuildInfo(): Promise<{
+  present: boolean;
+  info: OysterunNativeAppBuildInfo | null;
+}> {
   const method = resolveOysterunAppBuildMethod();
-  if (!method.fn) return null;
-  return await method.fn();
+  if (!method.fn) return { present: false, info: null };
+  const info = await method.fn();
+  return { present: true, info: info ?? null };
 }
 
-// P661: the build reports the APNs environment it was signed for, because
+// P661 + Wave 1 B6: the build reports the APNs environment it was signed for, because
 // OysterunCoreBeta exists both as an Xcode development and a TestFlight build.
+// If OysterunAppBuild IS present and returns null/empty/malformed, fail closed instead
+// of falling back to bundle-ID heuristics.
 async function getOysterunNativeAPNsEnvironment(): Promise<'sandbox' | 'production' | null> {
-  const info = await getOysterunNativeAppBuildInfo();
-  if (!info) return null;
-  if (info.apsEnvironment === 'production') return 'production';
-  if (info.apsEnvironment === 'development') return 'sandbox';
-  throw new Error(`Unexpected native APNs environment: ${String(info.apsEnvironment)}`);
+  const result = await getOysterunNativeAppBuildInfo();
+  if (!result.present) return null;
+  if (!result.info || typeof result.info !== 'object') {
+    const err = new Error(
+      `Unexpected native APNs environment: ${String(result.info)}`
+    ) as Error & { code?: string };
+    err.code = 'app_build_env_unavailable';
+    throw err;
+  }
+  if (result.info.apsEnvironment === 'production') return 'production';
+  if (result.info.apsEnvironment === 'development') return 'sandbox';
+  const err = new Error(
+    `Unexpected native APNs environment: ${String(result.info.apsEnvironment)}`
+  ) as Error & { code?: string };
+  err.code = 'app_build_env_unavailable';
+  throw err;
 }
 
 // P839: read the signed Apple Team ID reported by the native build when available;
@@ -5366,8 +5384,8 @@ async function getOysterunNativeAPNsEnvironment(): Promise<'sandbox' | 'producti
 // registration omits team_id and Cloud verifies against settings.app_attest_team_id.
 export async function resolveOysterunIOSAppAttestTeamId(): Promise<string | null> {
   try {
-    const info = await getOysterunNativeAppBuildInfo();
-    return normalizeOysterunAppleTeamId(info?.teamId);
+    const result = await getOysterunNativeAppBuildInfo();
+    return normalizeOysterunAppleTeamId(result.info?.teamId);
   } catch {
     return null;
   }
@@ -5376,16 +5394,18 @@ export async function resolveOysterunIOSAppAttestTeamId(): Promise<string | null
 async function resolveOysterunIOSAPNsEnvironment(bundleId: string): Promise<'sandbox' | 'production'> {
   const nativeEnvironment = await getOysterunNativeAPNsEnvironment();
   if (nativeEnvironment) return nativeEnvironment;
-  // P661 + Wave 1 (Neon Note #2): keep pre-P661 bundle rule ONLY for legacy shells
+  // P661 + Wave 1 (Neon Note #2 / B6): keep pre-P661 bundle rule ONLY for legacy shells
   // where OysterunAppBuild is completely absent AND the shell is not a P903 isolated build.
   // On a P903 isolated iOS Beta build (.beta exists in both Xcode dev and TestFlight prod),
   // missing OysterunAppBuild must fail closed instead of guessing sandbox vs production.
   const normalizedBundle = String(bundleId || '').trim().toLowerCase();
   const hasIsolatedPushShell = Boolean(getOysterunNativeIsolatedPushPlugin());
   if (isOysterunIOSApp() && hasIsolatedPushShell && normalizedBundle.endsWith('.beta')) {
-    throw new Error(
+    const err = new Error(
       'Native APNs build environment (OysterunAppBuild.getBuildInfo) is unavailable for this Beta iOS build.'
-    );
+    ) as Error & { code?: string };
+    err.code = 'app_build_env_unavailable';
+    throw err;
   }
   return getOysterunIOSAPNsEnvironmentForBundleId(bundleId);
 }
@@ -5429,9 +5449,9 @@ async function getOysterunNativeBundleId(): Promise<string | null> {
   try {
     const appInfo = await App.getInfo();
     return normalizeOysterunCloudBundleId(appInfo.id);
-  } catch (err) {
+  } catch {
     // eslint-disable-next-line no-console
-    console.warn('[oysterun-push] native app bundle id unavailable', err);
+    console.warn('[oysterun-push] native app bundle id unavailable', 'app_info_unavailable');
     return null;
   }
 }
@@ -6378,6 +6398,7 @@ export async function resolveOysterunCurrentInstallationId(
   options: { allowEnsure?: boolean } = {}
 ): Promise<string | null> {
   const allowEnsure = options.allowEnsure === true;
+  if (oysterunHostSignedOut) return null;
   const authEpoch = oysterunHostSignInEpoch;
   let configuration: OysterunHostPushConfiguration | null = null;
   try {
@@ -6385,27 +6406,38 @@ export async function resolveOysterunCurrentInstallationId(
   } catch {
     configuration = null;
   }
+  if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
+    return null;
+  }
   const cloudStage = normalizeOysterunCloudStage(
     configuration?.cloud_api_stage || getActiveOysterunCloudStage()
   );
   const hostId = configuration?.host_id || getActiveOysterunHostId();
   let nativeIsolated: OysterunNativeIsolatedPushPlugin | null = null;
+  let isolatedShellDetected = false;
   try {
     nativeIsolated = getOysterunNativeIsolatedPushPlugin();
+    if (nativeIsolated) isolatedShellDetected = true;
   } catch {
+    // Incomplete isolated bridge on a P903 shell must still block JS cache fallback (B2).
     nativeIsolated = null;
+    isolatedShellDetected = true;
   }
   if (nativeIsolated) {
-    // Wave 1 (P22): Read current status FIRST without calling ensureInstallation so
-    // read-only diagnostics and self-test checks never fabricate a fresh unpaired identity.
+    // Wave 1 (P22 / B2): Read current status FIRST without calling ensureInstallation so
+    // read-only diagnostics and self-test checks never fabricate a fresh unpaired identity
+    // and never fall back to stale web/localStorage JS installation identity.
     if (hostId && typeof nativeIsolated.getPushStatus === 'function') {
       try {
         const status = await nativeIsolated.getPushStatus({ hostId, cloudStage });
+        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
+          return null;
+        }
         const statusId =
           typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
         if (statusId) return statusId;
       } catch {
-        // Fall through.
+        // Fall through only to explicit allowEnsure; NEVER to JS localStorage cache!
       }
     }
     if (allowEnsure && typeof nativeIsolated.ensureInstallation === 'function') {
@@ -6414,18 +6446,29 @@ export async function resolveOysterunCurrentInstallationId(
         const teamId = isOysterunAndroidApp()
           ? null
           : await resolveOysterunIOSAppAttestTeamId().catch(() => null);
+        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
+          return null;
+        }
         const ensured = await nativeIsolated.ensureInstallation({
           cloudStage,
           ...(bundleId ? { bundleId } : {}),
           teamId,
         });
+        if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
+          return null;
+        }
         const ensuredId =
           typeof ensured?.installation_id === 'string' ? ensured.installation_id.trim() : '';
         if (ensuredId) return ensuredId;
       } catch {
-        // Fall through to cached identity.
+        return null;
       }
     }
+    // B2: Isolated native App must NEVER fall back to stale localStorage JS installation identity.
+    return null;
+  }
+  if (isolatedShellDetected) {
+    return null;
   }
   if (configuration?.cloud_api_url) {
     const cached = loadOysterunCloudInstallationIdentity(

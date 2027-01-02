@@ -40,7 +40,10 @@ const { JSDOM } = require('jsdom') as JsdomModule;
 
 export const WAVE1_HOST_ORIGIN = 'https://h-wave1-ui.tunnel.oysterun.com';
 export const WAVE1_HOST_ID = 'host-wave1-ui-001';
-export const WAVE1_INST_ID = '7999599d-42f0-44a7-941d-ea09999f5euq';
+// B1: Deliberately distinct from matched target row short_code ('K7Q2') so diagnostics
+// must read short_code from the matched Push Devices row instead of slicing installation_id!
+export const WAVE1_INST_ID = '7999599d-42f0-44a7-941d-ea09999f9999';
+export const WAVE1_TARGET_SHORT_CODE = 'K7Q2';
 export const WAVE1_BUNDLE_ID = 'com.example.oysteruncore.beta';
 export const WAVE1_NEXT_APNS_TOKEN =
   '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
@@ -147,8 +150,10 @@ export const wave1UiFixture = {
     reason: 'host_not_paired',
     installation_id: WAVE1_INST_ID,
   } as Record<string, unknown>,
+  nativePushStatusError: null as Error | null,
   permissionReceive: 'granted' as 'granted' | 'denied' | 'prompt',
   pushTargetsReads: 0,
+  pushTargetsGate: null as null | (() => Promise<void>),
   pushTargetsPayload: {
     status: 'ready',
     host_id: WAVE1_HOST_ID,
@@ -158,8 +163,8 @@ export const wave1UiFixture = {
       {
         installation_id: WAVE1_INST_ID,
         platform: 'ios',
-        display_label: 'iPhone · 5EUQ',
-        short_code: '5EUQ',
+        display_label: `iPhone · ${WAVE1_TARGET_SHORT_CODE}`,
+        short_code: WAVE1_TARGET_SHORT_CODE,
         enabled: true,
         registered: false,
         permission_state: 'unknown',
@@ -224,6 +229,9 @@ const nativePromiseImpl = async (
       return { installation_id: WAVE1_INST_ID, cloud_stage: 'prod', registered: true };
     }
     if (methodName === 'getPushStatus') {
+      if (wave1UiFixture.nativePushStatusError) {
+        throw wave1UiFixture.nativePushStatusError;
+      }
       return { ...wave1UiFixture.nativePushStatus };
     }
     if (methodName === 'registerPushToken') {
@@ -338,6 +346,9 @@ const mockFetch = (async (input: RequestInfo | URL) => {
   }
   if (url.includes('/devices/push/targets')) {
     wave1UiFixture.pushTargetsReads += 1;
+    if (wave1UiFixture.pushTargetsGate) {
+      await wave1UiFixture.pushTargetsGate();
+    }
     return jsonResp(wave1UiFixture.pushTargetsPayload);
   }
   if (url.includes('/devices/push/test')) {

@@ -108,9 +108,12 @@ const pushListeners = new Map<string, Array<(payload: unknown) => void>>();
 let activePermissionState: 'granted' | 'denied' | 'prompt' = 'granted';
 let activePermissionRequests = 0;
 let activeRegisterImpl: null | (() => Promise<void>) = null;
+let activeGetPushStatusOverride: null | (() => Promise<Record<string, unknown>>) = null;
+let activeTestPushCalls = 0;
 let activeRegisterResponseOverride: null | ((options: Record<string, unknown>) => unknown) = null;
 let activeAppBuildAvailable = true;
 let activeAppBuildEnv: string | null = 'production';
+let activeAppBuildRawOverride: { active: boolean; value: unknown } = { active: false, value: null };
 let activeTestPushResponse: Record<string, unknown> = {
   status: 'sent',
   results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
@@ -203,6 +206,9 @@ const capacitorMock: {
     }
 
     if (pluginName === 'OysterunAppBuild' && (methodName === 'getInfo' || methodName === 'getBuildInfo')) {
+      if (activeAppBuildRawOverride.active) {
+        return activeAppBuildRawOverride.value;
+      }
       return {
         bundleId: activeBundleId,
         teamId: 'TEAM123456',
@@ -275,6 +281,9 @@ const capacitorMock: {
         };
       }
       if (methodName === 'getPushStatus') {
+        if (activeGetPushStatusOverride) {
+          return activeGetPushStatusOverride();
+        }
         return { ...activePushStatus };
       }
       if (methodName === 'registerPushToken') {
@@ -364,6 +373,7 @@ const mockFetch = (async (input: RequestInfo | URL) => {
     );
   }
   if (url.includes('/devices/push/test')) {
+    activeTestPushCalls += 1;
     return new Response(JSON.stringify(activeTestPushResponse), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -447,9 +457,11 @@ async function main(): Promise<void> {
 
     const {
       getLastOysterunNativePushReconciliationResult,
+      getOysterunPushReconciliationSnapshot,
       isOysterunNativePushRegistered,
       reconcileOysterunNativePushRegistration,
       reconcileOysterunNativePushWithResult,
+      requestOysterunNativePushRegistrationFromUser,
       sendOysterunNativePushTestNotification,
     } = await import('../src/oysterun/OysterunNotificationRuntime');
 
@@ -818,13 +830,13 @@ async function main(): Promise<void> {
       assert.equal(rNoId.stoppedAt, 'eligibility_check');
       assert.equal(activePermissionRequests, 0);
 
-      // 6b. host_not_paired WITH installation_id (403 mapped by Swift) -> blocked, installationIdPresent=true + short code.
+      // 6b. host_not_paired WITH installation_id (403 mapped by Swift) -> blocked, installationIdPresent=true, shortCode=null (B1: never slice installationId!).
       activePushStatus = { status: 'missing', reason: 'host_not_paired', installation_id: activeInstallationId };
       const rWithId = await reconcileOysterunNativePushWithResult();
       assert.equal(rWithId.outcome, 'blocked');
       assert.equal(rWithId.reason, 'host_not_paired');
       assert.equal(rWithId.installationIdPresent, true);
-      assert.equal(rWithId.installationIdShortCode, 'X006'.slice(-4));
+      assert.equal(rWithId.installationIdShortCode, null);
 
       // 6c. permission prompt passive -> blocked(permission_prompt), 0 requestPermissions, 0 register.
       activePermissionState = 'prompt';
@@ -902,7 +914,8 @@ async function main(): Promise<void> {
         const rRegReject = await reconcileOysterunNativePushWithResult();
         assert.equal(rRegReject.outcome, 'failed');
         assert.equal(rRegReject.registerEvent, 'register_rejected');
-        assert.match(rRegReject.lastError, /APNs register call rejected/);
+        assert.equal(rRegReject.reason, 'register_rejected');
+        assert.match(rRegReject.lastError, /Native APNs registration could not start/);
       } finally {
         activeRegisterResponseOverride = null;
         activeRegisterImpl = null;
@@ -952,7 +965,264 @@ async function main(): Promise<void> {
         () => sendOysterunNativePushTestNotification(),
         /Allow notifications for Oysterun in iOS Settings, then tap Re-check\./
       );
-      console.log('6/6 PASS: Wave 1 reconciliation outcomes, cooldown, storage throw, and test-push honesty');
+      console.log('6/8 PASS: Wave 1 reconciliation outcomes, cooldown, storage throw, and test-push honesty');
+    }
+
+    // Case 7: Wave 1 fix-r2 (B1 redaction, B2 no stale JS cache on isolated App, B6 AppBuild returning null)
+    {
+      activePlatform = 'ios';
+      activeBoundHostId = 'host-ios-b126-007';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-ios-b126-007';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      activeAppBuildRawOverride = { active: false, value: null };
+      activePermissionState = 'granted';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      setOysterunHostSignedIn(true);
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-ios-007');
+      resetCalls();
+
+      // B1: Raw exception with Bearer, raw token, full hash, credential & URL MUST NEVER leak into result/snapshot!
+      const origSetTimeout7 = dom.window.setTimeout;
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout7(fn, ms === 3000 ? 2 : ms === 10000 ? 30 : ms)) as unknown as typeof setTimeout;
+      try {
+        activeGetPushStatusOverride = async () => {
+          throw new Error(
+            'Bearer secret-bearer-999 token=deadbeef0123456789 credential=inst-cred-secret https://h-leak.tunnel.oysterun.com'
+          );
+        };
+        const rLeak = await reconcileOysterunNativePushWithResult();
+        assert.equal(rLeak.outcome, 'failed');
+        const snapLeak = getOysterunPushReconciliationSnapshot();
+        const combined = JSON.stringify({ rLeak, snapLeak });
+        for (const forbidden of [
+          'secret-bearer-999',
+          'deadbeef0123456789',
+          'inst-cred-secret',
+          'h-leak.tunnel.oysterun.com',
+        ]) {
+          assert.equal(combined.includes(forbidden), false, `B1 leak detected: ${forbidden}`);
+        }
+      } finally {
+        activeGetPushStatusOverride = null;
+        dom.window.setTimeout = origSetTimeout7;
+      }
+
+      // B2: Native getPushStatus returns missing/host_not_paired with NO installation_id;
+      // stale localStorage JS installation identity MUST NOT be reused on isolated App!
+      dom.window.localStorage.setItem(
+        'oysterun-cloud-installation-identity-v1:prod:https://api.oysterun.com',
+        JSON.stringify({
+          installation_id: 'stale-web-js-inst-999',
+          installation_credential: 'stale-web-js-cred-999',
+        })
+      );
+      activePushStatus = { status: 'missing', reason: 'host_not_paired' };
+      activeTestPushCalls = 0;
+      resetCalls();
+      const resolvedB2 = await resolveOysterunCurrentInstallationId({ allowEnsure: false });
+      assert.equal(resolvedB2, null, 'B2: isolated native App must NOT fall back to stale JS localStorage identity');
+      await assert.rejects(
+        () => sendOysterunNativePushTestNotification(),
+        /Could not verify this iPhone's push installation for this Host/
+      );
+      assert.equal(activeTestPushCalls, 0, 'B2: must NOT POST /devices/push/test with stale JS ID');
+      assert.equal(
+        recordedNativeCalls.filter((c) => c.method === 'ensureInstallation').length,
+        0,
+        'B2: must NOT invoke ensureInstallation during self-test lookup'
+      );
+      dom.window.localStorage.removeItem(
+        'oysterun-cloud-installation-identity-v1:prod:https://api.oysterun.com'
+      );
+
+      // B6: Non-P903 shell where OysterunAppBuild IS present and returns null MUST fail closed (NOT guess sandbox!).
+      capacitorMock.Plugins.OysterunAppAttest = {
+        attest: async () => ({ app_attest_key_id: 'k', attestation_object: 'a' }),
+        loadIdentity: async () => ({ identity: null }),
+        saveIdentity: async () => ({ saved: true }),
+      };
+      activeAppBuildAvailable = true;
+      activeAppBuildRawOverride = { active: true, value: null };
+      await assert.rejects(
+        () => resolveOysterunIOSPushRegistrationIdentity(),
+        /Unexpected native APNs environment: null/
+      );
+      activeAppBuildRawOverride = { active: false, value: null };
+      delete capacitorMock.Plugins.OysterunAppAttest;
+      console.log('7/8 PASS: Wave 1 fix-r2 B1 redaction, B2 no stale JS ID, B6 AppBuild null fail-closed');
+    }
+
+    // Case 8: Wave 1 fix-r2 (B3 complete proof, B4 cross-login Enable cancellation & scoped flag, B5 register/event co-settlement, B8 abnormal counts)
+    {
+      activePlatform = 'ios';
+      activeBoundHostId = 'host-ios-b3458-008';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-ios-b3458-008';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      activePermissionState = 'granted';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      setOysterunHostSignedIn(true);
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-ios-008');
+
+      const origSetTimeout8 = dom.window.setTimeout;
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout8(fn, ms === 3000 ? 3 : ms === 10000 ? 35 : ms)) as unknown as typeof setTimeout;
+      const unhandledErrors: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandledErrors.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        // B3: Missing token_hash_prefix on POST OR missing prefix/topic/environment/installation_id on readback MUST fail!
+        nextRegistrationToken = 'b3-token-00112233445566778899aabbccddeeff';
+        const validPrefix = sha256Prefix8(nextRegistrationToken, 'apns');
+        // B3a: POST omits token_hash_prefix
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        activeRegisterResponseOverride = () => {
+          activePushStatus = {
+            status: 'registered',
+            installation_id: activeInstallationId,
+            token_hash_prefix: validPrefix,
+            topic: activeBundleId,
+            environment: 'production',
+          };
+          return { status: 'registered' };
+        };
+        const rB3Post = await reconcileOysterunNativePushWithResult();
+        assert.equal(rB3Post.outcome, 'failed', 'B3: POST missing token_hash_prefix must fail');
+        assert.equal(isOysterunNativePushRegistered(), false);
+
+        // B3b: Readback omits topic / environment / installation_id / token_hash_prefix
+        for (const incompleteStatus of [
+          { status: 'registered', installation_id: activeInstallationId, topic: activeBundleId, environment: 'production' },
+          { status: 'registered', installation_id: activeInstallationId, token_hash_prefix: validPrefix, environment: 'production' },
+          { status: 'registered', installation_id: activeInstallationId, token_hash_prefix: validPrefix, topic: activeBundleId },
+          { status: 'registered', token_hash_prefix: validPrefix, topic: activeBundleId, environment: 'production' },
+        ]) {
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          activeRegisterResponseOverride = () => {
+            activePushStatus = { ...incompleteStatus };
+            return { status: 'registered', token_hash_prefix: validPrefix };
+          };
+          const rInc = await reconcileOysterunNativePushWithResult();
+          assert.equal(rInc.outcome, 'failed', `B3: incomplete readback must fail: ${JSON.stringify(incompleteStatus)}`);
+          assert.equal(isOysterunNativePushRegistered(), false);
+        }
+        activeRegisterResponseOverride = null;
+
+        // B4: Enable started on login #1 suspended before getPushStatus; logout -> login #2 (passive stops at prompt);
+        // releasing login #1 MUST NOT request permission or register on login #2!
+        activePermissionState = 'prompt';
+        activePermissionRequests = 0;
+        let releaseLogin1Status!: (v: Record<string, unknown>) => void;
+        let statusCalls = 0;
+        activeGetPushStatusOverride = () => {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            return new Promise<Record<string, unknown>>((resolve) => {
+              releaseLogin1Status = resolve;
+            });
+          }
+          return Promise.resolve({ status: 'missing', installation_id: activeInstallationId });
+        };
+        const login1Enable = requestOysterunNativePushRegistrationFromUser().catch(() => false);
+        await new Promise((r) => origSetTimeout8(r, 10));
+        // Logout & fresh login #2
+        setOysterunHostSignedIn(false);
+        assert.equal(isOysterunNativePushRegistered(), false, 'B4: signed-out state must never report registered');
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-ios-008');
+        const login2Passive = await reconcileOysterunNativePushWithResult({ requestPermission: false });
+        assert.equal(login2Passive.outcome, 'blocked');
+        assert.equal(login2Passive.reason, 'permission_prompt');
+
+        // Release login #1's stale status reply now!
+        releaseLogin1Status({ status: 'missing', installation_id: activeInstallationId });
+        await login1Enable;
+        await new Promise((r) => origSetTimeout8(r, 25));
+        assert.equal(activePermissionRequests, 0, 'B4: stale login #1 Enable must NOT request permission on login #2');
+        assert.equal(
+          getOysterunPushReconciliationSnapshot().reason,
+          'permission_prompt',
+          'B4: stale login #1 must NOT overwrite login #2 blocked snapshot'
+        );
+        activeGetPushStatusOverride = null;
+
+        // B5a: Hanging PushNotifications.register() settles cleanly at timeout with 0 unhandled rejections and clears waiter!
+        activePermissionState = 'granted';
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        activeRegisterImpl = () => new Promise<void>(() => { /* hangs forever */ });
+        const rHang = await reconcileOysterunNativePushWithResult();
+        assert.equal(rHang.outcome, 'failed');
+        assert.equal(rHang.registerEvent, 'timeout');
+
+        // B5b: registrationError arriving BEFORE register() resolves -> settles cleanly with 0 unhandled rejections!
+        let resolvePendingReg!: () => void;
+        activeRegisterImpl = () => {
+          const errListeners = pushListeners.get('registrationError') ?? [];
+          origSetTimeout8(() => {
+            for (const fn of errListeners) fn({ error: 'secret-native-err' });
+          }, 2);
+          return new Promise<void>((res) => {
+            resolvePendingReg = res;
+          });
+        };
+        const rErrFirst = await reconcileOysterunNativePushWithResult();
+        assert.equal(rErrFirst.outcome, 'failed');
+        assert.equal(rErrFirst.registerEvent, 'registrationError');
+        resolvePendingReg?.();
+
+        // B5c: registration token arrives BEFORE register() rejects -> MUST REJECT (never mark registered)!
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        activeRegisterImpl = () => {
+          const okListeners = pushListeners.get('registration') ?? [];
+          for (const fn of okListeners) fn({ value: nextRegistrationToken });
+          return new Promise<void>((_, rej) => {
+            origSetTimeout8(() => rej(new Error('register failed after token')), 8);
+          });
+        };
+        const rTokThenReject = await reconcileOysterunNativePushWithResult();
+        assert.equal(rTokThenReject.outcome, 'failed', 'B5c: token before register() reject must fail');
+        assert.equal(isOysterunNativePushRegistered(), false);
+
+        // Next Re-check after B5 cleanup MUST succeed cleanly!
+        activeRegisterImpl = null;
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        const rAfterB5 = await reconcileOysterunNativePushWithResult();
+        assert.equal(rAfterB5.outcome, 'registered', 'B5: subsequent Re-check must work cleanly after timeout/rejection');
+
+        // B8: Abnormal selected_token_count (0.5, -1, NaN, '1', true) rejected under both granted & denied!
+        for (const perm of ['granted', 'denied'] as const) {
+          activePermissionState = perm;
+          for (const bad of [0.5, -1, Number.NaN, '1', true, null, undefined]) {
+            activeTestPushResponse = {
+              status: 'sent',
+              results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: bad }],
+            };
+            await assert.rejects(
+              () => sendOysterunNativePushTestNotification(),
+              /Could not confirm whether a push token was selected for this iPhone\./
+            );
+          }
+        }
+        await new Promise((r) => origSetTimeout8(r, 15));
+        assert.equal(unhandledErrors.length, 0, 'B5: ZERO unhandled rejections allowed');
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        activeRegisterImpl = null;
+        activeRegisterResponseOverride = null;
+        activeGetPushStatusOverride = null;
+        dom.window.setTimeout = origSetTimeout8;
+      }
+      console.log('8/8 PASS: Wave 1 fix-r2 B3 complete proof, B4 epoch cancel, B5 co-settle, B8 abnormal counts');
     }
   } finally {
     dom.window.close();

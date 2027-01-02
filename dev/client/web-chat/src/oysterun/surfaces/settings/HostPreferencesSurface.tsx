@@ -1171,10 +1171,22 @@ export function HostPreferencesSurface() {
   const pushDraftOpIdsRef = useRef<
     Record<string, { desired: boolean; version: number; operationId: string }>
   >({});
+  const pushTargetsScopeRef = useRef<{
+    hostId: string;
+    cloudStage: string;
+    epoch: string;
+  } | null>(null);
   const pushTargetsLoadSeqRef = useRef(0);
+  const pushTestSendSeqRef = useRef(0);
   const pushTargetsInitialNoticePendingRef = useRef(false);
   type PushTargetsLoadResult =
-    | { outcome: 'ready'; targets: PushTargetItem[] }
+    | {
+        outcome: 'ready';
+        targets: PushTargetItem[];
+        hostId: string | null;
+        cloudStage: string | null;
+        registrationEpoch: string | null;
+      }
     | { outcome: 'update_required' }
     | { outcome: 'unavailable' }
     | { outcome: 'superseded' };
@@ -1195,9 +1207,14 @@ export function HostPreferencesSurface() {
         setPushTargetsMode('update_required');
         setPushTargets([]);
         setPushTargetsEpoch(null);
-        setPushDraftOverrides({});
         setPushUncertainIds({});
-        pushDraftOpIdsRef.current = {};
+        // B7: Preserve same-Host/same-epoch unsaved drafts across transient update_required
+        // refreshes when preserveDrafts=true (re-verified against pushTargetsScopeRef on recovery).
+        if (!preserveDrafts) {
+          setPushDraftOverrides({});
+          pushDraftOpIdsRef.current = {};
+          pushTargetsScopeRef.current = null;
+        }
         return { outcome: 'update_required' };
       }
       if (
@@ -1212,6 +1229,7 @@ export function HostPreferencesSurface() {
         if (!preserveDrafts) {
           setPushDraftOverrides({});
           pushDraftOpIdsRef.current = {};
+          pushTargetsScopeRef.current = null;
         }
         if (!suppressErrorNotice) {
           showOysterunShellNotice(
@@ -1229,22 +1247,55 @@ export function HostPreferencesSurface() {
         Array.isArray(payload.pending_revoke_ids) ? payload.pending_revoke_ids : []
       );
       const resolvedEpoch = clean(payload.registration_epoch) || null;
-      const resolvedHostId =
-        clean(payload.host_id) ||
-        (typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+      const payloadHostId = clean(payload.host_id) || '';
+      const payloadCloudStage = clean(payload.cloud_stage).toLowerCase() || '';
+      const activeHostId =
+        typeof OysterunHostClient.getActiveOysterunHostId === 'function'
           ? OysterunHostClient.getActiveOysterunHostId()
-          : '');
+          : '';
+      const activeCloudStage =
+        typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
+          ? clean(OysterunHostClient.getActiveOysterunCloudStage()).toLowerCase()
+          : '';
+      const activeEpoch =
+        typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
+          ? clean(OysterunHostClient.getActiveOysterunRegistrationEpoch())
+          : '';
+      const resolvedHostId = payloadHostId || activeHostId;
+      const hostIdentityConflicts =
+        Boolean(activeHostId && payloadHostId && activeHostId !== payloadHostId) ||
+        Boolean(activeCloudStage && payloadCloudStage && activeCloudStage !== payloadCloudStage) ||
+        Boolean(activeEpoch && resolvedEpoch && activeEpoch !== resolvedEpoch);
       if (
+        !hostIdentityConflicts &&
         resolvedHostId &&
         typeof OysterunHostClient.setActiveOysterunHostIdentity === 'function' &&
-        (payload.cloud_stage || resolvedEpoch)
+        (payloadCloudStage || resolvedEpoch)
       ) {
         OysterunHostClient.setActiveOysterunHostIdentity(
           resolvedHostId,
-          payload.cloud_stage ?? undefined,
+          payloadCloudStage || undefined,
           resolvedEpoch ?? undefined
         );
       }
+      const prevScope = pushTargetsScopeRef.current;
+      const nextScope = {
+        hostId: resolvedHostId,
+        cloudStage: payloadCloudStage,
+        epoch: resolvedEpoch || '',
+      };
+      const sameDraftScope =
+        !hostIdentityConflicts &&
+        (!prevScope ||
+          ((!prevScope.hostId || !nextScope.hostId || prevScope.hostId === nextScope.hostId) &&
+            (!prevScope.cloudStage ||
+              !nextScope.cloudStage ||
+              prevScope.cloudStage === nextScope.cloudStage) &&
+            (!prevScope.epoch || !nextScope.epoch || prevScope.epoch === nextScope.epoch)));
+      if (!hostIdentityConflicts) {
+        pushTargetsScopeRef.current = nextScope;
+      }
+
       setPushTargetsMode('ready');
       setPushTargetsEpoch(resolvedEpoch);
       setPushTargets(nextTargets);
@@ -1253,7 +1304,7 @@ export function HostPreferencesSurface() {
         for (const id of serverUncertain) map[id] = true;
         return map;
       });
-      if (!preserveDrafts) {
+      if (!preserveDrafts || !sameDraftScope) {
         setPushDraftOverrides({});
         pushDraftOpIdsRef.current = {};
       } else {
@@ -1275,7 +1326,13 @@ export function HostPreferencesSurface() {
           return merged;
         });
       }
-      return { outcome: 'ready', targets: nextTargets };
+      return {
+        outcome: 'ready',
+        targets: nextTargets,
+        hostId: payloadHostId || null,
+        cloudStage: payloadCloudStage || null,
+        registrationEpoch: resolvedEpoch,
+      };
     },
     []
   );
@@ -3247,6 +3304,12 @@ export function HostPreferencesSurface() {
       const deviceName = isAndroidFCM ? 'Android' : 'iPhone';
       const settingsName = isAndroidFCM ? 'Android Settings' : 'iOS Settings';
       const transportName = isAndroidFCM ? 'FCM' : 'APNs';
+      const expectedEpochBeforeRefresh =
+        pushTargetsScopeRef.current?.epoch ||
+        pushTargetsEpoch ||
+        (typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
+          ? OysterunHostClient.getActiveOysterunRegistrationEpoch() || ''
+          : '');
       void (async () => {
         const result = await reconcileOysterunNativePushWithResult({
           requestPermission: false,
@@ -3263,6 +3326,28 @@ export function HostPreferencesSurface() {
         if (result.outcome === 'registered') {
           if (targetsResult.outcome === 'superseded') return;
           if (targetsResult.outcome !== 'ready') {
+            showOysterunShellNotice(`Couldn’t confirm this ${deviceName} in Push Devices.`, {
+              error: true,
+            });
+            return;
+          }
+          // B3: Verify targets response matches the exact active Host, stage, and registration epoch!
+          const expectedHostId =
+            result.hostId ||
+            (typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+              ? OysterunHostClient.getActiveOysterunHostId()
+              : '');
+          const expectedStage =
+            (result.cloudStage ||
+              (typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
+                ? OysterunHostClient.getActiveOysterunCloudStage()
+                : '')).toLowerCase();
+          const expectedEpoch = result.registrationEpoch || expectedEpochBeforeRefresh;
+          if (
+            (expectedHostId && targetsResult.hostId !== expectedHostId) ||
+            (expectedStage && targetsResult.cloudStage !== expectedStage) ||
+            (expectedEpoch && targetsResult.registrationEpoch !== expectedEpoch)
+          ) {
             showOysterunShellNotice(`Couldn’t confirm this ${deviceName} in Push Devices.`, {
               error: true,
             });
@@ -3307,15 +3392,15 @@ export function HostPreferencesSurface() {
           } else if (result.reason === 'invalid_token_throttled') {
             blockedMessage = `${transportName} registration is temporarily paused after an invalid token.`;
           } else {
-            blockedMessage =
-              result.lastError || 'Push eligibility could not be verified for this Host.';
+            blockedMessage = 'Push eligibility could not be verified for this Host.';
           }
           showOysterunShellNotice(blockedMessage, { error: true });
           return;
         }
 
+        // B1: result.lastError is strictly an allowlisted safe message from OysterunNotificationRuntime.
         showOysterunShellNotice(
-          errorText(result.lastError) || `Could not refresh ${deviceName} notification status.`,
+          result.lastError || `Could not refresh ${deviceName} notification status.`,
           { error: true }
         );
       })();
@@ -3331,18 +3416,22 @@ export function HostPreferencesSurface() {
   const sendTestNotification = async () => {
     if (notification.nativeIOS) {
       const deviceTarget = isAndroidFCM ? 'Android device' : 'iPhone';
+      const sendSeq = ++pushTestSendSeqRef.current;
       try {
         await sendOysterunNativePushTestNotification();
-        void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+        await loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+        if (!mountedRef.current || pushTestSendSeqRef.current !== sendSeq) return;
         setNotificationVersion((value) => value + 1);
         showOysterunShellNotice(`Test notification submitted for this ${deviceTarget}.`);
       } catch (reason) {
-        void loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+        await loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
+        if (!mountedRef.current || pushTestSendSeqRef.current !== sendSeq) return;
         setNotificationVersion((value) => value + 1);
-        showOysterunShellNotice(
-          errorText(reason) || `Couldn't send a test notification to your ${deviceTarget}.`,
-          { error: true }
-        );
+        const safeTestError =
+          reason instanceof Error && reason.message
+            ? reason.message
+            : `Couldn't send a test notification to your ${deviceTarget}.`;
+        showOysterunShellNotice(safeTestError, { error: true });
       }
       return;
     }
@@ -3418,10 +3507,21 @@ export function HostPreferencesSurface() {
       lastResult?.installationId
         ? pushTargets.find((item) => item.installation_id === lastResult.installationId) ?? null
         : null;
+    // B1: Strictly redacted diagnostics — NEVER include raw origin URL, raw exception messages,
+    // bearer tokens, APNs/FCM tokens, hashes, or synthesized installation-ID substrings.
+    let originScheme: string | null = null;
+    if (notification.origin) {
+      try {
+        originScheme = new URL(notification.origin).protocol.replace(/:$/, '').toLowerCase();
+      } catch {
+        originScheme = null;
+      }
+    }
     const payload = {
       schema: 'oysterun.notification.debug_info.v1',
       recorded_at: new Date().toISOString(),
-      origin: notification.origin || null,
+      origin_present: Boolean(notification.origin),
+      origin_scheme: originScheme,
       secure_context: notification.secure === true,
       native_ios: notification.nativeIOS === true,
       notification_permission: notification.permission || 'unavailable',
@@ -3436,19 +3536,18 @@ export function HostPreferencesSurface() {
       os_permission_state: lastResult?.permissionState ?? pushSnapshot.permissionState ?? 'not_checked',
       installation_id_present:
         lastResult?.installationIdPresent ?? pushSnapshot.installationIdPresent ?? false,
-      installation_id_short_code:
-        lastResult?.installationIdShortCode ?? pushSnapshot.installationIdShortCode ?? null,
+      // B1: Short code comes ONLY from the matched authoritative Push Devices target row (null otherwise).
+      installation_id_short_code: matchedTarget?.short_code ?? null,
       register_called: lastResult?.registerCalled ?? pushSnapshot.registerCalled ?? false,
       register_event: lastResult?.registerEvent ?? pushSnapshot.registerEvent ?? 'none',
       post_confirmed: lastResult?.postConfirmed ?? pushSnapshot.postConfirmed ?? false,
       cached_hit: lastResult?.cachedHit ?? pushSnapshot.cachedHit ?? false,
       cooldown_remaining_ms:
         lastResult?.cooldownRemainingMs ?? pushSnapshot.cooldownRemainingMs ?? 0,
-      previous_attempt_error: String(
-        lastResult?.previousAttemptError ?? pushSnapshot.previousAttemptError ?? ''
-      ).slice(0, 300),
+      previous_attempt_error_code:
+        lastResult?.previousAttemptError ?? pushSnapshot.previousAttemptError ?? '',
       retry_attempt: Number(notification.retryAttempt || 0),
-      last_error: String(notification.lastError || '').slice(0, 300),
+      last_error_code: lastResult?.reason ?? pushSnapshot.reason ?? '',
       bridge_diagnostics:
         lastResult?.bridgeDiagnostics ??
         pushSnapshot.bridgeDiagnostics ??
@@ -3463,7 +3562,7 @@ export function HostPreferencesSurface() {
       managed_endpoint_available: /^https:\/\//i.test(managedEndpoint),
     };
     try { await navigator.clipboard.writeText(JSON.stringify(payload, null, 2)); showOysterunShellNotice('Copied notification diagnostics'); }
-    catch (reason) { showOysterunShellNotice(errorText(reason) || 'Could not copy notification diagnostics.', { error: true, durationMs: 4200 }); }
+    catch { showOysterunShellNotice('Could not copy notification diagnostics.', { error: true }); }
   };
   // Session Defaults.
   const availableProviders = PROVIDER_ORDER.filter((id) => providerAvailable(catalog, id));
