@@ -801,7 +801,64 @@ test("P851 T2..T7 & T9 (Live Host): C2 dual-purpose QR, native login, Passkey RP
     assert.equal(enrollARes.status, 200);
     const enrolledA = await enrollARes.json();
     const credA = enrolledA.credential_id;
-    assert.ok(credA && enrolledA.token);
+    assert.ok(credA && typeof enrolledA.token === "string" && enrolledA.token.trim());
+
+    // P909 Host integration: BEFORE any /auth/verify-key call, verify enrolledA.token
+    // already carries 1 active session + last_used_at, mints two fresh handoff codes,
+    // exchanges once (200) and rejects replay (410), and exchanges code #2 cleanly.
+    const devBeforeVerify = await (
+      await fetch(`${host.baseUrl}/auth/devices`, {
+        headers: { Authorization: `Bearer ${enrolledA.token}` },
+      })
+    ).json();
+    const devAEntry = (devBeforeVerify.devices || []).find((d) => d.credential_id === credA);
+    assert.ok(devAEntry, "GET /auth/devices must include newly enrolled credential");
+    assert.ok(devAEntry.last_used_at, "Enrolled credential must initialize last_used_at");
+    assert.equal(devAEntry.active_session_count, 1, "Fresh enrollment must create exactly 1 active session");
+
+    const handoff1Res = await fetch(`${host.baseUrl}/auth/app-handoff`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${enrolledA.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ target_path: "/app/sessions" }),
+    });
+    assert.equal(handoff1Res.status, 200);
+    const handoff1 = await handoff1Res.json();
+    assert.ok(typeof handoff1.code === "string" && handoff1.code.trim());
+
+    const handoff2Res = await fetch(`${host.baseUrl}/auth/app-handoff`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${enrolledA.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ target_path: "/app/sessions" }),
+    });
+    assert.equal(handoff2Res.status, 200);
+    const handoff2 = await handoff2Res.json();
+    assert.ok(typeof handoff2.code === "string" && handoff2.code.trim());
+    assert.notEqual(handoff1.code, handoff2.code, "Two handoff calls with identical enrollment bearer must mint distinct codes");
+
+    const ex1Ok = await fetch(`${host.baseUrl}/auth/app-handoff/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: handoff1.code }),
+    });
+    assert.equal(ex1Ok.status, 200, "First exchange of enrollment-issued handoff code must succeed");
+    const ex1Replay = await fetch(`${host.baseUrl}/auth/app-handoff/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: handoff1.code }),
+    });
+    assert.equal(ex1Replay.status, 410, "Replaying a spent handoff code must fail closed with 410");
+    const ex2Ok = await fetch(`${host.baseUrl}/auth/app-handoff/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: handoff2.code }),
+    });
+    assert.equal(ex2Ok.status, 200, "Second fresh handoff code from same enrollment bearer must exchange cleanly");
 
     // Zero-redirect native challenge-response login for Phone A.
     const chalARes = await fetch(`${host.baseUrl}/auth/challenge`, {
@@ -2240,14 +2297,47 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
   assert.match(javaSrc, /key_upgrade_required/);
   assert.match(javaSrc, /user_cancelled/);
 
-  // 4. Finding #4 + fix-r3 #3 + fix-r4 #1: Password Add Host & QR enrollment validate EVERY supplied host_id!
+  // 3b. P909 iOS Info.plist Face ID purpose string + 4 Xcode configs + Android USE_BIOMETRIC manifest permission
+  const infoPlist = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/ios/App/App/Info.plist"),
+    "utf8"
+  );
+  const faceIdMatches = infoPlist.match(/<key>NSFaceIDUsageDescription<\/key>/g) || [];
+  assert.equal(faceIdMatches.length, 1, "Info.plist must declare NSFaceIDUsageDescription exactly once");
+  assert.match(
+    infoPlist,
+    /<key>NSFaceIDUsageDescription<\/key>\s*<string>Oysterun uses Face ID to unlock this iPhone’s secure device key when you pair with or sign in to your Host\.<\/string>/
+  );
+  const pbxproj = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/ios/App/App.xcodeproj/project.pbxproj"),
+    "utf8"
+  );
+  const infoPlistRefs = pbxproj.match(/INFOPLIST_FILE = App\/Info\.plist;/g) || [];
+  assert.equal(infoPlistRefs.length, 4, "All 4 Xcode build configurations must share App/Info.plist");
+  for (const cfg of ["debug.xcconfig", "release.xcconfig", "beta.xcconfig", "beta-testflight.xcconfig"]) {
+    const xcconfig = readFileSync(join(REPO_ROOT, "dev/client/web-chat/ios", cfg), "utf8");
+    assert.doesNotMatch(xcconfig, /INFOPLIST_FILE\s*=/, `${cfg} must not override INFOPLIST_FILE`);
+  }
+
+  const androidManifest = readFileSync(
+    join(REPO_ROOT, "dev/client/web-chat/android/app/src/main/AndroidManifest.xml"),
+    "utf8"
+  );
+  assert.match(
+    androidManifest,
+    /<uses-permission\s+android:name="android\.permission\.USE_BIOMETRIC"\s*\/>/,
+    "AndroidManifest.xml must declare android.permission.USE_BIOMETRIC for API 28+ BiometricPrompt"
+  );
+
+  // 4. Finding #4 + fix-r3 #3 + fix-r4 #1 + P909: Password Add Host & QR enrollment validate EVERY supplied host_id and optional token!
   assert.match(capHtml, /enrollNativeHardwareKeyWithAuthenticatedSession/);
   assert.match(capHtml, /fetchHostZeroTrustLoginOptions/);
   {
-    const fnStart = capHtml.indexOf("function assertEnrollmentHostIdentityMatches(");
+    const fnStart = capHtml.indexOf("function isAbortError(");
     const fnEnd = capHtml.indexOf("const NATIVE_CREDENTIAL_CLEAR_CODES =", fnStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart);
     const savedCreds = [];
+    const cachedPushMeta = [];
     const fakePhone = generateEcP256Device();
     const fakePem = fakePhone.publicKey.export({ type: "spki", format: "pem" }).toString();
     const buildHarness = (responsePayload) =>
@@ -2257,10 +2347,17 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
           getDeviceKeyPlugin, pemPublicKeyToSpkiBase64, sha256HexOfBase64, parseUtcTimestampMs,
           buildP851CanonicalPayload, utf8ToBase64, fetch, readJson, defaultNativeDeviceLabel,
           window, saveNativeDeviceCredential, randomBase64UrlNonce, ACCOUNT_CLOUD_ORIGIN,
-          cacheTrustedHostPushMetadata
+          cacheTrustedHostPushMetadata, buildHostUnreachableMessage
         } = deps;
         ${capHtml.slice(fnStart, fnEnd)}
-        return { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession, fetchHostZeroTrustLoginOptions };`
+        return {
+          enrollNativeHardwareKeyOnHost,
+          enrollNativeHardwareKeyWithAuthenticatedSession,
+          fetchHostZeroTrustLoginOptions,
+          selectEnrollmentSessionToken,
+          performTaggedRequest,
+          readScopedJsonResponse,
+        };`
       )({
         getDeviceKeyPlugin: () => ({
           ensureHostKey: async () => ({ hardwareBacked: true, publicKeyPem: fakePem, backing: "secure_enclave" }),
@@ -2291,7 +2388,8 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         saveNativeDeviceCredential: (h, c) => savedCreds.push({ h, c }),
         randomBase64UrlNonce: () => "nonce-test-123",
         ACCOUNT_CLOUD_ORIGIN: "https://api.oysterun.com",
-        cacheTrustedHostPushMetadata: () => {},
+        cacheTrustedHostPushMetadata: (h, s, e) => cachedPushMeta.push({ h, s, e }),
+        buildHostUnreachableMessage: (o) => `Cannot reach an Oysterun Host at ${o}.`,
       });
 
     // Negative controls: conflicting top-level, conflicting nested, explicit null/undefined/blank/non-string in either slot, missing both
@@ -2358,6 +2456,41 @@ test("P851 T13 (Findings #1-#4 & UI Issues #1-#2): overlay specificity, Capacito
         "tok-pwd"
       );
       assert.equal(savedCreds.length, beforeCount + 2, `valid ${goodResp.credential_id} must save in both flows`);
+    }
+
+    // P909 Neon Note #2: present blank / null / non-string token MUST reject BEFORE metadata or credential persistence!
+    for (const badTokenVal of ["", "   ", null, 123, {}]) {
+      const beforeCreds = savedCreds.length;
+      const beforeMeta = cachedPushMeta.length;
+      const { enrollNativeHardwareKeyOnHost, enrollNativeHardwareKeyWithAuthenticatedSession } = buildHarness({
+        credential_id: "cred-bad-tok",
+        host_identity: { host_id: "host-EXPECTED", host_fingerprint: "fp-match" },
+        cloud_stage: "dev",
+        registration_epoch: "ep_bad_tok",
+        token: badTokenVal,
+      });
+      await assert.rejects(
+        () =>
+          enrollNativeHardwareKeyOnHost("https://h-ok.tunnel.oysterun.com", "host-EXPECTED", {
+            enrollment_id: "enr-bad-tok",
+            enrollment_secret: "sec-bad-tok",
+            host_fingerprint: "fp-match",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          }),
+        /invalid session token/i
+      );
+      await assert.rejects(
+        () =>
+          enrollNativeHardwareKeyWithAuthenticatedSession(
+            "https://h-ok.tunnel.oysterun.com",
+            "host-EXPECTED",
+            "fp-match",
+            "tok-pwd"
+          ),
+        /invalid session token/i
+      );
+      assert.equal(savedCreds.length, beforeCreds, "Malformed token must NOT persist credential");
+      assert.equal(cachedPushMeta.length, beforeMeta, "Malformed token must NOT cache push metadata");
     }
   }
 

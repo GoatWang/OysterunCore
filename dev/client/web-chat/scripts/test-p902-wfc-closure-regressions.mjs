@@ -45,6 +45,8 @@ function mountBootstrap({
   pendingBindQr = null,
   responder = null,
   qrScanResult = null,
+  bindPairOverride = null,
+  nowFn = null,
 } = {}) {
   const virtualConsole = new VirtualConsole();
   const navigationErrors = [];
@@ -57,12 +59,16 @@ function mountBootstrap({
     virtualConsole,
   });
   const w = dom.window;
+  if (typeof nowFn === 'function') {
+    w.Date.now = () => nowFn();
+  }
   if (!w.TextEncoder) w.TextEncoder = globalThis.TextEncoder;
   if (!w.TextDecoder) w.TextDecoder = globalThis.TextDecoder;
   Object.defineProperty(w, 'crypto', { configurable: true, value: globalThis.crypto });
   const fetches = [];
   const allowedOrigins = [];
-  const deviceKeyCalls = { ensureHostKey: 0, signPayload: 0, deleteHostKey: 0 };
+  const bindPairCalls = [];
+  const deviceKeyCalls = { ensureHostKey: 0, signPayload: 0, deleteHostKey: 0, setHostCredentialId: 0 };
   const pushPairCalls = [];
   let savedRecords = savedTargets ? JSON.stringify(savedTargets) : null;
   const storedTokens = new Map();
@@ -140,7 +146,11 @@ function mountBootstrap({
           savedRecords = records;
           return { ok: true };
         },
-        bindPair: async () => ({ bound: true }),
+        bindPair: async (args) => {
+          bindPairCalls.push(args);
+          if (typeof bindPairOverride === 'function') return bindPairOverride(args);
+          return { bound: true };
+        },
         allow: async ({ origin, hostId }) => {
           allowedOrigins.push({ origin, hostId });
           return { allowed: true };
@@ -195,6 +205,10 @@ function mountBootstrap({
         deleteHostKey: async () => {
           deviceKeyCalls.deleteHostKey += 1;
           return { deleted: true };
+        },
+        setHostCredentialId: async () => {
+          deviceKeyCalls.setHostCredentialId += 1;
+          return { saved: true };
         },
       },
       OysterunPushRegistration: {
@@ -262,6 +276,8 @@ function mountBootstrap({
     el: (id) => w.document.getElementById(id),
     fetches,
     allowedOrigins,
+    bindPairCalls,
+    storedTokens,
     navigationErrors,
     deviceKeyCalls,
     pushPairCalls,
@@ -1311,4 +1327,967 @@ test('S0-01 T7: Cancel button, Escape key, and Android Back always exit browser 
   assert.equal(app.el('status').textContent, 'Browser sign-in request declined.');
   assert.equal(decideBodies.at(-1)?.decision, 'decline');
   assert.equal(app.getNativeDeviceKeys()[hostId]?.credential_id, 'dev_s0_key_2');
+});
+
+test('P909 T1 (Single Biometric Prompt — Checked Account Bind): adopts enrolled.token directly, binds pins before handoff, skips challenge/verify, and preserves Cloud expiry defaults', async (t) => {
+  const permanentUrl = 'https://h-p909single000001.tunnel.oysterun.com';
+  const customUrl = 'https://studio-p909.tunnel.oysterun.com';
+  const hostId = 'host-p909-single-bind';
+  const hostFingerprint = 'fp-p909-single-bind';
+  const session = {
+    session_token: 'sess-p909-1',
+    user_id: 'user-p909-1',
+    provider: 'apple',
+    email_display: 'p909@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  let bound = false;
+  const order = [];
+  const app = mountBootstrap({
+    platform: 'ios',
+    native: true,
+    session,
+    bindPairOverride: async (args) => {
+      order.push(`bindPair:${args.origin}`);
+      return { bound: true };
+    },
+    responder: (url, init) => {
+      if (url.pathname === '/v1/account/bind/preview') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            host_id: hostId,
+            host_display_name: 'Studio P909',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            already_owned_by_you: false,
+            bound_hosts_count: 0,
+            max_hosts_per_account: 5,
+            quota_exceeded: false,
+          }),
+        };
+      }
+      if (url.pathname === '/v1/account/bind') {
+        bound = true;
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+      }
+      if (url.pathname === '/v1/account/hosts') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            hosts: bound
+              ? [
+                  {
+                    host_id: hostId,
+                    display_name: 'Studio P909',
+                    permanent_url: permanentUrl,
+                    custom_url: customUrl,
+                    online: true,
+                    remote_eligible: true,
+                    capabilities: { zero_trust_host_login: true },
+                  },
+                ]
+              : [],
+            max_hosts_per_account: 5,
+          }),
+        };
+      }
+      if (url.origin === customUrl && url.pathname === '/auth/login-options') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ zero_trust_login: true, host_id: hostId, cloud_stage: 'prod', registration_epoch: 'ep-p909-1', push_metadata_verified: true }),
+        };
+      }
+      if (url.origin === customUrl && url.pathname === '/auth/devices/enroll') {
+        order.push('enroll');
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            status: 'enrolled',
+            credential_id: 'dev_p909_single_1',
+            token: 'dash-p909-enrolled-bearer',
+            expires_at_ms: Date.now() + 3_600_000,
+            host_id: hostId,
+            host_identity: { host_id: hostId, host_fingerprint: hostFingerprint },
+            cloud_stage: 'prod',
+            registration_epoch: 'ep-p909-1',
+          }),
+        };
+      }
+      if (url.origin === customUrl && url.pathname === '/auth/app-handoff') {
+        order.push(`handoff:${init.headers?.Authorization}`);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ code: 'code-p909-single', target_path: '/app/sessions' }),
+        };
+      }
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+    },
+  });
+  t.after(() => app.dom.window.close());
+  await flush(40);
+
+  app.setQrScanResult(
+    JSON.stringify({
+      type: 'oysterun_account_bind',
+      version: 2,
+      bind_code: 'bind-p909-single',
+      host_id: hostId,
+      host_fingerprint: hostFingerprint,
+      allow_device_key: true,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+      local_enrollment: {
+        enrollment_id: 'enr-p909-single',
+        enrollment_secret: 'sec-p909-single',
+        host_fingerprint: hostFingerprint,
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      },
+    })
+  );
+  app.el('empty-scan-qr-btn').click();
+  await flush(40);
+  app.el('account-bind-confirm-btn').click();
+  await flush(80);
+
+  // Exactly 1 ensureHostKey, 1 signPayload, 1 enroll, 0 challenge, 0 verify-key, 0 access-token!
+  assert.equal(app.deviceKeyCalls.ensureHostKey, 1);
+  assert.equal(app.deviceKeyCalls.signPayload, 1);
+  assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/devices/enroll')).length, 1);
+  assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/challenge')).length, 0);
+  assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/verify-key')).length, 0);
+  assert.equal(app.fetches.filter((f) => f.url.includes('/access-token')).length, 0);
+  assert.equal(app.deviceKeyCalls.setHostCredentialId, 1, 'Native credential mirror must be saved once');
+
+  // Pin binding order: enroll -> bindPair(permanent + custom) -> handoff(enrolled bearer)
+  const enrollIdx = order.indexOf('enroll');
+  const firstBindIdx = order.findIndex((s) => s.startsWith('bindPair:'));
+  const handoffIdx = order.indexOf('handoff:Bearer dash-p909-enrolled-bearer');
+  assert.ok(enrollIdx >= 0 && firstBindIdx > enrollIdx && handoffIdx > firstBindIdx, `Unexpected order: ${JSON.stringify(order)}`);
+  assert.equal(app.storedTokens.get(permanentUrl), 'dash-p909-enrolled-bearer');
+  assert.equal(app.allowedOrigins.length, 1);
+  assert.equal(app.allowedOrigins[0].origin, customUrl);
+
+  // ACCOUNT_ACTIVE_HOST_KEY preserves token_expires_at: null & expires_in_seconds: 900 (never Host expires_at_ms)
+  const activeHost = JSON.parse(app.w.localStorage.getItem('oysterun.account.active_host.v1'));
+  assert.equal(activeHost.token_expires_at, null);
+  assert.equal(activeHost.expires_in_seconds, 900);
+  assert.ok(app.navigationErrors.some((m) => /navigation/i.test(m)));
+});
+
+test('P909 T2 (Direct device_pair Single Prompt + Legacy Omission + Failed Local Index + Pin Failure Guard)', async (t) => {
+  // (a) Direct checked LAN QR with enrolled.token -> 1 sign, 0 challenge/verify, 0 bindPair on LAN!
+  {
+    const lanOrigin = 'http://192.168.1.50:4402';
+    const hostId = 'host-p909-lan';
+    const fp = 'fp-p909-lan';
+    let handoffAuth = '';
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      responder: (url, init) => {
+        if (url.origin === lanOrigin && url.pathname === '/health') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'ok', surface: 'dashboard' }) };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_p909_lan',
+              token: 'dash-p909-lan-tok',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/dev/preferences') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ host_display_name: 'LAN Mac' }) };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/app-handoff') {
+          handoffAuth = init.headers?.Authorization || '';
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ code: 'code-lan-1', target_path: '/app' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_device_pair',
+        version: 2,
+        host_url: lanOrigin,
+        host_id: hostId,
+        host_fingerprint: fp,
+        enrollment_id: 'enr-lan-1',
+        enrollment_secret: 'sec-lan-1',
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      })
+    );
+    app.el('welcome-scan-qr-btn').click();
+    await flush(80);
+
+    assert.equal(app.deviceKeyCalls.ensureHostKey, 1);
+    assert.equal(app.deviceKeyCalls.signPayload, 1);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/challenge')).length, 0);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/verify-key')).length, 0);
+    assert.equal(app.bindPairCalls.length, 0, 'LAN direct device_pair must never run managed-only bindPair');
+    assert.equal(handoffAuth, 'Bearer dash-p909-lan-tok');
+    assert.equal(app.storedTokens.get(lanOrigin), 'dash-p909-lan-tok');
+  }
+
+  // (b) Direct checked QR against legacy Host omitting token -> cleanly falls back once to challenge/verify (2 signs)
+  {
+    const lanOrigin = 'http://192.168.1.51:4402';
+    const hostId = 'host-p909-lan-legacy';
+    const fp = 'fp-p909-lan-legacy';
+    const app = mountBootstrap({
+      platform: 'android',
+      native: true,
+      responder: (url) => {
+        if (url.origin === lanOrigin && url.pathname === '/health') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'ok', surface: 'dashboard' }) };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_p909_legacy',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/challenge') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ challenge_id: 'chl-leg-1', host_id: hostId, host_fingerprint: fp, nonce: 'n-leg', expires_at_ms: Date.now() + 30_000, canonical_payload: 'canon-leg' }),
+          };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/verify-key') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: 'dash-leg-tok' }) };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/dev/preferences') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ host_display_name: 'Legacy LAN' }) };
+        }
+        if (url.origin === lanOrigin && url.pathname === '/auth/app-handoff') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ code: 'code-leg-1', target_path: '/app' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_device_pair',
+        version: 2,
+        host_url: lanOrigin,
+        host_id: hostId,
+        host_fingerprint: fp,
+        enrollment_id: 'enr-leg-1',
+        enrollment_secret: 'sec-leg-1',
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      })
+    );
+    app.el('welcome-scan-qr-btn').click();
+    await flush(80);
+
+    assert.equal(app.deviceKeyCalls.signPayload, 2);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/challenge')).length, 1);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/verify-key')).length, 1);
+    assert.equal(app.storedTokens.get(lanOrigin), 'dash-leg-tok');
+  }
+
+  // (c) Checked Account Bind with pin binding returning { bound: false } -> rejects BEFORE handoff, storage, or navigation
+  {
+    const permanentUrl = 'https://h-p909pinfail00001.tunnel.oysterun.com';
+    const hostId = 'host-p909-pinfail';
+    const fp = 'fp-p909-pinfail';
+    const session = {
+      session_token: 'sess-p909-pinfail',
+      user_id: 'user-p909-pinfail',
+      provider: 'apple',
+      email_display: 'pin@example.invalid',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    let bound = false;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      bindPairOverride: async () => ({ bound: false }),
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'PinFail Mac',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'PinFail Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_p909_pinfail',
+              token: 'dash-must-not-be-used',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-p909-pinfail',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-pinfail',
+          enrollment_secret: 'sec-pinfail',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(80);
+
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/app-handoff')).length, 0, 'Pin failure must block handoff');
+    assert.equal(app.storedTokens.size, 0, 'Pin failure must not store Dashboard session');
+    assert.equal(app.navigationErrors.length, 0, 'Pin failure must not navigate');
+    assert.match(app.el('status').textContent || '', /Could not verify the permanent Host address/i);
+  }
+});
+
+test('P909 T3 (Target Attribution & Bounded Retry): unconfirmed enroll replays identical POST without 2nd prompt, confirmed enroll retries ONLY handoff, spent proof stops with ambiguous copy, and Host failures never trigger Cloud offline', async (t) => {
+  const permanentUrl = 'https://h-p909retry0000001.tunnel.oysterun.com';
+  const hostId = 'host-p909-retry';
+  const fp = 'fp-p909-retry';
+  const session = {
+    session_token: 'sess-p909-retry',
+    user_id: 'user-p909-retry',
+    provider: 'google',
+    email_display: 'retry@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) First /auth/devices/enroll gets 502 HTML -> replays identical body (signPayload === 1!),
+  //     then first /auth/app-handoff gets 503 HTML -> retries ONLY handoff (enroll === 2, handoff === 2, sign === 1!)
+  {
+    let fakeNow = 1_700_500_000_000;
+    let bound = false;
+    let enrollCount = 0;
+    let handoffCount = 0;
+    const enrollBodies = [];
+    const handoffAuths = [];
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url, init) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'Retry Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'Retry Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          enrollCount += 1;
+          enrollBodies.push(init.body);
+          if (enrollCount === 1) {
+            return { ok: false, status: 502, headers: new Headers(), text: async () => '<html>Bad Gateway</html>' };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify({
+                credential_id: 'dev_p909_retry_ok',
+                token: 'dash-p909-retry-bearer',
+                host_id: hostId,
+                host_identity: { host_id: hostId, host_fingerprint: fp },
+              }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/app-handoff') {
+          handoffCount += 1;
+          handoffAuths.push(init.headers?.Authorization);
+          if (handoffCount === 1) {
+            return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>Service Unavailable</html>' };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({ code: 'code-p909-retry-ok', target_path: '/app/sessions' }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-p909-retry',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-p909-retry',
+          enrollment_secret: 'sec-p909-retry',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    assert.equal(enrollCount, 1);
+    assert.equal(app.deviceKeyCalls.signPayload, 1);
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, false, '502 on enroll must stay in waiting overlay');
+
+    // Poll 2: replays IDENTICAL enroll body (zero 2nd biometric prompt!), enroll succeeds, handoff hits 503
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(enrollCount, 2);
+    assert.equal(enrollBodies[0], enrollBodies[1], 'Replay must send identical serialized enroll body');
+    assert.equal(app.deviceKeyCalls.signPayload, 1, 'Replay must NEVER trigger a second Face ID / biometric prompt');
+    assert.equal(handoffCount, 1);
+
+    // Poll 3: retries ONLY /auth/app-handoff with same bearer (zero re-enroll, zero challenge/verify!)
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+    assert.equal(enrollCount, 2, 'Confirmed enroll must NEVER re-enroll on handoff retry');
+    assert.equal(handoffCount, 2);
+    assert.deepEqual(handoffAuths, ['Bearer dash-p909-retry-bearer', 'Bearer dash-p909-retry-bearer']);
+    assert.equal(app.deviceKeyCalls.signPayload, 1);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/challenge')).length, 0);
+    assert.equal(app.fetches.filter((f) => f.url.endsWith('/auth/verify-key')).length, 0);
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(app.storedTokens.get(permanentUrl), 'dash-p909-retry-bearer');
+  }
+
+  // (b) Lost enroll reply followed by enrollment_proof_invalid -> stops with ambiguous-proof guidance (Neon Note #3),
+  //     whereas clean first-attempt expired proof preserves Host's original error copy!
+  for (const hadPriorTransport of [true, false]) {
+    let fakeNow = 1_700_600_000_000;
+    let bound = false;
+    let enrollCalls = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'Ambiguous Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'Ambiguous Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          enrollCalls += 1;
+          if (hadPriorTransport && enrollCalls === 1) {
+            throw new TypeError('Load failed');
+          }
+          return {
+            ok: false,
+            status: 400,
+            headers: new Headers(),
+            json: async () => ({ code: 'enrollment_proof_invalid', error: 'Host exact proof invalid message.' }),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: `bind-amb-${hadPriorTransport}`,
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: `enr-amb-${hadPriorTransport}`,
+          enrollment_secret: 'sec-amb',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+    if (hadPriorTransport) {
+      fakeNow += 1500;
+      app.fireTimersWithDelay(1500);
+      await flush(60);
+      assert.equal(
+        app.el('status').textContent,
+        'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+      );
+      assert.equal(app.deviceKeyCalls.signPayload, 1);
+    } else {
+      assert.equal(app.el('status').textContent, 'Host exact proof invalid message.');
+    }
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.equal(app.deviceKeyCalls.deleteHostKey, 0);
+  }
+
+  // (c) Cloud 503 HTML on /v1/account/hosts during loadMyHosts triggers Cloud offline fallback,
+  //     while non-network HTTP 500 JSON error does NOT misattribute to Cloud unreachable!
+  {
+    let mode = '503';
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/hosts') {
+          if (mode === '503') {
+            return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>503</html>' };
+          }
+          return { ok: false, status: 500, headers: new Headers(), text: async () => JSON.stringify({ detail: 'Internal error' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(60);
+    assert.match(app.el('status').textContent || '', /Oysterun Cloud cannot be reached right now/i);
+
+    mode = '500';
+    app.el('manual-back-button').click();
+    await flush(60);
+    assert.equal(app.el('status').textContent, 'Internal error');
+    assert.doesNotMatch(app.el('status').textContent || '', /Oysterun Cloud cannot be reached/i);
+  }
+});
+
+test('P909 T4 (Route Drift Guard, Cloud-List Deadline vs Pending Host Failure, and Failed Local Index Legacy Fallback)', async (t) => {
+  const permanentUrl = 'https://h-p909t40000000001.tunnel.oysterun.com';
+  const driftedUrl = 'https://h-p909drifted00002.tunnel.oysterun.com';
+  const hostId = 'host-p909-t4';
+  const fp = 'fp-p909-t4';
+  const session = {
+    session_token: 'sess-p909-t4',
+    user_id: 'user-p909-t4',
+    provider: 'apple',
+    email_display: 't4@example.invalid',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  };
+
+  // (a) Route drift after confirmed enroll token -> fails closed without forwarding token to drifted origin!
+  {
+    let fakeNow = 1_700_700_000_000;
+    let bound = false;
+    let pollNum = 0;
+    let handoffCalls = 0;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'Drift Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          if (bound) pollNum += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound
+                ? [{ host_id: hostId, display_name: 'Drift Mac', permanent_url: pollNum >= 2 ? driftedUrl : permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }]
+                : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_p909_drift',
+              token: 'dash-p909-drift-secret',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.pathname === '/auth/app-handoff') {
+          handoffCalls += 1;
+          if (handoffCalls === 1) throw new TypeError('Load failed');
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ code: 'must-never-run' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-p909-drift',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-p909-drift',
+          enrollment_secret: 'sec-p909-drift',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    fakeNow += 1500;
+    app.fireTimersWithDelay(1500);
+    await flush(60);
+
+    assert.equal(app.fetches.filter((f) => f.url.startsWith(driftedUrl)).length, 0, 'Must NEVER send bearer or handoff to drifted origin');
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.match(app.el('status').textContent || '', /changed during connection/i);
+  }
+
+  // (b) Persistent Cloud list 503 failure at 45s deadline -> Cloud offline fallback
+  {
+    let fakeNow = 1_700_800_000_000;
+    let bound = false;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      nowFn: () => fakeNow,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'CloudDown Mac',
+              expires_at: new Date(fakeNow + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          if (bound) {
+            return { ok: false, status: 503, headers: new Headers(), text: async () => '<html>Cloud 503</html>' };
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hosts: [], max_hosts_per_account: 5 }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-p909-clouddown',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(fakeNow + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-p909-clouddown',
+          enrollment_secret: 'sec-p909-clouddown',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(fakeNow + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(60);
+
+    fakeNow += 46_000;
+    app.fireTimersWithDelay(45000);
+    await flush(40);
+
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+    assert.match(app.el('status').textContent || '', /Oysterun Cloud cannot be reached right now/i);
+    assert.match(app.el('manual-back-label').textContent || '', /Retry My Hosts/i);
+  }
+
+  // (c) Checked Account Bind against legacy Host omitting token even when localStorage index write throws ->
+  //     still completes challenge/verify ONCE using returned credential_id!
+  {
+    let bound = false;
+    const app = mountBootstrap({
+      platform: 'ios',
+      native: true,
+      session,
+      responder: (url) => {
+        if (url.pathname === '/v1/account/bind/preview') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              host_id: hostId,
+              host_display_name: 'LegacyNoIdx Mac',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              already_owned_by_you: false,
+              bound_hosts_count: 0,
+              max_hosts_per_account: 5,
+              quota_exceeded: false,
+            }),
+          };
+        }
+        if (url.pathname === '/v1/account/bind') {
+          bound = true;
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ status: 'bound', host_id: hostId, user_id: session.user_id }) };
+        }
+        if (url.pathname === '/v1/account/hosts') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              hosts: bound ? [{ host_id: hostId, display_name: 'LegacyNoIdx Mac', permanent_url: permanentUrl, online: true, remote_eligible: true, capabilities: { zero_trust_host_login: true } }] : [],
+              max_hosts_per_account: 5,
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/devices/enroll') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              credential_id: 'dev_p909_noidx',
+              host_id: hostId,
+              host_identity: { host_id: hostId, host_fingerprint: fp },
+            }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/challenge') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ challenge_id: 'chl-noidx', host_id: hostId, host_fingerprint: fp, nonce: 'n-noidx', expires_at_ms: Date.now() + 30_000, canonical_payload: 'canon-noidx' }),
+          };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/verify-key') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ token: 'dash-noidx-ok' }) };
+        }
+        if (url.origin === permanentUrl && url.pathname === '/auth/app-handoff') {
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ code: 'code-noidx', target_path: '/app/sessions' }) };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+      },
+    });
+    t.after(() => app.dom.window.close());
+    await flush(40);
+
+    // Simulate failed best-effort localStorage write for NATIVE_DEVICE_KEYS_STORAGE_KEY
+    const origSetItem = app.w.localStorage.setItem.bind(app.w.localStorage);
+    app.w.localStorage.setItem = (k, v) => {
+      if (k === NATIVE_DEVICE_KEYS_STORAGE_KEY) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSetItem(k, v);
+    };
+
+    app.setQrScanResult(
+      JSON.stringify({
+        type: 'oysterun_account_bind',
+        version: 2,
+        bind_code: 'bind-p909-noidx',
+        host_id: hostId,
+        host_fingerprint: fp,
+        allow_device_key: true,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        local_enrollment: {
+          enrollment_id: 'enr-p909-noidx',
+          enrollment_secret: 'sec-p909-noidx',
+          host_fingerprint: fp,
+          allow_device_key: true,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      })
+    );
+    app.el('empty-scan-qr-btn').click();
+    await flush(40);
+    app.el('account-bind-confirm-btn').click();
+    await flush(80);
+
+    assert.equal(app.deviceKeyCalls.signPayload, 2);
+    assert.equal(app.storedTokens.get(permanentUrl), 'dash-noidx-ok');
+    assert.equal(app.el('account-bind-confirm-overlay').hidden, true);
+  }
 });

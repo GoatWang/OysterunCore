@@ -3771,6 +3771,16 @@ test("P849 Case1 c-16 T13: Post-bind auto-entry recovers cleanly across transien
 
     await fireScheduledTimers(app, 1500);
     assert.equal(handoffAttempts, 2);
+    assert.equal(
+      app.fetches.filter((f) => f.url.endsWith("/access-token")).length,
+      1,
+      "P909: Retry after lost /auth/app-handoff must reuse confirmed bearer without re-fetching Cloud access-token"
+    );
+    assert.equal(
+      app.fetches.filter((f) => f.url.endsWith("/auth/cloud-token-login")).length,
+      1,
+      "P909: Retry after lost /auth/app-handoff must reuse confirmed bearer without repeating /auth/cloud-token-login"
+    );
     assert.equal(app.el("account-bind-confirm-overlay").hidden, true);
     assert.equal(app.getDashboardTokens()[permanentUrl], "dash-c16-h2");
     assert.ok(app.navigationErrors.some((msg) => /navigation/i.test(msg)));
@@ -4507,8 +4517,16 @@ test("P849 Case1 c-16 T15: Cancellation, logout, account switch, duplicate bind 
     assert.equal(app.scheduledTimers.filter((tm) => !tm.cleared && tm.delay === 1500).length, 0, "Zero retries after deadline");
     assert.equal(app.navigationErrors.length, 0);
     assert.equal(app.fetches.filter((f) => f.url.endsWith("/v1/account/bind")).length, 1);
-    assert.match(app.el("status").textContent || "", /still enabling Remote Access/i);
-    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false, "Deadline uses P449 non-error reminder notice");
+    assert.match(
+      app.el("status").textContent || "",
+      /Deadline Host is bound to your account, but Cannot reach an Oysterun Host at https:\/\/h-c16ctrl000000001\.tunnel\.oysterun\.com/i
+    );
+    assert.doesNotMatch(
+      app.el("status").textContent || "",
+      /Oysterun Cloud cannot be reached/i,
+      "P909: Persistent Host deadline failure must never misattribute to Oysterun Cloud"
+    );
+    assert.equal(app.el("p449-notice-box").classList.contains("is-error"), true, "P909: Host unreachable deadline uses P449 error notice");
   }
 });
 
@@ -4867,7 +4885,11 @@ test("P849 Case1 c-16 T17: Wall-clock 45s budget enforces timeout on never-settl
     await flush(100);
 
     assert.equal(app.el("account-bind-confirm-overlay").hidden, true, "Delayed handoff crossing deadline must close overlay cleanly");
-    assert.match(app.el("status").textContent || "", /still enabling Remote Access/i);
+    assert.equal(
+      app.el("status").textContent || "",
+      "Your account is bound, but the Host did not finish opening. Open it again from My Hosts.",
+      "P909: Confirmed login crossing deadline during handoff must report open-incomplete copy"
+    );
     assert.equal(app.el("p449-notice-box").classList.contains("is-error"), false);
     assert.deepEqual(app.getDashboardTokens(), {}, "Delayed handoff past deadline must not persist dashboard token");
     assert.deepEqual(app.getSavedPairings(), [], "Delayed handoff past deadline must not persist saved pairing");

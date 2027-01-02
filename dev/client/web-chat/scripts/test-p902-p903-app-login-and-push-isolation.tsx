@@ -654,18 +654,37 @@ try {
     // Seam #2 + J02: resolveBootstrapLocalInstallationId requires trusted Host cloud_stage
     // and is wired into ALL 3 device-key endpoints with installation_id + installation_stage.
     assert.match(bootstrapHtml, /async function resolveBootstrapLocalInstallationId\s*\(/);
-    assert.match(
-      bootstrapHtml,
-      /async function enrollNativeHardwareKeyOnHost[\s\S]{0,2400}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*resolvedInst\.installationId/
+    const extractFnSlice = (startMarker: string, endMarker: string): string => {
+      const s = bootstrapHtml.indexOf(startMarker);
+      const e = bootstrapHtml.indexOf(endMarker, s);
+      assert.ok(s > 0 && e > s, `Expected slice ${startMarker} .. ${endMarker}`);
+      return bootstrapHtml.slice(s, e);
+    };
+    const enrollSlice = extractFnSlice(
+      'async function enrollNativeHardwareKeyOnHost(',
+      'async function enrollNativeHardwareKeyWithAuthenticatedSession('
     );
-    assert.match(
-      bootstrapHtml,
-      /async function enrollNativeHardwareKeyWithAuthenticatedSession[\s\S]{0,2400}resolveBootstrapLocalInstallationId[\s\S]{0,1200}\/auth\/devices\/enroll[\s\S]{0,1200}installation_id:\s*resolvedInst\.installationId/
+    assert.match(enrollSlice, /resolveBootstrapLocalInstallationId/);
+    assert.match(enrollSlice, /\/auth\/devices\/enroll/);
+    assert.match(enrollSlice, /installation_id:\s*resolvedInst\.installationId/);
+    assert.match(enrollSlice, /selectEnrollmentSessionToken\(enrollData\)/);
+
+    const authEnrollSlice = extractFnSlice(
+      'async function enrollNativeHardwareKeyWithAuthenticatedSession(',
+      'async function fetchHostZeroTrustLoginOptions('
     );
-    assert.match(
-      bootstrapHtml,
-      /async function loginWithNativeHardwareKey[\s\S]{0,3800}resolveBootstrapLocalInstallationId[\s\S]{0,1000}\/auth\/verify-key[\s\S]{0,1000}installation_id:\s*resolvedInst\.installationId/
+    assert.match(authEnrollSlice, /resolveBootstrapLocalInstallationId/);
+    assert.match(authEnrollSlice, /\/auth\/devices\/enroll/);
+    assert.match(authEnrollSlice, /installation_id:\s*resolvedInst\.installationId/);
+    assert.match(authEnrollSlice, /selectEnrollmentSessionToken\(enrollData\)/);
+
+    const loginKeySlice = extractFnSlice(
+      'async function loginWithNativeHardwareKey(',
+      'function closeBrowserApprovalOverlay('
     );
+    assert.match(loginKeySlice, /resolveBootstrapLocalInstallationId/);
+    assert.match(loginKeySlice, /\/auth\/verify-key/);
+    assert.match(loginKeySlice, /installation_id:\s*resolvedInst\.installationId/);
 
     // Behavioral execution check of Seam #2 + J02 helper:
     // - Uses explicit trusted Host stage ('dev'/'beta'/'prod')
@@ -1224,9 +1243,13 @@ try {
       'J01a: MUST NOT call /auth/logout, clearDashboardToken, or /auth/app-handoff when post-login refresh fails!'
     );
 
-    // J03: Timeout (401 challenge_expired / 403 timeout) MUST NOT clear local native key index;
-    // ONLY explicit revocation codes (device_revoked, credential_revoked, device_not_authorized) clear it.
+    // J03 + P909: Timeout (401 challenge_expired / 403 timeout) AND transient Host transport
+    // (502/503/504 / TypeError) MUST NOT clear local native key index; ONLY explicit revocation
+    // codes (device_revoked, credential_revoked, device_not_authorized) clear it.
     assert.match(bootstrapHtml, /const NATIVE_CREDENTIAL_CLEAR_CODES = new Set\(/);
+    const reqHelperStart = bootstrapHtml.indexOf('function isAbortError(');
+    const reqHelperEnd = bootstrapHtml.indexOf('function assertEnrollmentHostIdentityMatches(', reqHelperStart);
+    assert.ok(reqHelperStart > 0 && reqHelperEnd > reqHelperStart);
     const loginFnStart = bootstrapHtml.indexOf('const NATIVE_CREDENTIAL_CLEAR_CODES =');
     const loginFnEnd = bootstrapHtml.indexOf('function closeBrowserApprovalOverlay(', loginFnStart);
     assert.ok(loginFnStart > 0 && loginFnEnd > loginFnStart);
@@ -1243,10 +1266,10 @@ try {
       'clearNativeDeviceCredential',
       'buildP851CanonicalPayload',
       'utf8ToBase64',
-      'classifyNativeKeyErrorCode',
       'resolveTrustedStageForHostOrigin',
       'resolveBootstrapLocalInstallationId',
-      `${bootstrapHtml.slice(loginFnStart, loginFnEnd)}\nreturn loginWithNativeHardwareKey;`
+      'buildHostUnreachableMessage',
+      `${bootstrapHtml.slice(reqHelperStart, reqHelperEnd)}\n${bootstrapHtml.slice(loginFnStart, loginFnEnd)}\nreturn loginWithNativeHardwareKey;`
     )(
       async (url: string) => {
         if (url.endsWith('/auth/challenge')) {
@@ -1277,9 +1300,9 @@ try {
       (hostId: string) => clearedHosts.push(hostId),
       () => 'canon',
       (s: string) => Buffer.from(s).toString('base64'),
-      () => '',
       async () => 'dev',
-      async () => ({ installationId: 'inst-dev-a', cloudStage: 'dev' })
+      async () => ({ installationId: 'inst-dev-a', cloudStage: 'dev' }),
+      (o: string) => `Cannot reach an Oysterun Host at ${o}.`
     ) as (origin: string, hostId: string, credId: string) => Promise<string>;
 
     // 1. 401 challenge_expired MUST keep key index intact (clearedHosts stays empty)
@@ -1290,6 +1313,22 @@ try {
       return true;
     });
     assert.deepEqual(clearedHosts, [], 'J03: 401 challenge_expired must NEVER clear local key index');
+
+    // 1b. P909: HTTP 502/503/504 gateway response MUST be tagged hostTransportUnavailable & keep key intact
+    for (const gwStatus of [502, 503, 504]) {
+      verifyResponse = { ok: false, status: gwStatus, body: {} };
+      await assert.rejects(
+        runLoginWithKey('https://work.tunnel.oysterun.com', 'host-j03', 'cred-1'),
+        (err: Error & { errorTarget?: string; transportUnavailable?: boolean; hostTransportUnavailable?: boolean; httpStatus?: number }) => {
+          assert.equal(err.errorTarget, 'host');
+          assert.equal(err.transportUnavailable, true);
+          assert.equal(err.hostTransportUnavailable, true);
+          assert.equal(err.httpStatus, gwStatus);
+          return true;
+        }
+      );
+      assert.deepEqual(clearedHosts, [], `P909: HTTP ${gwStatus} must NEVER clear local key index`);
+    }
 
     // 2. 403 timeout / non-revocation error MUST keep key index intact
     verifyResponse = { ok: false, status: 403, body: { code: 'request_timeout', error: 'Timed out' } };

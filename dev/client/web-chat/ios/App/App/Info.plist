@@ -48,6 +48,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Oysterun uses the camera to scan Host setup QR codes.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Oysterun uses Face ID to unlock this iPhone’s secure device key when you pair with or sign in to your Host.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Oysterun connects to your local Host using the Host URL or IP address you enter.</string>
 	<key>NSMicrophoneUsageDescription</key>

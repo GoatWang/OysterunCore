@@ -2279,7 +2279,176 @@
           return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         }
 
+        function isAbortError(err) {
+          return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+        }
+
+        function isNetworkTransportFailureError(err) {
+          if (!err || isAbortError(err) || err.trustError || err instanceof SyntaxError) {
+            return false;
+          }
+          if (err instanceof TypeError) return true;
+          if (err.name === 'NetworkError') return true;
+          return /Failed to fetch|NetworkError|Load failed/i.test(String(err.message || ''));
+        }
+
+        function createTaggedTransportError({
+          target,
+          operation = '',
+          origin = '',
+          status = 0,
+          message = '',
+          code = '',
+        }) {
+          const errorTarget = target === 'cloud' ? 'cloud' : 'host';
+          const fallbackMsg =
+            errorTarget === 'host'
+              ? typeof buildHostUnreachableMessage === 'function' && origin
+                ? buildHostUnreachableMessage(origin)
+                : 'Cannot reach an Oysterun Host right now.'
+              : 'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.';
+          const err = new Error(message || fallbackMsg);
+          err.errorTarget = errorTarget;
+          err.transportUnavailable = true;
+          err.hostTransportUnavailable = errorTarget === 'host';
+          err.requestOperation = operation;
+          err.requestOrigin = origin || '';
+          if (status) err.httpStatus = status;
+          if (code) err.code = code;
+          return err;
+        }
+
+        async function performTaggedRequest({
+          target,
+          operation,
+          origin = '',
+          signal,
+          shouldContinue,
+          fetchFn,
+          transientStatuses = [502, 503, 504],
+        }) {
+          if (target !== 'host' && target !== 'cloud') {
+            throw new Error(`Invalid request target: ${String(target)}`);
+          }
+          if (signal?.aborted || (typeof shouldContinue === 'function' && !shouldContinue())) {
+            const abortErr = new Error('Request cancelled.');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          let response;
+          try {
+            response = await fetchFn();
+          } catch (err) {
+            if (err?.trustError || isAbortError(err) || signal?.aborted) {
+              throw err;
+            }
+            if (err?.transportUnavailable) {
+              err.errorTarget = err.errorTarget || target;
+              err.hostTransportUnavailable = err.errorTarget === 'host';
+              throw err;
+            }
+            if (isNetworkTransportFailureError(err)) {
+              throw createTaggedTransportError({ target, operation, origin });
+            }
+            throw err;
+          }
+          if (
+            response &&
+            Array.isArray(transientStatuses) &&
+            transientStatuses.includes(response.status)
+          ) {
+            throw createTaggedTransportError({
+              target,
+              operation,
+              origin,
+              status: response.status,
+            });
+          }
+          return response;
+        }
+
+        async function readScopedJsonResponse(
+          response,
+          { target = 'host', operation = '', origin = '', allowInvalidJson = false } = {}
+        ) {
+          const isAuthRejection = response?.status === 401 || response?.status === 403;
+          if (typeof response?.text === 'function') {
+            let rawText;
+            try {
+              rawText = await response.text();
+            } catch (readErr) {
+              if (isAbortError(readErr)) throw readErr;
+              if (isAuthRejection) return {};
+              if (isNetworkTransportFailureError(readErr)) {
+                throw createTaggedTransportError({
+                  target,
+                  operation,
+                  origin,
+                  status: response?.status || 0,
+                });
+              }
+              if (!response?.ok || allowInvalidJson) return {};
+              throw readErr;
+            }
+            if (!rawText || !rawText.trim()) return {};
+            try {
+              const parsed = JSON.parse(rawText);
+              return parsed && typeof parsed === 'object' ? parsed : {};
+            } catch (parseErr) {
+              if (!response?.ok || allowInvalidJson) return {};
+              throw parseErr;
+            }
+          }
+          try {
+            const parsed = await response.json();
+            return parsed && typeof parsed === 'object' ? parsed : {};
+          } catch (readErr) {
+            if (isAbortError(readErr)) throw readErr;
+            if (isAuthRejection) return {};
+            if (readErr instanceof SyntaxError) {
+              if (!response?.ok || allowInvalidJson) return {};
+              throw readErr;
+            }
+            if (isNetworkTransportFailureError(readErr)) {
+              throw createTaggedTransportError({
+                target,
+                operation,
+                origin,
+                status: response?.status || 0,
+              });
+            }
+            if (!response?.ok || allowInvalidJson) return {};
+            throw readErr;
+          }
+        }
+
+        function selectEnrollmentSessionToken(enrollData) {
+          if (!enrollData || typeof enrollData !== 'object' || Array.isArray(enrollData)) {
+            throw new Error('Host returned an invalid device enrollment response.');
+          }
+          if (
+            !Object.prototype.hasOwnProperty.call(enrollData, 'token') ||
+            enrollData.token === undefined
+          ) {
+            return { mode: 'legacy_login', token: null };
+          }
+          if (typeof enrollData.token !== 'string' || !enrollData.token.trim()) {
+            throw new Error('Host returned an invalid session token during device enrollment.');
+          }
+          return { mode: 'direct_token', token: enrollData.token.trim() };
+        }
+
         function classifyNativeKeyErrorCode(err) {
+          if (
+            err?.transportUnavailable ||
+            err?.hostTransportUnavailable ||
+            err?.errorTarget ||
+            err?.revokedCode ||
+            err?.trustError ||
+            isAbortError(err)
+          ) {
+            return String(err?.code || '').trim().toLowerCase();
+          }
           const raw = String(err?.code || '').trim().toLowerCase();
           if (raw) return raw;
           const msg = String(err?.message || '').toLowerCase();
@@ -2413,50 +2582,92 @@
           return normalizeTrustedHostCloudStage(opts?.cloud_stage || opts?.cloud_api_stage);
         }
 
-        async function enrollNativeHardwareKeyOnHost(origin, hostId, enrollment, signal) {
-          const plugin = getDeviceKeyPlugin();
-          if (!plugin) {
-            const err = new Error('Hardware-backed device key plugin is unavailable on this device. Sign in with your Host password instead.');
-            err.code = 'hardware_key_unavailable';
-            throw err;
-          }
-          const keyResult = await plugin.ensureHostKey({ hostId, requireBiometric: true });
-          if (!keyResult?.hardwareBacked || !keyResult?.publicKeyPem) {
-            const err = new Error('Hardware-backed key storage is unavailable on this device; software-only keys are rejected.');
-            err.code = 'hardware_key_unavailable';
-            throw err;
-          }
-          const spkiB64 = pemPublicKeyToSpkiBase64(keyResult.publicKeyPem);
-          const keyFingerprint = await sha256HexOfBase64(spkiB64);
-          const parsedExpMs = enrollment.expires_at ? parseUtcTimestampMs(enrollment.expires_at) : NaN;
-          const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
-          const canonical = buildP851CanonicalPayload({
-            operation: 'device-enrollment',
-            host_id: hostId,
-            host_fingerprint: enrollment.host_fingerprint || '',
-            credential_id: keyFingerprint,
-            transaction_id: enrollment.enrollment_id || '',
-            nonce: enrollment.enrollment_secret || '',
-            expires_at_ms: expiresAtMs,
-            extra: { public_key_fingerprint: keyFingerprint },
-          });
-          const popSign = await plugin.signPayload({
-            hostId,
-            payloadBase64: utf8ToBase64(canonical),
-            promptTitle: 'Pair this phone with Oysterun Host',
-            requireBiometric: true,
-          });
-          const trustedStage = await resolveTrustedStageForHostOrigin(
-            origin,
-            enrollment?.cloud_stage || enrollment?.cloud_api_stage,
-            signal
+        async function enrollNativeHardwareKeyOnHost(
+          origin,
+          hostId,
+          enrollment,
+          signal,
+          retryOptions = {}
+        ) {
+          const retryState = retryOptions?.retryState || null;
+          const shouldContinue =
+            typeof retryOptions?.shouldContinue === 'function' ? retryOptions.shouldContinue : null;
+          const checkCancelled = () => {
+            if (signal?.aborted || (shouldContinue && !shouldContinue())) {
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
+          };
+          const cleanOrigin = origin.replace(/\/+$/, '');
+          const pendingReq = retryState?.pendingEnrollRequest || null;
+          const canReplayPending = Boolean(
+            pendingReq &&
+              pendingReq.origin === cleanOrigin &&
+              pendingReq.hostId === hostId &&
+              pendingReq.enrollmentId === (enrollment.enrollment_id || '') &&
+              Date.now() < pendingReq.expiresAtMs
           );
-          const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
-          const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
-            method: 'POST',
-            signal,
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
+          const isReplayAfterTransport = Boolean(
+            canReplayPending && retryState?.enrollHadTransportAmbiguity
+          );
+          let requestBody = '';
+          let keyBacking = null;
+          let trustedStage = null;
+
+          if (canReplayPending) {
+            requestBody = pendingReq.body;
+            keyBacking = pendingReq.keyBacking || null;
+            trustedStage = pendingReq.trustedStage || null;
+          } else {
+            if (pendingReq && retryState) {
+              retryState.pendingEnrollRequest = null;
+              retryState.enrollHadTransportAmbiguity = false;
+            }
+            const plugin = getDeviceKeyPlugin();
+            if (!plugin) {
+              const err = new Error('Hardware-backed device key plugin is unavailable on this device. Sign in with your Host password instead.');
+              err.code = 'hardware_key_unavailable';
+              throw err;
+            }
+            const keyResult = await plugin.ensureHostKey({ hostId, requireBiometric: true });
+            checkCancelled();
+            if (!keyResult?.hardwareBacked || !keyResult?.publicKeyPem) {
+              const err = new Error('Hardware-backed key storage is unavailable on this device; software-only keys are rejected.');
+              err.code = 'hardware_key_unavailable';
+              throw err;
+            }
+            const spkiB64 = pemPublicKeyToSpkiBase64(keyResult.publicKeyPem);
+            const keyFingerprint = await sha256HexOfBase64(spkiB64);
+            const parsedExpMs = enrollment.expires_at ? parseUtcTimestampMs(enrollment.expires_at) : NaN;
+            const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
+            const canonical = buildP851CanonicalPayload({
+              operation: 'device-enrollment',
+              host_id: hostId,
+              host_fingerprint: enrollment.host_fingerprint || '',
+              credential_id: keyFingerprint,
+              transaction_id: enrollment.enrollment_id || '',
+              nonce: enrollment.enrollment_secret || '',
+              expires_at_ms: expiresAtMs,
+              extra: { public_key_fingerprint: keyFingerprint },
+            });
+            const popSign = await plugin.signPayload({
+              hostId,
+              payloadBase64: utf8ToBase64(canonical),
+              promptTitle: 'Pair this phone with Oysterun Host',
+              requireBiometric: true,
+            });
+            checkCancelled();
+            trustedStage = await resolveTrustedStageForHostOrigin(
+              origin,
+              enrollment?.cloud_stage || enrollment?.cloud_api_stage,
+              signal
+            );
+            checkCancelled();
+            const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
+            checkCancelled();
+            keyBacking = keyResult.backing || null;
+            requestBody = JSON.stringify({
               enrollment_id: enrollment.enrollment_id,
               enrollment_secret: enrollment.enrollment_secret,
               host_id: hostId,
@@ -2468,18 +2679,77 @@
               label: defaultNativeDeviceLabel(),
               platform: window.Capacitor?.getPlatform?.() || 'mobile',
               hardware_backed: true,
-              hardware_attestation_level: keyResult.backing || 'hardware',
+              hardware_attestation_level: keyBacking || 'hardware',
               ...(resolvedInst
                 ? {
                     installation_id: resolvedInst.installationId,
                     installation_stage: resolvedInst.cloudStage,
                   }
                 : {}),
-            }),
-          });
-          const enrollData = await readJson(enrollRes);
-          if (!enrollRes.ok || !enrollData?.credential_id) {
-            throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+            });
+            if (retryState) {
+              retryState.pendingEnrollRequest = {
+                origin: cleanOrigin,
+                hostId,
+                enrollmentId: enrollment.enrollment_id || '',
+                body: requestBody,
+                expiresAtMs,
+                keyBacking,
+                trustedStage,
+              };
+            }
+          }
+
+          let enrollRes;
+          let enrollData;
+          try {
+            enrollRes = await performTaggedRequest({
+              target: 'host',
+              operation: 'device_enroll',
+              origin: cleanOrigin,
+              signal,
+              shouldContinue,
+              fetchFn: () =>
+                fetch(`${cleanOrigin}/auth/devices/enroll`, {
+                  method: 'POST',
+                  signal,
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  body: requestBody,
+                }),
+            });
+            enrollData = await readScopedJsonResponse(enrollRes, {
+              target: 'host',
+              operation: 'device_enroll',
+              origin: cleanOrigin,
+            });
+          } catch (reqErr) {
+            if (retryState && reqErr?.hostTransportUnavailable) {
+              retryState.enrollHadTransportAmbiguity = true;
+            }
+            throw reqErr;
+          }
+          if (retryState) {
+            retryState.pendingEnrollRequest = null;
+            retryState.enrollHadTransportAmbiguity = false;
+          }
+          if (
+            !enrollRes.ok ||
+            typeof enrollData?.credential_id !== 'string' ||
+            !enrollData.credential_id.trim()
+          ) {
+            const errCode = String(enrollData?.code || '').trim();
+            const ambiguousProof =
+              isReplayAfterTransport &&
+              (errCode === 'enrollment_proof_invalid' || errCode === 'enrollment_proof_expired');
+            const err = new Error(
+              ambiguousProof
+                ? 'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+                : enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`
+            );
+            err.errorTarget = 'host';
+            err.httpStatus = enrollRes.status;
+            if (errCode) err.code = errCode;
+            throw err;
           }
           assertEnrollmentHostIdentityMatches(enrollData, hostId);
           const verifiedFingerprint =
@@ -2491,6 +2761,9 @@
           ) {
             throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
           }
+          // Validate optional returned token BEFORE persisting metadata or local credentials.
+          selectEnrollmentSessionToken(enrollData);
+          checkCancelled();
           if (typeof cacheTrustedHostPushMetadata === 'function') {
             cacheTrustedHostPushMetadata(
               hostId,
@@ -2499,9 +2772,9 @@
             );
           }
           saveNativeDeviceCredential(hostId, {
-            credential_id: enrollData.credential_id,
+            credential_id: enrollData.credential_id.trim(),
             host_fingerprint: verifiedFingerprint || enrollment.host_fingerprint || null,
-            backing: keyResult.backing || null,
+            backing: keyBacking,
           });
           return enrollData;
         }
@@ -2547,38 +2820,58 @@
             promptTitle: 'Pair this phone with Oysterun Host',
             requireBiometric: true,
           });
+          const cleanOrigin = origin.replace(/\/+$/, '');
           const trustedStage = await resolveTrustedStageForHostOrigin(origin, null, signal);
           const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
-          const enrollRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/devices/enroll`, {
-            method: 'POST',
+          const enrollRes = await performTaggedRequest({
+            target: 'host',
+            operation: 'device_enroll_authenticated',
+            origin: cleanOrigin,
             signal,
-            headers: {
-              Authorization: `Bearer ${authToken}`,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({
-              host_id: hostId,
-              host_fingerprint: hostFingerprint,
-              public_key_spki_b64: spkiB64,
-              signature_b64: popSign.signatureBase64Url,
-              nonce,
-              expires_at_ms: expiresAtMs,
-              label: defaultNativeDeviceLabel(),
-              platform: window.Capacitor?.getPlatform?.() || 'mobile',
-              hardware_backed: true,
-              hardware_attestation_level: keyResult.backing || 'hardware',
-              ...(resolvedInst
-                ? {
-                    installation_id: resolvedInst.installationId,
-                    installation_stage: resolvedInst.cloudStage,
-                  }
-                : {}),
-            }),
+            fetchFn: () =>
+              fetch(`${cleanOrigin}/auth/devices/enroll`, {
+                method: 'POST',
+                signal,
+                headers: {
+                  Authorization: `Bearer ${authToken}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({
+                  host_id: hostId,
+                  host_fingerprint: hostFingerprint,
+                  public_key_spki_b64: spkiB64,
+                  signature_b64: popSign.signatureBase64Url,
+                  nonce,
+                  expires_at_ms: expiresAtMs,
+                  label: defaultNativeDeviceLabel(),
+                  platform: window.Capacitor?.getPlatform?.() || 'mobile',
+                  hardware_backed: true,
+                  hardware_attestation_level: keyResult.backing || 'hardware',
+                  ...(resolvedInst
+                    ? {
+                        installation_id: resolvedInst.installationId,
+                        installation_stage: resolvedInst.cloudStage,
+                      }
+                    : {}),
+                }),
+              }),
           });
-          const enrollData = await readJson(enrollRes);
-          if (!enrollRes.ok || !enrollData?.credential_id) {
-            throw new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+          const enrollData = await readScopedJsonResponse(enrollRes, {
+            target: 'host',
+            operation: 'device_enroll_authenticated',
+            origin: cleanOrigin,
+          });
+          if (
+            !enrollRes.ok ||
+            typeof enrollData?.credential_id !== 'string' ||
+            !enrollData.credential_id.trim()
+          ) {
+            const err = new Error(enrollData?.error || `Device enrollment failed (HTTP ${enrollRes.status}).`);
+            err.errorTarget = 'host';
+            err.httpStatus = enrollRes.status;
+            if (enrollData?.code) err.code = String(enrollData.code).trim();
+            throw err;
           }
           assertEnrollmentHostIdentityMatches(enrollData, hostId);
           const verifiedFingerprint =
@@ -2586,6 +2879,7 @@
           if (hostFingerprint && verifiedFingerprint && hostFingerprint !== verifiedFingerprint) {
             throw new Error('Host cryptographic fingerprint mismatch during enrollment.');
           }
+          selectEnrollmentSessionToken(enrollData);
           if (typeof cacheTrustedHostPushMetadata === 'function') {
             cacheTrustedHostPushMetadata(
               hostId,
@@ -2594,7 +2888,7 @@
             );
           }
           saveNativeDeviceCredential(hostId, {
-            credential_id: enrollData.credential_id,
+            credential_id: enrollData.credential_id.trim(),
             host_fingerprint: verifiedFingerprint || hostFingerprint || null,
             backing: keyResult.backing || null,
           });
@@ -2602,14 +2896,27 @@
         }
 
         async function fetchHostZeroTrustLoginOptions(origin, signal, options = {}) {
+          const cleanOrigin = origin.replace(/\/+$/, '');
           try {
             const suffix = options?.forceRefresh ? '?refresh_push_metadata=1' : '';
-            const resp = await fetch(`${origin.replace(/\/+$/, '')}/auth/login-options${suffix}`, {
+            const resp = await performTaggedRequest({
+              target: 'host',
+              operation: 'login_options',
+              origin: cleanOrigin,
               signal,
-              headers: { Accept: 'application/json' },
+              fetchFn: () =>
+                fetch(`${cleanOrigin}/auth/login-options${suffix}`, {
+                  signal,
+                  headers: { Accept: 'application/json' },
+                }),
             });
             if (!resp.ok) return null;
-            const data = await readJson(resp);
+            const data = await readScopedJsonResponse(resp, {
+              target: 'host',
+              operation: 'login_options',
+              origin: cleanOrigin,
+              allowInvalidJson: true,
+            });
             if (
               data &&
               typeof data === 'object' &&
@@ -2625,7 +2932,8 @@
               );
             }
             return data;
-          } catch {
+          } catch (err) {
+            if (isAbortError(err) || signal?.aborted) throw err;
             return null;
           }
         }
@@ -2641,81 +2949,139 @@
           'key_upgrade_required',
         ]);
 
-        async function loginWithNativeHardwareKey(origin, hostId, credentialId, signal) {
-          const plugin = getDeviceKeyPlugin();
-          if (!plugin) {
-            const err = new Error('Hardware-backed device key plugin is unavailable.');
-            err.code = 'hardware_key_unavailable';
-            throw err;
-          }
+        async function loginWithNativeHardwareKey(
+          origin,
+          hostId,
+          credentialId,
+          signal,
+          retryOptions = {}
+        ) {
+          const retryState = retryOptions?.retryState || null;
+          const shouldContinue =
+            typeof retryOptions?.shouldContinue === 'function' ? retryOptions.shouldContinue : null;
+          const checkCancelled = () => {
+            if (signal?.aborted || (shouldContinue && !shouldContinue())) {
+              const abortErr = new Error('Request cancelled.');
+              abortErr.name = 'AbortError';
+              throw abortErr;
+            }
+          };
           const base = origin.replace(/\/+$/, '');
-          const challengeRes = await fetch(`${base}/auth/challenge`, {
-            method: 'POST',
-            signal,
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ credential_id: credentialId }),
-          });
-          const challengeData = await readJson(challengeRes);
-          if (!challengeRes.ok || !challengeData?.challenge_id) {
-            const challengeCode = String(challengeData?.code || '').trim();
-            if (NATIVE_CREDENTIAL_CLEAR_CODES.has(challengeCode)) {
-              clearNativeDeviceCredential(hostId);
-              const err = new Error(challengeData?.error || 'This phone key was revoked by the Host.');
-              err.code = 'credential_revoked';
+          const pendingVerify = retryState?.pendingVerifyRequest || null;
+          const canReplayVerify = Boolean(
+            pendingVerify &&
+              pendingVerify.origin === base &&
+              pendingVerify.hostId === hostId &&
+              pendingVerify.credentialId === credentialId &&
+              (!pendingVerify.expiresAtMs || Date.now() < pendingVerify.expiresAtMs)
+          );
+          let verifyBody = '';
+          let challengeHostId = hostId;
+          let challengeCloudStage = null;
+          let challengeEpoch = null;
+          let trustedStage = null;
+
+          if (canReplayVerify) {
+            verifyBody = pendingVerify.body;
+            challengeHostId = pendingVerify.challengeHostId || hostId;
+            challengeCloudStage = pendingVerify.challengeCloudStage || null;
+            challengeEpoch = pendingVerify.challengeEpoch || null;
+            trustedStage = pendingVerify.trustedStage || null;
+          } else {
+            if (pendingVerify && retryState) {
+              retryState.pendingVerifyRequest = null;
+            }
+            const plugin = getDeviceKeyPlugin();
+            if (!plugin) {
+              const err = new Error('Hardware-backed device key plugin is unavailable.');
+              err.code = 'hardware_key_unavailable';
               throw err;
             }
-            const err = new Error(
-              challengeData?.error || `Could not obtain login challenge (HTTP ${challengeRes.status}).`
-            );
-            if (challengeCode) err.code = challengeCode;
-            throw err;
-          }
-          const canonical =
-            challengeData.canonical_payload ||
-            buildP851CanonicalPayload({
-              operation: 'native-login',
-              host_id: challengeData.host_id || hostId,
-              host_fingerprint: challengeData.host_fingerprint || '',
-              credential_id: credentialId,
-              transaction_id: challengeData.challenge_id,
-              nonce: challengeData.nonce,
-              expires_at_ms: challengeData.expires_at_ms,
+            const challengeRes = await performTaggedRequest({
+              target: 'host',
+              operation: 'auth_challenge',
+              origin: base,
+              signal,
+              shouldContinue,
+              fetchFn: () =>
+                fetch(`${base}/auth/challenge`, {
+                  method: 'POST',
+                  signal,
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  body: JSON.stringify({ credential_id: credentialId }),
+                }),
             });
-          let signRes;
-          try {
-            signRes = await plugin.signPayload({
-              hostId,
-              payloadBase64: utf8ToBase64(canonical),
-              promptTitle: 'Sign in to Oysterun Host',
-              requireBiometric: true,
+            const challengeData = await readScopedJsonResponse(challengeRes, {
+              target: 'host',
+              operation: 'auth_challenge',
+              origin: base,
             });
-          } catch (signErr) {
-            const code = classifyNativeKeyErrorCode(signErr);
-            if (code === 'key_upgrade_required' || code === 'key_invalidated' || code === 'key_not_found') {
-              clearNativeDeviceCredential(hostId);
+            if (!challengeRes.ok || !challengeData?.challenge_id) {
+              const challengeCode = String(challengeData?.code || '').trim();
+              if (NATIVE_CREDENTIAL_CLEAR_CODES.has(challengeCode)) {
+                clearNativeDeviceCredential(hostId);
+                const err = new Error(challengeData?.error || 'This phone key was revoked by the Host.');
+                err.code = 'credential_revoked';
+                err.errorTarget = 'host';
+                err.httpStatus = challengeRes.status;
+                throw err;
+              }
+              const err = new Error(
+                challengeData?.error || `Could not obtain login challenge (HTTP ${challengeRes.status}).`
+              );
+              err.errorTarget = 'host';
+              err.httpStatus = challengeRes.status;
+              if (challengeCode) err.code = challengeCode;
+              throw err;
             }
-            if (code && !signErr.code) signErr.code = code;
-            throw signErr;
-          }
-          if (!signRes?.hardwareBacked || !signRes?.signatureBase64Url) {
-            const err = new Error('Hardware key signing was rejected.');
-            err.code = 'hardware_key_unavailable';
-            throw err;
-          }
-          const trustedStage = await resolveTrustedStageForHostOrigin(
-            origin,
-            challengeData?.cloud_stage || challengeData?.cloud_api_stage,
-            signal
-          );
-          const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
-          const verifyRes = await fetch(`${base}/auth/verify-key`, {
-            method: 'POST',
-            signal,
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
+            const canonical =
+              challengeData.canonical_payload ||
+              buildP851CanonicalPayload({
+                operation: 'native-login',
+                host_id: challengeData.host_id || hostId,
+                host_fingerprint: challengeData.host_fingerprint || '',
+                credential_id: credentialId,
+                transaction_id: challengeData.challenge_id,
+                nonce: challengeData.nonce,
+                expires_at_ms: challengeData.expires_at_ms,
+              });
+            let signRes;
+            try {
+              signRes = await plugin.signPayload({
+                hostId,
+                payloadBase64: utf8ToBase64(canonical),
+                promptTitle: 'Sign in to Oysterun Host',
+                requireBiometric: true,
+              });
+            } catch (signErr) {
+              const code = classifyNativeKeyErrorCode(signErr);
+              if (code === 'key_upgrade_required' || code === 'key_invalidated' || code === 'key_not_found') {
+                clearNativeDeviceCredential(hostId);
+              }
+              if (code && !signErr.code) signErr.code = code;
+              throw signErr;
+            }
+            checkCancelled();
+            if (!signRes?.hardwareBacked || !signRes?.signatureBase64Url) {
+              const err = new Error('Hardware key signing was rejected.');
+              err.code = 'hardware_key_unavailable';
+              throw err;
+            }
+            trustedStage = await resolveTrustedStageForHostOrigin(
+              origin,
+              challengeData?.cloud_stage || challengeData?.cloud_api_stage,
+              signal
+            );
+            checkCancelled();
+            const resolvedInst = await resolveBootstrapLocalInstallationId(trustedStage);
+            checkCancelled();
+            challengeHostId = challengeData.host_id || hostId;
+            challengeCloudStage = challengeData?.cloud_stage || null;
+            challengeEpoch = challengeData?.registration_epoch || null;
+            verifyBody = JSON.stringify({
               challenge_id: challengeData.challenge_id,
               credential_id: credentialId,
-              host_id: challengeData.host_id || hostId,
+              host_id: challengeHostId,
               host_fingerprint: challengeData.host_fingerprint || '',
               signature_b64: signRes.signatureBase64Url,
               ...(resolvedInst
@@ -2724,34 +3090,79 @@
                     installation_stage: resolvedInst.cloudStage,
                   }
                 : {}),
-            }),
+            });
+            if (retryState) {
+              retryState.pendingVerifyRequest = {
+                origin: base,
+                hostId,
+                credentialId,
+                body: verifyBody,
+                expiresAtMs:
+                  typeof challengeData.expires_at_ms === 'number' &&
+                  Number.isFinite(challengeData.expires_at_ms)
+                    ? challengeData.expires_at_ms
+                    : Date.now() + 30_000,
+                challengeHostId,
+                challengeCloudStage,
+                challengeEpoch,
+                trustedStage,
+              };
+            }
+          }
+
+          const verifyRes = await performTaggedRequest({
+            target: 'host',
+            operation: 'auth_verify_key',
+            origin: base,
+            signal,
+            shouldContinue,
+            fetchFn: () =>
+              fetch(`${base}/auth/verify-key`, {
+                method: 'POST',
+                signal,
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: verifyBody,
+              }),
           });
-          const verifyData = await readJson(verifyRes);
-          if (!verifyRes.ok || !verifyData?.token) {
+          const verifyData = await readScopedJsonResponse(verifyRes, {
+            target: 'host',
+            operation: 'auth_verify_key',
+            origin: base,
+          });
+          if (retryState) {
+            retryState.pendingVerifyRequest = null;
+          }
+          if (!verifyRes.ok || typeof verifyData?.token !== 'string' || !verifyData.token.trim()) {
             const verifyCode = String(verifyData?.code || '').trim();
             if (NATIVE_CREDENTIAL_CLEAR_CODES.has(verifyCode)) {
               clearNativeDeviceCredential(hostId);
               const err = new Error(verifyData?.error || 'This phone key was revoked by the Host.');
               err.code = 'credential_revoked';
+              err.errorTarget = 'host';
+              err.httpStatus = verifyRes.status;
               throw err;
             }
             if (verifyCode === 'challenge_expired') {
               const err = new Error('Sign-in timed out. Try Use device key again, or sign in with your Host password.');
               err.code = 'challenge_expired';
+              err.errorTarget = 'host';
+              err.httpStatus = verifyRes.status;
               throw err;
             }
             const err = new Error(verifyData?.error || `Hardware key verification failed (HTTP ${verifyRes.status}).`);
+            err.errorTarget = 'host';
+            err.httpStatus = verifyRes.status;
             if (verifyCode) err.code = verifyCode;
             throw err;
           }
           if (typeof cacheTrustedHostPushMetadata === 'function') {
             cacheTrustedHostPushMetadata(
-              challengeData.host_id || hostId,
-              verifyData?.cloud_stage || challengeData?.cloud_stage || trustedStage,
-              verifyData?.registration_epoch || challengeData?.registration_epoch
+              challengeHostId,
+              verifyData?.cloud_stage || challengeCloudStage || trustedStage,
+              verifyData?.registration_epoch || challengeEpoch
             );
           }
-          return verifyData.token;
+          return verifyData.token.trim();
         }
 
         function closeBrowserApprovalOverlay() {
@@ -4673,10 +5084,7 @@
                 });
                 return;
               }
-              const isNetworkFailure =
-                err instanceof TypeError ||
-                /Failed to fetch|NetworkError|Load failed/i.test(String(err?.message || ''));
-              if (isNetworkFailure) {
+              if (err?.hostTransportUnavailable) {
                 const probeKey = normalizeSavedProbeOrigin(normalizedTarget);
                 if (probeKey) {
                   savedHostReachability.set(probeKey, { state: 'offline', checkedAt: Date.now() });
@@ -5021,17 +5429,20 @@
         }
 
         async function requestAppDashboardHandoff(origin, token, pin, route, signal) {
-          let response;
-          try {
-            response = await fetchAppDashboardHandoff(origin, token, route, pin, signal);
-          } catch (err) {
-            if (err?.trustError) throw err;
-            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
-              hostTransportUnavailable: true,
-            });
-          }
+          const response = await performTaggedRequest({
+            target: 'host',
+            operation: 'app_handoff',
+            origin,
+            signal,
+            fetchFn: () => fetchAppDashboardHandoff(origin, token, route, pin, signal),
+          });
           if (!response.ok) {
-            const rejection = await readJson(response);
+            const rejection = await readScopedJsonResponse(response, {
+              target: 'host',
+              operation: 'app_handoff',
+              origin,
+              allowInvalidJson: true,
+            });
             const errCode = extractResponseErrorCode(response, rejection);
             if (response.status === 403 && isRemoteRevocationCode(errCode)) {
               const err = new Error(formatRevocationNotice(errCode, rejection.error));
@@ -5043,10 +5454,17 @@
                 'This App requires a newer Oysterun Host. Update the Host and try again.'
               );
             }
-            throw new Error(`Host App login handoff failed (${response.status}).`);
+            const err = new Error(`Host App login handoff failed (${response.status}).`);
+            err.errorTarget = 'host';
+            err.httpStatus = response.status;
+            throw err;
           }
-          const payload = await response.json();
-          if (!payload || typeof payload.code !== 'string' || !payload.code) {
+          const payload = await readScopedJsonResponse(response, {
+            target: 'host',
+            operation: 'app_handoff',
+            origin,
+          });
+          if (!payload || typeof payload.code !== 'string' || !payload.code.trim()) {
             throw new Error('Host App login handoff returned an invalid response.');
           }
           return payload;
@@ -5360,35 +5778,42 @@
 
         async function loginWithCloudToken(origin, accessToken, pin, signal) {
           if (!accessToken) throw new Error('Cloud access token is missing.');
-          let response;
-          try {
-            response = await sendCredentialRequest(origin, '/auth/cloud-token-login', pin, {
-              signal,
-              method: 'POST',
-              headers: {
-                Accept: 'application/json',
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-              },
-              body: JSON.stringify({}),
-            });
-          } catch (err) {
-            if (err?.trustError) throw err;
-            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
-              hostTransportUnavailable: true,
-            });
-          }
-          const data = await readJson(response);
-          if (!response.ok || typeof data.token !== 'string') {
+          const response = await performTaggedRequest({
+            target: 'host',
+            operation: 'cloud_token_login',
+            origin,
+            signal,
+            fetchFn: () =>
+              sendCredentialRequest(origin, '/auth/cloud-token-login', pin, {
+                signal,
+                method: 'POST',
+                headers: {
+                  Accept: 'application/json',
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify({}),
+              }),
+          });
+          const data = await readScopedJsonResponse(response, {
+            target: 'host',
+            operation: 'cloud_token_login',
+            origin,
+          });
+          if (!response.ok || typeof data.token !== 'string' || !data.token.trim()) {
             const errCode = extractResponseErrorCode(response, data);
             if (response.status === 403 && isRemoteRevocationCode(errCode)) {
               const err = new Error(formatRevocationNotice(errCode, data.error));
               err.revokedCode = errCode;
               throw err;
             }
-            throw new Error(data.error || 'Could not sign in to this Host with your account.');
+            const err = new Error(data.error || 'Could not sign in to this Host with your account.');
+            err.errorTarget = 'host';
+            err.httpStatus = response.status;
+            if (errCode) err.code = errCode;
+            throw err;
           }
-          return data.token;
+          return data.token.trim();
         }
 
         function getAccountAuthReturnUrl(intent, authFlowId = null) {
@@ -5576,12 +6001,22 @@
           const isStillOwningAttempt = () =>
             exchangeGen === activeAuthAttemptGeneration &&
             (!authFlowId || activeAuthFlowId === authFlowId);
-          const response = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/exchange`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ code }),
+          const response = await performTaggedRequest({
+            target: 'cloud',
+            operation: 'account_exchange',
+            origin: ACCOUNT_CLOUD_ORIGIN,
+            fetchFn: () =>
+              fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/exchange`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ code }),
+              }),
           });
-          const data = await readJson(response);
+          const data = await readScopedJsonResponse(response, {
+            target: 'cloud',
+            operation: 'account_exchange',
+            origin: ACCOUNT_CLOUD_ORIGIN,
+          });
           // B4: If Back, QR replacement, or a newer login attempt occurred while exchange was
           // in flight, discard this stale callback without touching newer session/QR/expiry/intent.
           if (!isStillOwningAttempt()) {
@@ -5696,16 +6131,26 @@
           setBusy(true);
           setStatus('Checking Host pairing code...');
           try {
-            const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind/preview`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accountSession.session_token}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-              },
-              body: JSON.stringify({ bind_code: bindQr.bind_code }),
+            const resp = await performTaggedRequest({
+              target: 'cloud',
+              operation: 'account_bind_preview',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+              fetchFn: () =>
+                fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind/preview`, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accountSession.session_token}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                  },
+                  body: JSON.stringify({ bind_code: bindQr.bind_code }),
+                }),
             });
-            const data = await readJson(resp);
+            const data = await readScopedJsonResponse(resp, {
+              target: 'cloud',
+              operation: 'account_bind_preview',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+            });
             if (resp.status === 401) {
               writeAccountSession(null);
               writePendingBindQr(bindQr);
@@ -5803,8 +6248,12 @@
             }
             hideNotice();
             if (accountBindConfirmOverlay) accountBindConfirmOverlay.hidden = false;
-          } catch {
-            setStatus('Could not reach Oysterun Cloud to verify this pairing QR code.', 'error');
+          } catch (previewErr) {
+            if (previewErr?.errorTarget === 'cloud' && previewErr?.transportUnavailable) {
+              setStatus('Could not reach Oysterun Cloud to verify this pairing QR code.', 'error');
+            } else {
+              setStatus(previewErr?.message || 'Could not verify this pairing QR code.', 'error');
+            }
           } finally {
             setBusy(false);
           }
@@ -5845,6 +6294,49 @@
           const abortController = typeof AbortController === 'function' ? new AbortController() : null;
           bindRemoteReadyAbortController = abortController;
           let sawBoundHostInList = false;
+          const attemptState = {
+            gen,
+            accountUserId: accountSession.user_id || '',
+            accountSessionToken: accountSession.session_token || '',
+            hostId,
+            enrollmentId: localEnrollment?.enrollment_id || '',
+            allowDeviceKey: localEnrollment
+              ? resolveAccountBindAllowDeviceKey(localEnrollment, localEnrollment)
+              : null,
+            hostFingerprint: localEnrollment?.host_fingerprint || '',
+            lockedSavedOrigin: null,
+            lockedTargetOrigin: null,
+            pendingEnrollRequest: null,
+            enrollHadTransportAmbiguity: false,
+            pendingRedeemRequest: null,
+            redeemHadTransportAmbiguity: false,
+            pendingVerifyRequest: null,
+            confirmedCredentialId: null,
+            confirmedDashToken: null,
+            confirmedTokenData: null,
+            confirmedDashExpiresAtMs: null,
+            authConfirmed: false,
+            lastUnresolvedTransport: null,
+          };
+          const clearAttemptState = () => {
+            attemptState.lockedSavedOrigin = null;
+            attemptState.lockedTargetOrigin = null;
+            attemptState.pendingEnrollRequest = null;
+            attemptState.enrollHadTransportAmbiguity = false;
+            attemptState.pendingRedeemRequest = null;
+            attemptState.redeemHadTransportAmbiguity = false;
+            attemptState.pendingVerifyRequest = null;
+            attemptState.confirmedCredentialId = null;
+            attemptState.confirmedDashToken = null;
+            attemptState.confirmedTokenData = null;
+            attemptState.confirmedDashExpiresAtMs = null;
+            attemptState.authConfirmed = false;
+            attemptState.lastUnresolvedTransport = null;
+          };
+          if (abortController?.signal) {
+            abortController.signal.addEventListener('abort', clearAttemptState, { once: true });
+          }
+
           if (accountBindWaitingBox) accountBindWaitingBox.hidden = false;
           if (accountBindWaitingCopy) {
             accountBindWaitingCopy.textContent = `Account bound. Waiting for ${hostDisplayName} to reach Remote Ready…`;
@@ -5859,9 +6351,37 @@
           }
 
           const finishAtDeadline = () => {
+            const unresolved = attemptState.lastUnresolvedTransport
+              ? { ...attemptState.lastUnresolvedTransport }
+              : null;
+            const wasAuthConfirmed = Boolean(attemptState.authConfirmed);
+            clearAttemptState();
             closeAccountBindOverlay();
+            if (unresolved?.target === 'cloud') {
+              manualEntryOrigin = 'offline';
+              setConnectSurfaceVisible(true);
+              setStatus(
+                'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.',
+                'error'
+              );
+              return;
+            }
             manualEntryOrigin = 'none';
             setConnectSurfaceVisible(true);
+            if (unresolved?.target === 'host') {
+              const unreachableOrigin = unresolved.origin || hostDisplayName;
+              setStatus(
+                `${hostDisplayName} is bound to your account, but ${buildHostUnreachableMessage(unreachableOrigin)}`,
+                'error'
+              );
+              return;
+            }
+            if (wasAuthConfirmed) {
+              setStatus(
+                'Your account is bound, but the Host did not finish opening. Open it again from My Hosts.'
+              );
+              return;
+            }
             setStatus(
               localEnrollment
                 ? `${hostDisplayName} is bound to your account, but this phone has not completed local Host pairing yet. Once the Host is reachable, tap Refresh Hosts or scan a new Pairing QR.`
@@ -5874,6 +6394,7 @@
 
           const cleanupIfSessionChanged = () => {
             if (gen === bindRemoteReadyGen && !isAccountSessionMatching(accountSession)) {
+              clearAttemptState();
               closeAccountBindOverlay();
               return true;
             }
@@ -5896,14 +6417,26 @@
               return;
             }
             try {
-              const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
+              const resp = await performTaggedRequest({
+                target: 'cloud',
+                operation: 'account_hosts_poll',
+                origin: ACCOUNT_CLOUD_ORIGIN,
                 signal: abortController?.signal,
-                headers: {
-                  Authorization: `Bearer ${accountSession.session_token}`,
-                  Accept: 'application/json',
-                },
+                shouldContinue: isWaitCurrent,
+                fetchFn: () =>
+                  fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
+                    signal: abortController?.signal,
+                    headers: {
+                      Authorization: `Bearer ${accountSession.session_token}`,
+                      Accept: 'application/json',
+                    },
+                  }),
               });
-              const data = await readJson(resp);
+              const data = await readScopedJsonResponse(resp, {
+                target: 'cloud',
+                operation: 'account_hosts_poll',
+                origin: ACCOUNT_CLOUD_ORIGIN,
+              });
               if (cleanupIfSessionChanged()) return;
               if (!isBindRemoteReadyActive(gen, accountSession)) return;
               if (Date.now() >= deadlineAt) {
@@ -5911,6 +6444,7 @@
                 return;
               }
               if (resp.status === 401) {
+                clearAttemptState();
                 stopBindRemoteReadyPoll();
                 closeAccountBindOverlay();
                 writeAccountSession(null);
@@ -5921,6 +6455,7 @@
                 return;
               }
               if (resp.status === 403) {
+                clearAttemptState();
                 const errCode = extractResponseErrorCode(resp, data);
                 const errMessage =
                   data?.detail?.message ||
@@ -5938,7 +6473,25 @@
                 setStatus(errMessage || 'Could not load bound Hosts.', 'error');
                 return;
               }
-              if (resp.ok && Array.isArray(data?.hosts)) {
+              if (!resp.ok) {
+                clearAttemptState();
+                closeAccountBindOverlay();
+                manualEntryOrigin = 'none';
+                setConnectSurfaceVisible(true);
+                setStatus(
+                  data?.detail?.message ||
+                    (typeof data?.detail === 'string' ? data.detail : '') ||
+                    data?.error ||
+                    `Could not load bound Hosts (HTTP ${resp.status}).`,
+                  'error'
+                );
+                return;
+              }
+              if (Array.isArray(data?.hosts)) {
+                // Cloud list succeeded: clear unresolved Cloud failure only (never erase a pending Host failure).
+                if (attemptState.lastUnresolvedTransport?.target === 'cloud') {
+                  attemptState.lastUnresolvedTransport = null;
+                }
                 const maxHosts = Number(data.max_hosts_per_account) || currentMaxHostsPerAccount;
                 renderMyHostsList(data.hosts, accountSession, maxHosts);
                 const match = data.hosts.find((item) => item?.host_id === hostId);
@@ -5949,6 +6502,7 @@
                     match.suspension === 'host_abuse_suspended' ||
                     match.suspension === 'connectivity_route_suspended'
                   ) {
+                    clearAttemptState();
                     await handleRevokedHostError({
                       origin: match.permanent_url || match.custom_url || '',
                       hostId: match.host_id,
@@ -5957,6 +6511,7 @@
                     return;
                   }
                   if (match.remote_eligible === false) {
+                    clearAttemptState();
                     await handleRevokedHostError({
                       origin: match.permanent_url || match.custom_url || '',
                       hostId: match.host_id,
@@ -5976,19 +6531,29 @@
                       signal: abortController?.signal,
                       shouldContinue: isWaitCurrent,
                       localEnrollment,
+                      retryState: attemptState,
                     });
                     if (handoffResult?.status === 'cancelled') {
                       if (cleanupIfSessionChanged()) return;
                       if (isBindRemoteReadyActive(gen, accountSession) && Date.now() >= deadlineAt) {
                         finishAtDeadline();
+                      } else {
+                        clearAttemptState();
                       }
                       return;
                     }
-                    if (handoffResult?.status !== 'transient_transport_failure') {
+                    if (handoffResult?.status === 'transient_transport_failure') {
+                      attemptState.lastUnresolvedTransport = {
+                        target: handoffResult.target === 'cloud' ? 'cloud' : 'host',
+                        origin: handoffResult.origin || readyUrl,
+                      };
+                    } else {
+                      clearAttemptState();
                       return;
                     }
                   }
                 } else if (sawBoundHostInList) {
+                  clearAttemptState();
                   await handleRevokedHostError({
                     hostId,
                     code: 'account_required_for_managed_tunnel',
@@ -5996,8 +6561,29 @@
                   return;
                 }
               }
-            } catch {
-              // Retry until timeout.
+            } catch (pollErr) {
+              if (isAbortError(pollErr) || abortController?.signal?.aborted) {
+                if (cleanupIfSessionChanged()) return;
+                if (isBindRemoteReadyActive(gen, accountSession) && Date.now() >= deadlineAt) {
+                  finishAtDeadline();
+                } else {
+                  clearAttemptState();
+                }
+                return;
+              }
+              if (pollErr?.transportUnavailable) {
+                attemptState.lastUnresolvedTransport = {
+                  target: pollErr.errorTarget === 'cloud' ? 'cloud' : 'host',
+                  origin: pollErr.requestOrigin || ACCOUNT_CLOUD_ORIGIN,
+                };
+              } else {
+                clearAttemptState();
+                closeAccountBindOverlay();
+                manualEntryOrigin = 'none';
+                setConnectSurfaceVisible(true);
+                setStatus(pollErr?.message || 'Could not load bound Hosts.', 'error');
+                return;
+              }
             }
             if (cleanupIfSessionChanged()) return;
             if (!isBindRemoteReadyActive(gen, accountSession)) return;
@@ -6033,16 +6619,26 @@
             accountBindWarning.textContent = '';
           }
           try {
-            const resp = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accountSession.session_token}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-              },
-              body: JSON.stringify({ bind_code: ctx.bind_code }),
+            const resp = await performTaggedRequest({
+              target: 'cloud',
+              operation: 'account_bind',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+              fetchFn: () =>
+                fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/bind`, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accountSession.session_token}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                  },
+                  body: JSON.stringify({ bind_code: ctx.bind_code }),
+                }),
             });
-            const data = await readJson(resp);
+            const data = await readScopedJsonResponse(resp, {
+              target: 'cloud',
+              operation: 'account_bind',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+            });
             if (bindGen !== bindRemoteReadyGen || !isAccountSessionMatching(accountSession)) {
               return;
             }
@@ -6109,7 +6705,7 @@
               accountSession,
               preservedLocalEnrollment
             );
-          } catch {
+          } catch (bindErr) {
             if (bindGen !== bindRemoteReadyGen || !isAccountSessionMatching(accountSession)) {
               return;
             }
@@ -6119,7 +6715,10 @@
             }
             if (accountBindWarning) {
               accountBindWarning.hidden = false;
-              accountBindWarning.textContent = 'Could not reach Oysterun Cloud. Check your connection and try again.';
+              accountBindWarning.textContent =
+                bindErr?.errorTarget === 'cloud' && bindErr?.transportUnavailable
+                  ? 'Could not reach Oysterun Cloud. Check your connection and try again.'
+                  : bindErr?.message || 'Could not bind this Host. Please try again.';
             }
           } finally {
             confirmAccountBindInFlight = false;
@@ -6280,9 +6879,24 @@
           return false;
         }
 
+        async function bindManagedHostPins(savedOrigin, targetOrigin, pin, isCancelled) {
+          if (!(await bindCredentialPin(savedOrigin, pin, true))) {
+            throw new Error('Could not verify the permanent Host address.');
+          }
+          if (isCancelled && isCancelled()) return false;
+          if (targetOrigin !== savedOrigin) {
+            if (!(await bindCredentialPin(targetOrigin, pin, true))) {
+              throw new Error('Could not verify the Host address.');
+            }
+            if (isCancelled && isCancelled()) return false;
+          }
+          return true;
+        }
+
         async function openHostFromMyHosts(host, accountSession, options = {}) {
           const shouldContinue = typeof options.shouldContinue === 'function' ? options.shouldContinue : null;
           const deferTransient = Boolean(options.deferTransientTransportError);
+          const retryState = options.retryState || null;
           const isCancelled = () => Boolean(shouldContinue && !shouldContinue());
           if (isCancelled()) return { status: 'cancelled' };
 
@@ -6308,6 +6922,41 @@
           }
           let ownedTokenReceipt = null;
           let ownedTargetReceipt = null;
+          let pinsBoundThisAttempt = false;
+          const ensurePinsBoundOnce = async () => {
+            if (pinsBoundThisAttempt) return true;
+            const ok = await bindManagedHostPins(savedOrigin, targetOrigin, pin, isCancelled);
+            if (!ok) return false;
+            pinsBoundThisAttempt = true;
+            return true;
+          };
+          const lockAttemptOrigins = () => {
+            if (!retryState) return;
+            if (!retryState.lockedSavedOrigin && !retryState.lockedTargetOrigin) {
+              retryState.lockedSavedOrigin = savedOrigin;
+              retryState.lockedTargetOrigin = targetOrigin;
+            }
+          };
+          const assertRetryContextUnchanged = () => {
+            if (!retryState) return;
+            const hasActiveState = Boolean(
+              retryState.lockedSavedOrigin ||
+                retryState.lockedTargetOrigin ||
+                retryState.pendingEnrollRequest ||
+                retryState.pendingRedeemRequest ||
+                retryState.pendingVerifyRequest ||
+                retryState.confirmedCredentialId ||
+                retryState.confirmedDashToken
+            );
+            if (!hasActiveState) return;
+            if (
+              (retryState.hostId && retryState.hostId !== pin) ||
+              (retryState.lockedSavedOrigin && retryState.lockedSavedOrigin !== savedOrigin) ||
+              (retryState.lockedTargetOrigin && retryState.lockedTargetOrigin !== targetOrigin)
+            ) {
+              throw new Error('Bound Host address or identity changed during connection.');
+            }
+          };
           const rollbackPostBindWrites = async () => {
             if (ownedTokenReceipt) {
               const receipt = ownedTokenReceipt;
@@ -6321,6 +6970,7 @@
             }
           };
           try {
+            assertRetryContextUnchanged();
             // P851 Step 1: Zero-trust direct hardware-key authentication (no Cloud signing key).
             let dashToken = null;
             let tokenData = null;
@@ -6328,21 +6978,33 @@
             const isZeroTrustHost =
               Boolean(host?.capabilities?.zero_trust_host_login) ||
               Boolean(localEnrollment) ||
+              Boolean(retryState?.confirmedCredentialId) ||
               Boolean(readNativeDeviceCredential(pin));
 
-            if (localEnrollment && localEnrollment.enrollment_id && localEnrollment.enrollment_secret) {
+            if (retryState?.confirmedDashToken) {
+              if (
+                retryState.confirmedDashExpiresAtMs &&
+                Date.now() >= retryState.confirmedDashExpiresAtMs
+              ) {
+                retryState.confirmedDashToken = null;
+                retryState.confirmedDashExpiresAtMs = null;
+                throw new Error('Your Host sign-in session expired before opening. Open it again from My Hosts.');
+              }
+              if (!(await ensurePinsBoundOnce())) return { status: 'cancelled' };
+              dashToken = retryState.confirmedDashToken;
+              tokenData = retryState.confirmedTokenData || null;
+            } else if (
+              localEnrollment &&
+              localEnrollment.enrollment_id &&
+              localEnrollment.enrollment_secret &&
+              !retryState?.confirmedCredentialId
+            ) {
               const allowBindDeviceKey = resolveAccountBindAllowDeviceKey(localEnrollment, localEnrollment);
               if (!allowBindDeviceKey) {
                 // WFC-01: First-time Account Bind QR with allow_device_key === false MUST NOT enroll a
                 // hardware device key or add push eligibility — redeem directly via POST /auth/qr/redeem-one-time.
-                if (!(await bindCredentialPin(savedOrigin, pin, true))) {
-                  throw new Error('Could not verify the permanent Host address.');
-                }
-                if (isCancelled()) return { status: 'cancelled' };
-                if (targetOrigin !== savedOrigin && !(await bindCredentialPin(targetOrigin, pin, true))) {
-                  throw new Error('Could not verify the Host address.');
-                }
-                if (isCancelled()) return { status: 'cancelled' };
+                if (!(await ensurePinsBoundOnce())) return { status: 'cancelled' };
+                lockAttemptOrigins();
                 const redeemed = await redeemOneTimeQrOnHost(
                   targetOrigin,
                   {
@@ -6350,19 +7012,67 @@
                     enrollmentSecret: localEnrollment.enrollment_secret,
                     hostId: pin,
                     hostFingerprint: localEnrollment.host_fingerprint || '',
+                    expiresAt: localEnrollment.expires_at || null,
                   },
-                  options.signal
+                  options.signal,
+                  { retryState, shouldContinue }
                 );
                 if (isCancelled()) return { status: 'cancelled' };
                 dashToken = redeemed.token;
+                if (retryState) {
+                  retryState.confirmedDashToken = dashToken;
+                  retryState.confirmedDashExpiresAtMs =
+                    typeof redeemed.expires_at_ms === 'number' && Number.isFinite(redeemed.expires_at_ms)
+                      ? redeemed.expires_at_ms
+                      : null;
+                  retryState.authConfirmed = true;
+                  if (retryState.lastUnresolvedTransport?.target === 'host') {
+                    retryState.lastUnresolvedTransport = null;
+                  }
+                }
               } else {
                 try {
-                  const enrolled = await enrollNativeHardwareKeyOnHost(targetOrigin, pin, localEnrollment, options.signal);
-                  if (!enrolled?.credential_id) {
+                  lockAttemptOrigins();
+                  const enrolled = await enrollNativeHardwareKeyOnHost(
+                    targetOrigin,
+                    pin,
+                    localEnrollment,
+                    options.signal,
+                    { retryState, shouldContinue }
+                  );
+                  if (isCancelled()) return { status: 'cancelled' };
+                  if (typeof enrolled?.credential_id !== 'string' || !enrolled.credential_id.trim()) {
                     throw new Error('Host did not confirm local device key enrollment.');
                   }
+                  const selectedToken = selectEnrollmentSessionToken(enrolled);
+                  if (!(await ensurePinsBoundOnce())) return { status: 'cancelled' };
+                  if (selectedToken.mode === 'direct_token') {
+                    dashToken = selectedToken.token;
+                    if (retryState) {
+                      retryState.confirmedCredentialId = enrolled.credential_id.trim();
+                      retryState.confirmedDashToken = dashToken;
+                      retryState.confirmedDashExpiresAtMs =
+                        typeof enrolled.expires_at_ms === 'number' &&
+                        Number.isFinite(enrolled.expires_at_ms)
+                          ? enrolled.expires_at_ms
+                          : null;
+                      retryState.authConfirmed = true;
+                      if (retryState.lastUnresolvedTransport?.target === 'host') {
+                        retryState.lastUnresolvedTransport = null;
+                      }
+                    }
+                  } else if (retryState) {
+                    retryState.confirmedCredentialId = enrolled.credential_id.trim();
+                    if (retryState.lastUnresolvedTransport?.target === 'host') {
+                      retryState.lastUnresolvedTransport = null;
+                    }
+                  } else {
+                    // Preserve confirmed credential_id even if best-effort localStorage write failed.
+                    options._confirmedCredentialId = enrolled.credential_id.trim();
+                  }
                 } catch (enrollErr) {
-                  if (isCancelled()) return { status: 'cancelled' };
+                  if (isCancelled() || isAbortError(enrollErr)) return { status: 'cancelled' };
+                  if (enrollErr?.hostTransportUnavailable) throw enrollErr;
                   const enrollErrCode = classifyNativeKeyErrorCode(enrollErr);
                   if (
                     enrollErrCode === 'hardware_key_unavailable' ||
@@ -6389,116 +7099,139 @@
             }
 
             if (!dashToken) {
-            const existingNativeCred = readNativeDeviceCredential(pin);
-            if (existingNativeCred) {
-              if (!(await bindCredentialPin(savedOrigin, pin, true))) {
-                throw new Error('Could not verify the permanent Host address.');
-              }
-              if (isCancelled()) return { status: 'cancelled' };
-              if (targetOrigin !== savedOrigin && !(await bindCredentialPin(targetOrigin, pin, true))) {
-                throw new Error('Could not verify the Host address.');
-              }
-              if (isCancelled()) return { status: 'cancelled' };
-              try {
-                dashToken = await loginWithNativeHardwareKey(
-                  targetOrigin,
-                  pin,
-                  existingNativeCred.credential_id,
-                  options.signal
-                );
-              } catch (nativeErr) {
-                if (isCancelled()) return { status: 'cancelled' };
-                const nativeErrCode = classifyNativeKeyErrorCode(nativeErr);
-                if (nativeErrCode === 'user_cancelled') {
-                  if (deferTransient) closeAccountBindOverlay();
-                  setStatus('Authentication was cancelled.', 'error');
-                  return { status: 'handled_terminal' };
-                }
-                if (
-                  nativeErrCode === 'credential_revoked' ||
-                  nativeErrCode === 'hardware_key_unavailable' ||
-                  nativeErrCode === 'user_authentication_unavailable' ||
-                  nativeErrCode === 'key_upgrade_required' ||
-                  nativeErrCode === 'key_invalidated' ||
-                  nativeErrCode === 'key_not_found'
-                ) {
-                  if (deferTransient) closeAccountBindOverlay();
-                  hostInput.value = targetOrigin;
-                  setManualEntryVisible(true);
-                  setStatus(
-                    nativeErr.message || 'Pair this phone again or sign in with your Host password.',
-                    'error'
+              const confirmedCredId =
+                retryState?.confirmedCredentialId ||
+                options._confirmedCredentialId ||
+                readNativeDeviceCredential(pin)?.credential_id ||
+                '';
+              if (confirmedCredId) {
+                if (!(await ensurePinsBoundOnce())) return { status: 'cancelled' };
+                try {
+                  lockAttemptOrigins();
+                  dashToken = await loginWithNativeHardwareKey(
+                    targetOrigin,
+                    pin,
+                    confirmedCredId,
+                    options.signal,
+                    { retryState, shouldContinue }
                   );
-                  return { status: 'handled_terminal' };
-                }
-                throw nativeErr;
-              }
-            } else if (isZeroTrustHost) {
-              // Upgraded P851 Host without an enrolled phone key yet: never send legacy Cloud JWTs.
-              if (deferTransient) closeAccountBindOverlay();
-              hostInput.value = targetOrigin;
-              setManualEntryVisible(true);
-              setStatus(
-                'This Host uses zero-trust sign-in. Scan its Pairing QR or enter your Host password to connect.',
-                'error'
-              );
-              return { status: 'handled_terminal' };
-            } else {
-              let tokenResp;
-              try {
-                tokenResp = await fetch(
-                  `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
-                  {
-                    signal: options.signal,
-                    method: 'POST',
-                    headers: {
-                      Authorization: `Bearer ${accountSession.session_token}`,
-                      Accept: 'application/json',
-                    },
+                  if (isCancelled()) return { status: 'cancelled' };
+                  if (retryState) {
+                    retryState.confirmedDashToken = dashToken;
+                    retryState.authConfirmed = true;
+                    if (retryState.lastUnresolvedTransport?.target === 'host') {
+                      retryState.lastUnresolvedTransport = null;
+                    }
                   }
+                } catch (nativeErr) {
+                  if (isCancelled() || isAbortError(nativeErr)) return { status: 'cancelled' };
+                  if (nativeErr?.hostTransportUnavailable) throw nativeErr;
+                  const nativeErrCode = classifyNativeKeyErrorCode(nativeErr);
+                  if (nativeErrCode === 'user_cancelled') {
+                    if (deferTransient) closeAccountBindOverlay();
+                    setStatus('Authentication was cancelled.', 'error');
+                    return { status: 'handled_terminal' };
+                  }
+                  if (
+                    nativeErrCode === 'credential_revoked' ||
+                    nativeErrCode === 'hardware_key_unavailable' ||
+                    nativeErrCode === 'user_authentication_unavailable' ||
+                    nativeErrCode === 'key_upgrade_required' ||
+                    nativeErrCode === 'key_invalidated' ||
+                    nativeErrCode === 'key_not_found'
+                  ) {
+                    if (deferTransient) closeAccountBindOverlay();
+                    hostInput.value = targetOrigin;
+                    setManualEntryVisible(true);
+                    setStatus(
+                      nativeErr.message || 'Pair this phone again or sign in with your Host password.',
+                      'error'
+                    );
+                    return { status: 'handled_terminal' };
+                  }
+                  throw nativeErr;
+                }
+              } else if (isZeroTrustHost) {
+                // Upgraded P851 Host without an enrolled phone key yet: never send legacy Cloud JWTs.
+                if (deferTransient) closeAccountBindOverlay();
+                hostInput.value = targetOrigin;
+                setManualEntryVisible(true);
+                setStatus(
+                  'This Host uses zero-trust sign-in. Scan its Pairing QR or enter your Host password to connect.',
+                  'error'
                 );
-              } catch (err) {
+                return { status: 'handled_terminal' };
+              } else {
+                const tokenResp = await performTaggedRequest({
+                  target: 'cloud',
+                  operation: 'host_access_token',
+                  origin: ACCOUNT_CLOUD_ORIGIN,
+                  signal: options.signal,
+                  shouldContinue,
+                  fetchFn: () =>
+                    fetch(
+                      `${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts/${encodeURIComponent(host.host_id)}/access-token`,
+                      {
+                        signal: options.signal,
+                        method: 'POST',
+                        headers: {
+                          Authorization: `Bearer ${accountSession.session_token}`,
+                          Accept: 'application/json',
+                        },
+                      }
+                    ),
+                });
+                tokenData = await readScopedJsonResponse(tokenResp, {
+                  target: 'cloud',
+                  operation: 'host_access_token',
+                  origin: ACCOUNT_CLOUD_ORIGIN,
+                });
                 if (isCancelled()) return { status: 'cancelled' };
-                if (deferTransient) return { status: 'transient_transport_failure' };
-                throw err;
-              }
-              tokenData = await readJson(tokenResp);
-              if (isCancelled()) return { status: 'cancelled' };
-              if (!tokenResp.ok || !tokenData.access_token) {
-                if (tokenResp.status === 401) {
-                  if (deferTransient) closeAccountBindOverlay();
-                  writeAccountSession(null);
-                  setConnectSurfaceVisible(true);
-                  setStatus('Account session expired. Please sign in again.', 'error');
-                  return { status: 'handled_terminal' };
+                if (!tokenResp.ok || !tokenData.access_token) {
+                  if (tokenResp.status === 401) {
+                    if (deferTransient) closeAccountBindOverlay();
+                    writeAccountSession(null);
+                    setConnectSurfaceVisible(true);
+                    setStatus('Account session expired. Please sign in again.', 'error');
+                    return { status: 'handled_terminal' };
+                  }
+                  const errCode = extractResponseErrorCode(tokenResp, tokenData);
+                  if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
+                    await handleRevokedHostError({
+                      origin: savedOrigin,
+                      hostId: host.host_id,
+                      code: errCode,
+                      message: tokenData?.detail?.message || tokenData?.detail,
+                    });
+                    return { status: 'handled_terminal' };
+                  }
+                  const err = new Error(
+                    tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.'
+                  );
+                  err.errorTarget = 'cloud';
+                  err.httpStatus = tokenResp.status;
+                  if (errCode) err.code = errCode;
+                  throw err;
                 }
-                const errCode = extractResponseErrorCode(tokenResp, tokenData);
-                if (tokenResp.status === 403 && isRemoteRevocationCode(errCode)) {
-                  await handleRevokedHostError({
-                    origin: savedOrigin,
-                    hostId: host.host_id,
-                    code: errCode,
-                    message: tokenData?.detail?.message || tokenData?.detail,
-                  });
-                  return { status: 'handled_terminal' };
+                if (retryState?.lastUnresolvedTransport?.target === 'cloud') {
+                  retryState.lastUnresolvedTransport = null;
                 }
-                throw new Error(tokenData?.detail?.message || tokenData?.detail || 'Could not obtain Host access token.');
-              }
-              if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
-                throw new Error('Could not verify the bound Host identity.');
-              }
-              if (!(await bindCredentialPin(savedOrigin, pin, true))) {
-                throw new Error('Could not verify the permanent Host address.');
-              }
-              if (isCancelled()) return { status: 'cancelled' };
-              if (targetOrigin !== savedOrigin) {
-                if (!(await bindCredentialPin(targetOrigin, pin, true))) {
-                  throw new Error('Could not verify the Host address.');
+                if (tokenData.host_id && String(tokenData.host_id).trim() !== pin) {
+                  throw new Error('Could not verify the bound Host identity.');
                 }
+                if (!(await ensurePinsBoundOnce())) return { status: 'cancelled' };
+                lockAttemptOrigins();
+                dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
                 if (isCancelled()) return { status: 'cancelled' };
+                if (retryState) {
+                  retryState.confirmedDashToken = dashToken;
+                  retryState.confirmedTokenData = tokenData;
+                  retryState.authConfirmed = true;
+                  if (retryState.lastUnresolvedTransport?.target === 'host') {
+                    retryState.lastUnresolvedTransport = null;
+                  }
+                }
               }
-              dashToken = await loginWithCloudToken(targetOrigin, tokenData.access_token, pin, options.signal);
-            }
             }
             if (isCancelled()) return { status: 'cancelled' };
             const handoff = await requestAppDashboardHandoff(targetOrigin, dashToken, pin, options.targetPath, options.signal);
@@ -6563,6 +7296,7 @@
               );
               await allowAppHostOrigin(targetOrigin, pin);
             }
+            const nextAppUrl = buildAppUrl(targetOrigin, handoff.code, handoff.target_path || options.targetPath);
             localStorage.setItem(
               ACCOUNT_ACTIVE_HOST_KEY,
               JSON.stringify({
@@ -6578,17 +7312,21 @@
               closeAccountBindOverlay();
             }
             setStatus('Opening Oysterun...', 'ok');
-            window.location.assign(buildAppUrl(targetOrigin, handoff.code, handoff.target_path || options.targetPath));
+            window.location.assign(nextAppUrl);
             return { status: 'opened' };
           } catch (err) {
             if (deferTransient) {
               await rollbackPostBindWrites();
             }
-            if (isCancelled()) {
+            if (isCancelled() || isAbortError(err)) {
               return { status: 'cancelled' };
             }
-            if (deferTransient && err?.hostTransportUnavailable) {
-              return { status: 'transient_transport_failure' };
+            if (deferTransient && err?.transportUnavailable) {
+              return {
+                status: 'transient_transport_failure',
+                target: err.errorTarget === 'cloud' ? 'cloud' : 'host',
+                origin: err.requestOrigin || (err.errorTarget === 'cloud' ? ACCOUNT_CLOUD_ORIGIN : targetOrigin),
+              };
             }
             if (err?.revokedCode) {
               await handleRevokedHostError({
@@ -6602,11 +7340,14 @@
             if (deferTransient) {
               closeAccountBindOverlay();
             }
-            const offlineMessage =
-              err instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(err?.message || ''))
-                ? 'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.'
+            const isCloudTransport = Boolean(err?.errorTarget === 'cloud' && err?.transportUnavailable);
+            const isHostTransport = Boolean(err?.hostTransportUnavailable);
+            const offlineMessage = isCloudTransport
+              ? 'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.'
+              : isHostTransport
+                ? buildHostUnreachableMessage(err?.requestOrigin || targetOrigin)
                 : err?.message || 'Could not open Host.';
-            if (!deferTransient && /Oysterun Cloud cannot be reached/i.test(offlineMessage)) {
+            if (!deferTransient && isCloudTransport) {
               manualEntryOrigin = 'offline';
               setConnectSurfaceVisible(true);
               if (savedOrigin) {
@@ -6898,13 +7639,23 @@
           }
           if (myHostsRefreshBtn) myHostsRefreshBtn.classList.add('spinning');
           try {
-            const response = await fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
-              headers: {
-                Authorization: `Bearer ${accountSession.session_token}`,
-                Accept: 'application/json',
-              },
+            const response = await performTaggedRequest({
+              target: 'cloud',
+              operation: 'account_hosts_load',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+              fetchFn: () =>
+                fetch(`${ACCOUNT_CLOUD_ORIGIN}/v1/account/hosts`, {
+                  headers: {
+                    Authorization: `Bearer ${accountSession.session_token}`,
+                    Accept: 'application/json',
+                  },
+                }),
             });
-            const data = await readJson(response);
+            const data = await readScopedJsonResponse(response, {
+              target: 'cloud',
+              operation: 'account_hosts_load',
+              origin: ACCOUNT_CLOUD_ORIGIN,
+            });
             if (response.status === 401) {
               writeAccountSession(null);
               currentMyHosts = [];
@@ -6963,14 +7714,18 @@
                 { error: false }
               );
             }
-          } catch {
-            // Smooth offline / Cloud-unreachable fallback to Host password login with ← Retry My Hosts
-            manualEntryOrigin = 'offline';
-            setConnectSurfaceVisible(true);
-            setStatus(
-              'Oysterun Cloud cannot be reached right now, so passwordless account login is unavailable. Enter your local Host password to connect.',
-              'error'
-            );
+          } catch (loadErr) {
+            if (loadErr?.errorTarget === 'cloud' && loadErr?.transportUnavailable) {
+              // Smooth offline / Cloud-unreachable fallback to Host password login with ← Retry My Hosts
+              manualEntryOrigin = 'offline';
+              setConnectSurfaceVisible(true);
+              setStatus(
+                'Oysterun Cloud cannot be reached right now, so passwordless login is unavailable. Enter your local Host password to connect.',
+                'error'
+              );
+            } else {
+              setStatus(loadErr?.message || 'Could not load bound Hosts.', 'error');
+            }
           } finally {
             if (myHostsRefreshBtn) myHostsRefreshBtn.classList.remove('spinning');
           }
@@ -6978,20 +7733,25 @@
 
         async function loginWithPassword(origin, password, pin) {
           if (!password) throw new Error('Host password is required.');
-          let response;
-          try {
-            response = await sendCredentialRequest(origin, '/auth/login', pin, {
-              method: 'POST',
-              headers: {
-                Accept: 'application/json',
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({ username: 'admin', password }),
-            });
-          } catch {
-            throw new Error(buildHostUnreachableMessage(origin));
-          }
-          const data = await readJson(response);
+          const response = await performTaggedRequest({
+            target: 'host',
+            operation: 'password_login',
+            origin,
+            fetchFn: () =>
+              sendCredentialRequest(origin, '/auth/login', pin, {
+                method: 'POST',
+                headers: {
+                  Accept: 'application/json',
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ username: 'admin', password }),
+              }),
+          });
+          const data = await readScopedJsonResponse(response, {
+            target: 'host',
+            operation: 'password_login',
+            origin,
+          });
           if (response.status === 403) {
             const errCode = extractResponseErrorCode(response, data);
             if (isRemoteRevocationCode(errCode)) {
@@ -7781,32 +8541,94 @@
           }
         }
 
-        async function redeemOneTimeQrOnHost(origin, payload, signal = undefined) {
-          let redeemRes;
-          try {
-            redeemRes = await fetch(`${origin.replace(/\/+$/, '')}/auth/qr/redeem-one-time`, {
-              ...(signal ? { signal } : {}),
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({
-                enrollment_id: payload.enrollmentId,
-                enrollment_secret: payload.enrollmentSecret,
-                host_id: payload.hostId,
-                ...(payload.hostFingerprint ? { host_fingerprint: payload.hostFingerprint } : {}),
-              }),
-            });
-          } catch (err) {
-            if (err?.name === 'AbortError' || err?.trustError) throw err;
-            throw Object.assign(new Error(buildHostUnreachableMessage(origin)), {
-              hostTransportUnavailable: true,
-            });
-          }
-          const redeemData = await readJson(redeemRes);
-          if (!redeemRes.ok || !redeemData?.token) {
-            const err = new Error(redeemData?.error || `One-time QR sign-in failed (HTTP ${redeemRes.status}).`);
-            if ([421, 502, 503, 504].includes(redeemRes.status)) {
-              err.hostTransportUnavailable = true;
+        async function redeemOneTimeQrOnHost(origin, payload, signal = undefined, retryOptions = {}) {
+          const retryState = retryOptions?.retryState || null;
+          const shouldContinue =
+            typeof retryOptions?.shouldContinue === 'function' ? retryOptions.shouldContinue : null;
+          const cleanOrigin = origin.replace(/\/+$/, '');
+          const pendingRedeem = retryState?.pendingRedeemRequest || null;
+          const parsedExpMs = payload.expiresAt ? parseUtcTimestampMs(payload.expiresAt) : NaN;
+          const expiresAtMs = Number.isFinite(parsedExpMs) ? parsedExpMs : Date.now() + 600_000;
+          const canReplay = Boolean(
+            pendingRedeem &&
+              pendingRedeem.origin === cleanOrigin &&
+              pendingRedeem.hostId === payload.hostId &&
+              pendingRedeem.enrollmentId === payload.enrollmentId &&
+              Date.now() < pendingRedeem.expiresAtMs
+          );
+          const isReplayAfterTransport = Boolean(
+            canReplay && retryState?.redeemHadTransportAmbiguity
+          );
+          let requestBody;
+          if (canReplay) {
+            requestBody = pendingRedeem.body;
+          } else {
+            if (pendingRedeem && retryState) {
+              retryState.pendingRedeemRequest = null;
+              retryState.redeemHadTransportAmbiguity = false;
             }
+            requestBody = JSON.stringify({
+              enrollment_id: payload.enrollmentId,
+              enrollment_secret: payload.enrollmentSecret,
+              host_id: payload.hostId,
+              ...(payload.hostFingerprint ? { host_fingerprint: payload.hostFingerprint } : {}),
+            });
+            if (retryState) {
+              retryState.pendingRedeemRequest = {
+                origin: cleanOrigin,
+                hostId: payload.hostId,
+                enrollmentId: payload.enrollmentId,
+                body: requestBody,
+                expiresAtMs,
+              };
+            }
+          }
+          let redeemRes;
+          let redeemData;
+          try {
+            redeemRes = await performTaggedRequest({
+              target: 'host',
+              operation: 'qr_redeem_one_time',
+              origin: cleanOrigin,
+              signal,
+              shouldContinue,
+              transientStatuses: [421, 502, 503, 504],
+              fetchFn: () =>
+                fetch(`${cleanOrigin}/auth/qr/redeem-one-time`, {
+                  ...(signal ? { signal } : {}),
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  body: requestBody,
+                }),
+            });
+            redeemData = await readScopedJsonResponse(redeemRes, {
+              target: 'host',
+              operation: 'qr_redeem_one_time',
+              origin: cleanOrigin,
+            });
+          } catch (reqErr) {
+            if (retryState && reqErr?.hostTransportUnavailable) {
+              retryState.redeemHadTransportAmbiguity = true;
+            }
+            throw reqErr;
+          }
+          if (retryState) {
+            retryState.pendingRedeemRequest = null;
+            retryState.redeemHadTransportAmbiguity = false;
+          }
+          if (!redeemRes.ok || typeof redeemData?.token !== 'string' || !redeemData.token.trim()) {
+            const errCode = String(redeemData?.code || '').trim();
+            const ambiguousProof =
+              isReplayAfterTransport &&
+              (errCode === 'enrollment_proof_invalid' || errCode === 'enrollment_proof_expired');
+            const err = new Error(
+              ambiguousProof
+                ? 'Could not confirm pairing with this Host. Scan a new Pairing QR or sign in with your Host password.'
+                : redeemData?.error || `One-time QR sign-in failed (HTTP ${redeemRes.status}).`
+            );
+            err.errorTarget = 'host';
+            err.httpStatus = redeemRes.status;
+            if (errCode) err.code = errCode;
             throw err;
           }
           assertEnrollmentHostIdentityMatches(redeemData, payload.hostId);
@@ -8086,7 +8908,11 @@
                 throw enrollErr;
               }
 
-              const token = await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id);
+              const selectedToken = selectEnrollmentSessionToken(enrollData);
+              const token =
+                selectedToken.mode === 'direct_token'
+                  ? selectedToken.token
+                  : await loginWithNativeHardwareKey(origin, payload.hostId, enrollData.credential_id.trim());
               const displayName = await fetchHostDisplayName(origin, token, payload.hostId);
               await persistDashboardTokenForLogin(origin, token, 'qr');
               await saveTarget(

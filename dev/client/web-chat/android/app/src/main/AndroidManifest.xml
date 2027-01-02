@@ -63,6 +63,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- P871-B: Explicit Android 13+ runtime notification permission for FCM alerts. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- P851/P909: Android API 28+ platform BiometricPrompt (OysterunDeviceKeyPlugin) requires install-time USE_BIOMETRIC permission. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- P598: the start screen's Scan QR code (getUserMedia video) and Voice Input (OysterunVoiceRecorder). Both are
          asked at first use, like the iOS NSCameraUsageDescription / NSMicrophoneUsageDescription prompts.
          MODIFY_AUDIO_SETTINGS is what Capacitor's WebView permission bridge asks for together with RECORD_AUDIO. -->
