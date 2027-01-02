@@ -457,6 +457,16 @@ try {
           }),
           getPushStatus: async ({ hostId }: { hostId: string }) => {
             nativeGetPushStatusCalled = true;
+            if (nativeRegisterCalled) {
+              return {
+                status: 'registered',
+                host_id: hostId,
+                installation_id: 'inst-native-1',
+                token_hash_prefix: 'abc12345',
+                topic: 'com.example.oysterun.app',
+                environment: 'production',
+              };
+            }
             return {
               status: 'missing',
               reason: 'host_not_paired',

@@ -151,8 +151,10 @@ export const wave1UiFixture = {
     installation_id: WAVE1_INST_ID,
   } as Record<string, unknown>,
   nativePushStatusError: null as Error | null,
+  nativePushStatusQueue: [] as Array<Record<string, unknown> | Error>,
   permissionReceive: 'granted' as 'granted' | 'denied' | 'prompt',
   pushTargetsReads: 0,
+  testPushPosts: 0,
   pushTargetsGate: null as null | (() => Promise<void>),
   pushTargetsPayload: {
     status: 'ready',
@@ -173,6 +175,7 @@ export const wave1UiFixture = {
     ],
   } as Record<string, unknown>,
   testPushResponseStatus: 200,
+  testPushResponseHeaders: {} as Record<string, string>,
   testPushResponseBody: {
     status: 'sent',
     results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 0 }],
@@ -229,6 +232,13 @@ const nativePromiseImpl = async (
       return { installation_id: WAVE1_INST_ID, cloud_stage: 'prod', registered: true };
     }
     if (methodName === 'getPushStatus') {
+      if (wave1UiFixture.nativePushStatusQueue.length > 0) {
+        const next = wave1UiFixture.nativePushStatusQueue.shift()!;
+        if (next instanceof Error) {
+          throw next;
+        }
+        return { ...next };
+      }
       if (wave1UiFixture.nativePushStatusError) {
         throw wave1UiFixture.nativePushStatusError;
       }
@@ -352,7 +362,14 @@ const mockFetch = (async (input: RequestInfo | URL) => {
     return jsonResp(wave1UiFixture.pushTargetsPayload);
   }
   if (url.includes('/devices/push/test')) {
-    return jsonResp(wave1UiFixture.testPushResponseBody, wave1UiFixture.testPushResponseStatus);
+    wave1UiFixture.testPushPosts += 1;
+    return new Response(JSON.stringify(wave1UiFixture.testPushResponseBody), {
+      status: wave1UiFixture.testPushResponseStatus,
+      headers: {
+        'Content-Type': 'application/json',
+        ...wave1UiFixture.testPushResponseHeaders,
+      },
+    });
   }
   if (url.includes('/auth/devices')) {
     return jsonResp({ devices: [] });

@@ -7,6 +7,7 @@
  */
 import '../../../../host-service/production-isolation-test-guard.mjs';
 import {
+  WAVE1_BUNDLE_ID,
   WAVE1_HOST_ID,
   WAVE1_HOST_ORIGIN,
   WAVE1_INST_ID,
@@ -235,22 +236,26 @@ async function main(): Promise<void> {
       window.setTimeout = origSetTimeoutUi;
     }
 
-    // 5c. B3: Mismatched host_id / cloud_stage / registration_epoch in Push Devices response MUST NOT confirm!
+    // 5c. B1 / B3 (S29-35): All 6 mismatched OR missing host_id / cloud_stage / registration_epoch
+    //     Push Devices responses MUST reject confirmation, NOT render clickable toggles, and NEVER
+    //     leak alternate short_code or registered=true into Copy Debug Info!
     for (const badScope of [
       { host_id: 'foreign-host-999', cloud_stage: 'prod', registration_epoch: 'ep_wave1_001' },
+      { cloud_stage: 'prod', registration_epoch: 'ep_wave1_001' },
       { host_id: WAVE1_HOST_ID, cloud_stage: 'beta', registration_epoch: 'ep_wave1_001' },
+      { host_id: WAVE1_HOST_ID, registration_epoch: 'ep_wave1_001' },
       { host_id: WAVE1_HOST_ID, cloud_stage: 'prod', registration_epoch: 'ep_wave1_other_epoch' },
-    ]) {
+      { host_id: WAVE1_HOST_ID, cloud_stage: 'prod' },
+    ] as Array<Record<string, unknown>>) {
       wave1UiFixture.pushTargetsPayload = {
-        ...wave1UiFixture.pushTargetsPayload,
         ...badScope,
         status: 'ready',
         targets: [
           {
             installation_id: WAVE1_INST_ID,
             platform: 'ios',
-            display_label: `iPhone · ${WAVE1_TARGET_SHORT_CODE}`,
-            short_code: WAVE1_TARGET_SHORT_CODE,
+            display_label: 'iPhone · ALT9',
+            short_code: 'ALT9',
             enabled: true,
             registered: true,
             permission_state: 'authorized',
@@ -266,9 +271,28 @@ async function main(): Promise<void> {
       assert.equal(
         observedNotices[0]?.error,
         true,
-        `B3: mismatched targets scope must reject confirmation: ${JSON.stringify(badScope)}`
+        `B1/B3: bad/missing targets scope must reject confirmation: ${JSON.stringify(badScope)}`
       );
       assert.equal(observedNotices[0]?.message, 'Couldn’t confirm this iPhone in Push Devices.');
+      assert.equal(
+        document.getElementById(`host-push-device-toggle-${WAVE1_INST_ID}`),
+        null,
+        `B1 (S29-35): untrusted targets list must NOT render clickable toggle: ${JSON.stringify(badScope)}`
+      );
+      wave1UiFixture.copiedClipboardText = '';
+      await act(async () => {
+        copyDebugBtn.click();
+      });
+      await flush(3);
+      const badDiag = JSON.parse(wave1UiFixture.copiedClipboardText) as Record<string, unknown>;
+      assert.equal(
+        badDiag.installation_id_short_code,
+        null,
+        `B1 (S29-35): must NEVER copy alternate short_code from unverified list: ${JSON.stringify(badScope)}`
+      );
+      assert.equal(badDiag.matching_target_present, false);
+      assert.equal(badDiag.matching_target_registered, null);
+      assert.equal(wave1UiFixture.copiedClipboardText.includes('ALT9'), false);
     }
 
     // Restore matching scope & verify B7: update_required preserves same-epoch unsaved draft across Re-check!
@@ -410,6 +434,125 @@ async function main(): Promise<void> {
     await flush();
     assert.equal(observedNotices[0]?.error, false);
     assert.equal(observedNotices[0]?.message, 'Test notification submitted for this iPhone.');
+
+    // 8. B1 (S2-4): HTTP 409 and 429 test-push responses MUST use local allowlisted copy ONLY
+    //    (preserving 409 disabled semantics & 429 Retry-After seconds, leaking ZERO raw server text)!
+    for (const leakCase of [
+      {
+        status: 409,
+        headers: {} as Record<string, string>,
+        body: {
+          code: 'test_device_push_disabled',
+          error:
+            'Bearer leak409-bearer apns=leak409-tok hash=abcdef1234567890 https://secret-host.example/leak',
+        },
+        expectRegex: /turned off for this iPhone/i,
+      },
+      {
+        status: 429,
+        headers: { 'Retry-After': '17' } as Record<string, string>,
+        body: {
+          code: 'rate_limited',
+          error:
+            'Bearer leak429-bearer cred=leak429-cred hash=1234567890abcdef https://secret-host.example/leak',
+        },
+        expectRegex: /Wait 17 seconds/i,
+      },
+    ]) {
+      observedNotices.length = 0;
+      wave1UiFixture.testPushResponseStatus = leakCase.status;
+      wave1UiFixture.testPushResponseHeaders = leakCase.headers;
+      wave1UiFixture.testPushResponseBody = leakCase.body;
+      await act(async () => {
+        testBtn.click();
+      });
+      await flush();
+      assert.equal(observedNotices[0]?.error, true);
+      assert.match(observedNotices[0]?.message || '', leakCase.expectRegex);
+      for (const secret of [
+        'leak409-bearer',
+        'leak409-tok',
+        'leak429-bearer',
+        'leak429-cred',
+        'abcdef1234567890',
+        '1234567890abcdef',
+        'secret-host.example',
+      ]) {
+        assert.equal(
+          (observedNotices[0]?.message || '').includes(secret),
+          false,
+          `B1 (S2-4): HTTP ${leakCase.status} notice must NEVER leak raw server string: ${secret}`
+        );
+      }
+    }
+    wave1UiFixture.testPushResponseStatus = 200;
+    wave1UiFixture.testPushResponseHeaders = {};
+    wave1UiFixture.testPushResponseBody = {
+      status: 'sent',
+      results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
+    };
+
+    // 9. B2 (S7-10, S54-55): Send test notification MUST stop with ZERO POSTs whenever either
+    //    status lookup omits ID, returns revoked/not-paired, or throws!
+    const validStatusObj = {
+      status: 'registered',
+      installation_id: WAVE1_INST_ID,
+      token_hash_prefix: '01234567',
+      topic: WAVE1_BUNDLE_ID,
+      environment: 'production',
+    };
+    for (const seq of [
+      [validStatusObj, { status: 'registered' }],
+      [validStatusObj, { status: 'pairing_required', reason: 'host_pairing_revoked', installation_id: WAVE1_INST_ID }],
+      [validStatusObj, new Error('native status boom')],
+      [{ status: 'pairing_required', reason: 'host_not_paired' }, validStatusObj],
+      [
+        { status: 'pairing_required', reason: 'host_pairing_revoked', installation_id: WAVE1_INST_ID },
+        { status: 'pairing_required', reason: 'host_pairing_revoked', installation_id: WAVE1_INST_ID },
+      ],
+      [
+        { status: 'pairing_required', reason: 'host_not_paired', installation_id: WAVE1_INST_ID },
+        { status: 'pairing_required', reason: 'host_not_paired', installation_id: WAVE1_INST_ID },
+      ],
+    ]) {
+      const postsBefore = wave1UiFixture.testPushPosts;
+      wave1UiFixture.nativePushStatusQueue = [...seq];
+      observedNotices.length = 0;
+      await act(async () => {
+        testBtn.click();
+      });
+      await flush();
+      assert.equal(
+        wave1UiFixture.testPushPosts,
+        postsBefore,
+        'B2 (S7-10/54-55): Send test notification must send ZERO POSTs on unverified/ineligible/failed status'
+      );
+      assert.equal(observedNotices[0]?.error, true);
+    }
+    wave1UiFixture.nativePushStatusQueue = [];
+
+    // 10. B4 (S27): Hold final GET /devices/push/targets during Re-check, sign out & sign back in
+    //     on the same mounted component, release stale reply -> ZERO stale success notice!
+    let releaseStaleTargets!: () => void;
+    wave1UiFixture.pushTargetsGate = () =>
+      new Promise<void>((resolve) => {
+        releaseStaleTargets = resolve;
+      });
+    observedNotices.length = 0;
+    await act(async () => {
+      recheckBtn.click();
+    });
+    await flush(3);
+    setOysterunHostSignedIn(false);
+    setOysterunHostSignedIn(true);
+    releaseStaleTargets();
+    wave1UiFixture.pushTargetsGate = null;
+    await flush();
+    assert.equal(
+      observedNotices.length,
+      0,
+      'B4 (S27): stale Re-check targets response after logout+re-login must emit ZERO notices'
+    );
 
     unsubNotice();
     act(() => {

@@ -6433,6 +6433,15 @@ export async function resolveOysterunCurrentInstallationId(
         if (oysterunHostSignedOut || oysterunHostSignInEpoch !== authEpoch) {
           return null;
         }
+        const rawStatus = typeof status?.status === 'string' ? status.status.trim() : '';
+        const rawReason = typeof status?.reason === 'string' ? status.reason.trim() : '';
+        if (
+          rawStatus === 'pairing_required' ||
+          rawReason === 'host_pairing_revoked' ||
+          rawReason === 'host_not_paired'
+        ) {
+          return null;
+        }
         const statusId =
           typeof status?.installation_id === 'string' ? status.installation_id.trim() : '';
         if (statusId) return statusId;

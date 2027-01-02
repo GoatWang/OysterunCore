@@ -1254,20 +1254,41 @@ export function HostPreferencesSurface() {
           ? OysterunHostClient.getActiveOysterunHostId()
           : '';
       const activeCloudStage =
-        typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
-          ? clean(OysterunHostClient.getActiveOysterunCloudStage()).toLowerCase()
+        typeof OysterunHostClient.getActiveOysterunVerifiedCloudStage === 'function'
+          ? clean(OysterunHostClient.getActiveOysterunVerifiedCloudStage()).toLowerCase()
           : '';
       const activeEpoch =
         typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
           ? clean(OysterunHostClient.getActiveOysterunRegistrationEpoch())
           : '';
+      // B1 / B3: Verify scope BEFORE adopting Push Devices rows into UI state or diagnostics!
+      // When active Host identity metadata is known, a missing or conflicting host_id,
+      // cloud_stage, or registration_epoch MUST reject the payload so untrusted rows never
+      // become clickable toggles or feed short_code / registered status into Copy Debug Info.
+      const scopeMismatch =
+        Boolean(activeHostId && (!payloadHostId || payloadHostId !== activeHostId)) ||
+        Boolean(activeCloudStage && (!payloadCloudStage || payloadCloudStage !== activeCloudStage)) ||
+        Boolean(activeEpoch && (!resolvedEpoch || resolvedEpoch !== activeEpoch));
+      if (scopeMismatch) {
+        setPushTargetsMode('unavailable');
+        setPushTargets([]);
+        setPushTargetsEpoch(null);
+        setPushUncertainIds({});
+        if (!preserveDrafts) {
+          setPushDraftOverrides({});
+          pushDraftOpIdsRef.current = {};
+          pushTargetsScopeRef.current = null;
+        }
+        if (!suppressErrorNotice) {
+          showOysterunShellNotice(
+            'Could not load push devices. Reopen Host Preferences to try again.',
+            { error: true }
+          );
+        }
+        return { outcome: 'unavailable' };
+      }
       const resolvedHostId = payloadHostId || activeHostId;
-      const hostIdentityConflicts =
-        Boolean(activeHostId && payloadHostId && activeHostId !== payloadHostId) ||
-        Boolean(activeCloudStage && payloadCloudStage && activeCloudStage !== payloadCloudStage) ||
-        Boolean(activeEpoch && resolvedEpoch && activeEpoch !== resolvedEpoch);
       if (
-        !hostIdentityConflicts &&
         resolvedHostId &&
         typeof OysterunHostClient.setActiveOysterunHostIdentity === 'function' &&
         (payloadCloudStage || resolvedEpoch)
@@ -1285,16 +1306,13 @@ export function HostPreferencesSurface() {
         epoch: resolvedEpoch || '',
       };
       const sameDraftScope =
-        !hostIdentityConflicts &&
-        (!prevScope ||
-          ((!prevScope.hostId || !nextScope.hostId || prevScope.hostId === nextScope.hostId) &&
-            (!prevScope.cloudStage ||
-              !nextScope.cloudStage ||
-              prevScope.cloudStage === nextScope.cloudStage) &&
-            (!prevScope.epoch || !nextScope.epoch || prevScope.epoch === nextScope.epoch)));
-      if (!hostIdentityConflicts) {
-        pushTargetsScopeRef.current = nextScope;
-      }
+        !prevScope ||
+        ((!prevScope.hostId || !nextScope.hostId || prevScope.hostId === nextScope.hostId) &&
+          (!prevScope.cloudStage ||
+            !nextScope.cloudStage ||
+            prevScope.cloudStage === nextScope.cloudStage) &&
+          (!prevScope.epoch || !nextScope.epoch || prevScope.epoch === nextScope.epoch));
+      pushTargetsScopeRef.current = nextScope;
 
       setPushTargetsMode('ready');
       setPushTargetsEpoch(resolvedEpoch);
@@ -1341,6 +1359,10 @@ export function HostPreferencesSurface() {
       options: { preserveDrafts?: boolean; suppressErrorNotice?: boolean } = {}
     ): Promise<PushTargetsLoadResult> => {
       const seq = ++pushTargetsLoadSeqRef.current;
+      const authEpochAtStart =
+        typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+          ? OysterunHostClient.getOysterunHostSignInEpoch()
+          : null;
       if (!options.preserveDrafts) {
         setPushTargetsMode('loading');
       }
@@ -1352,12 +1374,20 @@ export function HostPreferencesSurface() {
           '/devices/push/targets',
           { method: 'GET' }
         );
-        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) {
+        if (
+          !mountedRef.current ||
+          !isSameAuthEpoch(authEpochAtStart) ||
+          pushTargetsLoadSeqRef.current !== seq
+        ) {
           return { outcome: 'superseded' };
         }
         return applyPushTargetsResponse(payload, options);
       } catch (reason) {
-        if (!mountedRef.current || pushTargetsLoadSeqRef.current !== seq) {
+        if (
+          !mountedRef.current ||
+          !isSameAuthEpoch(authEpochAtStart) ||
+          pushTargetsLoadSeqRef.current !== seq
+        ) {
           return { outcome: 'superseded' };
         }
         const reqErr = reason as { status?: number; code?: string; data?: PushTargetsApiResponse };
@@ -3304,6 +3334,10 @@ export function HostPreferencesSurface() {
       const deviceName = isAndroidFCM ? 'Android' : 'iPhone';
       const settingsName = isAndroidFCM ? 'Android Settings' : 'iOS Settings';
       const transportName = isAndroidFCM ? 'FCM' : 'APNs';
+      const authEpochAtStart =
+        typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+          ? OysterunHostClient.getOysterunHostSignInEpoch()
+          : null;
       const expectedEpochBeforeRefresh =
         pushTargetsScopeRef.current?.epoch ||
         pushTargetsEpoch ||
@@ -3315,12 +3349,12 @@ export function HostPreferencesSurface() {
           requestPermission: false,
           explicitUserAction: true,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !isSameAuthEpoch(authEpochAtStart)) return;
         const targetsResult = await loadPushTargets({
           preserveDrafts: true,
           suppressErrorNotice: true,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !isSameAuthEpoch(authEpochAtStart)) return;
         setNotificationVersion((value) => value + 1);
 
         if (result.outcome === 'registered') {
@@ -3339,8 +3373,8 @@ export function HostPreferencesSurface() {
               : '');
           const expectedStage =
             (result.cloudStage ||
-              (typeof OysterunHostClient.getActiveOysterunCloudStage === 'function'
-                ? OysterunHostClient.getActiveOysterunCloudStage()
+              (typeof OysterunHostClient.getActiveOysterunVerifiedCloudStage === 'function'
+                ? OysterunHostClient.getActiveOysterunVerifiedCloudStage() || ''
                 : '')).toLowerCase();
           const expectedEpoch = result.registrationEpoch || expectedEpochBeforeRefresh;
           if (
@@ -3361,7 +3395,7 @@ export function HostPreferencesSurface() {
             verifiedInstallId = await OysterunHostClient.resolveOysterunCurrentInstallationId({
               allowEnsure: false,
             }).catch(() => null);
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || !isSameAuthEpoch(authEpochAtStart)) return;
           }
           const matchingTarget = verifiedInstallId
             ? targetsResult.targets.find((item) => item.installation_id === verifiedInstallId)
@@ -3372,6 +3406,7 @@ export function HostPreferencesSurface() {
             });
             return;
           }
+          if (!mountedRef.current || !isSameAuthEpoch(authEpochAtStart)) return;
           showOysterunShellNotice(`${deviceName} push registration confirmed`);
           return;
         }
@@ -3417,20 +3452,42 @@ export function HostPreferencesSurface() {
     if (notification.nativeIOS) {
       const deviceTarget = isAndroidFCM ? 'Android device' : 'iPhone';
       const sendSeq = ++pushTestSendSeqRef.current;
+      const authEpochAtStart =
+        typeof OysterunHostClient.getOysterunHostSignInEpoch === 'function'
+          ? OysterunHostClient.getOysterunHostSignInEpoch()
+          : null;
       try {
         await sendOysterunNativePushTestNotification();
         await loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
-        if (!mountedRef.current || pushTestSendSeqRef.current !== sendSeq) return;
+        if (
+          !mountedRef.current ||
+          !isSameAuthEpoch(authEpochAtStart) ||
+          pushTestSendSeqRef.current !== sendSeq
+        ) {
+          return;
+        }
         setNotificationVersion((value) => value + 1);
         showOysterunShellNotice(`Test notification submitted for this ${deviceTarget}.`);
       } catch (reason) {
         await loadPushTargets({ preserveDrafts: true, suppressErrorNotice: true });
-        if (!mountedRef.current || pushTestSendSeqRef.current !== sendSeq) return;
+        if (
+          !mountedRef.current ||
+          !isSameAuthEpoch(authEpochAtStart) ||
+          pushTestSendSeqRef.current !== sendSeq
+        ) {
+          return;
+        }
         setNotificationVersion((value) => value + 1);
-        const safeTestError =
-          reason instanceof Error && reason.message
-            ? reason.message
-            : `Couldn't send a test notification to your ${deviceTarget}.`;
+        // B1: Only display strictly allowlisted local messages from sendOysterunNativePushTestNotification!
+        const taggedReason = reason as { code?: unknown; safeUserMessage?: unknown } | null;
+        const isSafeRuntimeMessage =
+          reason instanceof Error &&
+          Boolean(reason.message) &&
+          (taggedReason?.safeUserMessage === true ||
+            (typeof taggedReason?.code === 'string' && taggedReason.code.trim().length > 0));
+        const safeTestError = isSafeRuntimeMessage
+          ? reason.message
+          : `Couldn't send a test notification to your ${deviceTarget}.`;
         showOysterunShellNotice(safeTestError, { error: true });
       }
       return;
@@ -3503,8 +3560,36 @@ export function HostPreferencesSurface() {
   };
   const copyNotificationDebugInfo = async () => {
     const lastResult = getLastOysterunNativePushReconciliationResult();
+    const activeHostId =
+      typeof OysterunHostClient.getActiveOysterunHostId === 'function'
+        ? OysterunHostClient.getActiveOysterunHostId()
+        : '';
+    const activeCloudStage =
+      typeof OysterunHostClient.getActiveOysterunVerifiedCloudStage === 'function'
+        ? clean(OysterunHostClient.getActiveOysterunVerifiedCloudStage()).toLowerCase()
+        : '';
+    const activeEpoch =
+      typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
+        ? clean(OysterunHostClient.getActiveOysterunRegistrationEpoch())
+        : '';
+    const targetsScope = pushTargetsScopeRef.current;
+    const targetsScopeVerified =
+      pushTargetsMode === 'ready' &&
+      Boolean(targetsScope) &&
+      (!activeHostId || targetsScope?.hostId === activeHostId) &&
+      (!activeCloudStage || targetsScope?.cloudStage === activeCloudStage) &&
+      (!activeEpoch || targetsScope?.epoch === activeEpoch);
+    const resultScopeMatches =
+      Boolean(lastResult?.installationId) &&
+      (!activeHostId || !lastResult?.hostId || lastResult.hostId === activeHostId) &&
+      (!activeCloudStage ||
+        !lastResult?.cloudStage ||
+        lastResult.cloudStage.toLowerCase() === activeCloudStage) &&
+      (!activeEpoch ||
+        !lastResult?.registrationEpoch ||
+        lastResult.registrationEpoch === activeEpoch);
     const matchedTarget =
-      lastResult?.installationId
+      targetsScopeVerified && resultScopeMatches && lastResult?.installationId
         ? pushTargets.find((item) => item.installation_id === lastResult.installationId) ?? null
         : null;
     // B1: Strictly redacted diagnostics — NEVER include raw origin URL, raw exception messages,

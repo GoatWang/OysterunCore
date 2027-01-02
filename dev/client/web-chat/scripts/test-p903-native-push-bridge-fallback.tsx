@@ -1028,6 +1028,11 @@ async function main(): Promise<void> {
       assert.equal(resolvedB2, null, 'B2: isolated native App must NOT fall back to stale JS localStorage identity');
       await assert.rejects(
         () => sendOysterunNativePushTestNotification(),
+        /Push eligibility could not be verified for this Host\./
+      );
+      activePushStatus = { status: 'missing' };
+      await assert.rejects(
+        () => sendOysterunNativePushTestNotification(),
         /Could not verify this iPhone's push installation for this Host/
       );
       assert.equal(activeTestPushCalls, 0, 'B2: must NOT POST /devices/push/test with stale JS ID');
@@ -1222,7 +1227,158 @@ async function main(): Promise<void> {
         activeGetPushStatusOverride = null;
         dom.window.setTimeout = origSetTimeout8;
       }
-      console.log('8/8 PASS: Wave 1 fix-r2 B3 complete proof, B4 epoch cancel, B5 co-settle, B8 abnormal counts');
+      console.log('8/9 PASS: Wave 1 fix-r2 B3 complete proof, B4 epoch cancel, B5 co-settle, B8 abnormal counts');
+    }
+
+    // Case 9: Wave 1 fix-r3 (Astra r2 B3 pinned ID & cache ID binding, B4 epoch rotation & late denied event, B5 zero post-readback hang & sign-out settlement)
+    {
+      activePlatform = 'ios';
+      activeBoundHostId = 'host-ios-r3-009';
+      activeCloudStage = 'prod';
+      activeInstallationId = 'inst-ios-r3-A';
+      activeBundleId = 'com.example.oysteruncore.beta';
+      activeAppBuildAvailable = true;
+      activeAppBuildEnv = 'production';
+      activePermissionState = 'granted';
+      (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+      globals.CapacitorCustomPlatform = { name: 'ios' };
+      dom.window.localStorage.clear();
+      dom.window.sessionStorage.clear();
+      setOysterunHostSignedIn(true);
+      setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r3-E1');
+
+      const origSetTimeout9 = dom.window.setTimeout;
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout9(fn, ms === 3000 ? 3 : ms === 10000 ? 35 : ms)) as unknown as typeof setTimeout;
+      try {
+        // B3a (A40/59/S57): Initial status returns A, POST succeeds, readback returns B -> MUST fail
+        // immediately on attempt 1 (non-retryable) and NEVER accept B on attempt 2!
+        nextRegistrationToken = 'r3-token-00112233445566778899aabbccddeeff';
+        const r3Prefix = sha256Prefix8(nextRegistrationToken, 'apns');
+        let r3StatusCount = 0;
+        let r3RegisterCalls = 0;
+        activeGetPushStatusOverride = () => {
+          r3StatusCount += 1;
+          if (r3StatusCount === 1) {
+            return Promise.resolve({ status: 'missing', installation_id: 'inst-ios-r3-A' });
+          }
+          return Promise.resolve({
+            status: 'registered',
+            installation_id: 'inst-ios-r3-B',
+            token_hash_prefix: r3Prefix,
+            topic: activeBundleId,
+            environment: 'production',
+          });
+        };
+        activeRegisterResponseOverride = () => {
+          r3RegisterCalls += 1;
+          return { status: 'registered', token_hash_prefix: r3Prefix };
+        };
+        const rDrift = await reconcileOysterunNativePushWithResult();
+        assert.equal(rDrift.outcome, 'failed', 'B3 (A40/59/S57): A->B identity drift must fail');
+        assert.equal(rDrift.reason, 'installation_id_mismatch');
+        assert.equal(rDrift.attempts, 1, 'B3: identity drift must stop immediately without retrying into B');
+        assert.equal(r3RegisterCalls, 1, 'B3: must NOT perform a second registration for B');
+        assert.equal(isOysterunNativePushRegistered(), false);
+        activeGetPushStatusOverride = null;
+        activeRegisterResponseOverride = null;
+
+        // Register cleanly as inst-ios-r3-A on epoch-r3-E1
+        activeInstallationId = 'inst-ios-r3-A';
+        activePushStatus = { status: 'missing', installation_id: 'inst-ios-r3-A' };
+        const rCleanA = await reconcileOysterunNativePushWithResult();
+        assert.equal(rCleanA.outcome, 'registered');
+        assert.equal(rCleanA.cachedHit, false);
+        assert.equal(isOysterunNativePushRegistered(), true);
+
+        // B3b (S39/45): Switch installation_id to inst-ios-r3-B with SAME token/topic/env -> MUST NOT cache-hit!
+        activeInstallationId = 'inst-ios-r3-B';
+        activePushStatus = {
+          status: 'registered',
+          installation_id: 'inst-ios-r3-B',
+          token_hash_prefix: r3Prefix,
+          topic: activeBundleId,
+          environment: 'production',
+        };
+        const rSwitchB = await reconcileOysterunNativePushWithResult();
+        assert.equal(rSwitchB.outcome, 'registered');
+        assert.equal(
+          rSwitchB.cachedHit,
+          false,
+          'B3 (S39/45): changing installation_id must NOT reuse cached registration from A'
+        );
+        assert.equal(rSwitchB.registerCalled, true);
+
+        // B4a (S38/44): Rotate ONLY registrationEpoch E1 -> E2 (same host, stage, authEpoch) ->
+        // isOysterunNativePushRegistered() MUST become false immediately and next check MUST NOT cache-hit!
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r3-E2');
+        assert.equal(
+          isOysterunNativePushRegistered(),
+          false,
+          'B4 (S38/44): epoch rotation E1->E2 must immediately invalidate registered state'
+        );
+        const rEpochE2 = await reconcileOysterunNativePushWithResult();
+        assert.equal(rEpochE2.outcome, 'registered');
+        assert.equal(
+          rEpochE2.cachedHit,
+          false,
+          'B4 (S38/44): epoch rotation E1->E2 must NOT hit E1 cache'
+        );
+        assert.equal(rEpochE2.registerCalled, true);
+
+        // B4b (S41/47/58-63): OS permission is denied -> after denial is reported, inject late unsolicited
+        // 'registration' event -> MUST NOT POST permission_state='authorized' and MUST NOT mark registered!
+        activePermissionState = 'denied';
+        resetCalls();
+        const rDenied = await reconcileOysterunNativePushWithResult();
+        assert.equal(rDenied.outcome, 'blocked');
+        assert.equal(rDenied.reason, 'permission_denied');
+        assert.equal(isOysterunNativePushRegistered(), false);
+        const regListeners = pushListeners.get('registration') ?? [];
+        assert.ok(regListeners.length > 0, 'registration listener should be bound');
+        for (const fn of regListeners) {
+          fn({ value: nextRegistrationToken });
+        }
+        await new Promise((r) => origSetTimeout9(r, 25));
+        const authorizedLatePosts = recordedNativeCalls.filter(
+          (c) =>
+            c.plugin === 'OysterunAppAttest' &&
+            c.method === 'registerPushToken' &&
+            c.options.permissionState === 'authorized'
+        );
+        assert.equal(
+          authorizedLatePosts.length,
+          0,
+          'B4 (S41/47/58-63): late registration event under denied permission must send ZERO authorized POSTs'
+        );
+        assert.equal(isOysterunNativePushRegistered(), false);
+        assert.equal(getOysterunPushReconciliationSnapshot().reason, 'permission_denied');
+
+        // B5 (S49-52): Zero redundant native identity query after POST + readback confirmation!
+        // Holding getBuildInfo AFTER registerPushToken has been called must NEVER hang settlement.
+        activePermissionState = 'granted';
+        activePushStatus = { status: 'missing', installation_id: 'inst-ios-r3-B' };
+        resetCalls();
+        const rNoExtraBuildInfo = await reconcileOysterunNativePushWithResult();
+        assert.equal(rNoExtraBuildInfo.outcome, 'registered');
+        const postIdx = recordedNativeCalls.findIndex(
+          (c) => c.plugin === 'OysterunAppAttest' && c.method === 'registerPushToken'
+        );
+        assert.ok(postIdx >= 0, 'registerPushToken must have been called');
+        const postAfterBuildInfo = recordedNativeCalls
+          .slice(postIdx + 1)
+          .filter((c) => c.plugin === 'OysterunAppBuild' && c.method === 'getBuildInfo');
+        assert.equal(
+          postAfterBuildInfo.length,
+          0,
+          'B5 (S49-52): zero redundant getBuildInfo calls allowed after POST confirmation'
+        );
+      } finally {
+        activeGetPushStatusOverride = null;
+        activeRegisterResponseOverride = null;
+        dom.window.setTimeout = origSetTimeout9;
+      }
+      console.log('9/9 PASS: Wave 1 fix-r3 B3 pinned/cache ID, B4 epoch+late-denied, B5 zero post-readback hang');
     }
   } finally {
     dom.window.close();
