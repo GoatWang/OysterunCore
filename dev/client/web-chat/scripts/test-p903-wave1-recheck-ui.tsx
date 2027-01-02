@@ -50,6 +50,81 @@ async function main(): Promise<void> {
 
     const rootEl = document.getElementById('root');
     assert.ok(rootEl);
+
+    // 0. B1 (coldScope3, N19-21): On cold start when active registration_epoch is STILL unknown,
+    //    a ready Push Devices payload missing registration_epoch MUST NOT render clickable switches,
+    //    MUST NOT confirm beige success on Re-check, and MUST NOT match/copy short_code!
+    {
+      const savedPayload = wave1UiFixture.pushTargetsPayload;
+      const savedStatus = wave1UiFixture.nativePushStatus;
+      wave1UiFixture.nativePushStatus = { status: 'missing', installation_id: WAVE1_INST_ID };
+      wave1UiFixture.pushTargetsPayload = {
+        status: 'ready',
+        host_id: WAVE1_HOST_ID,
+        cloud_stage: 'prod',
+        targets: [
+          {
+            installation_id: WAVE1_INST_ID,
+            platform: 'ios',
+            display_label: 'iPhone · COLD',
+            short_code: 'COLD',
+            enabled: true,
+            registered: true,
+            permission_state: 'authorized',
+            target_policy_version: 1,
+          },
+        ],
+      };
+      const coldRoot = createRoot(rootEl);
+      const coldRouter = createMemoryRouter(
+        [{ path: '/app/settings', element: React.createElement(HostPreferencesSurface) }],
+        { initialEntries: ['/app/settings'] }
+      );
+      await act(async () => {
+        coldRoot.render(React.createElement(RouterProvider, { router: coldRouter }));
+      });
+      await flush();
+      assert.equal(
+        document.getElementById(`host-push-device-toggle-${WAVE1_INST_ID}`),
+        null,
+        'B1 (coldScope3): cold-start ready payload missing registration_epoch must NOT render clickable switch'
+      );
+      const coldRecheck = document.getElementById(
+        'host-notification-recheck-btn'
+      ) as HTMLButtonElement | null;
+      const coldCopy = document.getElementById(
+        'host-notification-copy-debug-btn'
+      ) as HTMLButtonElement | null;
+      assert.ok(coldRecheck && coldCopy);
+      observedNotices.length = 0;
+      await act(async () => {
+        coldRecheck.click();
+      });
+      await flush();
+      assert.equal(observedNotices[0]?.error, true, 'B1 (coldScope3): Re-check must reject missing epoch');
+      assert.equal(observedNotices[0]?.message, 'Couldn’t confirm this iPhone in Push Devices.');
+      wave1UiFixture.copiedClipboardText = '';
+      await act(async () => {
+        coldCopy.click();
+      });
+      await flush(3);
+      const coldDiag = JSON.parse(wave1UiFixture.copiedClipboardText) as Record<string, unknown>;
+      assert.equal(coldDiag.installation_id_short_code, null, 'B1 (coldScope3): must NOT copy short_code');
+      assert.equal(coldDiag.matching_target_present, false);
+      assert.equal(coldDiag.matching_target_registered, null);
+      assert.equal(wave1UiFixture.copiedClipboardText.includes('COLD'), false);
+      act(() => {
+        coldRoot.unmount();
+      });
+      wave1UiFixture.pushTargetsPayload = savedPayload;
+      wave1UiFixture.nativePushStatus = savedStatus;
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      setOysterunHostSignedIn(false);
+      setOysterunHostSignedIn(true);
+      observedNotices.length = 0;
+    }
+
     const root = createRoot(rootEl);
 
     const router = createMemoryRouter(

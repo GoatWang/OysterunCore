@@ -617,7 +617,40 @@ function isHostCurrentlySignedOut(): boolean {
   return false;
 }
 
-function readCurrentPushScope(adapter: OysterunNativePushAdapter): CapturedPushScope {
+function toHostClientScopeExpectation(
+  scope: CapturedPushScope
+): OysterunHostClient.OysterunPushScopeExpectation {
+  return {
+    expectedAuthEpoch: scope.authEpoch,
+    ...(scope.hostId ? { expectedHostId: scope.hostId } : {}),
+    ...(scope.cloudStage ? { expectedCloudStage: scope.cloudStage } : {}),
+    ...(scope.registrationEpoch
+      ? { expectedRegistrationEpoch: scope.registrationEpoch }
+      : {}),
+  };
+}
+
+function lockCapturedPushScope(
+  base: CapturedPushScope,
+  observed: CapturedPushScope
+): CapturedPushScope {
+  const hostId = base.hostId || observed.hostId;
+  const cloudStage = base.cloudStage || observed.cloudStage;
+  const registrationEpoch = base.registrationEpoch || observed.registrationEpoch;
+  return {
+    transport: base.transport,
+    hostId,
+    cloudStage,
+    registrationEpoch,
+    authEpoch: base.authEpoch,
+    scopeKey: `${base.transport}|${hostId}|${cloudStage}|${registrationEpoch}|${base.authEpoch}`,
+  };
+}
+
+function readCurrentPushScope(
+  adapter: OysterunNativePushAdapter,
+  overrideAuthEpoch?: number
+): CapturedPushScope {
   const hostId =
     typeof OysterunHostClient.getActiveOysterunHostId === 'function'
       ? OysterunHostClient.getActiveOysterunHostId() || ''
@@ -631,9 +664,11 @@ function readCurrentPushScope(adapter: OysterunNativePushAdapter): CapturedPushS
       ? OysterunHostClient.getActiveOysterunRegistrationEpoch() || ''
       : '';
   const authEpoch =
-    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
-      ? OysterunHostClient.getOysterunPushAuthEpoch()
-      : 0;
+    typeof overrideAuthEpoch === 'number'
+      ? overrideAuthEpoch
+      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+        ? OysterunHostClient.getOysterunPushAuthEpoch()
+        : 0;
   return {
     transport: adapter.transport,
     hostId,
@@ -1549,6 +1584,8 @@ async function submitAndVerifyNativePushToken(
     }
 
     // P903-I4: NEVER auto-pair or repair revoked installations during token registration.
+    // B4 (scopeFlip3): Pass pinned scope into registerOysterunPushToken so a Host/stage/epoch
+    // flip aborts BEFORE syncOysterunAndroidActiveHostContext or ANY native plugin call!
     const rawRegisterResult = (await registerOysterunPushToken(
       adapter.transport === 'fcm'
         ? {
@@ -1560,7 +1597,8 @@ async function submitAndVerifyNativePushToken(
             transport: 'apns',
             apns_token: normalizedToken,
             permission_state: 'authorized',
-          }
+          },
+      toHostClientScopeExpectation(capturedScope)
     )) as {
       status?: unknown;
       token_hash_prefix?: unknown;
@@ -1592,7 +1630,9 @@ async function submitAndVerifyNativePushToken(
       );
     }
 
-    const confirmedStatus = await readOysterunPushRegistrationStatus();
+    const confirmedStatus = await readOysterunPushRegistrationStatus(
+      toHostClientScopeExpectation(capturedScope)
+    );
     if (!isCapturedScopeCurrent(adapter, capturedScope)) {
       throw createTaggedPushError(
         'oysterun_push_auth_epoch_changed',
@@ -1776,8 +1816,14 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
         const lateScope = readCurrentPushScope(currentAdapter);
         if (!isCapturedScopeCurrent(currentAdapter, lateScope)) return;
         try {
-          const liveStatus = await readOysterunPushRegistrationStatus();
+          const liveStatus = await readOysterunPushRegistrationStatus(
+            toHostClientScopeExpectation(lateScope)
+          );
           if (!isCapturedScopeCurrent(currentAdapter, lateScope)) return;
+          const latePinnedScope = lockCapturedPushScope(
+            lateScope,
+            readCurrentPushScope(currentAdapter)
+          );
           const isIneligible =
             liveStatus.status === 'pairing_required' ||
             liveStatus.reason === 'host_pairing_revoked' ||
@@ -1789,7 +1835,7 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
             return;
           }
           const livePermission = await PushNotifications.checkPermissions();
-          if (!isCapturedScopeCurrent(currentAdapter, lateScope)) return;
+          if (!isCapturedScopeCurrent(currentAdapter, latePinnedScope)) return;
           if (livePermission?.receive !== 'granted') {
             clearOysterunNativeProcessRegistration(currentAdapter);
             markOysterunNativeUnregistered(currentAdapter);
@@ -1807,10 +1853,10 @@ async function bindOysterunNativePushRegistrationListeners(): Promise<void> {
             currentAdapter,
             normalizedToken,
             expectedId,
-            lateScope,
+            latePinnedScope,
             true
           );
-          if (!isCapturedScopeCurrent(currentAdapter, lateScope)) return;
+          if (!isCapturedScopeCurrent(currentAdapter, latePinnedScope)) return;
           updateReconciliationSnapshot({
             state: 'registered',
             outcome: 'registered',
@@ -2129,7 +2175,9 @@ async function reconcileOysterunNativePushOnce({
   // P903-I4: Check eligibility FIRST without ever auto-pairing.
   // An ineligible phone (one-time QR, password-only, unpaired, or revoked) must NEVER
   // prompt OS permission, never pair, and never claim push registration.
-  const cloudStatus = await readOysterunPushRegistrationStatus();
+  const cloudStatus = await readOysterunPushRegistrationStatus(
+    toHostClientScopeExpectation(capturedScope)
+  );
   if (!isCapturedScopeCurrent(adapter, capturedScope)) {
     throw createTaggedPushError(
       'oysterun_push_auth_epoch_changed',
@@ -2137,6 +2185,9 @@ async function reconcileOysterunNativePushOnce({
     );
   }
   const activeScope = readCurrentPushScope(adapter);
+  // B4 (scopeFlip3): Pin the Host/stage/epoch observed on the initial status check so
+  // subsequent registerPushToken / readback calls abort BEFORE touching a different Host!
+  const pinnedScope = lockCapturedPushScope(capturedScope, activeScope);
   const statusInstallationId =
     typeof cloudStatus.installation_id === 'string' && cloudStatus.installation_id.trim()
       ? cloudStatus.installation_id.trim()
@@ -2257,9 +2308,10 @@ async function reconcileOysterunNativePushOnce({
               transport: 'apns',
               ...(cachedToken ? { apns_token: cachedToken } : {}),
               permission_state: 'denied',
-            }
+            },
+        toHostClientScopeExpectation(pinnedScope)
       );
-      if (!isCapturedScopeCurrent(adapter, capturedScope)) {
+      if (!isCapturedScopeCurrent(adapter, pinnedScope)) {
         throw createTaggedPushError(
           'oysterun_push_auth_epoch_changed',
           'Sign-in state changed during push check.'
@@ -2458,9 +2510,9 @@ async function reconcileOysterunNativePushOnce({
   const regResult = await requestNativePushRegistration(
     adapter,
     effectiveExpectedInstallationId,
-    capturedScope
+    pinnedScope
   );
-  if (!isCapturedScopeCurrent(adapter, capturedScope)) {
+  if (!isCapturedScopeCurrent(adapter, pinnedScope)) {
     throw createTaggedPushError(
       'oysterun_push_auth_epoch_changed',
       'Sign-in state changed during push check.'
@@ -2503,11 +2555,44 @@ async function reconcileOysterunNativePushOnce({
 
 export async function reconcileOysterunNativePushWithResult({
   requestPermission = false,
+  expectedAuthEpoch,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
+  expectedAuthEpoch?: number;
 } = {}): Promise<OysterunNativePushReconciliationResult> {
+  // B4 (startEpoch3): Capture authEpoch & signed-out state SYNCHRONOUSLY BEFORE the very first
+  // await so a logout/re-login during getCapabilities() or in the same JS turn aborts cleanly!
+  const entrySignedOut = isHostCurrentlySignedOut();
+  const entryAuthEpoch =
+    typeof expectedAuthEpoch === 'number'
+      ? expectedAuthEpoch
+      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+        ? OysterunHostClient.getOysterunPushAuthEpoch()
+        : 0;
+  if (entrySignedOut) {
+    return buildReconciliationResult({
+      outcome: 'unavailable',
+      reason: 'stale_auth_epoch',
+      stoppedAt: 'stale_scope_aborted',
+      attempts: 0,
+      lastError: 'Sign-in state changed during push check.',
+    });
+  }
   await ensureAndroidPushCapabilitiesChecked();
+  const liveAuthEpochAfterCap =
+    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+      ? OysterunHostClient.getOysterunPushAuthEpoch()
+      : 0;
+  if (isHostCurrentlySignedOut() || liveAuthEpochAfterCap !== entryAuthEpoch) {
+    return buildReconciliationResult({
+      outcome: 'unavailable',
+      reason: 'stale_auth_epoch',
+      stoppedAt: 'stale_scope_aborted',
+      attempts: 0,
+      lastError: 'Sign-in state changed during push check.',
+    });
+  }
   const adapter = getOysterunNativePushAdapter();
   if (!adapter) {
     const unavailable = buildReconciliationResult({
@@ -2521,8 +2606,8 @@ export async function reconcileOysterunNativePushWithResult({
     return unavailable;
   }
 
-  const initialScope = readCurrentPushScope(adapter);
-  if (isHostCurrentlySignedOut()) {
+  const initialScope = readCurrentPushScope(adapter, entryAuthEpoch);
+  if (!isCapturedScopeCurrent(adapter, initialScope)) {
     return buildReconciliationResult({
       outcome: 'unavailable',
       reason: 'stale_auth_epoch',
@@ -2559,6 +2644,7 @@ export async function reconcileOysterunNativePushWithResult({
       return reconcileOysterunNativePushWithResult({
         requestPermission: true,
         explicitUserAction: true,
+        expectedAuthEpoch: entryAuthEpoch,
       });
     }
     return {
@@ -2745,13 +2831,22 @@ export async function reconcileOysterunNativePushWithResult({
 export async function reconcileOysterunNativePushRegistration({
   requestPermission = false,
   explicitUserAction = false,
+  expectedAuthEpoch,
 }: {
   requestPermission?: boolean;
   explicitUserAction?: boolean;
+  expectedAuthEpoch?: number;
 } = {}): Promise<void> {
+  const entryAuthEpoch =
+    typeof expectedAuthEpoch === 'number'
+      ? expectedAuthEpoch
+      : typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+        ? OysterunHostClient.getOysterunPushAuthEpoch()
+        : 0;
   const result = await reconcileOysterunNativePushWithResult({
     requestPermission,
     explicitUserAction,
+    expectedAuthEpoch: entryAuthEpoch,
   });
   if (result.outcome === 'failed') {
     throw new Error(result.lastError || 'Native push reconciliation failed.');
@@ -2759,7 +2854,11 @@ export async function reconcileOysterunNativePushRegistration({
 }
 
 export async function reconcileOysterunIOSPushRegistration(
-  options: { requestPermission?: boolean; explicitUserAction?: boolean } = {}
+  options: {
+    requestPermission?: boolean;
+    explicitUserAction?: boolean;
+    expectedAuthEpoch?: number;
+  } = {}
 ): Promise<void> {
   return reconcileOysterunNativePushRegistration(options);
 }
@@ -2769,9 +2868,23 @@ export async function reconcileOysterunIOSPushRegistration(
  * and refreshes the token for an ALREADY-ELIGIBLE installation; it NEVER triggers pairing.
  */
 export async function requestOysterunNativePushRegistrationFromUser(): Promise<boolean> {
+  const entrySignedOut = isHostCurrentlySignedOut();
+  const entryAuthEpoch =
+    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+      ? OysterunHostClient.getOysterunPushAuthEpoch()
+      : 0;
+  if (entrySignedOut) return false;
   await reconcileOysterunNativePushRegistration({
     requestPermission: true,
+    expectedAuthEpoch: entryAuthEpoch,
   });
+  const liveAuthEpoch =
+    typeof OysterunHostClient.getOysterunPushAuthEpoch === 'function'
+      ? OysterunHostClient.getOysterunPushAuthEpoch()
+      : 0;
+  if (isHostCurrentlySignedOut() || liveAuthEpoch !== entryAuthEpoch) {
+    return false;
+  }
   return isOysterunNativePushRegistered();
 }
 
@@ -2779,26 +2892,62 @@ export async function requestOysterunIOSRemotePushRegistrationFromUser(): Promis
   return requestOysterunNativePushRegistrationFromUser();
 }
 
-async function isLocalNativeDeviceRegisteredInCloud(): Promise<boolean> {
-  const adapter = getOysterunNativePushAdapter();
-  if (!adapter) return false;
-  const cachedToken = cachedOysterunNativeToken(adapter);
-  if (!cachedToken) return false;
+async function verifyLocalNativeDeviceRegisteredInCloud(
+  adapter: OysterunNativePushAdapter,
+  capturedScope: CapturedPushScope,
+  expectedInstallationId: string | null,
+  isIsolatedNativeApp: boolean
+): Promise<{
+  token: string;
+  installationId: string | null;
+} | null> {
+  if (!isCapturedScopeCurrent(adapter, capturedScope)) return null;
+  const cachedToken = cachedOysterunNativeToken(adapter, expectedInstallationId);
+  if (!cachedToken) return null;
   try {
-    const [cloudStatus, cachedPrefix, identity] = await Promise.all([
-      readOysterunPushRegistrationStatus(),
-      tokenHashPrefixForTransport(cachedToken, adapter.transport),
-      resolveNativePushIdentitySafe(adapter.transport),
-    ]);
-    return (
+    // B3 / B4 / B5 (selfTest3, N16-18, selfBound3 N26): Strictly bound verification by 10s,
+    // verify captured Host/stage/epoch/authEpoch AND installation_id, so self-test NEVER hangs
+    // UI, NEVER writes E1 into E2, and NEVER clears installationId to null!
+    const [cloudStatus, cachedPrefix, identity] = await withBoundedPushStepTimeout(
+      Promise.all([
+        readOysterunPushRegistrationStatus({
+          allowInitialPair: false,
+          ...toHostClientScopeExpectation(capturedScope),
+        }),
+        tokenHashPrefixForTransport(cachedToken, adapter.transport),
+        resolveNativePushIdentitySafe(adapter.transport),
+      ]),
+      OYSTERUN_IOS_APNS_REGISTRATION_TIMEOUT_MS,
+      () =>
+        createTaggedPushError(
+          'register_timeout',
+          `Timed out verifying ${adapter.deviceLabel} push status.`
+        )
+    );
+    if (!isCapturedScopeCurrent(adapter, capturedScope)) return null;
+    const statusInstallId =
+      typeof cloudStatus.installation_id === 'string' && cloudStatus.installation_id.trim()
+        ? cloudStatus.installation_id.trim()
+        : null;
+    if (isIsolatedNativeApp && !statusInstallId) return null;
+    if (expectedInstallationId && statusInstallId !== expectedInstallationId) {
+      return null;
+    }
+    const matched =
       cloudStatus.status === 'registered' &&
       Boolean(cachedPrefix) &&
       cachedPrefix === cloudStatus.token_hash_prefix &&
+      Boolean(identity.topic) &&
       identity.topic === cloudStatus.topic &&
-      identity.environment === cloudStatus.environment
-    );
+      Boolean(identity.environment) &&
+      identity.environment === cloudStatus.environment;
+    if (!matched) return null;
+    return {
+      token: cachedToken,
+      installationId: statusInstallId ?? expectedInstallationId,
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -2838,6 +2987,7 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
     try {
       statusResult = await OysterunHostClient.readOysterunPushRegistrationStatus({
         allowInitialPair: false,
+        ...(initialScope ? toHostClientScopeExpectation(initialScope) : {}),
       });
       if (typeof statusResult?.installation_id === 'string' && statusResult.installation_id.trim()) {
         statusId = statusResult.installation_id.trim();
@@ -3037,10 +3187,31 @@ export async function sendOysterunNativePushTestNotification(): Promise<Oysterun
       { safeUserMessage: true }
     );
   }
-  // P870: selected_token_count > 0 may belong to another phone paired to this Host.
-  // Only confirm local registration when THIS device's own token/topic/env is verified in Cloud.
-  if (await isLocalNativeDeviceRegisteredInCloud()) {
-    markOysterunNativePushRegistered();
+  // P870 + B3/B4/B5 (selfTest3, selfBound3): selected_token_count > 0 may belong to another
+  // phone paired to this Host. Only refresh local registration when THIS exact device's
+  // token/topic/env/installation_id AND captured scope are verified within the bounded timeout.
+  if (adapter && initialScope && isCapturedScopeCurrent(adapter, initialScope)) {
+    const verified = await verifyLocalNativeDeviceRegisteredInCloud(
+      adapter,
+      initialScope,
+      installationId,
+      isIsolatedNativeApp
+    );
+    if (verified && isCapturedScopeCurrent(adapter, initialScope)) {
+      markOysterunNativeRegistered(
+        adapter,
+        verified.token,
+        initialScope,
+        verified.installationId
+      );
+      updateReconciliationSnapshot({
+        state: 'registered',
+        outcome: 'registered',
+        cloudStatus: 'registered',
+        retryAttempt: 0,
+        lastError: '',
+      });
+    }
   }
   return result;
 }

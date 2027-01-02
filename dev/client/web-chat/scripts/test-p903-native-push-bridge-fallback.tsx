@@ -114,6 +114,9 @@ let activeRegisterResponseOverride: null | ((options: Record<string, unknown>) =
 let activeAppBuildAvailable = true;
 let activeAppBuildEnv: string | null = 'production';
 let activeAppBuildRawOverride: { active: boolean; value: unknown } = { active: false, value: null };
+let activeAppInfoOverride: null | (() => Promise<Record<string, unknown>>) = null;
+let activeAndroidCapsOverride: null | (() => Promise<Record<string, unknown>>) = null;
+let activePushConfigOverride: null | (() => Record<string, unknown>) = null;
 let activeTestPushResponse: Record<string, unknown> = {
   status: 'sent',
   results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
@@ -195,6 +198,9 @@ const capacitorMock: {
     recordedNativeCalls.push(call);
 
     if (pluginName === 'App' && methodName === 'getInfo') {
+      if (activeAppInfoOverride) {
+        return activeAppInfoOverride();
+      }
       return { id: activeBundleId, name: 'Oysterun', build: '33', version: '1.7.16' };
     }
 
@@ -257,6 +263,9 @@ const capacitorMock: {
         }
       }
       if (methodName === 'getCapabilities' && pluginName === 'OysterunAndroidPush') {
+        if (activeAndroidCapsOverride) {
+          return activeAndroidCapsOverride();
+        }
         return {
           supported: true,
           operational: true,
@@ -359,15 +368,18 @@ Object.defineProperty(globalThis, 'navigator', {
 const mockFetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   if (url.includes('/devices/push/status')) {
-    return new Response(
-      JSON.stringify({
-        config: {
+    const cfg = activePushConfigOverride
+      ? activePushConfigOverride()
+      : {
           enabled: true,
           cloud_delivery: true,
           cloud_api_url: 'https://api.oysterun.com',
           cloud_api_stage: activeCloudStage,
           host_id: activeBoundHostId,
-        },
+        };
+    return new Response(
+      JSON.stringify({
+        config: cfg,
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
@@ -1378,7 +1390,278 @@ async function main(): Promise<void> {
         activeRegisterResponseOverride = null;
         dom.window.setTimeout = origSetTimeout9;
       }
-      console.log('9/9 PASS: Wave 1 fix-r3 B3 pinned/cache ID, B4 epoch+late-denied, B5 zero post-readback hang');
+      console.log('9/10 PASS: Wave 1 fix-r3 B3 pinned/cache ID, B4 epoch+late-denied, B5 zero post-readback hang');
+    }
+
+    // Case 10: Wave 1 fix-r4 (Astra r3 selfTest3 B3+B4, startEpoch3 iOS+Android, scopeFlip3 iOS+Android, androidFull3 + selfBound3 B5)
+    {
+      const origSetTimeout10 = dom.window.setTimeout;
+      dom.window.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) =>
+        origSetTimeout10(fn, ms === 3000 ? 3 : ms === 10000 ? 35 : ms)) as unknown as typeof setTimeout;
+      try {
+        // 10a. B3 + B4 (selfTest3, N16-18): Successful self-test preserves installationId in storage
+        //      AND rotating E1 -> E2 while the 3rd getPushStatus is held NEVER marks E2 registered!
+        activePlatform = 'ios';
+        activeBoundHostId = 'host-ios-r4-010';
+        activeCloudStage = 'prod';
+        activeInstallationId = 'inst-ios-r4-A';
+        activeBundleId = 'com.example.oysteruncore.beta';
+        activeAppBuildAvailable = true;
+        activeAppBuildEnv = 'production';
+        activePermissionState = 'granted';
+        (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'ios' };
+        globals.CapacitorCustomPlatform = { name: 'ios' };
+        dom.window.localStorage.clear();
+        dom.window.sessionStorage.clear();
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r4-E1');
+        nextRegistrationToken = 'r4-token-00112233445566778899aabbccddeeff';
+        const r4Prefix = sha256Prefix8(nextRegistrationToken, 'apns');
+        activePushStatus = { status: 'missing', installation_id: 'inst-ios-r4-A' };
+        const regR4 = await reconcileOysterunNativePushWithResult();
+        assert.equal(regR4.outcome, 'registered');
+        activeTestPushResponse = {
+          status: 'sent',
+          results: [{ ok: true, delivery: 'cloud', status_code: 200, selected_token_count: 1 }],
+        };
+        await sendOysterunNativePushTestNotification();
+        const rawScopeAfterTest = dom.window.localStorage.getItem('oysterun-ios-apns-remote-registered-v1:scope');
+        assert.ok(rawScopeAfterTest, 'registered scope marker must remain present');
+        const parsedScopeAfterTest = JSON.parse(rawScopeAfterTest) as { installationId?: string | null };
+        assert.equal(
+          parsedScopeAfterTest.installationId,
+          'inst-ios-r4-A',
+          'B3 (selfTest3 N16/18): successful self-test must preserve installationId (NEVER null)'
+        );
+
+        // N17: Hold 3rd getPushStatus (post-POST verification), rotate E1 -> E2, then release E1 reply -> E2 MUST stay false!
+        let statusReadNum = 0;
+        let releaseThirdStatus!: (v: Record<string, unknown>) => void;
+        activeGetPushStatusOverride = () => {
+          statusReadNum += 1;
+          if (statusReadNum === 3) {
+            return new Promise<Record<string, unknown>>((resolve) => {
+              releaseThirdStatus = resolve;
+            });
+          }
+          return Promise.resolve({
+            status: 'registered',
+            installation_id: 'inst-ios-r4-A',
+            token_hash_prefix: r4Prefix,
+            topic: activeBundleId,
+            environment: 'production',
+          });
+        };
+        const selfTestE1Promise = sendOysterunNativePushTestNotification();
+        await new Promise((r) => origSetTimeout10(r, 15));
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r4-E2');
+        assert.equal(isOysterunNativePushRegistered(), false, 'Epoch flip E1->E2 immediately clears registered');
+        releaseThirdStatus({
+          status: 'registered',
+          installation_id: 'inst-ios-r4-A',
+          token_hash_prefix: r4Prefix,
+          topic: activeBundleId,
+          environment: 'production',
+        });
+        await selfTestE1Promise;
+        assert.equal(
+          isOysterunNativePushRegistered(),
+          false,
+          'B4 (selfTest3 N17): E1 self-test completion must NEVER mark E2 registered'
+        );
+        activeGetPushStatusOverride = null;
+
+        // 10b. B5 (selfBound3, N26): Hanging App.getInfo() during post-POST check settles at bounded timeout!
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r4-E1');
+        activePushStatus = { status: 'missing', installation_id: 'inst-ios-r4-A' };
+        await reconcileOysterunNativePushWithResult();
+        let appInfoCalls = 0;
+        activeAppInfoOverride = () => {
+          appInfoCalls += 1;
+          return new Promise<Record<string, unknown>>(() => {
+            /* hangs forever */
+          });
+        };
+        const selfBoundRes = await sendOysterunNativePushTestNotification();
+        assert.equal(selfBoundRes.status, 'sent', 'B5 (selfBound3 N26): hanging App.getInfo() must settle at bounded timeout');
+        assert.ok(appInfoCalls >= 1);
+        activeAppInfoOverride = null;
+
+        // 10c. B4 (startEpoch3, N7-10): Synchronous same-turn logout/re-login on iOS AND paused getCapabilities on Android
+        //      MUST abort old Enable with ZERO permission prompts and ZERO registerPushToken calls!
+        activePermissionState = 'prompt';
+        activePermissionRequests = 0;
+        resetCalls();
+        const iosStaleEnable = requestOysterunNativePushRegistrationFromUser();
+        // Flip authEpoch synchronously in the SAME JS turn before the first microtask continuation!
+        setOysterunHostSignedIn(false);
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-r4-E1');
+        const iosStaleResult = await iosStaleEnable;
+        assert.equal(iosStaleResult, false, 'B4 (startEpoch3 iOS): same-turn epoch flip must return false');
+        assert.equal(activePermissionRequests, 0, 'B4 (startEpoch3 iOS): ZERO permission prompts for stale Enable');
+        assert.equal(
+          recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+          0,
+          'B4 (startEpoch3 iOS): ZERO registerPushToken calls for stale Enable'
+        );
+
+        // Android startEpoch3: pause getCapabilities(), logout/re-login, then release -> ZERO permission prompts & ZERO registerPushToken!
+        activePlatform = 'android';
+        activeBoundHostId = 'host-android-r4-010';
+        activeCloudStage = 'prod';
+        activeInstallationId = 'inst-android-r4-A';
+        activePermissionState = 'prompt';
+        activePermissionRequests = 0;
+        (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'android' };
+        globals.CapacitorCustomPlatform = { name: 'android' };
+        resetOysterunAndroidPushCapabilitiesForTesting();
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-r4-E1');
+        resetCalls();
+        let releaseStartCaps!: (v: Record<string, unknown>) => void;
+        activeAndroidCapsOverride = () =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            releaseStartCaps = resolve;
+          });
+        const androidStaleEnable = requestOysterunNativePushRegistrationFromUser();
+        await new Promise((r) => origSetTimeout10(r, 10));
+        setOysterunHostSignedIn(false);
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-r4-E1');
+        releaseStartCaps({
+          supported: true,
+          operational: true,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: true,
+          playIntegritySupported: true,
+          applicationId: activeBundleId,
+        });
+        const androidStaleResult = await androidStaleEnable;
+        assert.equal(androidStaleResult, false, 'B4 (startEpoch3 Android): epoch flip during getCapabilities must return false');
+        assert.equal(activePermissionRequests, 0, 'B4 (startEpoch3 Android): ZERO permission prompts for stale Enable');
+        assert.equal(
+          recordedNativeCalls.filter((c) => c.method === 'registerPushToken').length,
+          0,
+          'B4 (startEpoch3 Android): ZERO registerPushToken calls for stale Enable'
+        );
+        activeAndroidCapsOverride = null;
+
+        // 10d. B4 (scopeFlip3, N11-14): 1st /devices/push/status returns Host A, 2nd flips to Host B ->
+        //      MUST abort BEFORE syncOysterunAndroidActiveHostContext or ANY native plugin call to Host B (both iOS & Android)!
+        for (const plat of ['ios', 'android'] as const) {
+          activePlatform = plat;
+          activeBoundHostId = `host-${plat}-flip-A`;
+          activeCloudStage = 'prod';
+          activeInstallationId = `inst-${plat}-flip-A`;
+          activePermissionState = 'granted';
+          (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: plat };
+          globals.CapacitorCustomPlatform = { name: plat };
+          dom.window.localStorage.clear();
+          dom.window.sessionStorage.clear();
+          if (plat === 'android') {
+            resetOysterunAndroidPushCapabilitiesForTesting();
+          }
+          setOysterunHostSignedIn(true);
+          setActiveOysterunHostIdentity(activeBoundHostId, 'prod', `epoch-${plat}-flip-1`);
+          activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+          resetCalls();
+          let cfgCalls = 0;
+          activePushConfigOverride = () => {
+            cfgCalls += 1;
+            const hostId = cfgCalls === 1 ? `host-${plat}-flip-A` : `host-${plat}-flip-B`;
+            return {
+              enabled: true,
+              cloud_delivery: true,
+              cloud_api_url: 'https://api.oysterun.com',
+              cloud_api_stage: 'prod',
+              host_id: hostId,
+            };
+          };
+          const flipRes = await reconcileOysterunNativePushWithResult();
+          assert.equal(flipRes.outcome, 'unavailable', `B4 (scopeFlip3 ${plat}): must abort as unavailable`);
+          assert.equal(flipRes.reason, 'stale_auth_epoch');
+          const hostBNativeCalls = recordedNativeCalls.filter(
+            (c) =>
+              (c.method === 'registerPushToken' || c.method === 'setActiveHostContext') &&
+              c.options.hostId === `host-${plat}-flip-B`
+          );
+          assert.equal(
+            hostBNativeCalls.length,
+            0,
+            `B4 (scopeFlip3 ${plat}): Host B must receive ZERO native plugin calls`
+          );
+          activePushConfigOverride = null;
+        }
+
+        // 10e. B5 (androidFull3, N22-24): Hung Android getCapabilities() clears shared in-flight promise
+        //      at timeout so subsequent Re-check succeeds cleanly AND late old resolution does NOT overwrite!
+        activePlatform = 'android';
+        activeBoundHostId = 'host-android-b5-010';
+        activeCloudStage = 'prod';
+        activeInstallationId = 'inst-android-b5-A';
+        activePermissionState = 'granted';
+        (dom.window as unknown as Record<string, unknown>).CapacitorCustomPlatform = { name: 'android' };
+        globals.CapacitorCustomPlatform = { name: 'android' };
+        dom.window.localStorage.clear();
+        dom.window.sessionStorage.clear();
+        resetOysterunAndroidPushCapabilitiesForTesting();
+        setOysterunHostSignedIn(true);
+        setActiveOysterunHostIdentity(activeBoundHostId, 'prod', 'epoch-android-b5-1');
+        activePushStatus = { status: 'missing', installation_id: activeInstallationId };
+        let capCallNum = 0;
+        let releaseHungCap1!: (v: Record<string, unknown>) => void;
+        activeAndroidCapsOverride = () => {
+          capCallNum += 1;
+          if (capCallNum === 1) {
+            return new Promise<Record<string, unknown>>((resolve) => {
+              releaseHungCap1 = resolve;
+            });
+          }
+          return Promise.resolve({
+            supported: true,
+            operational: true,
+            platform: 'android',
+            transport: 'fcm',
+            firebaseConfigured: true,
+            playIntegritySupported: true,
+            applicationId: activeBundleId,
+          });
+        };
+        const firstCapRes = await refreshOysterunAndroidPushCapabilities();
+        assert.equal(firstCapRes, null, 'B5 (androidFull3): hung 1st getCapabilities must time out and return null');
+        const secondReconcile = await reconcileOysterunNativePushWithResult();
+        assert.equal(
+          secondReconcile.outcome,
+          'registered',
+          'B5 (androidFull3): subsequent Re-check after capabilities timeout must succeed without waiting on hung 1st call'
+        );
+        // Late stale resolution from hung call #1 MUST NOT clobber newer operational capabilities!
+        releaseHungCap1({
+          supported: false,
+          operational: false,
+          platform: 'android',
+          transport: 'fcm',
+          firebaseConfigured: false,
+          playIntegritySupported: false,
+          applicationId: '',
+        });
+        await new Promise((r) => origSetTimeout10(r, 15));
+        assert.equal(
+          isOysterunNativePushRegistered(),
+          true,
+          'B5 (androidFull3): late resolution from timed-out capabilities call must NOT overwrite operational state'
+        );
+        activeAndroidCapsOverride = null;
+      } finally {
+        activeAppInfoOverride = null;
+        activeAndroidCapsOverride = null;
+        activePushConfigOverride = null;
+        activeGetPushStatusOverride = null;
+        dom.window.setTimeout = origSetTimeout10;
+      }
+      console.log('10/10 PASS: Wave 1 fix-r4 selfTest3 (B3+B4), startEpoch3, scopeFlip3, androidFull3, selfBound3');
     }
   } finally {
     dom.window.close();

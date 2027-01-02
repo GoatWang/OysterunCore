@@ -5106,7 +5106,11 @@ export function subscribeOysterunAndroidNativePushCapability(
   };
 }
 
+const OYSTERUN_ANDROID_CAPABILITIES_TIMEOUT_MS = 10_000;
+let androidPushCapabilitiesGeneration = 0;
+
 export function resetOysterunAndroidPushCapabilitiesForTesting(): void {
+  androidPushCapabilitiesGeneration += 1;
   cachedAndroidPushCapabilities = null;
   pendingAndroidPushCapabilitiesPromise = null;
   activeAndroidHostId = '';
@@ -5130,43 +5134,84 @@ export async function refreshOysterunAndroidPushCapabilities(): Promise<Oysterun
   if (pendingAndroidPushCapabilitiesPromise) {
     return await pendingAndroidPushCapabilitiesPromise;
   }
+  const generation = ++androidPushCapabilitiesGeneration;
   const prevCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
-  pendingAndroidPushCapabilitiesPromise = (async () => {
-    try {
-      const caps = await plugin.getCapabilities();
-      if (caps && typeof caps === 'object') {
-        cachedAndroidPushCapabilities = caps;
-      } else {
-        cachedAndroidPushCapabilities = {
-          supported: false,
-          operational: false,
-          platform: 'android',
-          transport: 'fcm',
-          firebaseConfigured: false,
-          playIntegritySupported: false,
-          applicationId: '',
-        };
+  // B5: Bound Android getCapabilities() with a 10s timeout + generation guard so a hung
+  // native plugin call clears pendingAndroidPushCapabilitiesPromise on timeout (unblocking
+  // subsequent Re-check calls) and late resolutions from timed-out calls never overwrite state.
+  let promiseRef: Promise<OysterunAndroidPushCapabilities | null> | null = null;
+  promiseRef = new Promise<OysterunAndroidPushCapabilities | null>((resolve) => {
+    let settled = false;
+    const clearPendingIfMine = () => {
+      if (pendingAndroidPushCapabilitiesPromise === promiseRef) {
+        pendingAndroidPushCapabilitiesPromise = null;
       }
-    } catch {
-      cachedAndroidPushCapabilities = {
-        supported: false,
-        operational: false,
-        platform: 'android',
-        transport: 'fcm',
-        firebaseConfigured: false,
-        playIntegritySupported: false,
-        applicationId: '',
-      };
-    } finally {
-      pendingAndroidPushCapabilitiesPromise = null;
-    }
-    const nextCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
-    if (nextCapable !== prevCapable) {
-      notifyAndroidPushCapabilityListeners(nextCapable);
-    }
-    return cachedAndroidPushCapabilities;
-  })();
-  return await pendingAndroidPushCapabilitiesPromise;
+    };
+    const timerId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (androidPushCapabilitiesGeneration === generation) {
+        androidPushCapabilitiesGeneration += 1;
+      }
+      clearPendingIfMine();
+      resolve(null);
+    }, OYSTERUN_ANDROID_CAPABILITIES_TIMEOUT_MS);
+
+    Promise.resolve()
+      .then(() => plugin.getCapabilities())
+      .then(
+        (caps) => {
+          window.clearTimeout(timerId);
+          if (settled || androidPushCapabilitiesGeneration !== generation) {
+            return;
+          }
+          settled = true;
+          clearPendingIfMine();
+          if (caps && typeof caps === 'object') {
+            cachedAndroidPushCapabilities = caps;
+          } else {
+            cachedAndroidPushCapabilities = {
+              supported: false,
+              operational: false,
+              platform: 'android',
+              transport: 'fcm',
+              firebaseConfigured: false,
+              playIntegritySupported: false,
+              applicationId: '',
+            };
+          }
+          const nextCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+          if (nextCapable !== prevCapable) {
+            notifyAndroidPushCapabilityListeners(nextCapable);
+          }
+          resolve(cachedAndroidPushCapabilities);
+        },
+        () => {
+          window.clearTimeout(timerId);
+          if (settled || androidPushCapabilitiesGeneration !== generation) {
+            return;
+          }
+          settled = true;
+          clearPendingIfMine();
+          cachedAndroidPushCapabilities = {
+            supported: false,
+            operational: false,
+            platform: 'android',
+            transport: 'fcm',
+            firebaseConfigured: false,
+            playIntegritySupported: false,
+            applicationId: '',
+          };
+          const nextCapable = isOperationalAndroidPushCapabilities(cachedAndroidPushCapabilities);
+          if (nextCapable !== prevCapable) {
+            notifyAndroidPushCapabilityListeners(nextCapable);
+          }
+          resolve(cachedAndroidPushCapabilities);
+        }
+      );
+  });
+  pendingAndroidPushCapabilitiesPromise = promiseRef;
+  return await promiseRef;
 }
 
 export async function syncOysterunAndroidActiveHostContext(
@@ -5788,30 +5833,90 @@ function createStalePushAuthEpochError(): Error & {
   return err;
 }
 
+export type OysterunPushScopeExpectation = {
+  expectedAuthEpoch?: number;
+  expectedHostId?: string | null;
+  expectedCloudStage?: string | null;
+  expectedRegistrationEpoch?: string | null;
+};
+
 function assertPushAuthEpochCurrent(capturedEpoch: number): void {
   if (oysterunHostSignedOut || oysterunHostSignInEpoch !== capturedEpoch) {
     throw createStalePushAuthEpochError();
   }
 }
 
+function assertPushScopeCurrent(
+  capturedEpoch: number,
+  scopeExpectation?: OysterunPushScopeExpectation,
+  observed?: { hostId?: string; cloudStage?: string }
+): void {
+  assertPushAuthEpochCurrent(capturedEpoch);
+  const expHost =
+    typeof scopeExpectation?.expectedHostId === 'string'
+      ? scopeExpectation.expectedHostId.trim()
+      : '';
+  const expStage =
+    typeof scopeExpectation?.expectedCloudStage === 'string' &&
+    scopeExpectation.expectedCloudStage.trim()
+      ? normalizeOysterunCloudStage(scopeExpectation.expectedCloudStage)
+      : '';
+  const expRegEpoch =
+    typeof scopeExpectation?.expectedRegistrationEpoch === 'string'
+      ? scopeExpectation.expectedRegistrationEpoch.trim()
+      : '';
+  if (expHost) {
+    if (observed?.hostId && observed.hostId !== expHost) {
+      throw createStalePushAuthEpochError();
+    }
+    if (activeVerifiedHostId && activeVerifiedHostId !== expHost) {
+      throw createStalePushAuthEpochError();
+    }
+  }
+  if (expStage) {
+    if (observed?.cloudStage && normalizeOysterunCloudStage(observed.cloudStage) !== expStage) {
+      throw createStalePushAuthEpochError();
+    }
+    if (activeVerifiedCloudStageKnown && activeVerifiedCloudStage !== expStage) {
+      throw createStalePushAuthEpochError();
+    }
+  }
+  if (expRegEpoch && activeVerifiedRegistrationEpoch && activeVerifiedRegistrationEpoch !== expRegEpoch) {
+    throw createStalePushAuthEpochError();
+  }
+}
+
 async function readOysterunHostPushConfiguration(
-  expectedAuthEpoch?: number
+  expectedAuthEpoch?: number,
+  scopeExpectation?: OysterunPushScopeExpectation
 ): Promise<OysterunManagedWebRtcConfiguration> {
   const authEpoch =
-    typeof expectedAuthEpoch === 'number' ? expectedAuthEpoch : oysterunHostSignInEpoch;
-  assertPushAuthEpochCurrent(authEpoch);
+    typeof scopeExpectation?.expectedAuthEpoch === 'number'
+      ? scopeExpectation.expectedAuthEpoch
+      : typeof expectedAuthEpoch === 'number'
+        ? expectedAuthEpoch
+        : oysterunHostSignInEpoch;
+  assertPushScopeCurrent(authEpoch, scopeExpectation);
   const status = await hostJson<OysterunHostPushStatusResponse>('/devices/push/status', {
     method: 'GET',
   });
-  assertPushAuthEpochCurrent(authEpoch);
+  assertPushScopeCurrent(authEpoch, scopeExpectation);
   const { config } = status;
   const hostId = String(config?.host_id || '').trim();
   const cloudApiUrl = String(config?.cloud_api_url || '').trim();
   if (config?.enabled !== true || config.cloud_delivery !== true || !hostId || !cloudApiUrl) {
     throw new Error(config?.error || 'Cloud APNs registration is not available for this Host.');
   }
+  const normalizedStage = normalizeOysterunCloudStage(config.cloud_api_stage);
+  // B4 (scopeFlip3): Validate returned Host/stage/epoch against caller's pinned scope
+  // BEFORE updating activeVerifiedHostId or allowing ANY native plugin call!
+  assertPushScopeCurrent(authEpoch, scopeExpectation, {
+    hostId,
+    cloudStage: normalizedStage,
+  });
   activeVerifiedHostId = hostId;
-  activeVerifiedCloudStage = normalizeOysterunCloudStage(config.cloud_api_stage);
+  activeVerifiedCloudStage = normalizedStage;
+  activeVerifiedCloudStageKnown = true;
   return {
     host_id: hostId,
     cloud_api_url: cloudApiUrl,
@@ -6190,22 +6295,43 @@ async function readCloudPushStatusRaw(
 // - NEVER auto-pairs or repairs pairing (closing all implicit-pairing bypasses).
 export async function registerOysterunPushToken(
   body: OysterunPushRegisterBody,
-  _options: { allowInitialPair?: boolean; explicitUserRepair?: boolean } = {}
+  options: {
+    allowInitialPair?: boolean;
+    explicitUserRepair?: boolean;
+  } & OysterunPushScopeExpectation = {}
 ): Promise<unknown> {
-  const authEpoch = oysterunHostSignInEpoch;
-  assertPushAuthEpochCurrent(authEpoch);
-  const configuration = await readOysterunHostPushConfiguration(authEpoch);
-  assertPushAuthEpochCurrent(authEpoch);
+  const authEpoch =
+    typeof options.expectedAuthEpoch === 'number'
+      ? options.expectedAuthEpoch
+      : oysterunHostSignInEpoch;
+  assertPushScopeCurrent(authEpoch, options);
+  const configuration = await readOysterunHostPushConfiguration(authEpoch, options);
+  const cloudStage = normalizeOysterunCloudStage(configuration.cloud_api_stage);
+  const pinnedScope: OysterunPushScopeExpectation = {
+    expectedAuthEpoch: authEpoch,
+    expectedHostId: options.expectedHostId || configuration.host_id,
+    expectedCloudStage: options.expectedCloudStage || cloudStage,
+    expectedRegistrationEpoch: options.expectedRegistrationEpoch,
+  };
+  assertPushScopeCurrent(authEpoch, pinnedScope, {
+    hostId: configuration.host_id,
+    cloudStage,
+  });
   void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
   const bundleId = await resolveOysterunCloudBundleId({ body });
-  assertPushAuthEpochCurrent(authEpoch);
+  assertPushScopeCurrent(authEpoch, pinnedScope, {
+    hostId: configuration.host_id,
+    cloudStage,
+  });
   const resolvedTransport: OysterunPushTransport =
     body.transport ?? (isOysterunAndroidApp() || body.fcm_token ? 'fcm' : 'apns');
-  const cloudStage = normalizeOysterunCloudStage(configuration.cloud_api_stage);
   const topic = body.topic || bundleId;
   const environment =
     resolvedTransport === 'fcm' ? 'fcm' : await resolveOysterunIOSAPNsEnvironment(bundleId);
-  assertPushAuthEpochCurrent(authEpoch);
+  assertPushScopeCurrent(authEpoch, pinnedScope, {
+    hostId: configuration.host_id,
+    cloudStage,
+  });
   const permissionState = body.permission_state ?? 'authorized';
 
   // P903-I4 Native Credential Isolation: perform Cloud /api/push/register strictly inside
@@ -6215,13 +6341,19 @@ export async function registerOysterunPushToken(
     if (typeof nativeIsolated.ensureInstallation === 'function') {
       const nativeTeamId =
         resolvedTransport === 'apns' ? await resolveOysterunIOSAppAttestTeamId() : null;
-      assertPushAuthEpochCurrent(authEpoch);
+      assertPushScopeCurrent(authEpoch, pinnedScope, {
+        hostId: configuration.host_id,
+        cloudStage,
+      });
       await nativeIsolated.ensureInstallation({
         cloudStage,
         bundleId,
         teamId: nativeTeamId,
       });
-      assertPushAuthEpochCurrent(authEpoch);
+      assertPushScopeCurrent(authEpoch, pinnedScope, {
+        hostId: configuration.host_id,
+        cloudStage,
+      });
     }
     const tokenValue =
       resolvedTransport === 'fcm'
@@ -6236,7 +6368,10 @@ export async function registerOysterunPushToken(
       environment,
       permissionState,
     });
-    assertPushAuthEpochCurrent(authEpoch);
+    assertPushScopeCurrent(authEpoch, pinnedScope, {
+      hostId: configuration.host_id,
+      cloudStage,
+    });
     return result;
   }
 
@@ -6336,14 +6471,26 @@ export async function registerOysterunPushToken(
  * Uses native isolated plugin when present so Host web JS never sees installation_credential.
  */
 export async function readOysterunPushRegistrationStatus(
-  _options: { allowInitialPair?: boolean } = {}
+  options: { allowInitialPair?: boolean } & OysterunPushScopeExpectation = {}
 ): Promise<OysterunPushRegistrationStatus> {
-  const authEpoch = oysterunHostSignInEpoch;
-  assertPushAuthEpochCurrent(authEpoch);
-  const configuration = await readOysterunHostPushConfiguration(authEpoch);
-  assertPushAuthEpochCurrent(authEpoch);
-  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
+  const authEpoch =
+    typeof options.expectedAuthEpoch === 'number'
+      ? options.expectedAuthEpoch
+      : oysterunHostSignInEpoch;
+  assertPushScopeCurrent(authEpoch, options);
+  const configuration = await readOysterunHostPushConfiguration(authEpoch, options);
   const cloudStage = normalizeOysterunCloudStage(configuration.cloud_api_stage);
+  const pinnedScope: OysterunPushScopeExpectation = {
+    expectedAuthEpoch: authEpoch,
+    expectedHostId: options.expectedHostId || configuration.host_id,
+    expectedCloudStage: options.expectedCloudStage || cloudStage,
+    expectedRegistrationEpoch: options.expectedRegistrationEpoch,
+  };
+  assertPushScopeCurrent(authEpoch, pinnedScope, {
+    hostId: configuration.host_id,
+    cloudStage,
+  });
+  void syncOysterunAndroidActiveHostContext(configuration.host_id, undefined, authEpoch);
 
   const nativeIsolated = getOysterunNativeIsolatedPushPlugin();
   if (nativeIsolated && typeof nativeIsolated.getPushStatus === 'function') {
@@ -6351,7 +6498,10 @@ export async function readOysterunPushRegistrationStatus(
       hostId: configuration.host_id,
       cloudStage,
     });
-    assertPushAuthEpochCurrent(authEpoch);
+    assertPushScopeCurrent(authEpoch, pinnedScope, {
+      hostId: configuration.host_id,
+      cloudStage,
+    });
     return status;
   }
 

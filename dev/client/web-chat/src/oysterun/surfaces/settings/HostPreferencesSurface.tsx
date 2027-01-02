@@ -1249,6 +1249,12 @@ export function HostPreferencesSurface() {
       const resolvedEpoch = clean(payload.registration_epoch) || null;
       const payloadHostId = clean(payload.host_id) || '';
       const payloadCloudStage = clean(payload.cloud_stage).toLowerCase() || '';
+      const validPayloadCloudStage =
+        payloadCloudStage === 'prod' ||
+        payloadCloudStage === 'beta' ||
+        payloadCloudStage === 'dev'
+          ? payloadCloudStage
+          : '';
       const activeHostId =
         typeof OysterunHostClient.getActiveOysterunHostId === 'function'
           ? OysterunHostClient.getActiveOysterunHostId()
@@ -1261,14 +1267,24 @@ export function HostPreferencesSurface() {
         typeof OysterunHostClient.getActiveOysterunRegistrationEpoch === 'function'
           ? clean(OysterunHostClient.getActiveOysterunRegistrationEpoch())
           : '';
-      // B1 / B3: Verify scope BEFORE adopting Push Devices rows into UI state or diagnostics!
-      // When active Host identity metadata is known, a missing or conflicting host_id,
-      // cloud_stage, or registration_epoch MUST reject the payload so untrusted rows never
-      // become clickable toggles or feed short_code / registered status into Copy Debug Info.
+      const requireFullNativeScope =
+        isOysterunNativePushRuntime() ||
+        Boolean(activeHostId) ||
+        Boolean(payloadHostId) ||
+        Boolean(payloadCloudStage);
+      // B1 / B3 (coldScope3): NEVER treat missing registration_epoch (or missing host_id /
+      // cloud_stage on native or host-scoped flows) as a wildcard match! Require complete
+      // trusted scope BEFORE adopting rows as interactive toggles or diagnostics.
       const scopeMismatch =
+        !resolvedEpoch ||
+        Boolean(activeEpoch && resolvedEpoch !== activeEpoch) ||
+        (requireFullNativeScope && (!payloadHostId || !validPayloadCloudStage)) ||
         Boolean(activeHostId && (!payloadHostId || payloadHostId !== activeHostId)) ||
-        Boolean(activeCloudStage && (!payloadCloudStage || payloadCloudStage !== activeCloudStage)) ||
-        Boolean(activeEpoch && (!resolvedEpoch || resolvedEpoch !== activeEpoch));
+        Boolean(
+          activeCloudStage &&
+            (!validPayloadCloudStage || validPayloadCloudStage !== activeCloudStage)
+        ) ||
+        Boolean(payloadCloudStage && !validPayloadCloudStage);
       if (scopeMismatch) {
         setPushTargetsMode('unavailable');
         setPushTargets([]);
@@ -1291,18 +1307,18 @@ export function HostPreferencesSurface() {
       if (
         resolvedHostId &&
         typeof OysterunHostClient.setActiveOysterunHostIdentity === 'function' &&
-        (payloadCloudStage || resolvedEpoch)
+        (validPayloadCloudStage || resolvedEpoch)
       ) {
         OysterunHostClient.setActiveOysterunHostIdentity(
           resolvedHostId,
-          payloadCloudStage || undefined,
+          validPayloadCloudStage || undefined,
           resolvedEpoch ?? undefined
         );
       }
       const prevScope = pushTargetsScopeRef.current;
       const nextScope = {
         hostId: resolvedHostId,
-        cloudStage: payloadCloudStage,
+        cloudStage: validPayloadCloudStage,
         epoch: resolvedEpoch || '',
       };
       const sameDraftScope =
@@ -3365,7 +3381,8 @@ export function HostPreferencesSurface() {
             });
             return;
           }
-          // B3: Verify targets response matches the exact active Host, stage, and registration epoch!
+          // B1 / B3: Require COMPLETE non-empty host_id, cloud_stage, AND registration_epoch on
+          // the Push Devices response AND exact match against active Host/stage/epoch!
           const expectedHostId =
             result.hostId ||
             (typeof OysterunHostClient.getActiveOysterunHostId === 'function'
@@ -3378,6 +3395,9 @@ export function HostPreferencesSurface() {
                 : '')).toLowerCase();
           const expectedEpoch = result.registrationEpoch || expectedEpochBeforeRefresh;
           if (
+            !targetsResult.hostId ||
+            !targetsResult.cloudStage ||
+            !targetsResult.registrationEpoch ||
             (expectedHostId && targetsResult.hostId !== expectedHostId) ||
             (expectedStage && targetsResult.cloudStage !== expectedStage) ||
             (expectedEpoch && targetsResult.registrationEpoch !== expectedEpoch)
@@ -3575,7 +3595,9 @@ export function HostPreferencesSurface() {
     const targetsScope = pushTargetsScopeRef.current;
     const targetsScopeVerified =
       pushTargetsMode === 'ready' &&
-      Boolean(targetsScope) &&
+      Boolean(targetsScope?.hostId) &&
+      Boolean(targetsScope?.cloudStage) &&
+      Boolean(targetsScope?.epoch) &&
       (!activeHostId || targetsScope?.hostId === activeHostId) &&
       (!activeCloudStage || targetsScope?.cloudStage === activeCloudStage) &&
       (!activeEpoch || targetsScope?.epoch === activeEpoch);
